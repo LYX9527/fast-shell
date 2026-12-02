@@ -166,6 +166,12 @@ struct LiveForward: Identifiable, Equatable {
 final class WorkspaceModel: ObservableObject {
     @Published private(set) var tabs: [SessionTab] = []
     let store: ProfileStore
+    private(set) lazy var transfers = TransferQueue(isConnected: { [weak self] in
+        self?.hasRemoteSession($0) == true
+    }, run: { [weak self] request, report in
+        guard let self else { throw TransferIssue("SSH 会话已关闭。") }
+        try await self.runTransfer(request, report: report)
+    })
     var sshAvailable: Bool { CoreBridge.sshAvailable }
     nonisolated static let primaryWindowID = UUID()
     @Published private var windows: [UUID: SessionLayout] = [primaryWindowID: SessionLayout()]
@@ -293,6 +299,30 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    private func runTransfer(_ request: TransferRequest, report: @escaping TransferQueue.Report) async throws {
+        guard request.remotePath.utf8.first == 47, SFTPPathSafety.isSafeText(request.remotePath),
+              SFTPPathSafety.isSafeName(request.name) else {
+            throw TransferIssue("文件名或路径不能安全地用于传输。")
+        }
+        do {
+            switch request.direction {
+            case .download:
+                try await SFTPDownload.save(named: request.name, to: request.localURL) { fd in
+                    _ = try await sshTool(request.session, operation: 4, path: request.remotePath, fd: fd, progress: report)
+                    guard hasRemoteSession(request.session) else { throw CancellationError() }
+                }
+            case .upload:
+                try await SFTPUpload.read(request.localURL) { fd in
+                    _ = try await sshTool(request.session, operation: 5, path: request.remotePath, fd: fd, progress: report)
+                }
+            }
+        } catch let error as ToolFailure {
+            if error.admissionStatus == FS_BUSY || error.admissionStatus == FS_LIMIT { throw TransferQueue.AdmissionBusy() }
+            if error.targetExists { throw SFTPDownload.Collision() }
+            throw error
+        }
+    }
+
     private func finishTool(_ event: CoreEvent) {
         guard let entry = tools[event.value], entry.session == event.session else { return }
         tools.removeValue(forKey: event.value)
@@ -313,6 +343,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func clearTools(_ session: UInt64) {
+        transfers.endSession(session)
         pausedMetrics.remove(session)
         liveForwards.removeValue(forKey: session)
         for id in tools.keys.filter({ tools[$0]?.session == session }) {

@@ -1,0 +1,249 @@
+import SwiftUI
+
+@MainActor
+struct ForwardingPanel: View {
+    @ObservedObject var model: WorkspaceModel
+    let session: UInt64
+    let profile: ConnectionProfile
+    let visible: Bool
+
+    @State private var editor: ForwardDraft?
+    @State private var presets: [ForwardPreset] = []
+    @State private var deletion: ForwardPreset?
+    @State private var feedback: String?
+
+    private var connected: Bool { model.hasRemoteSession(session) }
+    private var rules: [LiveForward] { model.liveForwards[session] ?? [] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 4) {
+                Text("本地端口转发").font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button { editor = ForwardDraft() } label: { Label("新增", systemImage: "plus") }
+                    .controlSize(.small).disabled(!connected)
+            }
+            if connected {
+                Text("目标由最终主机「\(profile.name)」连接。远端 localhost 指这台主机。")
+                    .foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
+                if rules.isEmpty { Text("没有运行中的转发").foregroundStyle(PanelPalette.muted) }
+                ForEach(rules) { rule in ruleRow(rule) }
+            } else {
+                Text("连接 SSH 后才能启动转发。").foregroundStyle(PanelPalette.muted)
+            }
+            if !presets.isEmpty {
+                Rectangle().fill(PanelPalette.track).frame(height: 1).accessibilityHidden(true)
+                Text("已保存的模板").font(.system(size: 11, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                ForEach(presets) { preset in presetRow(preset) }
+            }
+            if let feedback { Label(feedback, systemImage: "exclamationmark.circle").foregroundStyle(PanelPalette.warning) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(.system(size: 11))
+        .foregroundStyle(PanelPalette.ink)
+        .task { await reloadPresets() }
+        .task(id: visible) {
+            guard visible else { return }
+            while !Task.isCancelled {
+                model.refreshForwards(session)
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
+        .sheet(item: $editor) { draft in
+            ForwardEditor(draft: draft, endpoint: profile.address, start: { settings in
+                try model.startForward(session, ipv6: settings.ipv6, localPort: settings.localPort, host: settings.host,
+                                       remotePort: settings.remotePort, label: settings.name.isEmpty ? nil : settings.name)
+            }, save: { settings in
+                try await model.store.saveForwardPreset(settings, for: profile.id)
+            })
+        }
+        .onChange(of: editor?.id) { _, value in
+            if value == nil { Task { await reloadPresets() } }
+        }
+        .alert("删除转发模板？", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
+               presenting: deletion) { preset in
+            Button("删除", role: .destructive) { Task { await remove(preset) } }
+            Button("取消", role: .cancel) {}
+        } message: { preset in
+            Text("删除「\(preset.name)」不会停止已运行的转发。")
+        }
+    }
+
+    private func ruleRow(_ rule: LiveForward) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let label = rule.label { Text(verbatim: label).fontWeight(.medium).lineLimit(1) }
+            address("本机", rule.localAddress)
+            address("目标", rule.destination)
+            HStack(spacing: 4) {
+                if rule.stopping {
+                    Label("正在停止", systemImage: "hourglass").foregroundStyle(PanelPalette.muted)
+                } else {
+                    Label("监听中 · \(rule.connections) 个连接", systemImage: "circle.fill")
+                        .labelStyle(.titleAndIcon).foregroundStyle(PanelPalette.good)
+                        .help("本机正在监听；这不代表目标可达。")
+                }
+                Spacer(minLength: 0)
+                WorkbenchAction("停止", compact: true) {
+                    do { try model.stopForward(session, rule.id); feedback = nil }
+                    catch { feedback = error.localizedDescription }
+                }.disabled(rule.stopping)
+                    .accessibilityLabel("停止 \(rule.localAddress) 的转发")
+            }
+            if let message = forwardError(rule.lastError) {
+                Label(message, systemImage: "exclamationmark.circle")
+                    .foregroundStyle(PanelPalette.warning).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(7)
+        .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 5))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func address(_ label: String, _ endpoint: String) -> some View {
+        HStack(spacing: 5) {
+            Text(label).foregroundStyle(PanelPalette.muted)
+            Text(verbatim: endpoint).monospaced().lineLimit(1).truncationMode(.middle).help(endpoint)
+        }
+    }
+
+    private func presetRow(_ preset: ForwardPreset) -> some View {
+        HStack(spacing: 5) {
+            Text(verbatim: preset.name).lineLimit(1).help(preset.name)
+            Spacer(minLength: 0)
+            WorkbenchAction("填入", compact: true) { editor = ForwardDraft(preset) }.disabled(!connected)
+                .accessibilityLabel("填入模板 \(preset.name)")
+            Button { deletion = preset } label: { Image(systemName: "trash") }
+                .buttonStyle(.borderless).help("删除模板")
+                .accessibilityLabel("删除模板 \(preset.name)")
+        }.controlSize(.small)
+    }
+
+    private func reloadPresets() async {
+        do { presets = try await model.store.forwardPresets(for: profile.id) }
+        catch { feedback = "无法读取本机转发模板。" }
+    }
+
+    private func remove(_ preset: ForwardPreset) async {
+        do {
+            try await model.store.removeForwardPreset(preset.id, for: profile.id)
+            feedback = nil
+            await reloadPresets()
+        } catch { feedback = error.localizedDescription }
+    }
+
+    private func forwardError(_ code: Int32) -> String? {
+        switch code {
+        case 0: nil
+        case 1: "上次连接未能打开。请检查服务端转发权限和目标地址。"
+        case 2: "上次打开目标超时。"
+        case 3: "上次连接因空闲超时或 I/O 错误关闭。"
+        case 4: "本机监听出现错误。"
+        default: "上次转发连接失败。"
+        }
+    }
+}
+
+private struct ForwardDraft: Identifiable {
+    var id = UUID()
+    var name = ""
+    var ipv6 = false
+    var localPort = ""
+    var host = "localhost"
+    var remotePort = ""
+
+    init() {}
+    init(_ preset: ForwardPreset) {
+        id = preset.id
+        name = preset.name
+        ipv6 = preset.ipv6
+        localPort = preset.localPort == 0 ? "" : String(preset.localPort)
+        host = preset.host
+        remotePort = String(preset.remotePort)
+    }
+
+    var validated: ForwardPreset? {
+        let localText = localPort.trimmingCharacters(in: .whitespaces)
+        let remoteText = remotePort.trimmingCharacters(in: .whitespaces)
+        guard let host = ProfileDraft.normalizedHost(host),
+              let local = localText.isEmpty ? 0 : Self.port(localText),
+              let remote = Self.port(remoteText), remote > 0 else { return nil }
+        return ForwardPreset(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines), ipv6: ipv6,
+                             localPort: local, host: host, remotePort: remote)
+    }
+
+    private static func port(_ text: String) -> UInt16? {
+        guard text.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return UInt16(text)
+    }
+}
+
+@MainActor
+private struct ForwardEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: ForwardDraft
+    let endpoint: String
+    let start: (ForwardPreset) throws -> LiveForward
+    let save: (ForwardPreset) async throws -> Void
+    @State private var busy = false
+    @State private var errorText: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("本地端口转发").font(.headline)
+            Text("SSH 出口：\(endpoint)").monospaced().foregroundStyle(PanelPalette.muted)
+                .lineLimit(1).truncationMode(.middle).help(endpoint)
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    Text("本机地址")
+                    WorkbenchDropdown("本机地址", selection: $draft.ipv6, choices: [(false, "127.0.0.1"), (true, "::1")])
+                }
+                GridRow {
+                    Text("本机端口")
+                    WorkbenchField(label: "本机端口", text: $draft.localPort, placeholder: "留空自动分配")
+                }
+                GridRow {
+                    Text("远端主机")
+                    WorkbenchField(label: "远端主机", text: $draft.host, autofocus: true)
+                }
+                GridRow {
+                    Text("远端端口")
+                    WorkbenchField(label: "远端端口", text: $draft.remotePort, placeholder: "1–65535")
+                }
+                GridRow {
+                    Text("模板名称")
+                    WorkbenchField(label: "模板名称", text: $draft.name, placeholder: "可选，仅保存模板时需要")
+                }
+            }.font(.system(size: 12)).disabled(busy)
+            Label("同一台 Mac 上的其他进程也能访问这个端口。只会在本机回环监听，仍需远端服务的授权和鉴权。", systemImage: "info.circle")
+                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
+            if let errorText {
+                Label(errorText, systemImage: "exclamationmark.circle").foregroundStyle(PanelPalette.warning)
+            }
+            WorkbenchFormActions {
+                WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() }.disabled(busy)
+                WorkbenchAction("保存模板") { submit(saveOnly: true) }
+                    .disabled(busy || draft.validated?.name.isEmpty != false)
+                    .help("仅保存配置，不启动监听。")
+                WorkbenchAction("启动转发", primary: true) { submit(saveOnly: false) }.disabled(busy || draft.validated == nil)
+            }
+        }
+        .padding(16).frame(width: 400)
+        .foregroundStyle(PanelPalette.ink).background(PanelPalette.surface)
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func submit(saveOnly: Bool) {
+        guard !busy, let settings = draft.validated else { return }
+        if saveOnly {
+            busy = true
+            Task {
+                defer { busy = false }
+                do { try await save(settings); dismiss() }
+                catch { errorText = error.localizedDescription }
+            }
+        } else {
+            do { _ = try start(settings); dismiss() }
+            catch { errorText = error.localizedDescription }
+        }
+    }
+}

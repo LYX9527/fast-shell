@@ -509,6 +509,11 @@ final class RemoteFilesSession {
     }
 }
 
+func workbenchSheetSize(for host: CGSize, minimum: CGSize, maximum: CGSize) -> CGSize {
+    CGSize(width: min(maximum.width, max(minimum.width, host.width - 32)),
+           height: min(maximum.height, max(minimum.height, host.height - 36)))
+}
+
 @MainActor
 struct RemoteFilesPanel: View {
     @ObservedObject var model: WorkspaceModel
@@ -518,7 +523,6 @@ struct RemoteFilesPanel: View {
     let visible: Bool
     let browser: RemoteFilesSession
     let terminalDirectory: @MainActor () -> String?
-    let openTransfers: @MainActor () -> Void
 
     @Environment(\.workbenchToast) private var windowToasts
     @State private var expandedToasts = WorkbenchToastCenter()
@@ -677,8 +681,8 @@ struct RemoteFilesPanel: View {
     private func openExpanded() {
         guard idle, let host = window.value else { return }
         let hostSize = host.contentView?.bounds.size ?? host.frame.size
-        expandedSize = CGSize(width: min(1120, max(524, hostSize.width - 32)),
-                              height: min(690, max(396, hostSize.height - 36)))
+        expandedSize = workbenchSheetSize(for: hostSize, minimum: CGSize(width: 524, height: 396),
+                                          maximum: CGSize(width: 1120, height: 690))
         remoteFilter = ""
         resetDrop()
         expanded = true
@@ -694,7 +698,6 @@ struct RemoteFilesPanel: View {
                     Text("在本机与当前 SSH 会话之间传输文件").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                 }
                 Spacer(minLength: 8)
-                WorkbenchAction("传输中心", action: openTransfers)
                 WorkbenchAction("关闭", shortcut: .cancelAction) { expanded = false }
                     .disabled(work != nil || chooser != nil || edit != nil || enteringPath || deleteAlert != nil)
             }.padding(.horizontal, 14).frame(height: 56)
@@ -1189,11 +1192,7 @@ struct RemoteFilesPanel: View {
         } else if let feedback {
             PanelNote(feedback.message, color: feedback.color)
         } else if transferActive {
-            HStack(spacing: 6) {
-                PanelNote("本会话正在传输文件")
-                Spacer(minLength: 0)
-                WorkbenchAction("查看传输", compact: true, action: openTransfers)
-            }
+            PanelNote("本会话正在传输文件")
         } else if let clipboard = clipboardForSession {
             PanelNote(canPaste ? "已复制 \(clipboard.names.count) 个文件，可粘贴到此目录。" : "已复制 \(clipboard.names.count) 个文件。打开另一个目录以粘贴。")
         } else {
@@ -1461,7 +1460,7 @@ struct RemoteFilesPanel: View {
             try model.transfers.enqueue(requests) { [weak browser] job in browser?.transferSettled(job) }
             selection.clear()
             feedback = nil
-            openTransfers()
+            toasts?.show(.init(text: "已加入传输队列（\(requests.count) 项）", icon: "arrow.up.arrow.down"))
         } catch { feedback = FileFeedback(error.localizedDescription, color: PanelPalette.error) }
     }
 
@@ -2153,6 +2152,7 @@ enum PanelPalette {
     static let track = rgb(0x3b3a40)
     static let accent = rgb(0xb8a7d9)
     static let selected = rgb(0x3b334b)
+    static let hover = rgb(0x35343a)
     static let good = rgb(0x87cbb0)
     static let warning = rgb(0xf2cb8e)
     static let error = rgb(0xf6a49c)

@@ -150,14 +150,16 @@ struct LiveForward: Identifiable, Equatable {
     let label: String?
     let ipv6: Bool
     let localPort: UInt16
-    let host: String
     let remotePort: UInt16
     var connections: UInt32 = 0
     var lastError: Int32 = 0
     var stopping = false
 
     var localAddress: String { ipv6 ? "[::1]:\(localPort)" : "127.0.0.1:\(localPort)" }
-    var destination: String { host.contains(":") ? "[\(host)]:\(remotePort)" : "\(host):\(remotePort)" }
+    var browserURL: URL? {
+        guard !stopping, localPort > 0 else { return nil }
+        return URL(string: "http://\(localAddress)")
+    }
 }
 
 @MainActor
@@ -206,24 +208,23 @@ final class WorkspaceModel: ObservableObject {
     init(store: ProfileStore = ProfileStore()) { self.store = store }
 
     @discardableResult
-    func startForward(_ session: UInt64, ipv6: Bool, localPort: UInt16, host: String, remotePort: UInt16,
+    func startForward(_ session: UInt64, ipv6: Bool, localPort: UInt16, remotePort: UInt16,
                       label: String? = nil) throws -> LiveForward {
         guard let bridge, hasRemoteSession(session) else { throw ToolFailure(message: "请先连接 SSH。") }
-        guard remotePort > 0, let host = ProfileDraft.normalizedHost(host) else {
-            throw ToolFailure(message: "请输入有效的远端主机和端口（1–65535）。")
-        }
+        guard remotePort > 0 else { throw ToolFailure(message: "请输入 1–65535 之间的远端端口。") }
         guard forwardSequence < .max else { throw ToolFailure(message: "本次运行的转发编号已用完。") }
         forwardSequence += 1
         let id = forwardSequence
-        let result = bridge.startForward(session, id: id, ipv6: ipv6, localPort: localPort, host: host, remotePort: remotePort)
+        let result = bridge.startForward(session, id: id, ipv6: ipv6, localPort: localPort,
+                                         host: ForwardPreset.sessionHost, remotePort: remotePort)
         switch result.status {
         case FS_OK:
-            let rule = LiveForward(id: id, label: label, ipv6: ipv6, localPort: result.port, host: host, remotePort: remotePort)
+            let rule = LiveForward(id: id, label: label, ipv6: ipv6, localPort: result.port, remotePort: remotePort)
             liveForwards[session, default: []].append(rule)
             return rule
         case FS_BUSY: throw ToolFailure(message: "这个本机端口已被占用，请换一个端口或留空自动分配。")
         case FS_LIMIT: throw ToolFailure(message: "转发规则已达上限，请先停止一条规则。")
-        case FS_INVALID: throw ToolFailure(message: "远端地址或端口无效。")
+        case FS_INVALID: throw ToolFailure(message: "远端端口无效。")
         case FS_UNAVAILABLE, FS_CLOSED, FS_NOT_FOUND: throw ToolFailure(message: "当前 SSH 会话无法提供端口转发。")
         default: throw ToolFailure(message: "无法监听本机回环地址，请检查本机网络设置。")
         }

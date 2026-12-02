@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Create and validate an internal-use image. This does not sign for distribution or notarize.
+set -euo pipefail
+if [[ $# != 2 || "${1##*/}" != FastShell.app || "$2" != *.dmg ]]; then
+    printf '%s\n' 'Usage: scripts/package-macos.sh path/to/FastShell.app path/to/new.dmg' >&2
+    exit 2
+fi
+app="$(cd "$(dirname "$1")" && pwd)/FastShell.app"
+dir="$(cd "$(dirname "$2")" && pwd)"
+out="$dir/$(basename "$2")"
+[[ ! -e "$out" && ! -L "$out" ]] || { printf 'Refusing to overwrite %s\n' "$out" >&2; exit 2; }
+validate() {
+    codesign --verify --strict --deep --verbose=2 "$1"
+    [[ $(lipo -archs "$1/Contents/MacOS/FastShell") == arm64 ]]
+    [[ $(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$1/Contents/Info.plist") == 14.0 ]]
+}
+validate "$app"
+scratch=$(mktemp -d "$dir/.fastshell-package.XXXXXX")
+mounted=0
+cleanup() {
+    if (( mounted )); then
+        hdiutil detach "$scratch/mount" -quiet || return
+    fi
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+mkdir "$scratch/stage" "$scratch/mount"
+ditto "$app" "$scratch/stage/FastShell.app"
+ln -s /Applications "$scratch/stage/Applications"
+hdiutil create -quiet -volname FastShell -fs HFS+ -format UDZO -srcfolder "$scratch/stage" "$scratch/package.dmg"
+hdiutil verify -quiet "$scratch/package.dmg"
+hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$scratch/mount" "$scratch/package.dmg"
+mounted=1
+validate "$scratch/mount/FastShell.app"
+[[ $(readlink "$scratch/mount/Applications") == /Applications ]]
+hdiutil detach -quiet "$scratch/mount"
+mounted=0
+ln "$scratch/package.dmg" "$out"
+shasum -a 256 "$out"

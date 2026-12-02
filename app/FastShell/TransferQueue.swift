@@ -90,7 +90,8 @@ final class TransferQueue {
     private let run: Runner
     @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var settlements: [UUID: Settlement] = [:]
-    private let limit = 512
+    static let capacity = 512
+    private let limit = TransferQueue.capacity
 
     init(isConnected: @escaping @MainActor (UInt64) -> Bool, run: @escaping Runner) {
         self.isConnected = isConnected

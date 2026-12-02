@@ -144,6 +144,8 @@ struct ConnectionSearch {
 }
 
 struct ForwardPreset: Identifiable, Equatable, Sendable, Codable {
+    static let sessionHost = "localhost"
+    // Keep the old host field readable for existing databases and archives.
     private enum CodingKeys: String, CodingKey { case id, name, ipv6, localPort, host, remotePort }
     let id: UUID
     let name: String

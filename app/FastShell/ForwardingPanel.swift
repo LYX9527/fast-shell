@@ -7,6 +7,7 @@ struct ForwardingPanel: View {
     let profile: ConnectionProfile
     let visible: Bool
 
+    @Environment(\.openURL) private var openURL
     @State private var editor: ForwardDraft?
     @State private var presets: [ForwardPreset] = []
     @State private var deletion: ForwardPreset?
@@ -24,8 +25,6 @@ struct ForwardingPanel: View {
                     .controlSize(.small).disabled(!connected)
             }
             if connected {
-                Text("目标由最终主机「\(profile.name)」连接。远端 localhost 指这台主机。")
-                    .foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
                 if rules.isEmpty { Text("没有运行中的转发").foregroundStyle(PanelPalette.muted) }
                 ForEach(rules) { rule in ruleRow(rule) }
             } else {
@@ -50,8 +49,8 @@ struct ForwardingPanel: View {
             }
         }
         .sheet(item: $editor) { draft in
-            ForwardEditor(draft: draft, endpoint: profile.address, start: { settings in
-                try model.startForward(session, ipv6: settings.ipv6, localPort: settings.localPort, host: settings.host,
+            ForwardEditor(draft: draft, target: profile.name, start: { settings in
+                try model.startForward(session, ipv6: settings.ipv6, localPort: settings.localPort,
                                        remotePort: settings.remotePort, label: settings.name.isEmpty ? nil : settings.name)
             }, save: { settings in
                 try await model.store.saveForwardPreset(settings, for: profile.id)
@@ -72,8 +71,21 @@ struct ForwardingPanel: View {
     private func ruleRow(_ rule: LiveForward) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if let label = rule.label { Text(verbatim: label).fontWeight(.medium).lineLimit(1) }
-            address("本机", rule.localAddress)
-            address("目标", rule.destination)
+            HStack(spacing: 6) {
+                address("本机", rule.localAddress)
+                Spacer(minLength: 0)
+                WorkbenchAction("浏览器打开", compact: true) { openInBrowser(rule.id) }
+                    .fixedSize()
+                    .disabled(rule.browserURL == nil)
+                    .help("在默认浏览器中打开 http://\(rule.localAddress)")
+                    .accessibilityLabel("在浏览器打开 \(rule.localAddress)")
+            }
+            HStack(spacing: 6) {
+                Text("目标").foregroundStyle(PanelPalette.muted)
+                Text(verbatim: profile.name).lineLimit(1).help(profile.name)
+                Spacer(minLength: 0)
+                address("远端端口", String(rule.remotePort)).fixedSize()
+            }
             HStack(spacing: 4) {
                 if rule.stopping {
                     Label("正在停止", systemImage: "hourglass").foregroundStyle(PanelPalette.muted)
@@ -106,6 +118,18 @@ struct ForwardingPanel: View {
         }
     }
 
+    private func openInBrowser(_ id: LiveForward.ID) {
+        model.refreshForwards(session)
+        guard connected, let url = rules.first(where: { $0.id == id })?.browserURL else {
+            feedback = "此转发已停止，无法打开本机端口。"
+            return
+        }
+        feedback = nil
+        openURL(url) { accepted in
+            if !accepted { feedback = "无法用默认浏览器打开本机端口。" }
+        }
+    }
+
     private func presetRow(_ preset: ForwardPreset) -> some View {
         HStack(spacing: 5) {
             Text(verbatim: preset.name).lineLimit(1).help(preset.name)
@@ -134,7 +158,7 @@ struct ForwardingPanel: View {
     private func forwardError(_ code: Int32) -> String? {
         switch code {
         case 0: nil
-        case 1: "上次连接未能打开。请检查服务端转发权限和目标地址。"
+        case 1: "无法连接远端端口。请检查服务是否运行及 SSH 转发权限。"
         case 2: "上次打开目标超时。"
         case 3: "上次连接因空闲超时或 I/O 错误关闭。"
         case 4: "本机监听出现错误。"
@@ -148,8 +172,8 @@ private struct ForwardDraft: Identifiable {
     var name = ""
     var ipv6 = false
     var localPort = ""
-    var host = "localhost"
     var remotePort = ""
+    private(set) var usedCustomHost = false
 
     init() {}
     init(_ preset: ForwardPreset) {
@@ -157,18 +181,17 @@ private struct ForwardDraft: Identifiable {
         name = preset.name
         ipv6 = preset.ipv6
         localPort = preset.localPort == 0 ? "" : String(preset.localPort)
-        host = preset.host
         remotePort = String(preset.remotePort)
+        usedCustomHost = preset.host.lowercased() != ForwardPreset.sessionHost
     }
 
     var validated: ForwardPreset? {
         let localText = localPort.trimmingCharacters(in: .whitespaces)
         let remoteText = remotePort.trimmingCharacters(in: .whitespaces)
-        guard let host = ProfileDraft.normalizedHost(host),
-              let local = localText.isEmpty ? 0 : Self.port(localText),
+        guard let local = localText.isEmpty ? 0 : Self.port(localText),
               let remote = Self.port(remoteText), remote > 0 else { return nil }
         return ForwardPreset(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines), ipv6: ipv6,
-                             localPort: local, host: host, remotePort: remote)
+                             localPort: local, host: ForwardPreset.sessionHost, remotePort: remote)
     }
 
     private static func port(_ text: String) -> UInt16? {
@@ -181,7 +204,7 @@ private struct ForwardDraft: Identifiable {
 private struct ForwardEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var draft: ForwardDraft
-    let endpoint: String
+    let target: String
     let start: (ForwardPreset) throws -> LiveForward
     let save: (ForwardPreset) async throws -> Void
     @State private var busy = false
@@ -190,9 +213,17 @@ private struct ForwardEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("本地端口转发").font(.headline)
-            Text("SSH 出口：\(endpoint)").monospaced().foregroundStyle(PanelPalette.muted)
-                .lineLimit(1).truncationMode(.middle).help(endpoint)
+            Label {
+                Text("目标：\(target)").lineLimit(1).help(target)
+            } icon: {
+                Image(systemName: "server.rack").foregroundStyle(PanelPalette.accent)
+            }
+            .font(.system(size: 12)).foregroundStyle(PanelPalette.muted)
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    Text("远端端口")
+                    WorkbenchField(label: "远端端口", text: $draft.remotePort, placeholder: "1–65535", autofocus: true)
+                }
                 GridRow {
                     Text("本机地址")
                     WorkbenchDropdown("本机地址", selection: $draft.ipv6, choices: [(false, "127.0.0.1"), (true, "::1")])
@@ -202,19 +233,16 @@ private struct ForwardEditor: View {
                     WorkbenchField(label: "本机端口", text: $draft.localPort, placeholder: "留空自动分配")
                 }
                 GridRow {
-                    Text("远端主机")
-                    WorkbenchField(label: "远端主机", text: $draft.host, autofocus: true)
-                }
-                GridRow {
-                    Text("远端端口")
-                    WorkbenchField(label: "远端端口", text: $draft.remotePort, placeholder: "1–65535")
-                }
-                GridRow {
                     Text("模板名称")
                     WorkbenchField(label: "模板名称", text: $draft.name, placeholder: "可选，仅保存模板时需要")
                 }
             }.font(.system(size: 12)).disabled(busy)
-            Label("同一台 Mac 上的其他进程也能访问这个端口。只会在本机回环监听，仍需远端服务的授权和鉴权。", systemImage: "info.circle")
+            if draft.usedCustomHost {
+                Text("此旧模板只填入端口设置，不沿用原目标地址。")
+                    .font(.system(size: 11)).foregroundStyle(PanelPalette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Label("端口只在本机回环监听。同一台 Mac 上的其他进程也能访问，远端服务仍需鉴权。", systemImage: "info.circle")
                 .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
             if let errorText {
                 Label(errorText, systemImage: "exclamationmark.circle").foregroundStyle(PanelPalette.warning)

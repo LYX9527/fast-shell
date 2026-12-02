@@ -486,6 +486,7 @@ final class RemoteFilesSession {
     fileprivate var pageInterrupted = false
     fileprivate var feedback: FileFeedback?
     fileprivate let local = LocalSFTPBrowser()
+    @ObservationIgnored fileprivate let dragStore = SFTPDragStore()
 
     fileprivate func transferSettled(_ job: TransferJob) {
         let request = job.request
@@ -500,6 +501,7 @@ final class RemoteFilesSession {
 
     func stop() {
         task?.cancel()
+        dragStore.clear()
         directory = nil
         clipboard = nil
         selection.clear()
@@ -534,6 +536,7 @@ struct RemoteFilesPanel: View {
     @State private var expandedSize = CGSize(width: 940, height: 580)
     @State private var remoteFilter = ""
     @State private var enteringExplicitPath = false
+    @State private var pendingDrop: UUID?
 
     private var directory: RemoteDirectory? { browser.directory }
     private var work: FileWork? { browser.work }
@@ -611,14 +614,16 @@ struct RemoteFilesPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             header.padding(.horizontal, 8).frame(minHeight: 34)
             PanelRule()
-            location.padding(.horizontal, 8).frame(minHeight: 30)
-            PanelRule()
-            if selection.isBatch {
-                batchTools.padding(.horizontal, 8).padding(.vertical, 4)
+            VStack(alignment: .leading, spacing: 0) {
+                location.padding(.horizontal, 8).frame(minHeight: 30)
                 PanelRule()
-            }
-            contents.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            paginationBar
+                if selection.isBatch {
+                    batchTools.padding(.horizontal, 8).padding(.vertical, 4)
+                    PanelRule()
+                }
+                contents.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                paginationBar
+            }.modifier(uploadZone(expanded: false))
             PanelRule()
             footer.padding(.horizontal, 8).padding(.vertical, 6).frame(minHeight: 32)
         }
@@ -633,7 +638,10 @@ struct RemoteFilesPanel: View {
         .onChange(of: browser.needsTransferRefresh) { reconcile() }
         .sheet(item: editBinding(inExpanded: false)) { editing in nameSheet(editing) }
         .sheet(isPresented: pathBinding(inExpanded: false)) { pathSheet }
-        .sheet(isPresented: $expanded, onDismiss: { expandedWindow.value = nil }) { expandedBrowser }
+        .sheet(isPresented: $expanded, onDismiss: {
+            expandedWindow.value = nil
+            resetDrop()
+        }) { expandedBrowser }
         .accessibilityElement(children: .contain)
     }
 
@@ -672,6 +680,7 @@ struct RemoteFilesPanel: View {
         expandedSize = CGSize(width: min(1120, max(524, hostSize.width - 32)),
                               height: min(690, max(396, hostSize.height - 36)))
         remoteFilter = ""
+        resetDrop()
         expanded = true
         local.refreshIfNeeded()
     }
@@ -692,7 +701,8 @@ struct RemoteFilesPanel: View {
             PanelRule()
             HStack(spacing: 0) {
                 LocalSFTPFilePane(browser: local, canUpload: canSelectFiles, canChoose: work == nil && activeWindow != nil,
-                                  upload: sendLocalFiles, chooseFolder: chooseLocalFolder)
+                                  canDrop: canDownloadInExpanded, upload: sendLocalFiles, chooseFolder: chooseLocalFolder,
+                                  dragStore: browser.dragStore, acceptDownload: acceptDownloadDrop)
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 Rectangle().fill(PanelPalette.track).frame(width: 1).accessibilityHidden(true)
                 expandedRemotePane.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
@@ -700,7 +710,7 @@ struct RemoteFilesPanel: View {
             PanelRule()
             HStack(alignment: .center, spacing: 10) {
                 if work == nil && !transferActive && feedback == nil && connected && chooser == nil {
-                    PanelNote("选择普通文件后即可传输。同名文件不会被覆盖。")
+                    PanelNote("文件可在双栏间拖放；也可从访达拖到右栏。同名文件不会被覆盖。")
                 } else {
                     footer.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -729,29 +739,31 @@ struct RemoteFilesPanel: View {
                     if selection.isBatch { selection.clear() } else { selection.startBatch() }
                 }.disabled(!canSelectFiles || directory?.entries.contains(where: { $0.kind == .file }) != true)
             }
-            HStack(spacing: 2) {
-                PanelIconButton("arrow.up", "远端上一级目录") {
-                    if let parent = directory?.parent { begin(.list(parent)) }
-                }.disabled(!fileIdle || directory?.parent == nil)
-                PanelIconButton("house", "返回远端起始目录") { begin(.list("")) }.disabled(!fileIdle)
-                PanelIconButton("arrow.clockwise", "刷新远端目录") { begin(.list(directory?.path ?? "")) }.disabled(!fileIdle)
-                Button {
-                    enteringExplicitPath = true
-                    manualPath = directory?.path ?? ""
-                    enteringPath = true
-                } label: {
-                    FilePathLabel(path: directory?.path ?? "未打开远端目录", editable: true)
-                }.buttonStyle(.plain).disabled(!fileIdle).help("输入远端绝对路径")
-                    .accessibilityHint("输入远端绝对路径")
-            }.padding(.horizontal, 9).frame(height: 33)
-            HStack(spacing: 6) {
-                WorkbenchField(label: "筛选远端文件", text: $remoteFilter, placeholder: "筛选文件名", icon: "magnifyingglass")
-                WorkbenchAction(downloadTitle, compact: true) { chooseDownload(selectedFiles) }
-                    .disabled(!canDownloadInExpanded || selectedFiles.isEmpty)
-            }.padding(.horizontal, 11).padding(.vertical, 6)
-            FileTableHead()
-            expandedRemoteContents
-            paginationBar
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 2) {
+                    PanelIconButton("arrow.up", "远端上一级目录") {
+                        if let parent = directory?.parent { begin(.list(parent)) }
+                    }.disabled(!fileIdle || directory?.parent == nil)
+                    PanelIconButton("house", "返回远端起始目录") { begin(.list("")) }.disabled(!fileIdle)
+                    PanelIconButton("arrow.clockwise", "刷新远端目录") { begin(.list(directory?.path ?? "")) }.disabled(!fileIdle)
+                    Button {
+                        enteringExplicitPath = true
+                        manualPath = directory?.path ?? ""
+                        enteringPath = true
+                    } label: {
+                        FilePathLabel(path: directory?.path ?? "未打开远端目录", editable: true)
+                    }.buttonStyle(.plain).disabled(!fileIdle).help("输入远端绝对路径")
+                        .accessibilityHint("输入远端绝对路径")
+                }.padding(.horizontal, 9).frame(height: 33)
+                HStack(spacing: 6) {
+                    WorkbenchField(label: "筛选远端文件", text: $remoteFilter, placeholder: "筛选文件名", icon: "magnifyingglass")
+                    WorkbenchAction(downloadTitle, compact: true) { chooseDownload(selectedFiles) }
+                        .disabled(!canDownloadInExpanded || selectedFiles.isEmpty)
+                }.padding(.horizontal, 11).padding(.vertical, 6)
+                FileTableHead()
+                expandedRemoteContents
+                paginationBar
+            }.modifier(uploadZone(expanded: true))
         }.background(PanelPalette.surface)
             .accessibilityElement(children: .contain).accessibilityLabel("服务器文件")
     }
@@ -804,6 +816,143 @@ struct RemoteFilesPanel: View {
         enqueue(files.filter { $0.kind == .file }.map {
             request(.upload, $0.name, in: directory, url: $0.url, size: $0.size)
         })
+    }
+
+    private func uploadZone(expanded inSheet: Bool) -> SFTPDropZone {
+        SFTPDropZone(enabled: canSelectFiles && expanded == inSheet, direction: .upload,
+                     types: inSheet ? [SFTPDragStore.Kind.local.type, SFTPFileDrop.fileType] : [SFTPFileDrop.fileType],
+                     accept: { acceptUploadDrop($0, inSheet: inSheet) })
+    }
+
+    private func acceptUploadDrop(_ providers: [NSItemProvider], inSheet: Bool) -> Bool {
+        guard canSelectFiles, expanded == inSheet, let destination = directory, !providers.isEmpty else { return false }
+        guard providers.count <= TransferQueue.capacity else {
+            dropError("一次最多拖入 \(TransferQueue.capacity) 个文件，请分批拖放。")
+            return false
+        }
+        let token = UUID()
+        pendingDrop = token
+        if inSheet, providers.count == 1, let provider = providers.first,
+           provider.hasItemConformingToTypeIdentifier(SFTPDragStore.Kind.local.type) {
+            readSelection(provider, kind: .local, token: token) { source in
+                guard case let .local(folder, ids) = source, local.destination == folder else {
+                    rejectDrop(token, "本机目录已改变，请重新拖放。")
+                    return
+                }
+                let wanted = Set(ids)
+                let files = local.entries.filter { $0.isTransferable && wanted.contains($0.id) }
+                guard files.count == ids.count else {
+                    rejectDrop(token, "所选本机文件已改变，请重新拖放。")
+                    return
+                }
+                prepareUpload(files.map(\.url), to: destination, inSheet: inSheet, token: token)
+            }
+        } else {
+            SFTPFileDrop.read(providers) { urls in
+                guard let urls else {
+                    rejectDrop(token, "无法读取拖入的本机文件。")
+                    return
+                }
+                prepareUpload(urls, to: destination, inSheet: inSheet, token: token)
+            }
+        }
+        return true
+    }
+
+    private func prepareUpload(_ urls: [URL], to destination: RemoteDirectory, inSheet: Bool, token: UUID) {
+        guard pendingDrop == token else { return }
+        guard !urls.isEmpty, urls.count <= TransferQueue.capacity else {
+            rejectDrop(token, "一次最多拖入 \(TransferQueue.capacity) 个文件，请分批拖放。")
+            return
+        }
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try SFTPFileDrop.regularFiles(urls) }
+            }.value
+            guard pendingDrop == token else { return }
+            guard canSelectFiles, expanded == inSheet, sameDirectory(as: destination.path) else {
+                rejectDrop(token, "远端目录或会话已改变，请重新拖放。")
+                return
+            }
+            switch result {
+            case let .success(files):
+                guard files.allSatisfy({ RemoteEntry.isSafeText(destination.child($0.name)) }) else {
+                    rejectDrop(token, "远端目标路径过长或不受支持。")
+                    return
+                }
+                pendingDrop = nil
+                enqueue(files.map { request(.upload, $0.name, in: destination, url: $0.url, size: $0.size) })
+            case let .failure(error): rejectDrop(token, error.localizedDescription)
+            }
+        }
+    }
+
+    private func acceptDownloadDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard expanded, canDownloadInExpanded, let directory, let folder = local.destination,
+              providers.count == 1, let provider = providers.first,
+              provider.hasItemConformingToTypeIdentifier(SFTPDragStore.Kind.remote.type) else { return false }
+        let token = UUID()
+        pendingDrop = token
+        readSelection(provider, kind: .remote, token: token) { source in
+            guard case let .remote(path, ids) = source, expanded, canDownloadInExpanded, local.destination == folder,
+                  path.utf8.elementsEqual(directory.path.utf8), sameDirectory(as: path),
+                  let current = self.directory else {
+                rejectDrop(token, "目录或会话已改变，请重新拖放。")
+                return
+            }
+            let wanted = Set(ids)
+            let files = current.entries.filter {
+                $0.kind == .file && wanted.contains($0.id) &&
+                    RemoteEntry.isSafeName($0.name) && RemoteEntry.isSafeText(current.child($0.name))
+            }
+            guard files.count == ids.count else {
+                rejectDrop(token, "所选远端文件已改变，请重新拖放。")
+                return
+            }
+            pendingDrop = nil
+            download(files, from: current, into: folder)
+        }
+        return true
+    }
+
+    private func readSelection(_ provider: NSItemProvider, kind: SFTPDragStore.Kind, token: UUID,
+                               resolved: @escaping @MainActor (SFTPDragStore.Source) -> Void) {
+        provider.loadDataRepresentation(forTypeIdentifier: kind.type) { data, error in
+            let bytes = error == nil ? data : nil
+            Task { @MainActor in
+                guard pendingDrop == token else { return }
+                guard let bytes, let source = browser.dragStore.take(bytes, kind: kind) else {
+                    rejectDrop(token, "拖放来源与当前会话不匹配，请重新拖放。")
+                    return
+                }
+                let ids: [[UInt8]]
+                switch source { case let .local(_, files), let .remote(_, files): ids = files }
+                guard !ids.isEmpty, ids.count <= TransferQueue.capacity else {
+                    rejectDrop(token, "一次最多拖入 \(TransferQueue.capacity) 个文件，请分批拖放。")
+                    return
+                }
+                resolved(source)
+            }
+        }
+    }
+
+    private func sameDirectory(as path: String) -> Bool {
+        directory?.path.utf8.elementsEqual(path.utf8) == true
+    }
+
+    private func resetDrop() {
+        pendingDrop = nil
+        browser.dragStore.clear()
+    }
+
+    private func rejectDrop(_ token: UUID, _ message: String) {
+        guard pendingDrop == token else { return }
+        pendingDrop = nil
+        dropError(message)
+    }
+
+    private func dropError(_ message: String) {
+        feedback = FileFeedback(message, color: PanelPalette.warning)
     }
 
     private var location: some View {
@@ -942,6 +1091,11 @@ struct RemoteFilesPanel: View {
             .disabled(!canSelectFiles)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityHint(selection.isBatch ? "切换此文件的勾选状态" : "选择此文件。打开上下文菜单查看文件操作。")
+            .modifier(SFTPDragSource(enabled: wide && canDownloadInExpanded, provider: {
+                guard canDownloadInExpanded else { return NSItemProvider() }
+                let ids = selection.isBatch && selection.contains(entry.id) ? selectedFiles.map(\.id) : [entry.id]
+                return browser.dragStore.provider(for: .remote(path: directory.path, files: ids))
+            }))
             .workbenchContextMenu(entry.name) {
                 [
                     WorkbenchPopupItem(wide ? "下载到本机当前目录" : "下载", icon: "arrow.down.to.line",
@@ -1032,14 +1186,14 @@ struct RemoteFilesPanel: View {
             PanelNote("等待选择本机文件或目录。")
         } else if !connected {
             PanelNote("未连接")
+        } else if let feedback {
+            PanelNote(feedback.message, color: feedback.color)
         } else if transferActive {
             HStack(spacing: 6) {
                 PanelNote("本会话正在传输文件")
                 Spacer(minLength: 0)
                 WorkbenchAction("查看传输", compact: true, action: openTransfers)
             }
-        } else if let feedback {
-            PanelNote(feedback.message, color: feedback.color)
         } else if let clipboard = clipboardForSession {
             PanelNote(canPaste ? "已复制 \(clipboard.names.count) 个文件，可粘贴到此目录。" : "已复制 \(clipboard.names.count) 个文件。打开另一个目录以粘贴。")
         } else {
@@ -1063,6 +1217,7 @@ struct RemoteFilesPanel: View {
         }
         // Dismiss only this view's UI. Do not restart, cancel, or discard the session's
         // already-admitted work merely because another tab or window has focus.
+        resetDrop()
         expanded = false
         if let chooser {
             self.chooser = nil
@@ -1473,8 +1628,11 @@ private struct LocalSFTPFilePane: View {
     @Bindable var browser: LocalSFTPBrowser
     let canUpload: Bool
     let canChoose: Bool
+    let canDrop: Bool
     let upload: @MainActor ([LocalSFTPEntry]) -> Void
     let chooseFolder: @MainActor () -> Void
+    let dragStore: SFTPDragStore
+    let acceptDownload: @MainActor ([NSItemProvider]) -> Bool
 
     private var canBrowse: Bool { canChoose && !browser.loading }
 
@@ -1486,28 +1644,31 @@ private struct LocalSFTPFilePane: View {
                     if browser.selection.isBatch { browser.selection.clear() } else { browser.selection.startBatch() }
                 }.disabled(!canBrowse || !browser.entries.contains(where: \.isTransferable))
             }
-            HStack(spacing: 2) {
-                PanelIconButton("arrow.up", "本机上一级目录") {
-                    if let parent = browser.parent { browser.open(parent) }
-                }.disabled(!canBrowse || browser.parent == nil)
-                PanelIconButton("house", "返回本机个人目录") { browser.home() }.disabled(!canBrowse)
-                PanelIconButton("arrow.clockwise", "刷新本机目录") { browser.refresh() }.disabled(!canBrowse)
-                FilePathLabel(path: browser.folder?.path ?? "未打开本机目录")
-            }.padding(.horizontal, 9).frame(height: 33)
-            HStack(spacing: 6) {
-                WorkbenchField(label: "筛选本机文件", text: $browser.query, placeholder: "筛选文件名", icon: "magnifyingglass")
-                let files = browser.selectedFiles
-                WorkbenchAction(files.count > 1 ? "上传 \(files.count) 项 →" : "上传到服务器 →", compact: true) { upload(files) }
-                    .disabled(!canUpload || !canBrowse || files.isEmpty)
-            }.padding(.horizontal, 11).padding(.vertical, 6)
-            FileTableHead()
-            VStack(alignment: .leading, spacing: 3) {
-                if let failure = browser.failure {
-                    PanelNote(failure, color: PanelPalette.warning).padding(7)
-                }
-                localContents
-            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(4).background(PanelPalette.listing)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 2) {
+                    PanelIconButton("arrow.up", "本机上一级目录") {
+                        if let parent = browser.parent { browser.open(parent) }
+                    }.disabled(!canBrowse || browser.parent == nil)
+                    PanelIconButton("house", "返回本机个人目录") { browser.home() }.disabled(!canBrowse)
+                    PanelIconButton("arrow.clockwise", "刷新本机目录") { browser.refresh() }.disabled(!canBrowse)
+                    FilePathLabel(path: browser.folder?.path ?? "未打开本机目录")
+                }.padding(.horizontal, 9).frame(height: 33)
+                HStack(spacing: 6) {
+                    WorkbenchField(label: "筛选本机文件", text: $browser.query, placeholder: "筛选文件名", icon: "magnifyingglass")
+                    let files = browser.selectedFiles
+                    WorkbenchAction(files.count > 1 ? "上传 \(files.count) 项 →" : "上传到服务器 →", compact: true) { upload(files) }
+                        .disabled(!canUpload || !canBrowse || files.isEmpty)
+                }.padding(.horizontal, 11).padding(.vertical, 6)
+                FileTableHead()
+                VStack(alignment: .leading, spacing: 3) {
+                    if let failure = browser.failure {
+                        PanelNote(failure, color: PanelPalette.warning).padding(7)
+                    }
+                    localContents
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(4).background(PanelPalette.listing)
+            }.modifier(SFTPDropZone(enabled: canDrop && canBrowse, direction: .download,
+                                    types: [SFTPDragStore.Kind.remote.type], accept: acceptDownload))
         }.background(PanelPalette.surface)
             .accessibilityElement(children: .contain).accessibilityLabel("本机文件")
     }
@@ -1541,6 +1702,11 @@ private struct LocalSFTPFilePane: View {
             Button { browser.selection.select(entry.id) } label: { label }
                 .buttonStyle(PanelRowStyle(selected: selected, wide: true)).disabled(!canBrowse)
                 .accessibilityAddTraits(selected ? .isSelected : [])
+                .modifier(SFTPDragSource(enabled: canBrowse && canUpload, provider: {
+                    guard canBrowse, canUpload, let folder = browser.destination else { return NSItemProvider() }
+                    let ids = browser.selection.isBatch && selected ? browser.selectedFiles.map(\.id) : [entry.id]
+                    return dragStore.provider(for: .local(folder: folder, files: ids))
+                }))
                 .workbenchContextMenu(entry.name) {
                     [WorkbenchPopupItem("上传到服务器当前目录", icon: "arrow.up.to.line", enabled: canBrowse && canUpload) {
                         upload([entry])

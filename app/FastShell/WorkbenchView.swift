@@ -241,6 +241,7 @@ struct WorkbenchView: View {
                 .keyboardShortcut("k", modifiers: [.command, .shift])
                 .accessibilityLabel("快速连接")
                 .help("快速连接 (⌘⇧K)")
+                iconButton("arrow.up.arrow.down", "传输中心 (⌘⇧J)", active: model.transfers.pendingCount > 0, action: showTransfers)
                 iconButton("square.stack.3d.up", "保存或打开工作区") { workspacesOpen = true }.disabled(!profileReady || busy)
                 iconButton("rectangle.split.2x1", layout.isSplit ? "合并终端分屏 (⌘\\)" : "左右分屏 (⌘\\)", active: layout.isSplit) {
                     model.toggleSplit(in: windowID)
@@ -616,6 +617,8 @@ struct WorkbenchView: View {
         showSessionDetails()
         model.openSSH(profile, in: windowID)
     }
+
+    private func showTransfers() { openWindow(id: FastShellApp.transferScene) }
 
     private func connectInNewWindow(_ profile: ConnectionProfile) {
         guard model.controlsEnabled, model.sshAvailable else { return }
@@ -1031,11 +1034,11 @@ struct WorkbenchView: View {
                 }.frame(height: max(100, detailsHeight))
                 rule
                 if let remote, let session = selectedID {
-                    RemoteFilesPanel(model: model, session: session, hostName: remote.name, visible: inspectorOpen,
-                                     browser: panels.files(for: session), terminalDirectory: {
+                    RemoteFilesPanel(model: model, session: session, hostName: remote.name, profileID: remote.id,
+                                     visible: inspectorOpen, browser: panels.files(for: session), terminalDirectory: {
                                          guard let tab = model.selected(in: windowID), tab.id == session else { return nil }
                                          return tab.surface.directoryHint(for: remote.user)
-                                     })
+                                     }, openTransfers: showTransfers)
                         .id(session).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else {
                     VStack(alignment: .leading, spacing: 0) {

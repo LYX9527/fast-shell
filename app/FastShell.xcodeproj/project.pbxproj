@@ -24,6 +24,8 @@
 		15FAA0000000000000000075 /* OpenSSHConfigImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000076; };
 		15FAA0000000000000000077 /* ConnectionMigrationPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000078; };
 		15FAA0000000000000000079 /* SavedWorkspacesPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000007A; };
+		15FAA000000000000000007B /* TransferQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000007C; };
+		15FAA000000000000000007D /* TransferCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000007E; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -46,6 +48,8 @@
 		15FAA0000000000000000076 /* OpenSSHConfigImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenSSHConfigImport.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000078 /* ConnectionMigrationPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionMigrationPanel.swift; sourceTree = "<group>"; };
 		15FAA000000000000000007A /* SavedWorkspacesPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedWorkspacesPanel.swift; sourceTree = "<group>"; };
+		15FAA000000000000000007C /* TransferQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferQueue.swift; sourceTree = "<group>"; };
+		15FAA000000000000000007E /* TransferCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferCenter.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -71,7 +75,7 @@
 				15FAA0000000000000000029, 15FAA000000000000000002A, 15FAA000000000000000002B, 15FAA000000000000000002C, 15FAA000000000000000002D,
 				15FAA000000000000000002E /* Assets.xcassets */, 15FAA000000000000000002F /* WorkbenchControls.swift */,
 				15FAA0000000000000000074 /* ServerFacts.swift */,
-				15FAA0000000000000000076, 15FAA0000000000000000078, 15FAA000000000000000007A,
+				15FAA0000000000000000076, 15FAA0000000000000000078, 15FAA000000000000000007A, 15FAA000000000000000007E, 15FAA000000000000000007C,
 			);
 			path = FastShell;
 			sourceTree = "<group>";
@@ -151,7 +155,7 @@
 				15FAA0000000000000000019, 15FAA000000000000000001A, 15FAA000000000000000001B, 15FAA000000000000000001C, 15FAA000000000000000001D,
 				15FAA000000000000000001F /* WorkbenchControls.swift in Sources */,
 				15FAA0000000000000000073 /* ServerFacts.swift in Sources */,
-				15FAA0000000000000000075, 15FAA0000000000000000077, 15FAA0000000000000000079,
+				15FAA0000000000000000075, 15FAA0000000000000000077, 15FAA0000000000000000079, 15FAA000000000000000007D, 15FAA000000000000000007B,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -179,7 +183,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 0.3.15;
+				MARKETING_VERSION = 0.3.17;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "-framework", Security,);
@@ -201,7 +205,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 0.3.15;
+				MARKETING_VERSION = 0.3.17;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "-framework", Security,);

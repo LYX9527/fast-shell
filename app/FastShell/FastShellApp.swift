@@ -136,6 +136,9 @@ private struct WorkbenchCommands: Commands {
                 .disabled(windowID == nil || !workspace.controlsEnabled)
         }
         CommandMenu("会话") {
+            Button("传输中心") { openWindow(id: FastShellApp.transferScene) }
+                .keyboardShortcut("j", modifiers: [.command, .shift])
+            Divider()
             let layout = windowID.map { workspace.layout(in: $0) }
             let selected = windowID.flatMap { workspace.selected(in: $0) }
             let tabCount = windowID.map { workspace.tabs(in: $0).count } ?? 0
@@ -177,6 +180,7 @@ private struct WorkbenchCommands: Commands {
 @MainActor
 struct FastShellApp: App {
     nonisolated static let workbenchScene = "workbench"
+    nonisolated static let transferScene = "transfers"
     @NSApplicationDelegateAdaptor(FastShellAppDelegate.self) private var delegate
     @StateObject private var workspace = WorkspaceModel()
 
@@ -195,5 +199,11 @@ struct FastShellApp: App {
         .defaultSize(width: 1_200, height: 750)
         .windowStyle(.hiddenTitleBar)
         .commands { WorkbenchCommands(workspace: workspace) }
+
+        Window("传输中心", id: Self.transferScene) {
+            TransferCenter(queue: workspace.transfers)
+        }
+        .defaultSize(width: 930, height: 610)
+        .windowResizability(.contentMinSize)
     }
 }

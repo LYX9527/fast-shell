@@ -480,11 +480,23 @@ final class RemoteFilesSession {
     fileprivate var cancelling = false
     fileprivate var reloading = false
     fileprivate var needsRefresh = false
+    fileprivate var needsTransferRefresh = false
     fileprivate var attemptedHome = false
     fileprivate var lastListPath = ""
     fileprivate var pageInterrupted = false
     fileprivate var feedback: FileFeedback?
     fileprivate let local = LocalSFTPBrowser()
+
+    fileprivate func transferSettled(_ job: TransferJob) {
+        let request = job.request
+        if request.direction == .download {
+            if job.state == .completed { local.refreshIfShowing(request.localURL) }
+        } else if job.started != nil, job.state != .skipped,
+                  directory?.path.utf8.elementsEqual(request.remoteDirectory.utf8) == true {
+            needsRefresh = true
+            needsTransferRefresh = true
+        }
+    }
 
     func stop() {
         task?.cancel()
@@ -500,9 +512,11 @@ struct RemoteFilesPanel: View {
     @ObservedObject var model: WorkspaceModel
     let session: UInt64
     let hostName: String
+    let profileID: UUID
     let visible: Bool
     let browser: RemoteFilesSession
     let terminalDirectory: @MainActor () -> String?
+    let openTransfers: @MainActor () -> Void
 
     @Environment(\.workbenchToast) private var windowToasts
     @State private var expandedToasts = WorkbenchToastCenter()
@@ -548,7 +562,10 @@ struct RemoteFilesPanel: View {
     private var connected: Bool { model.hasRemoteSession(session) }
     private var available: Bool { appeared && visible && connected }
     private var idle: Bool { available && work == nil && edit == nil && !enteringPath && chooser == nil && deleteAlert == nil }
-    private var canMutate: Bool { idle && directory != nil && !needsRefresh }
+    private var transferActive: Bool { model.transfers.activeSessions.contains(session) }
+    private var fileIdle: Bool { idle && !transferActive }
+    private var canSelectFiles: Bool { idle && directory != nil && !needsRefresh }
+    private var canMutate: Bool { fileIdle && canSelectFiles }
     private var selectedFiles: [RemoteEntry] {
         directory?.entries.filter { $0.kind == .file && selection.contains($0.id) } ?? []
     }
@@ -563,7 +580,7 @@ struct RemoteFilesPanel: View {
     }
 
     private func jumpToTerminalDirectory() {
-        guard idle else { return }
+        guard fileIdle else { return }
         if let path = terminalDirectory(), Self.canBrowse(path) {
             begin(.list(path))
         } else {
@@ -582,10 +599,10 @@ struct RemoteFilesPanel: View {
             WorkbenchFormActions {
                 WorkbenchAction("取消", shortcut: .cancelAction) { enteringPath = false }
                 WorkbenchAction("前往", primary: true, shortcut: .defaultAction) {
-                    guard Self.canBrowse(manualPath) else { return }
+                    guard !transferActive, Self.canBrowse(manualPath) else { return }
                     enteringPath = false
                     begin(.list(manualPath))
-                }.disabled(!Self.canBrowse(manualPath))
+                }.disabled(transferActive || !Self.canBrowse(manualPath))
             }
         }.padding(16).frame(width: 360).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
     }
@@ -612,6 +629,8 @@ struct RemoteFilesPanel: View {
         .onDisappear { appeared = false; reconcile() }
         .onChange(of: visible) { reconcile() }
         .onChange(of: connected) { reconcile() }
+        .onChange(of: fileIdle) { reconcile() }
+        .onChange(of: browser.needsTransferRefresh) { reconcile() }
         .sheet(item: editBinding(inExpanded: false)) { editing in nameSheet(editing) }
         .sheet(isPresented: pathBinding(inExpanded: false)) { pathSheet }
         .sheet(isPresented: $expanded, onDismiss: { expandedWindow.value = nil }) { expandedBrowser }
@@ -632,15 +651,15 @@ struct RemoteFilesPanel: View {
             Text(verbatim: hostName).font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
                 .lineLimit(1).truncationMode(.middle).help(hostName)
             Spacer(minLength: 0)
-            PanelIconButton("terminal", "跳转到终端当前目录", action: jumpToTerminalDirectory).disabled(!idle)
+            PanelIconButton("terminal", "跳转到终端当前目录", action: jumpToTerminalDirectory).disabled(!fileIdle)
             PanelIconButton("folder.badge.plus", "新建文件夹") { editName(.mkdir) }.disabled(!canMutate)
-            PanelIconButton("arrow.up.to.line", "上传文件（可多选）") { chooseUpload() }.disabled(!canMutate || window.value == nil)
+            PanelIconButton("arrow.up.to.line", "上传文件（可多选）") { chooseUpload() }.disabled(!canSelectFiles || window.value == nil)
             if !selection.isBatch {
                 PanelIconButton("arrow.down.to.line", "下载所选文件") {
                     if let selected = selectedFiles.first { chooseDownload([selected]) }
-                }.disabled(!canMutate || selectedFiles.isEmpty || window.value == nil)
+                }.disabled(!canSelectFiles || selectedFiles.isEmpty || window.value == nil)
                 PanelIconButton("checklist", "批量下载") { selection.startBatch() }
-                    .disabled(!canMutate || directory?.entries.contains(where: { $0.kind == .file }) != true)
+                    .disabled(!canSelectFiles || directory?.entries.contains(where: { $0.kind == .file }) != true)
             }
             PanelIconButton("arrow.up.left.and.arrow.down.right", "打开放大版 SFTP 文件管理器", action: openExpanded)
                 .disabled(!idle || window.value == nil)
@@ -666,12 +685,13 @@ struct RemoteFilesPanel: View {
                     Text("在本机与当前 SSH 会话之间传输文件").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                 }
                 Spacer(minLength: 8)
+                WorkbenchAction("传输中心", action: openTransfers)
                 WorkbenchAction("关闭", shortcut: .cancelAction) { expanded = false }
                     .disabled(work != nil || chooser != nil || edit != nil || enteringPath || deleteAlert != nil)
             }.padding(.horizontal, 14).frame(height: 56)
             PanelRule()
             HStack(spacing: 0) {
-                LocalSFTPFilePane(browser: local, canUpload: canMutate, canChoose: work == nil && activeWindow != nil,
+                LocalSFTPFilePane(browser: local, canUpload: canSelectFiles, canChoose: work == nil && activeWindow != nil,
                                   upload: sendLocalFiles, chooseFolder: chooseLocalFolder)
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 Rectangle().fill(PanelPalette.track).frame(width: 1).accessibilityHidden(true)
@@ -679,7 +699,7 @@ struct RemoteFilesPanel: View {
             }.frame(maxHeight: .infinity)
             PanelRule()
             HStack(alignment: .center, spacing: 10) {
-                if work == nil && feedback == nil && connected && chooser == nil {
+                if work == nil && !transferActive && feedback == nil && connected && chooser == nil {
                     PanelNote("选择普通文件后即可传输。同名文件不会被覆盖。")
                 } else {
                     footer.frame(maxWidth: .infinity, alignment: .leading)
@@ -703,25 +723,25 @@ struct RemoteFilesPanel: View {
     private var expandedRemotePane: some View {
         VStack(alignment: .leading, spacing: 0) {
             FilePaneToolbar(title: hostName, subtitle: "服务器", symbol: "server.rack") {
-                PanelIconButton("terminal", "跳转到终端当前目录", action: jumpToTerminalDirectory).disabled(!idle)
+                PanelIconButton("terminal", "跳转到终端当前目录", action: jumpToTerminalDirectory).disabled(!fileIdle)
                 PanelIconButton("folder.badge.plus", "新建远端文件夹") { editName(.mkdir) }.disabled(!canMutate)
                 PanelIconButton("checklist", selection.isBatch ? "退出远端批量选择" : "批量选取远端文件") {
                     if selection.isBatch { selection.clear() } else { selection.startBatch() }
-                }.disabled(!canMutate || directory?.entries.contains(where: { $0.kind == .file }) != true)
+                }.disabled(!canSelectFiles || directory?.entries.contains(where: { $0.kind == .file }) != true)
             }
             HStack(spacing: 2) {
                 PanelIconButton("arrow.up", "远端上一级目录") {
                     if let parent = directory?.parent { begin(.list(parent)) }
-                }.disabled(!idle || directory?.parent == nil)
-                PanelIconButton("house", "返回远端起始目录") { begin(.list("")) }.disabled(!idle)
-                PanelIconButton("arrow.clockwise", "刷新远端目录") { begin(.list(directory?.path ?? "")) }.disabled(!idle)
+                }.disabled(!fileIdle || directory?.parent == nil)
+                PanelIconButton("house", "返回远端起始目录") { begin(.list("")) }.disabled(!fileIdle)
+                PanelIconButton("arrow.clockwise", "刷新远端目录") { begin(.list(directory?.path ?? "")) }.disabled(!fileIdle)
                 Button {
                     enteringExplicitPath = true
                     manualPath = directory?.path ?? ""
                     enteringPath = true
                 } label: {
                     FilePathLabel(path: directory?.path ?? "未打开远端目录", editable: true)
-                }.buttonStyle(.plain).disabled(!idle).help("输入远端绝对路径")
+                }.buttonStyle(.plain).disabled(!fileIdle).help("输入远端绝对路径")
                     .accessibilityHint("输入远端绝对路径")
             }.padding(.horizontal, 9).frame(height: 33)
             HStack(spacing: 6) {
@@ -736,7 +756,7 @@ struct RemoteFilesPanel: View {
             .accessibilityElement(children: .contain).accessibilityLabel("服务器文件")
     }
 
-    private var canDownloadInExpanded: Bool { canMutate && local.destination != nil }
+    private var canDownloadInExpanded: Bool { canSelectFiles && local.destination != nil }
 
     private var downloadTitle: String {
         let count = selectedFiles.count
@@ -780,21 +800,19 @@ struct RemoteFilesPanel: View {
     }
 
     private func sendLocalFiles(_ files: [LocalSFTPEntry]) {
-        guard expanded, canMutate, let directory, !files.isEmpty else { return }
-        let items = files.filter { $0.kind == .file }.map {
-            SFTPTransferBatch.Item(name: $0.name, remotePath: directory.child($0.name), localURL: $0.url)
-        }
-        guard !items.isEmpty else { return }
-        begin(.transfer(SFTPTransferBatch(direction: .upload, items: items)))
+        guard expanded, canSelectFiles, let directory, !files.isEmpty else { return }
+        enqueue(files.filter { $0.kind == .file }.map {
+            request(.upload, $0.name, in: directory, url: $0.url, size: $0.size)
+        })
     }
 
     private var location: some View {
         HStack(spacing: 2) {
             PanelIconButton("arrow.up", "上一级目录") {
                 if let parent = directory?.parent { begin(.list(parent)) }
-            }.disabled(!idle || directory?.parent == nil)
-            PanelIconButton("house", "返回远端起始目录") { begin(.list("")) }.disabled(!idle)
-            PanelIconButton("arrow.clockwise", "刷新目录") { begin(.list(directory?.path ?? "")) }.disabled(!idle)
+            }.disabled(!fileIdle || directory?.parent == nil)
+            PanelIconButton("house", "返回远端起始目录") { begin(.list("")) }.disabled(!fileIdle)
+            PanelIconButton("arrow.clockwise", "刷新目录") { begin(.list(directory?.path ?? "")) }.disabled(!fileIdle)
             if clipboardForSession != nil {
                 PanelIconButton("clipboard", "粘贴到当前目录") { pasteFiles() }.disabled(!canPaste)
             }
@@ -821,9 +839,9 @@ struct RemoteFilesPanel: View {
                 PanelNote(browser.pageInterrupted ? "目录只加载了一部分" : "已加载 \(directory.entries.count) 项 · 部分列表")
                 Spacer(minLength: 2)
                 if browser.pageInterrupted {
-                    WorkbenchAction("重新读取", compact: true) { begin(.list(directory.path)) }.disabled(!idle)
+                    WorkbenchAction("重新读取", compact: true) { begin(.list(directory.path)) }.disabled(!fileIdle)
                 } else if directory.allowsAnotherPage {
-                    WorkbenchAction("加载更多", compact: true) { begin(.nextPage) }.disabled(!idle || needsRefresh)
+                    WorkbenchAction("加载更多", compact: true) { begin(.nextPage) }.disabled(!fileIdle || needsRefresh)
                 } else {
                     PanelNote("已达缓存上限", color: PanelPalette.warning)
                 }
@@ -847,7 +865,7 @@ struct RemoteFilesPanel: View {
             }
             Spacer(minLength: 3)
             PanelIconButton("arrow.down.to.line", "下载勾选的文件") { chooseDownload(entries) }
-                .disabled(!canAct || window.value == nil)
+                .disabled(!canSelectFiles || entries.isEmpty || window.value == nil)
             PanelIconButton("plus.square.on.square", "复制勾选的文件") { copyFiles(entries) }.disabled(!canAct)
             PanelIconButton("trash", "删除勾选的文件") { confirmDelete(entries) }.disabled(!canAct || window.value == nil)
             PanelIconButton("xmark", "退出批量选择并清空勾选") { selection.clear() }.disabled(!idle)
@@ -887,7 +905,7 @@ struct RemoteFilesPanel: View {
                 WorkbenchActivityLine().frame(width: 73).padding(.top, 2)
                 PanelNote("可先切换到其他会话。")
             } else if !loading && feedback != nil {
-                WorkbenchAction("重试", compact: true) { begin(.list(browser.lastListPath)) }.disabled(!idle)
+                WorkbenchAction("重试", compact: true) { begin(.list(browser.lastListPath)) }.disabled(!fileIdle)
             }
         }
         .multilineTextAlignment(.center).padding(8)
@@ -899,11 +917,11 @@ struct RemoteFilesPanel: View {
         case .folder:
             let path = directory.child(entry.name)
             Button { begin(.list(path)) } label: { rowLabel(entry, wide: wide) }
-                .buttonStyle(PanelRowStyle(selected: false, wide: wide)).disabled(!idle || !Self.canBrowse(path))
+                .buttonStyle(PanelRowStyle(selected: false, wide: wide)).disabled(!fileIdle || !Self.canBrowse(path))
                 .accessibilityHint("打开此文件夹。右键查看文件夹操作。")
                 .workbenchContextMenu(entry.name) {
                     [
-                        WorkbenchPopupItem("打开文件夹", icon: "folder", enabled: idle && Self.canBrowse(path)) { begin(.list(path)) },
+                        WorkbenchPopupItem("打开文件夹", icon: "folder", enabled: fileIdle && Self.canBrowse(path)) { begin(.list(path)) },
                         WorkbenchPopupItem("复制路径", icon: "link", enabled: available && Self.canBrowse(path)) { copyPath(path) },
                         WorkbenchPopupItem("粘贴到此文件夹", icon: "clipboard", enabled: canPaste(in: path)) { pasteFiles(in: path) },
                     ]
@@ -921,13 +939,13 @@ struct RemoteFilesPanel: View {
                 }
             }
             .buttonStyle(PanelRowStyle(selected: selected, wide: wide))
-            .disabled(!canMutate)
+            .disabled(!canSelectFiles)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityHint(selection.isBatch ? "切换此文件的勾选状态" : "选择此文件。打开上下文菜单查看文件操作。")
             .workbenchContextMenu(entry.name) {
                 [
                     WorkbenchPopupItem(wide ? "下载到本机当前目录" : "下载", icon: "arrow.down.to.line",
-                                       enabled: wide ? canDownloadInExpanded : canMutate && activeWindow != nil) { chooseDownload([entry]) },
+                                       enabled: wide ? canDownloadInExpanded : canSelectFiles && activeWindow != nil) { chooseDownload([entry]) },
                     WorkbenchPopupItem("重命名", icon: "pencil", enabled: canMutate) { editName(.rename(entry)) },
                     WorkbenchPopupItem("复制", icon: "plus.square.on.square", enabled: canMutate) { copyFiles([entry]) },
                     WorkbenchPopupItem("复制路径", icon: "link", enabled: available) { copyPath(directory.child(entry.name)) },
@@ -1014,6 +1032,12 @@ struct RemoteFilesPanel: View {
             PanelNote("等待选择本机文件或目录。")
         } else if !connected {
             PanelNote("未连接")
+        } else if transferActive {
+            HStack(spacing: 6) {
+                PanelNote("本会话正在传输文件")
+                Spacer(minLength: 0)
+                WorkbenchAction("查看传输", compact: true, action: openTransfers)
+            }
         } else if let feedback {
             PanelNote(feedback.message, color: feedback.color)
         } else if let clipboard = clipboardForSession {
@@ -1029,7 +1053,12 @@ struct RemoteFilesPanel: View {
 
     private func reconcile() {
         if available {
-            if idle && !browser.attemptedHome { begin(.list(model.restoredDirectory(for: session) ?? "")) }
+            if fileIdle && !browser.attemptedHome {
+                begin(.list(model.restoredDirectory(for: session) ?? ""))
+            } else if fileIdle && browser.needsTransferRefresh, let directory {
+                browser.needsTransferRefresh = false
+                begin(.list(directory.path))
+            }
             return
         }
         // Dismiss only this view's UI. Do not restart, cancel, or discard the session's
@@ -1054,12 +1083,11 @@ struct RemoteFilesPanel: View {
     }
 
     private func begin(_ operation: FileWork) {
-        guard idle else { return }
+        guard fileIdle else { return }
         browser.attemptedHome = true
         browser.work = operation
         feedback = nil
         let currentPath = directory?.path
-        let refreshLocal = expanded
         browser.task = Task {
             var changeConfirmed = false
             defer {
@@ -1070,9 +1098,6 @@ struct RemoteFilesPanel: View {
                 browser.cancelling = false
             }
             switch operation {
-            case let .transfer(batch):
-                await performTransfers(batch, remoteDirectory: currentPath, refreshLocal: refreshLocal)
-                return
             case let .remote(batch):
                 await performRemoteBatch(batch, remoteDirectory: currentPath)
                 return
@@ -1089,7 +1114,7 @@ struct RemoteFilesPanel: View {
                     _ = try await model.sshTool(session, operation: 2, path: path)
                 case let .rename(source, dest):
                     _ = try await model.sshTool(session, operation: 3, path: source, other: dest)
-                case .transfer, .remote:
+                case .remote:
                     return // handled by the batch runners above
                 }
                 changeConfirmed = operation.changesRemote
@@ -1141,6 +1166,7 @@ struct RemoteFilesPanel: View {
         browser.pageInterrupted = false
         selection.clear()
         browser.needsRefresh = false
+        browser.needsTransferRefresh = false
     }
 
     private func loadNextPage() async throws {
@@ -1150,34 +1176,6 @@ struct RemoteFilesPanel: View {
         let page = try RemoteDirectory(bytes)
         guard connected else { throw CancellationError() }
         browser.directory = try current.appending(page)
-    }
-
-    private func performTransfers(_ batch: SFTPTransferBatch, remoteDirectory: String?, refreshLocal: Bool) async {
-        let result = await batch.run(starting: { index, item in
-            transferStatus = FileTransferStatus(index: index, name: item.name)
-        }, transfer: { item in
-            guard connected else { throw CancellationError() }
-            guard RemoteEntry.isSafeName(item.name), item.remotePath.utf8.count <= 4096 else {
-                throw PanelProblem("文件名或路径不能安全地用于传输。")
-            }
-            let report: @MainActor (SSHTransferProgress) -> Void = { progress in
-                transferStatus?.progress = progress
-            }
-            switch batch.direction {
-            case .upload:
-                try await upload(item.localURL, to: item.remotePath, progress: report)
-            case .download:
-                try await SFTPDownload.save(named: item.name, to: item.localURL) { fd in
-                    _ = try await model.sshTool(session, operation: 4, path: item.remotePath, fd: fd, progress: report)
-                    guard connected else { throw CancellationError() }
-                }
-            }
-        })
-        if connected, refreshLocal, batch.direction == .download, result.completed > 0 {
-            local.refresh()
-        }
-        await finishBatch(result, total: batch.items.count,
-                          refresh: batch.direction == .upload ? remoteDirectory : nil, mayLeaveTemp: batch.direction == .upload)
     }
 
     private func performRemoteBatch(_ batch: RemoteFileBatch, remoteDirectory: String?) async {
@@ -1244,21 +1242,21 @@ struct RemoteFilesPanel: View {
             WorkbenchFormActions {
                 WorkbenchAction("取消", shortcut: .cancelAction) { edit = nil }
                 WorkbenchAction(editing.entry == nil ? "新建" : "重命名", primary: true, shortcut: .defaultAction) {
-                    guard available, let directory else { return }
+                    guard available, !transferActive, let directory else { return }
                     let destination = directory.child(name)
                     guard RemoteEntry.isSafeName(name), destination.utf8.count <= 4096 else { return }
                     edit = nil
                     if let entry = editing.entry { begin(.rename(directory.child(entry.name), destination)) }
                     else { begin(.mkdir(destination)) }
                 }
-                .disabled(!RemoteEntry.isSafeName(name) || directory.map { $0.child(name).utf8.count > 4096 } != false ||
+                .disabled(transferActive || !RemoteEntry.isSafeName(name) || directory.map { $0.child(name).utf8.count > 4096 } != false ||
                           editing.entry.map { $0.name.utf8.elementsEqual(name.utf8) } == true)
             }
         }.padding(16).frame(width: 340).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
     }
 
     private func chooseUpload() {
-        guard canMutate, let directory, let host = window.value else { return }
+        guard canSelectFiles, let directory, let host = window.value else { return }
         let panel = NSOpenPanel()
         panel.title = "上传文件"
         panel.prompt = "上传"
@@ -1267,16 +1265,12 @@ struct RemoteFilesPanel: View {
         panel.allowsMultipleSelection = true
         panel.resolvesAliases = false
         choose(panel, in: host) { urls in
-            let items = urls.map { url in
-                let name = url.lastPathComponent
-                return SFTPTransferBatch.Item(name: name, remotePath: directory.child(name), localURL: url)
-            }
-            begin(.transfer(SFTPTransferBatch(direction: .upload, items: items)))
+            enqueue(urls.map { request(.upload, $0.lastPathComponent, in: directory, url: $0, size: nil) })
         }
     }
 
     private func chooseDownload(_ entries: [RemoteEntry]) {
-        guard canMutate, !entries.isEmpty, let directory else { return }
+        guard canSelectFiles, !entries.isEmpty, let directory else { return }
         if expanded {
             if let folder = local.destination { download(entries, from: directory, into: folder) }
             return
@@ -1296,10 +1290,24 @@ struct RemoteFilesPanel: View {
     }
 
     private func download(_ entries: [RemoteEntry], from directory: RemoteDirectory, into folder: URL) {
-        let items = entries.map {
-            SFTPTransferBatch.Item(name: $0.name, remotePath: directory.child($0.name), localURL: folder)
-        }
-        begin(.transfer(SFTPTransferBatch(direction: .download, items: items)))
+        enqueue(entries.map { request(.download, $0.name, in: directory, url: folder, size: $0.size) })
+    }
+
+    private func request(_ direction: TransferRequest.Direction, _ name: String, in directory: RemoteDirectory,
+                         url: URL, size: UInt64?) -> TransferRequest {
+        TransferRequest(session: session, profileID: profileID, hostName: hostName, direction: direction,
+                        name: name, remotePath: directory.child(name), remoteDirectory: directory.path,
+                        localURL: url, sizeHint: size)
+    }
+
+    private func enqueue(_ requests: [TransferRequest]) {
+        guard canSelectFiles, !requests.isEmpty else { return }
+        do {
+            try model.transfers.enqueue(requests) { [weak browser] job in browser?.transferSettled(job) }
+            selection.clear()
+            feedback = nil
+            openTransfers()
+        } catch { feedback = FileFeedback(error.localizedDescription, color: PanelPalette.error) }
     }
 
     private func copyFiles(_ entries: [RemoteEntry]) {
@@ -1365,21 +1373,7 @@ struct RemoteFilesPanel: View {
         }
     }
 
-    private func upload(_ source: URL, to destination: String, progress: @escaping @MainActor (SSHTransferProgress) -> Void) async throws {
-        guard source.isFileURL else { throw PanelProblem("请选择本机普通文件。") }
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let fd = source.withUnsafeFileSystemRepresentation { path in
-            path.map { Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) } ?? -1
-        }
-        guard fd >= 0 else { throw PanelProblem("无法打开本机文件。请选择可读取的普通文件，不要选择链接。") }
-        defer { _ = Darwin.close(fd) }
-        var info = stat()
-        guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
-            throw PanelProblem("只支持上传普通文件，不支持链接、文件夹或设备。")
-        }
-        _ = try await model.sshTool(session, operation: 5, path: destination, fd: fd, progress: progress)
-    }
+
 }
 
 // The local pane is only browsed while the user is in the file manager. An unreadable
@@ -1387,6 +1381,7 @@ struct RemoteFilesPanel: View {
 @MainActor @Observable
 final class LocalSFTPBrowser {
     private(set) var folder: URL?
+    @ObservationIgnored private var refreshAfterLoad: URL?
     private(set) var entries: [LocalSFTPEntry] = []
     private(set) var loading = false
     private(set) var failure: String?
@@ -1405,6 +1400,11 @@ final class LocalSFTPBrowser {
     func home() { open(Self.home) }
     func refresh() { open(folder ?? Self.home) }
 
+    fileprivate func refreshIfShowing(_ requested: URL) {
+        guard folder == requested else { return }
+        if loading { refreshAfterLoad = requested } else { refresh() }
+    }
+
     @discardableResult func open(_ requested: URL) -> Task<Void, Never>? {
         guard !loading, requested.isFileURL else { return nil }
         loading = true
@@ -1414,7 +1414,13 @@ final class LocalSFTPBrowser {
                 Result { try Self.list(requested) }
             }.value
             guard let self else { return }
-            defer { self.loading = false }
+            defer {
+                self.loading = false
+                if let pending = self.refreshAfterLoad {
+                    self.refreshAfterLoad = nil
+                    self.refreshIfShowing(pending)
+                }
+            }
             switch result {
             case let .success(list):
                 self.folder = requested
@@ -1724,14 +1730,13 @@ struct RemoteFileBatch {
 }
 
 private enum FileWork {
-    case list(String), nextPage, mkdir(String), rename(String, String), transfer(SFTPTransferBatch), remote(RemoteFileBatch)
+    case list(String), nextPage, mkdir(String), rename(String, String), remote(RemoteFileBatch)
     var isListing: Bool { switch self { case .list, .nextPage: true; default: false } }
     var changesRemote: Bool {
         switch self { case .mkdir, .rename: true; default: false }
     }
     var transferDisplay: (String, Int)? {
         switch self {
-        case let .transfer(batch): (batch.direction.activity, batch.items.count)
         case let .remote(batch) where batch.isCopy: ("正在复制", batch.items.count)
         default: nil
         }
@@ -1742,13 +1747,12 @@ private enum FileWork {
         case .nextPage: "正在加载更多条目…"
         case .mkdir: "正在新建文件夹…"
         case .rename: "正在重命名文件…"
-        case let .transfer(batch): batch.direction.activity + "…"
         case let .remote(batch): batch.isCopy ? "正在复制文件…" : "正在删除文件…"
         }
     }
     var success: String? {
         switch self {
-        case .list, .nextPage, .transfer, .remote: nil
+        case .list, .nextPage, .remote: nil
         case .mkdir: "文件夹已新建。"
         case .rename: "文件已重命名。"
         }
@@ -1804,18 +1808,7 @@ struct FileTransferStatus {
     }
 }
 
-struct SFTPTransferBatch {
-    enum Direction {
-        case upload, download
-        var activity: String { self == .upload ? "正在上传" : "正在下载" }
-    }
-
-    struct Item {
-        let name: String
-        let remotePath: String
-        let localURL: URL
-    }
-
+enum SFTPTransferBatch {
     struct Outcome {
         var completed = 0
         var skipped = 0
@@ -1832,14 +1825,6 @@ struct SFTPTransferBatch {
             if let firstFailure { message += "。\(firstFailure)" } else { message += "。" }
             return message
         }
-    }
-
-    let direction: Direction
-    let items: [Item]
-
-    @MainActor
-    func run(starting: (Int, Item) -> Void = { _, _ in }, transfer: @MainActor (Item) async throws -> Void) async -> Outcome {
-        await Self.run(items, name: { $0.name }, starting: starting, transfer: transfer)
     }
 
     @MainActor
@@ -1867,44 +1852,6 @@ struct SFTPTransferBatch {
         }
         outcome.cancelled = outcome.cancelled || Task.isCancelled
         return outcome
-    }
-}
-
-/// A staged download never exposes partial bytes at the destination and cannot replace any entry.
-enum SFTPDownload {
-    struct Collision: Error {}
-
-    @MainActor
-    static func save(named name: String, to folder: URL, receive: (Int32) async throws -> Void) async throws {
-        guard folder.isFileURL, RemoteEntry.isSafeName(name) else { throw PanelProblem("请选择有效的本机保存位置。") }
-        let scoped = folder.startAccessingSecurityScopedResource()
-        defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
-        let directory = folder.withUnsafeFileSystemRepresentation { path in
-            path.map { Darwin.open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) } ?? -1
-        }
-        guard directory >= 0 else { throw PanelProblem("无法打开所选本机文件夹。") }
-        defer { _ = Darwin.close(directory) }
-
-        var existing = stat()
-        if Darwin.fstatat(directory, name, &existing, AT_SYMLINK_NOFOLLOW) == 0 { throw Collision() }
-        guard errno == ENOENT else { throw PanelProblem("无法检查本机目标。") }
-        let staging = ".fastshell-\(UUID().uuidString).part"
-        let fd = Darwin.openat(directory, staging, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
-        guard fd >= 0 else { throw PanelProblem("无法在所选目录创建临时文件。请检查本机权限和可用空间。") }
-        var published = false
-        defer {
-            _ = Darwin.close(fd)
-            if !published { _ = Darwin.unlinkat(directory, staging, 0) }
-        }
-        try await receive(fd)
-        try Task.checkCancellation()
-        // Another process (or a differently spelled file on a case-insensitive volume)
-        // may have claimed the name since the preflight. Never rely on that check.
-        if Darwin.renameatx_np(directory, staging, directory, name, UInt32(RENAME_EXCL)) != 0 {
-            if errno == EEXIST { throw Collision() }
-            throw PanelProblem("无法在此位置以不覆盖的方式保存文件。请选择其他位置。")
-        }
-        published = true
     }
 }
 
@@ -2022,20 +1969,8 @@ struct RemoteEntry: Identifiable {
     // Swift String equality folds canonically equivalent Unicode; remote names are byte identities.
     var id: [UInt8] { Array(name.utf8) }
 
-    static func isSafeName(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." &&
-            !name.utf8.contains(47) && !name.utf8.contains(92) && isSafeText(name)
-    }
-
-    static func isSafeText(_ text: String) -> Bool {
-        text.utf8.count <= 4096 && !text.unicodeScalars.contains { c in
-            if c.properties.generalCategory == .control { return true }
-            switch c.value {
-            case 0x061c, 0x200e...0x200f, 0x2028...0x202e, 0x2066...0x2069: return true
-            default: return false
-            }
-        }
-    }
+    static func isSafeName(_ name: String) -> Bool { SFTPPathSafety.isSafeName(name) }
+    static func isSafeText(_ text: String) -> Bool { SFTPPathSafety.isSafeText(text) }
 }
 
 private struct PanelProblem: LocalizedError {

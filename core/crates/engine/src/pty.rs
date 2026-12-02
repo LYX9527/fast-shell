@@ -1,0 +1,281 @@
+use std::env;
+use std::ffi::{CStr, OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::Size;
+
+static SPAWN_GATE: Mutex<()> = Mutex::new(());
+
+struct Account {
+    shell: PathBuf,
+    home: PathBuf,
+    name: OsString,
+}
+
+fn account() -> io::Result<Account> {
+    let mut buffer = vec![0; 8192];
+    loop {
+        let mut fields = MaybeUninit::<libc::passwd>::uninit();
+        let mut found = std::ptr::null_mut();
+        // SAFETY: result pointers and storage are valid; data is copied before storage drops.
+        let result = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                fields.as_mut_ptr(),
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut found,
+            )
+        };
+        if result == libc::ERANGE && buffer.len() < 1024 * 1024 {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if result != 0 {
+            return Err(io::Error::from_raw_os_error(result));
+        }
+        if found.is_null() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "local account"));
+        }
+        // SAFETY: on success, POSIX supplies a record with NUL-terminated non-null fields.
+        let read = |value: *const libc::c_char| {
+            if value.is_null() {
+                OsString::new()
+            } else {
+                OsString::from_vec(unsafe { CStr::from_ptr(value) }.to_bytes().to_vec())
+            }
+        };
+        // SAFETY: the non-null result points to the initialized record.
+        let fields = unsafe { fields.assume_init() };
+        return Ok(Account {
+            shell: read(fields.pw_shell).into(),
+            home: read(fields.pw_dir).into(),
+            name: read(fields.pw_name),
+        });
+    }
+}
+
+pub(crate) fn login_shell() -> io::Result<Command> {
+    let account = account()?;
+    let fallback = if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/sh"
+    };
+    let shell = if account.shell.is_absolute() && account.shell.is_file() {
+        account.shell
+    } else {
+        PathBuf::from(fallback)
+    };
+    let home = if account.home.is_dir() {
+        account.home
+    } else {
+        PathBuf::from("/")
+    };
+    let mut argv0 = OsString::from("-");
+    argv0.push(shell.file_name().unwrap_or(OsStr::new("sh")));
+    let locale = env::var("LANG").ok().filter(|value| {
+        let lower = value.to_ascii_lowercase();
+        lower.contains("utf-8") || lower.contains("utf8")
+    });
+    let default_locale = if cfg!(target_os = "macos") {
+        "en_US.UTF-8"
+    } else {
+        "C.UTF-8"
+    };
+    let mut command = Command::new(&shell);
+    command
+        .arg0(argv0)
+        .arg("-i")
+        .current_dir(&home)
+        .env_clear()
+        .env("HOME", &home)
+        .env("USER", &account.name)
+        .env("LOGNAME", &account.name)
+        .env("SHELL", &shell)
+        .env(
+            "PATH",
+            "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin",
+        )
+        .env("TERM", "xterm-256color")
+        .env("TERM_PROGRAM", "FastShell")
+        .env("LANG", locale.as_deref().unwrap_or(default_locale));
+    for key in ["TMPDIR", "SSH_AUTH_SOCK"] {
+        if let Some(value) = env::var_os(key).filter(|value| PathBuf::from(value).is_absolute()) {
+            command.env(key, value);
+        }
+    }
+    Ok(command)
+}
+
+pub(crate) struct Pty {
+    master: Option<File>,
+    child: Child,
+    reaped: bool,
+}
+
+fn winsize(size: Size) -> libc::winsize {
+    libc::winsize {
+        ws_row: size.rows,
+        ws_col: size.cols,
+        ws_xpixel: size.pixel_width,
+        ws_ypixel: size.pixel_height,
+    }
+}
+
+fn check(result: libc::c_int) -> io::Result<()> {
+    if result == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+impl Pty {
+    pub(crate) fn spawn(
+        mut command: Command,
+        size: Size,
+        can_spawn: impl FnOnce() -> bool,
+    ) -> io::Result<Option<Self>> {
+        let _serialized = SPAWN_GATE.lock().unwrap_or_else(|error| error.into_inner());
+        let (mut master, mut slave) = (-1, -1);
+        let mut size = winsize(size);
+        // SAFETY: the descriptors are out-parameters; both are newly owned on success.
+        let (master, slave) = unsafe {
+            check(libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::addr_of_mut!(size),
+            ))?;
+            (File::from_raw_fd(master), File::from_raw_fd(slave))
+        };
+        // SAFETY: live descriptors are borrowed from File; the master alone is nonblocking.
+        unsafe {
+            check(libc::fcntl(
+                master.as_raw_fd(),
+                libc::F_SETFD,
+                libc::FD_CLOEXEC,
+            ))?;
+            check(libc::fcntl(
+                slave.as_raw_fd(),
+                libc::F_SETFD,
+                libc::FD_CLOEXEC,
+            ))?;
+            let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
+            check(flags)?;
+            check(libc::fcntl(
+                master.as_raw_fd(),
+                libc::F_SETFL,
+                flags | libc::O_NONBLOCK,
+            ))?;
+        }
+        command
+            .stdin(Stdio::from(slave.try_clone()?))
+            .stdout(Stdio::from(slave.try_clone()?))
+            .stderr(Stdio::from(slave));
+        // SAFETY: post-fork code uses only stack data and OS calls (no locking/allocation).
+        unsafe {
+            command.pre_exec(|| {
+                check(libc::setsid())?;
+                check(libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0))?;
+                let mut mask = MaybeUninit::<libc::sigset_t>::uninit();
+                check(libc::sigemptyset(mask.as_mut_ptr()))?;
+                check(libc::sigprocmask(
+                    libc::SIG_SETMASK,
+                    mask.as_ptr(),
+                    std::ptr::null_mut(),
+                ))?;
+                for signal in [
+                    libc::SIGHUP,
+                    libc::SIGINT,
+                    libc::SIGQUIT,
+                    libc::SIGTERM,
+                    libc::SIGPIPE,
+                    libc::SIGCHLD,
+                ] {
+                    if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+        // This is the launch commit point, after waiting for the gate and configuring the PTY.
+        if !can_spawn() {
+            return Ok(None);
+        }
+        let child = command.spawn()?;
+        drop(command);
+        Ok(Some(Self {
+            master: Some(master),
+            child,
+            reaped: false,
+        }))
+    }
+
+    pub(crate) fn fd(&self) -> RawFd {
+        self.master.as_ref().expect("live PTY").as_raw_fd()
+    }
+
+    pub(crate) fn resize(&self, size: Size) -> io::Result<()> {
+        // SAFETY: the live PTY borrows a correctly initialized winsize for this call only.
+        unsafe {
+            check(libc::ioctl(
+                self.fd(),
+                libc::TIOCSWINSZ as _,
+                &winsize(size) as *const _,
+            ))
+        }
+    }
+
+    pub(crate) fn read(&self, output: &mut [u8]) -> io::Result<usize> {
+        match self.master.as_ref().expect("live PTY").read(output) {
+            Err(error) if error.raw_os_error() == Some(libc::EIO) => Ok(0),
+            result => result,
+        }
+    }
+
+    pub(crate) fn write(&self, input: &[u8]) -> io::Result<usize> {
+        self.master.as_ref().expect("live PTY").write(input)
+    }
+
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let status = self.child.try_wait()?;
+        self.reaped = status.is_some();
+        Ok(status)
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        // Close the controlling tty before escalating to a kill of our own unreaped child.
+        drop(self.master.take());
+        if self.reaped {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline {
+            match self.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => thread::sleep(Duration::from_millis(10)),
+                Err(_) => break,
+            }
+        }
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
+}

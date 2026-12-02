@@ -1,0 +1,12 @@
+[package]
+name = "fastshell-core"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+fastshell-engine.workspace = true

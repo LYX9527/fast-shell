@@ -1,0 +1,246 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+/* Begin PBXBuildFile section */
+		15FAA0000000000000000011 /* FastShellApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000021; };
+		15FAA0000000000000000012 /* CoreBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000022; };
+		15FAA0000000000000000013 /* TerminalPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000023; };
+		15FAA0000000000000000014 /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000024; };
+		15FAA0000000000000000015 /* WorkspaceModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000025; };
+		15FAA0000000000000000016 /* WorkbenchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000026; };
+		15FAA0000000000000000017 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 15FAA0000000000000000072; };
+		15FAA0000000000000000018 /* libfastshell_core.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000028; };
+		15FAA0000000000000000019 /* ConnectionProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000029; };
+		15FAA000000000000000001A /* PasswordVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000002A; };
+		15FAA000000000000000001B /* RemotePanels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000002B; };
+		15FAA000000000000000001C /* NetworkActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000002C; };
+		15FAA000000000000000001D /* ForwardingPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000002D; };
+		15FAA000000000000000001E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000002E; };
+		15FAA000000000000000001F /* WorkbenchControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000002F; };
+		15FAA0000000000000000073 /* ServerFacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000074; };
+		15FAA0000000000000000075 /* OpenSSHConfigImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000076; };
+		15FAA0000000000000000077 /* ConnectionMigrationPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000078; };
+		15FAA0000000000000000079 /* SavedWorkspacesPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000007A; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		15FAA0000000000000000021 /* FastShellApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastShellApp.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000022 /* CoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreBridge.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000023 /* TerminalPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPolicy.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000024 /* TerminalSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurface.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000025 /* WorkspaceModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceModel.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000026 /* WorkbenchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchView.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000027 /* FastShell.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FastShell.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		15FAA0000000000000000028 /* libfastshell_core.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libfastshell_core.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		15FAA0000000000000000029 /* ConnectionProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionProfiles.swift; sourceTree = "<group>"; };
+		15FAA000000000000000002A /* PasswordVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasswordVault.swift; sourceTree = "<group>"; };
+		15FAA000000000000000002B /* RemotePanels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePanels.swift; sourceTree = "<group>"; };
+		15FAA000000000000000002C /* NetworkActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkActivity.swift; sourceTree = "<group>"; };
+		15FAA000000000000000002D /* ForwardingPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForwardingPanel.swift; sourceTree = "<group>"; };
+		15FAA000000000000000002E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		15FAA000000000000000002F /* WorkbenchControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchControls.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000074 /* ServerFacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerFacts.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000076 /* OpenSSHConfigImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenSSHConfigImport.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000078 /* ConnectionMigrationPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionMigrationPanel.swift; sourceTree = "<group>"; };
+		15FAA000000000000000007A /* SavedWorkspacesPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedWorkspacesPanel.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		15FAA0000000000000000031 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (15FAA0000000000000000017, 15FAA0000000000000000018,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		15FAA0000000000000000041 = {
+			isa = PBXGroup;
+			children = (15FAA0000000000000000042, 15FAA0000000000000000043,);
+			sourceTree = "<group>";
+		};
+		15FAA0000000000000000042 /* FastShell */ = {
+			isa = PBXGroup;
+			children = (
+				15FAA0000000000000000021, 15FAA0000000000000000022, 15FAA0000000000000000023,
+				15FAA0000000000000000024, 15FAA0000000000000000025, 15FAA0000000000000000026,
+				15FAA0000000000000000029, 15FAA000000000000000002A, 15FAA000000000000000002B, 15FAA000000000000000002C, 15FAA000000000000000002D,
+				15FAA000000000000000002E /* Assets.xcassets */, 15FAA000000000000000002F /* WorkbenchControls.swift */,
+				15FAA0000000000000000074 /* ServerFacts.swift */,
+				15FAA0000000000000000076, 15FAA0000000000000000078, 15FAA000000000000000007A,
+			);
+			path = FastShell;
+			sourceTree = "<group>";
+		};
+		15FAA0000000000000000043 /* Products */ = {
+			isa = PBXGroup;
+			children = (15FAA0000000000000000027,);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		15FAA0000000000000000002 /* FastShell */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 15FAA0000000000000000062;
+			buildPhases = (15FAA0000000000000000051, 15FAA0000000000000000052, 15FAA0000000000000000031, 15FAA0000000000000000053,);
+			buildRules = ();
+			dependencies = ();
+			name = FastShell;
+			packageProductDependencies = (15FAA0000000000000000072,);
+			productName = FastShell;
+			productReference = 15FAA0000000000000000027;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		15FAA0000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {LastSwiftUpdateCheck = 2620; LastUpgradeCheck = 2620; };
+			buildConfigurationList = 15FAA0000000000000000061;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = ("zh-Hans", en, Base,);
+			mainGroup = 15FAA0000000000000000041;
+			packageReferences = (15FAA0000000000000000071,);
+			productRefGroup = 15FAA0000000000000000043;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (15FAA0000000000000000002,);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		15FAA0000000000000000053 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (15FAA000000000000000001E /* Assets.xcassets in Resources */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		15FAA0000000000000000051 /* Build Rust core */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Build Rust core";
+			outputPaths = ("$(BUILT_PRODUCTS_DIR)/libfastshell_core.a",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-rust-macos.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		15FAA0000000000000000052 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				15FAA0000000000000000011, 15FAA0000000000000000012, 15FAA0000000000000000013,
+				15FAA0000000000000000014, 15FAA0000000000000000015, 15FAA0000000000000000016,
+				15FAA0000000000000000019, 15FAA000000000000000001A, 15FAA000000000000000001B, 15FAA000000000000000001C, 15FAA000000000000000001D,
+				15FAA000000000000000001F /* WorkbenchControls.swift in Sources */,
+				15FAA0000000000000000073 /* ServerFacts.swift in Sources */,
+				15FAA0000000000000000075, 15FAA0000000000000000077, 15FAA0000000000000000079,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		15FAA0000000000000000081 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; ARCHS = arm64; MACOSX_DEPLOYMENT_TARGET = 14.0; SDKROOT = macosx; SWIFT_VERSION = 6.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; };
+			name = Debug;
+		};
+		15FAA0000000000000000082 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; ARCHS = arm64; MACOSX_DEPLOYMENT_TARGET = 14.0; SDKROOT = macosx; SWIFT_VERSION = 6.0; SWIFT_OPTIMIZATION_LEVEL = "-O"; SWIFT_COMPILATION_MODE = wholemodule; };
+			name = Release;
+		};
+		15FAA0000000000000000083 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 0.3.14;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				OTHER_LDFLAGS = ("$(inherited)", "-framework", Security,);
+				FASTSHELL_EXPERIMENTAL_SSH = 1;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_INCLUDE_PATHS = ("$(inherited)", "$(SRCROOT)/../core/include",);
+			};
+			name = Debug;
+		};
+		15FAA0000000000000000084 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 0.3.14;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				OTHER_LDFLAGS = ("$(inherited)", "-framework", Security,);
+				SWIFT_INCLUDE_PATHS = ("$(inherited)", "$(SRCROOT)/../core/include",);
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		15FAA0000000000000000061 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (15FAA0000000000000000081, 15FAA0000000000000000082,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		15FAA0000000000000000062 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (15FAA0000000000000000083, 15FAA0000000000000000084,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		15FAA0000000000000000071 /* SwiftTerm */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm";
+			requirement = {kind = exactVersion; version = 1.99.4; };
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		15FAA0000000000000000072 /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 15FAA0000000000000000071;
+			productName = SwiftTerm;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 15FAA0000000000000000001 /* Project object */;
+}

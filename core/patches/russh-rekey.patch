@@ -1,0 +1,44 @@
+--- a/src/client/mod.rs
++++ b/src/client/mod.rs
+@@ -82,4 +82,7 @@
+
++/// FastShell's host verifier is invoked again before activating new transport keys.
++pub const FASTSHELL_REVALIDATES_REKEY: () = ();
++
+ /// Actual client session's state.
+ ///
+ /// It is in charge of multiplexing and keeping track of various channels
+@@ -1780,7 +1783,12 @@
+             Msg::Channel(id, ChannelMsg::AgentForward { want_reply }) => {
+                 self.agent_forward(id, want_reply)?
+             }
+-            Msg::Channel(id, ChannelMsg::Close) => self.close(id)?,
++            Msg::Channel(id, ChannelMsg::Close) => {
++                // A local close stops delivery. The encrypted table may remove
++                // the channel before the peer's Close reaches the dispatcher.
++                self.close(id)?;
++                self.channels.remove(&id);
++            }
+             Msg::Rekey => self.initiate_rekey()?,
+             Msg::AwaitExtensionInfo {
+                 extension_name,
+@@ -2036,6 +2044,19 @@
+                         session.common.strict_kex || newkeys.names.strict_kex();
+
+                     if session.common.encrypted.is_some() {
++                        // Ask the client to validate the identity again before
++                        // installing keys or delivering queued application data.
++                        let identity = if let Some(certificate) = server_host_certificate {
++                            PublicKeyOrCertificate::from(certificate)
++                        } else if let Some(key) = server_host_key {
++                            PublicKeyOrCertificate::from(key)
++                        } else {
++                            return Err(crate::Error::UnknownKey.into());
++                        };
++                        if !handler.check_server_key(&identity).await? {
++                            return Err(crate::Error::UnknownKey.into());
++                        }
++
+                         // This is a rekey
+                         handler
+                             .kex_done(newkeys.kex.shared_secret_bytes(), &newkeys.names, session)

@@ -182,10 +182,11 @@
 				CODE_SIGN_STYLE = Manual;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = FastShell/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 0.3.18;
+				MARKETING_VERSION = 0.3.19;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "-framework", Security,);
@@ -204,10 +205,11 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = FastShell/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 0.3.18;
+				MARKETING_VERSION = 0.3.19;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "-framework", Security,);

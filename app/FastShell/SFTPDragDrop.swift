@@ -31,7 +31,9 @@ final class SFTPDragStore {
         let data = Data(UUID().uuidString.utf8)
         pending = (data, source, .now.advanced(by: .seconds(120)))
         let provider = NSItemProvider()
-        provider.registerDataRepresentation(forTypeIdentifier: source.kind.type, visibility: .ownProcess) { completion in
+        // Let AppKit advertise the type to SwiftUI's drop target. Only the opaque token
+        // is visible on the pasteboard; another browser or process cannot redeem it.
+        provider.registerDataRepresentation(forTypeIdentifier: source.kind.type, visibility: .all) { completion in
             completion(data, nil)
             return nil
         }

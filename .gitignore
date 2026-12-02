@@ -1,0 +1,33 @@
+# Build output and per-user IDE state
+.DS_Store
+._*
+**/target/
+**/.build/
+**/.idea/
+**/xcuserdata/
+*.xcuserstate
+*.xcarchive
+*.dmg
+/build/
+
+# Local tests, fixtures and notes; the repository contains only production inputs.
+/app/Tests/
+/core/ssh-trust-fixture/
+/core/crates/engine/src/tests.rs
+/core/crates/engine/src/ssh/*_tests.rs
+/core/crates/ffi/tests/
+/scripts/test-*.sh
+/docs/
+/README.md
+
+# Local connection state and credentials
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.pem
+*.key
+*.p12
+/.claude/

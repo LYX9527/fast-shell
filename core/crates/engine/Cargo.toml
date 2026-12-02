@@ -1,0 +1,9 @@
+[package]
+name = "fastshell-engine"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+libc.workspace = true

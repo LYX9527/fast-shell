@@ -1,0 +1,4 @@
+module FastShellCore {
+    header "fastshell_core.h"
+    export *
+}

@@ -117,8 +117,11 @@ struct ConnectionSearch {
     }
 
     func matches(_ profile: ConnectionProfile, groupName: String) -> Bool {
-        let fields = [profile.name, profile.address, groupName]
-        return terms.allSatisfy { term in fields.contains { $0.localizedStandardRange(of: term) != nil } }
+        matches([profile.name, profile.address, groupName])
+    }
+
+    func matches(_ fields: [String]) -> Bool {
+        terms.allSatisfy { term in fields.contains { $0.localizedStandardRange(of: term) != nil } }
     }
 
     func ranges(in text: String) -> [Range<String.Index>] {

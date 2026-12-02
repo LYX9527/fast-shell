@@ -162,9 +162,40 @@ struct LiveForward: Identifiable, Equatable {
     }
 }
 
+enum RecentWorkspace: Equatable {
+    case local, ssh(UUID), database(UUID, catalog: String? = nil)
+
+    init?(storedValue: String) {
+        if storedValue == "local" { self = .local; return }
+        let parts = storedValue.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count >= 2, let id = UUID(uuidString: String(parts[1])) else { return nil }
+        switch parts[0] {
+        case "ssh" where parts.count == 2: self = .ssh(id)
+        case "database":
+            let name = parts.count == 3 ? String(parts[2]) : ""
+            self = .database(id, catalog: !name.isEmpty && name.utf8.count <= 4096 && !name.utf8.contains(0) ? name : nil)
+        default: return nil
+        }
+    }
+
+    // References only: never endpoints, passwords, SQL, terminal output, or local paths.
+    var storedValue: String {
+        switch self {
+        case .local: "local"
+        case let .ssh(id): "ssh:\(id.uuidString)"
+        case let .database(id, catalog): "database:\(id.uuidString)" + (catalog.map { ":\($0)" } ?? "")
+        }
+    }
+}
+
 @MainActor
 final class WorkspaceModel: ObservableObject {
     @Published private(set) var tabs: [SessionTab] = []
+    @Published private(set) var recentWorkspace: RecentWorkspace?
+    // Shared by all workbench windows for this run. nil represents the ungrouped connections.
+    @Published private(set) var expandedConnectionGroups: Set<UUID?> = []
+    private static let recentWorkspaceKey = "workbench.recentWorkspace"
+    private let preferences: UserDefaults?
     let store: ProfileStore
     private(set) lazy var transfers = TransferQueue(isConnected: { [weak self] in
         self?.hasRemoteSession($0) == true
@@ -211,7 +242,23 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var liveForwards: [UInt64: [LiveForward]] = [:]
     private var forwardSequence: Int32 = 0
 
-    init(store: ProfileStore = ProfileStore()) { self.store = store }
+    init(store: ProfileStore = ProfileStore(), preferences: UserDefaults? = nil) {
+        self.store = store
+        self.preferences = preferences
+        recentWorkspace = preferences?.string(forKey: Self.recentWorkspaceKey).flatMap(RecentWorkspace.init(storedValue:))
+    }
+
+    func rememberWorkspace(_ workspace: RecentWorkspace) {
+        guard recentWorkspace != workspace else { return }
+        recentWorkspace = workspace
+        preferences?.set(workspace.storedValue, forKey: Self.recentWorkspaceKey)
+    }
+
+    func setConnectionGroup(_ id: UUID?, expanded: Bool) {
+        guard expandedConnectionGroups.contains(id) != expanded else { return }
+        if expanded { expandedConnectionGroups.insert(id) }
+        else { expandedConnectionGroups.remove(id) }
+    }
 
     @discardableResult
     func startForward(_ session: UInt64, ipv6: Bool, localPort: UInt16, remotePort: UInt16,
@@ -566,6 +613,30 @@ final class WorkspaceModel: ObservableObject {
         openSSH(saved, in: window, destination: TabDestination(layout))
     }
 
+    func reopenSavedSSH(_ id: UUID, in window: UUID) {
+        guard controlsEnabled, sshAvailable, let layout = windows[window] else { return }
+        let destination = TabDestination(layout)
+        Task {
+            do {
+                guard let route = try await store.savedConnectionPlan(id: id), let profile = route.last else {
+                    guard windows[window] != nil else { return }
+                    windowNotices[window] = "保存的连接已不存在。请选择其他连接。"
+                    catalogDidChange()
+                    return
+                }
+                guard profile.authentication.isSupported else {
+                    if windows[window] != nil { windowNotices[window] = "请选择密码或私钥文件认证。" }
+                    return
+                }
+                openRoute(route, title: profile.name, in: window, destination: destination, skipSavedPasswordHop: nil)
+            } catch {
+                if windows[window] != nil {
+                    windowNotices[window] = (error as? ProfileValidation)?.message ?? "无法读取保存的连接或跳板路线。"
+                }
+            }
+        }
+    }
+
     func retryWithPassword(_ id: UInt64) {
         guard let tab = tabs.first(where: { $0.id == id }), tab.phase == .savedPasswordRejected,
               let profile = tab.profile else { return }
@@ -622,6 +693,7 @@ final class WorkspaceModel: ObservableObject {
         var tab = SessionTab(id: id, windowID: window, title: title, surface: surface, profile: profile,
                              phase: profile == nil ? .starting : .connecting, route: route, skipSavedPasswordHop: skipSavedPasswordHop)
         let previousSelection = layout.selectedID
+        let isNewWorkspace: Bool
         if let replacing {
             guard let pane = layout.pane(containing: replacing),
                   let slot = layout[tabsIn: pane].firstIndex(of: replacing),
@@ -630,6 +702,7 @@ final class WorkspaceModel: ObservableObject {
                 return
             }
             let previous = tabs[index]
+            isNewWorkspace = previous.restoredEntry != nil
             if let entry = previous.restoredEntry {
                 if entry.routeStamp == SavedWorkspace.routeStamp(route) { tab.lastRemoteDirectory = entry.remoteDirectory }
             } else {
@@ -646,6 +719,7 @@ final class WorkspaceModel: ObservableObject {
             if layout[pane] == replacing { layout[pane] = id }
             tabs[index] = tab
         } else {
+            isNewWorkspace = true
             let pane: SessionPane
             let selectInPane: Bool
             switch destination {
@@ -665,6 +739,7 @@ final class WorkspaceModel: ObservableObject {
             tabs.append(tab)
         }
         windows[window] = layout
+        if isNewWorkspace { rememberWorkspace(profile.map { .ssh($0.id) } ?? .local) }
         if layout.selectedID != previousSelection { updateNotice(in: window, for: layout.selectedID) }
     }
 

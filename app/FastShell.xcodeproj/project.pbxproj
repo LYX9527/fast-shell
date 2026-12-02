@@ -27,6 +27,15 @@
 		15FAA000000000000000007B /* TransferQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000007C; };
 		15FAA000000000000000007D /* TransferCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000007E; };
 		15FAA0000000000000000091 /* SFTPDragDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000092; };
+		15FAA00000000000000000A1 /* JDBCDrivers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B1; };
+		15FAA00000000000000000A2 /* JDBCSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B2; };
+		15FAA00000000000000000A3 /* DatabaseWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B3; };
+		15FAA00000000000000000A4 /* NavicatConfigImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B4; };
+		15FAA00000000000000000A5 /* DatabaseSessionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B5; };
+		15FAA00000000000000000A6 /* DatabaseWorkspaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B6; };
+		15FAA00000000000000000A7 /* DatabaseTableBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B7; };
+		15FAA00000000000000000A8 /* DatabaseSQLEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B8; };
+		15FAA00000000000000000A9 /* DatabaseDataGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B9; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -52,6 +61,15 @@
 		15FAA000000000000000007C /* TransferQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferQueue.swift; sourceTree = "<group>"; };
 		15FAA000000000000000007E /* TransferCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferCenter.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000092 /* SFTPDragDrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPDragDrop.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000B1 /* JDBCDrivers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JDBCDrivers.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000B2 /* JDBCSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JDBCSession.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000B3 /* DatabaseWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseWorkbench.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000B4 /* NavicatConfigImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavicatConfigImport.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000B5 /* DatabaseSessionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSessionModel.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000B6 /* DatabaseWorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseWorkspaceViews.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000B7 /* DatabaseTableBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseTableBrowser.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000B8 /* DatabaseSQLEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSQLEditor.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000B9 /* DatabaseDataGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseDataGrid.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -78,6 +96,8 @@
 				15FAA000000000000000002E /* Assets.xcassets */, 15FAA000000000000000002F /* WorkbenchControls.swift */,
 				15FAA0000000000000000074 /* ServerFacts.swift */,
 				15FAA0000000000000000076, 15FAA0000000000000000078, 15FAA000000000000000007A, 15FAA000000000000000007E, 15FAA0000000000000000092, 15FAA000000000000000007C,
+				15FAA00000000000000000B1, 15FAA00000000000000000B2, 15FAA00000000000000000B3, 15FAA00000000000000000B4,
+				15FAA00000000000000000B5, 15FAA00000000000000000B6, 15FAA00000000000000000B7, 15FAA00000000000000000B8, 15FAA00000000000000000B9,
 			);
 			path = FastShell;
 			sourceTree = "<group>";
@@ -94,7 +114,7 @@
 		15FAA0000000000000000002 /* FastShell */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 15FAA0000000000000000062;
-			buildPhases = (15FAA0000000000000000051, 15FAA0000000000000000052, 15FAA0000000000000000031, 15FAA0000000000000000053,);
+			buildPhases = (15FAA0000000000000000051, 15FAA0000000000000000052, 15FAA0000000000000000031, 15FAA0000000000000000053, 15FAA00000000000000000C1,);
 			buildRules = ();
 			dependencies = ();
 			name = FastShell;
@@ -145,6 +165,17 @@
 			shellPath = /bin/bash;
 			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-rust-macos.sh\"\n";
 		};
+		15FAA00000000000000000C1 /* Build JDBC worker */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Worker.java", "$(SRCROOT)/../scripts/build-jdbc-macos.sh",);
+			name = "Build JDBC worker";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FastShellJDBC.jar",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-jdbc-macos.sh\" \"$SCRIPT_OUTPUT_FILE_0\" \"$TARGET_TEMP_DIR/FastShellJDBC\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -158,6 +189,8 @@
 				15FAA000000000000000001F /* WorkbenchControls.swift in Sources */,
 				15FAA0000000000000000073 /* ServerFacts.swift in Sources */,
 				15FAA0000000000000000075, 15FAA0000000000000000077, 15FAA0000000000000000079, 15FAA000000000000000007D, 15FAA0000000000000000091, 15FAA000000000000000007B,
+				15FAA00000000000000000A1, 15FAA00000000000000000A2, 15FAA00000000000000000A3, 15FAA00000000000000000A4,
+				15FAA00000000000000000A5, 15FAA00000000000000000A6, 15FAA00000000000000000A7, 15FAA00000000000000000A8, 15FAA00000000000000000A9,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -186,7 +219,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 0.3.19;
+				MARKETING_VERSION = 0.4.9;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "-framework", Security,);
@@ -209,7 +242,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 0.3.19;
+				MARKETING_VERSION = 0.4.9;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "-framework", Security,);

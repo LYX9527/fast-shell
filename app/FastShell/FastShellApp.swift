@@ -1,10 +1,30 @@
 import AppKit
 import SwiftUI
 
+enum WorkbenchContent: Hashable {
+    case terminal, database, databaseEditor, drivers
+}
+
+@MainActor
+final class WorkbenchContentRouter: ObservableObject {
+    @Published var page: WorkbenchContent = .terminal
+    @Published private(set) var closeRequest = UUID()
+
+    func closeVisibleContent() -> Bool {
+        guard page != .terminal else { return false }
+        closeRequest = UUID()
+        return true
+    }
+}
+
 @MainActor
 final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
     weak var workspace: WorkspaceModel?
-    private var windowIDs: [ObjectIdentifier: UUID] = [:]
+    private struct Registration {
+        let id: UUID
+        weak var content: WorkbenchContentRouter?
+    }
+    private var windows: [ObjectIdentifier: Registration] = [:]
     private var keyMonitor: Any?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -23,7 +43,13 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
 
     private func routeKey(_ event: NSEvent) -> Bool {
         guard let window = NSApp.keyWindow, window.attachedSheet == nil,
-              let workspace, let id = windowIDs[ObjectIdentifier(window)] else { return false }
+              let workspace, let registration = windows[ObjectIdentifier(window)] else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
+        let close = modifiers == .command && event.charactersIgnoringModifiers?.lowercased() == "w"
+        if let router = registration.content, router.page != .terminal {
+            return close && router.closeVisibleContent()
+        }
+        let id = registration.id
         // AppKit keyboard traversal can focus a terminal without a mouse click.
         let layout = workspace.layout(in: id)
         if let terminal = window.firstResponder as? ShellTerminalView,
@@ -35,8 +61,7 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
         if let terminal = window.firstResponder as? ShellTerminalView, terminal.consumeReconnectKey(event) {
             return true
         }
-        let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
-        guard modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "w" else { return false }
+        guard close else { return false }
         // Cmd-W closes the focused tab, never an unrelated split pane or background tab.
         guard let tab = workspace.selected(in: id) else { return !workspace.tabs(in: id).isEmpty }
         workspace.close(tab.id)
@@ -44,15 +69,15 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    func register(_ window: NSWindow, id: UUID) {
+    func register(_ window: NSWindow, id: UUID, content: WorkbenchContentRouter) {
         window.tabbingMode = .disallowed
-        windowIDs[ObjectIdentifier(window)] = id
+        windows[ObjectIdentifier(window)] = Registration(id: id, content: content)
     }
 
     @objc private func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
-              let id = windowIDs.removeValue(forKey: ObjectIdentifier(window)) else { return }
-        workspace?.closeWindow(id)
+              let registration = windows.removeValue(forKey: ObjectIdentifier(window)) else { return }
+        workspace?.closeWindow(registration.id)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -90,12 +115,36 @@ private struct WorkbenchWindowAnchor: NSViewRepresentable {
     func updateNSView(_ view: Anchor, context: Context) { view.onAttach = onAttach }
 }
 
+private struct WorkbenchRoot: View {
+    @ObservedObject var workspace: WorkspaceModel
+    let delegate: FastShellAppDelegate
+    let windowID: UUID
+    @StateObject private var content = WorkbenchContentRouter()
+
+    var body: some View {
+        WorkbenchView(model: workspace, windowID: windowID, content: content)
+            .focusedSceneValue(\.workbenchWindow, windowID)
+            .focusedSceneValue(\.workbenchContent, content.page)
+            .focusedSceneObject(content)
+            .background(WorkbenchWindowAnchor { delegate.register($0, id: windowID, content: content) })
+            .onAppear {
+                delegate.workspace = workspace
+                workspace.showWindow(windowID)
+            }
+    }
+}
+
 private struct WorkbenchWindowFocus: FocusedValueKey { typealias Value = UUID }
+private struct WorkbenchContentFocus: FocusedValueKey { typealias Value = WorkbenchContent }
 
 private extension FocusedValues {
     var workbenchWindow: UUID? {
         get { self[WorkbenchWindowFocus.self] }
         set { self[WorkbenchWindowFocus.self] = newValue }
+    }
+    var workbenchContent: WorkbenchContent? {
+        get { self[WorkbenchContentFocus.self] }
+        set { self[WorkbenchContentFocus.self] = newValue }
     }
 }
 
@@ -115,6 +164,8 @@ extension WorkspaceModel {
 private struct WorkbenchCommands: Commands {
     @ObservedObject var workspace: WorkspaceModel
     @FocusedValue(\.workbenchWindow) private var windowID
+    @FocusedValue(\.workbenchContent) private var content
+    @FocusedObject private var router: WorkbenchContentRouter?
     @Environment(\.openWindow) private var openWindow
 
     private func focus(_ pane: SessionPane) {
@@ -131,14 +182,16 @@ private struct WorkbenchCommands: Commands {
             Button("新建窗口") { openWindow(id: FastShellApp.workbenchScene, value: UUID()) }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(!workspace.controlsEnabled)
-            Button("新建本地终端") { if let windowID { workspace.openLocal(in: windowID) } }
-                .keyboardShortcut("t", modifiers: .command)
-                .disabled(windowID == nil || !workspace.controlsEnabled)
+            Button("新建本地终端") {
+                if let windowID {
+                    router?.page = .terminal
+                    workspace.openLocal(in: windowID)
+                }
+            }
+            .keyboardShortcut("t", modifiers: .command)
+            .disabled(windowID == nil || !workspace.controlsEnabled)
         }
         CommandMenu("会话") {
-            Button("传输中心") { openWindow(id: FastShellApp.transferScene) }
-                .keyboardShortcut("j", modifiers: [.command, .shift])
-            Divider()
             let layout = windowID.map { workspace.layout(in: $0) }
             let selected = windowID.flatMap { workspace.selected(in: $0) }
             let tabCount = windowID.map { workspace.tabs(in: $0).count } ?? 0
@@ -146,7 +199,7 @@ private struct WorkbenchCommands: Commands {
                 if let windowID { workspace.selected(in: windowID)?.surface.showFind() }
             }
             .keyboardShortcut("f", modifiers: .command)
-            .disabled(selected?.shellOpened != true)
+            .disabled(content != .terminal || selected?.shellOpened != true)
             Button(layout?.isSplit == true ? "合并终端分屏" : "左右分屏") {
                 if let windowID {
                     workspace.toggleSplit(in: windowID)
@@ -154,17 +207,18 @@ private struct WorkbenchCommands: Commands {
                 }
             }
             .keyboardShortcut("\\", modifiers: .command)
-            .disabled(windowID == nil || !workspace.controlsEnabled)
+            .disabled(content != .terminal || windowID == nil || !workspace.controlsEnabled)
             Button("聚焦左侧窗格") { focus(.left) }
                 .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-                .disabled(layout?.isSplit != true)
+                .disabled(content != .terminal || layout?.isSplit != true)
             Button("聚焦右侧窗格") { focus(.right) }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-                .disabled(layout?.isSplit != true)
+                .disabled(content != .terminal || layout?.isSplit != true)
             Divider()
             ForEach(1...9, id: \.self) { number in
                 Button("切换到第 \(number) 个标签") {
                     if let windowID {
+                        router?.page = .terminal
                         workspace.select(number: number, in: windowID)
                         workspace.focusTerminal(in: windowID)
                     }
@@ -180,30 +234,19 @@ private struct WorkbenchCommands: Commands {
 @MainActor
 struct FastShellApp: App {
     nonisolated static let workbenchScene = "workbench"
-    nonisolated static let transferScene = "transfers"
     @NSApplicationDelegateAdaptor(FastShellAppDelegate.self) private var delegate
-    @StateObject private var workspace = WorkspaceModel()
+    @StateObject private var workspace = WorkspaceModel(preferences: .standard)
+    @StateObject private var databases = DatabaseWorkbenchModel()
 
     var body: some Scene {
         WindowGroup("FastShell", id: Self.workbenchScene, for: UUID.self) { $windowID in
-            WorkbenchView(model: workspace, windowID: windowID)
-                .focusedSceneValue(\.workbenchWindow, windowID)
-                .background(WorkbenchWindowAnchor { delegate.register($0, id: windowID) })
-                .onAppear {
-                    delegate.workspace = workspace
-                    workspace.showWindow(windowID)
-                }
+            WorkbenchRoot(workspace: workspace, delegate: delegate, windowID: windowID)
+                .environmentObject(databases)
         } defaultValue: {
             UUID()
         }
         .defaultSize(width: 1_200, height: 750)
         .windowStyle(.hiddenTitleBar)
         .commands { WorkbenchCommands(workspace: workspace) }
-
-        Window("传输中心", id: Self.transferScene) {
-            TransferCenter(queue: workspace.transfers)
-        }
-        .defaultSize(width: 930, height: 610)
-        .windowResizability(.contentMinSize)
     }
 }

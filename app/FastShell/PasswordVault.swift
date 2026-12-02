@@ -362,7 +362,8 @@ extension ProfileStore {
     }
 }
 
-private enum LocalPasswordKey {
+// SSH and JDBC use the same key-file rules, with separate keys beside their catalogs.
+enum LocalPasswordKey {
     private static func path(beside database: URL) -> URL { database.appendingPathExtension("password-key") }
 
     static func read(beside database: URL) throws -> SymmetricKey? {

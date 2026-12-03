@@ -98,13 +98,20 @@ int32_t fs_open_ssh(FS_Engine *engine, FS_Size size, const uint8_t *host, size_t
    'key' selects private-key authentication with no password fallback. No secrets in
    these lines. The order is first jump through final host; no trailing newline. */
 int32_t fs_open_ssh_route(FS_Engine *engine, FS_Size size, const uint8_t *route, size_t length, uint64_t *session);
+#define FS_SSH_DOCKER_PROBE 12
+#define FS_SSH_DOCKER_LIST 13
+#define FS_SSH_DOCKER_INSPECT 14
+#define FS_SSH_DOCKER_START 15
+#define FS_SSH_DOCKER_STOP 16
 /* 0 metrics, 1 list, 2 mkdir, 3 rename, 4 download, 5 upload, 6 delete regular file,
    7 copy regular file (independent contents, no overwrite), 8 server facts (empty path and other),
    9 list directory page (Files lane). For 9, start with other empty and path set to the
    directory (empty means home); continue with path empty and other set to the exact
    cursor token returned by the previous page. Success is UTF-8: canonical absolute path
-   + LF + opaque cursor token (or '-' at EOF) + LF + legacy listing rows. Each page is at
-   most 8192 bytes and 512 rows, and may have no rows even before EOF. Only the latest
+   + LF + opaque cursor token (or '-' at EOF) + LF + tab-separated rows:
+   kind, size in bytes, modification time (Unix seconds), numeric owner UID, name.
+   Missing size/time/UID is '-'; rows end with LF. Each page is at most 8192 bytes
+   and 512 rows, and may have no rows even before EOF. Only the latest
    token is valid, in the same SSH session. A new listing (1 or 9), EOF, cancellation,
    session teardown, or 45 seconds idle closes/drops the cursor. Status 6 includes a
    missing, stale or expired cursor; status 8 includes a path or row too large to return.
@@ -119,8 +126,17 @@ int32_t fs_open_ssh_route(FS_Engine *engine, FS_Size size, const uint8_t *route,
    means a detected conflicting remote change; SFTP v3 cannot make the check and rename
    atomic together. 10 and 11 require an absolute file path. Operations 4, 5, 10, and 11
    require a live regular-file descriptor (borrowed then duplicated); otherwise fd
-   is -1. One operation per lane (files, metrics,
-   facts) in flight per active SSH session. Metrics and facts submissions are rate-limited
+   is -1. Docker operations only target a local Unix socket on the authenticated SSH host.
+   12 probes Docker (empty fields), returning 'system' or 'rootless' followed by LF;
+   use that socket name in other for 13–16. 13 lists containers in pages of 20
+   (decimal offset in path, 0–480 in steps of 20). JSON rows contain ID, name,
+   state, creation age and Docker status. Nonzero offsets include an overlap row;
+   pages can include a lookahead row and are followed by
+   FASTSHELL_DOCKER_END and LF. 14 inspects a container (one JSON object); 15 starts
+   and 16 stops it (result 'ok' or 'stale', then LF). 14–16 take a full lowercase
+   hex container ID in path. Docker output is at most 8192 bytes; at most three
+   Docker jobs can be active across sessions. One operation per lane (files, metrics,
+   facts, Docker) in flight per active SSH session. Metrics and facts submissions are rate-limited
    to one per 5 and 60 seconds respectively. IDs must be positive and not reused.
    The result event returns value=id, signal=operation status (0 success). Facts success
    contains UTF-8 key-tab-value-LF rows, independently optional: os, kernel, openssl,

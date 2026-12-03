@@ -8,14 +8,46 @@ import UniformTypeIdentifiers
     @Published private(set) var profiles: [JDBCProfile] = []
     @Published private(set) var runtime: JDBCDriverStore.Status?
     @Published private(set) var statuses: [JDBCEngine: JDBCDriverStore.Status] = [:]
+    @Published private(set) var kafkaDriver: JDBCDriverStore.Status?
     @Published private(set) var loadingFailure: String?
     @Published private(set) var installing: String?
     @Published private(set) var driverFailure: String?
     @Published private var inUse: Set<UUID> = []
+    @Published private var kafkaInUse: Set<UUID> = []
     @Published private var testing = 0
     private var loaded = false
 
-    var canRemoveDriver: Bool { inUse.isEmpty && testing == 0 && installing == nil }
+    var kafkaReady: Bool { kafkaDriver == .ready && runtime == .ready }
+    var kafkaBusy: Bool { installing == KafkaDriverStore.title || installing == JDBCDriverStore.runtimeName }
+
+    func canRemoveDriver(_ engine: JDBCEngine?) -> Bool {
+        inUse.isEmpty && testing == 0 && installing == nil && (engine != nil || kafkaInUse.isEmpty)
+    }
+
+    func beginKafkaUse(_ id: UUID) -> Bool {
+        guard !kafkaBusy else { return false }
+        kafkaInUse.insert(id)
+        return true
+    }
+
+    func endKafkaUse(_ id: UUID) { kafkaInUse.remove(id) }
+
+    var kafkaInUseNow: Bool { !kafkaInUse.isEmpty }
+    var canUninstallKafka: Bool { (kafkaDriver == .ready || kafkaDriver == .invalid) && installing == nil && !kafkaInUseNow }
+
+    func uninstallKafkaDriver() async {
+        guard installing == nil else { driverFailure = "请等待正在处理的驱动操作完成。"; return }
+        guard !kafkaInUseNow else { driverFailure = "请断开 Kafka 连接并等待连接测试完成，再卸载驱动。"; return }
+        installing = KafkaDriverStore.title
+        driverFailure = nil
+        defer { installing = nil }
+        do { try await KafkaDriverStore.shared.uninstall() }
+        catch {
+            driverFailure = (error as? LocalizedError)?.errorDescription ?? "未能卸载 Kafka 驱动。请检查本机驱动目录和权限后重试。"
+        }
+        await refreshKafkaDriver()
+    }
+
     func ready(_ engine: JDBCEngine) -> Bool { runtime == .ready && statuses[engine] == .ready && installing == nil }
     func setInUse(_ id: UUID, _ active: Bool) {
         if active { inUse.insert(id) } else { inUse.remove(id) }
@@ -34,8 +66,32 @@ import UniformTypeIdentifiers
         catch { driverFailure = "无法检查本地驱动目录。" }
     }
 
+    private func refreshKafkaDriver() async {
+        kafkaDriver = (try? await KafkaDriverStore.shared.status()) ?? .invalid
+    }
+
+    func refreshKafkaComponents() async {
+        runtime = (try? await drivers.status(nil)) ?? .invalid
+        await refreshKafkaDriver()
+    }
+
+    func refreshManagedDrivers() async {
+        await refreshDrivers()
+        await refreshKafkaDriver()
+    }
+
+    func installKafkaDriver() async {
+        guard installing == nil else { return }
+        installing = KafkaDriverStore.title
+        driverFailure = nil
+        defer { installing = nil }
+        do { try await KafkaDriverStore.shared.install() }
+        catch { driverFailure = (error as? LocalizedError)?.errorDescription ?? "未能安装 Kafka 驱动。请检查网络、本机权限或空间。" }
+        await refreshManagedDrivers()
+    }
+
     func changeDriver(_ engine: JDBCEngine?, remove: Bool = false) async {
-        guard installing == nil, !remove || canRemoveDriver else { return }
+        guard installing == nil, !remove || canRemoveDriver(engine) else { return }
         installing = engine?.title ?? JDBCDriverStore.runtimeName
         driverFailure = nil
         defer { installing = nil }
@@ -130,16 +186,17 @@ struct JDBCConnectionDialog: View {
     var chooseKind: (@MainActor () -> Void)? = nil
     @State private var busy = false
     @State private var managingDrivers = false
+    @State private var driverCategory = DriverCategory.database
 
     var body: some View {
         JDBCConnectionEditor(initial: initial, group: group, groups: groups, busy: $busy,
-                             showDrivers: { managingDrivers = true }, cancel: { dismiss() },
+                             showDrivers: { driverCategory = .database; managingDrivers = true }, cancel: { dismiss() },
                              didSave: { didSave($0); dismiss() }, chooseKind: chooseKind)
             .allowsHitTesting(!managingDrivers).disabled(managingDrivers).accessibilityHidden(managingDrivers)
             .opacity(managingDrivers ? 0 : 1)
             .overlay {
                 if managingDrivers {
-                    JDBCDriverCenter(back: { managingDrivers = false })
+                    DriverCenter(category: $driverCategory, back: { managingDrivers = false })
                         .frame(width: 508, height: 420)
                 }
             }
@@ -281,7 +338,7 @@ private struct JDBCConnectionEditor: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Label(driverStatus, systemImage: "info.circle")
                             .foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
-                        WorkbenchAction("管理数据库驱动", compact: true, action: showDrivers)
+                        WorkbenchAction("驱动管理", compact: true, action: showDrivers)
                     }
                 }
             }
@@ -492,72 +549,170 @@ private struct JDBCConnectionEditor: View {
     }
 }
 
-struct JDBCDriverCenter: View {
+enum DriverCategory: String, CaseIterable, Identifiable {
+    case database = "数据库"
+    case messaging = "消息服务"
+    case runtime = "共享运行时"
+
+    var id: Self { self }
+}
+
+struct DriverCenter: View {
     @EnvironmentObject private var model: DatabaseWorkbenchModel
+    @Binding var category: DriverCategory
     let back: @MainActor () -> Void
-    @State private var confirming = false
-    @State private var removal: JDBCEngine?
+    private enum Removal { case jdbc(JDBCEngine?), kafka }
+    @State private var removal: Removal?
 
     var body: some View {
         ScrollView {
             content.frame(maxWidth: 680, alignment: .leading).padding(18).frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
-        .task { await model.load(); await model.refreshDrivers() }
-        .alert("移除已安装组件？", isPresented: $confirming) {
-            Button("移除", role: .destructive) { let engine = removal; Task { await model.changeDriver(engine, remove: true) } }
+        .task { await model.refreshManagedDrivers() }
+        .alert("卸载已安装组件？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+               presenting: removal) { component in
+            Button("卸载", role: .destructive) {
+                Task {
+                    switch component {
+                    case .kafka: await model.uninstallKafkaDriver()
+                    case let .jdbc(engine): await model.changeDriver(engine, remove: true)
+                    }
+                }
+            }
             Button("取消", role: .cancel) {}
-        } message: { Text("移除 \(removal?.title ?? JDBCDriverStore.runtimeName) 不会删除连接配置或数据库文件。") }
+        } message: { component in
+            switch component {
+            case .kafka: Text("只卸载 FastShell 下载的 Kafka 驱动。共享 Java、数据库驱动和已保存的连接均会保留。之后可按需重新安装。")
+            case let .jdbc(engine?): Text("移除 \(engine.title) 不会删除连接配置或数据库文件。")
+            case .jdbc(nil): Text("数据库和 Kafka 共用 Java 运行时。移除后需重新安装才能连接，不会删除连接配置或数据。")
+            }
+        }
     }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Text("数据库驱动").font(.system(size: 16, weight: .semibold))
+                Text("驱动管理").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 WorkbenchAction("返回", compact: true, action: back)
             }
-            Text("仅在你点选安装时下载。驱动使用固定版本，安装前会校验完整性。")
+            Text("打开此页只检查本机。仅在点击安装时下载，安装前会校验完整性。")
                 .font(.system(size: 12)).foregroundStyle(PanelPalette.muted)
-            VStack(spacing: 0) {
-                row(nil, title: JDBCDriverStore.runtimeName, detail: "Eclipse Foundation · Apple Silicon · GPLv2 + Classpath Exception", status: model.runtime)
-                ForEach(JDBCEngine.allCases) { engine in
-                    DatabaseRule()
-                    row(engine, title: engine.title, detail: "\(engine.version) · Maven Central · \(engine.license)", status: model.statuses[engine])
-                }
-            }.background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 7))
+            categorySelector
+            if category == .database {
+                Text("JDBC 驱动需要「共享运行时」中的 Java；Redis 无需安装。")
+                    .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+            }
+            categoryContents
             if let installing = model.installing {
                 Text("正在处理 \(installing)…").font(.system(size: 12)).foregroundStyle(PanelPalette.accent)
                 WorkbenchActivityLine()
             }
             if let failure = model.driverFailure { Text(failure).font(.system(size: 12)).foregroundStyle(PanelPalette.error) }
-            HStack {
-                Text("运行时独立安装；不会随 DMG 捆绑任何数据库驱动。")
-                    .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-                Spacer()
-                WorkbenchAction("重新检查", compact: true) { Task { await model.refreshDrivers() } }.disabled(model.installing != nil)
+            WorkbenchAction("重新检查", compact: true) { Task { await model.refreshManagedDrivers() } }
+                .disabled(model.installing != nil)
+        }
+    }
+
+    private var categorySelector: some View {
+        HStack(spacing: 2) {
+            ForEach(DriverCategory.allCases) { item in
+                let selected = category == item
+                Button { category = item } label: {
+                    Text(item.rawValue).font(.system(size: 11, weight: selected ? .semibold : .regular))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .padding(.horizontal, 5).frame(maxWidth: .infinity, minHeight: 23)
+                }
+                .buttonStyle(WorkbenchButton(ink: selected ? PanelPalette.ink : PanelPalette.muted,
+                                            fill: selected ? PanelPalette.selected : .clear))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }.padding(3).frame(maxWidth: 360)
+            .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 6))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("驱动分类")
+    }
+
+    private var categoryContents: some View {
+        VStack(spacing: 0) {
+            switch category {
+            case .database:
+                ForEach(JDBCEngine.allCases) { engine in
+                    jdbcRow(engine, title: engine.title, detail: "\(engine.version) · Maven Central · \(engine.license)", status: model.statuses[engine])
+                    DatabaseRule()
+                }
+                builtInRow(.redis, detail: "使用 macOS 网络框架，无需额外安装。")
+            case .messaging:
+                kafkaRow
+                DatabaseRule()
+                builtInRow(.mqtt, detail: "使用 macOS 网络框架，无需额外安装。")
+            case .runtime:
+                jdbcRow(nil, title: JDBCDriverStore.runtimeName, detail: "数据库 JDBC 与 Kafka 共用 · Eclipse Foundation · Apple Silicon", status: model.runtime)
+            }
+        }.background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 7))
+    }
+
+    private var kafkaRow: some View {
+        driverRow(title: KafkaDriverStore.title, detail: "\(KafkaDriverStore.version) · Maven Central · Apache 2.0\n缺少共享 Java 运行时时，会随 Kafka 一起按需安装。", symbol: ServiceKind.kafka.symbol) {
+            VStack(alignment: .trailing, spacing: 7) {
+                if model.kafkaDriver == .ready, let runtime = model.runtime, runtime != .ready {
+                    statusLabel("缺少可用的 Java 运行时", color: PanelPalette.warning)
+                } else { driverStatus(model.kafkaDriver) }
+                if !model.kafkaReady {
+                    WorkbenchAction(model.kafkaDriver == .invalid ? "重新下载" : model.kafkaDriver == .ready ? "安装运行时" : "下载并安装",
+                                    primary: true, compact: true) { Task { await model.installKafkaDriver() } }
+                        .disabled(model.installing != nil || model.kafkaDriver == nil || model.runtime == nil || model.kafkaInUseNow)
+                }
+                if model.kafkaDriver == .ready || model.kafkaDriver == .invalid {
+                    WorkbenchAction("卸载…", compact: true) { removal = .kafka }.disabled(!model.canUninstallKafka)
+                    if model.kafkaInUseNow { statusLabel("Kafka 正在使用", color: PanelPalette.muted) }
+                }
             }
         }
     }
 
-    private func row(_ engine: JDBCEngine?, title: String, detail: String, status: JDBCDriverStore.Status?) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: engine?.symbol ?? "cpu").foregroundStyle(PanelPalette.accent).frame(width: 20)
+    private func builtInRow(_ kind: ServiceKind, detail: String) -> some View {
+        driverRow(title: kind.title, detail: detail, symbol: kind.symbol) {
+            statusLabel("内置 · 无需下载", color: PanelPalette.good)
+        }
+    }
+
+    private func jdbcRow(_ engine: JDBCEngine?, title: String, detail: String, status: JDBCDriverStore.Status?) -> some View {
+        driverRow(title: title, detail: detail, symbol: engine?.symbol ?? "cpu") {
+            VStack(alignment: .trailing, spacing: 7) {
+                driverStatus(status)
+                if status == .ready {
+                    WorkbenchAction("移除…", compact: true) { removal = .jdbc(engine) }.disabled(!model.canRemoveDriver(engine))
+                } else {
+                    WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: status == .missing, compact: true) {
+                        Task { await model.changeDriver(engine) }
+                    }.disabled(model.installing != nil || status == nil)
+                }
+            }
+        }
+    }
+
+    private func driverStatus(_ status: JDBCDriverStore.Status?) -> some View {
+        statusLabel(status?.title ?? "检查中", color: status == .ready ? PanelPalette.good : status == .invalid ? PanelPalette.error : PanelPalette.muted)
+    }
+
+    private func statusLabel(_ title: String, color: Color) -> some View {
+        Text(title).font(.system(size: 11)).foregroundStyle(color).fixedSize()
+    }
+
+    private func driverRow<Controls: View>(title: String, detail: String, symbol: String, @ViewBuilder controls: () -> Controls) -> some View {
+        let identity = HStack(alignment: .top, spacing: 9) {
+            Image(systemName: symbol).foregroundStyle(PanelPalette.accent).frame(width: 20).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: title).font(.system(size: 13, weight: .semibold))
                 Text(verbatim: detail).font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
-            Text(status?.title ?? "检查中").font(.system(size: 11))
-                .foregroundStyle(status == .ready ? PanelPalette.good : status == .invalid ? PanelPalette.error : PanelPalette.muted)
-                .fixedSize()
-            if status == .ready {
-                WorkbenchAction("移除…", compact: true) { removal = engine; confirming = true }.disabled(!model.canRemoveDriver)
-            } else {
-                WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: status == .missing, compact: true) {
-                    Task { await model.changeDriver(engine) }
-                }.disabled(model.installing != nil || status == nil)
-            }
+        }
+        let actions = controls()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { identity; Spacer(minLength: 12); actions }
+            VStack(alignment: .leading, spacing: 8) { identity; actions.frame(maxWidth: .infinity, alignment: .trailing) }
         }.padding(.horizontal, 11).padding(.vertical, 9).frame(minHeight: 50)
     }
 }

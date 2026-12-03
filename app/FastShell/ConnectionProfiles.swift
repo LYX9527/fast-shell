@@ -734,10 +734,10 @@ actor ProfileStore {
         }
     }
 
-    enum GroupedConnectionKind { case ssh, rdp }
+    enum GroupedConnectionKind { case ssh, rdp, service }
 
     func moveConnection(_ id: UUID, kind: GroupedConnectionKind, to parentID: UUID?) throws {
-        let table = switch kind { case .ssh: "profiles"; case .rdp: "rdp_profiles" }
+        let table = switch kind { case .ssh: "profiles"; case .rdp: "rdp_profiles"; case .service: "service_profiles" }
         try withDatabase { database in
             try statement("""
                 UPDATE \(table) SET group_id = ?2 WHERE id = ?1

@@ -1,4 +1,5 @@
 //! Direct and multi-hop SSH transport for the opt-in SSH build.
+mod docker;
 mod facts;
 mod forward;
 mod metrics;

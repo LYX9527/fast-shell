@@ -45,7 +45,7 @@ struct JDBCWorkspace: View {
             Spacer(minLength: 4)
             if session.operation != nil { WorkbenchAction("取消并断开", compact: true, action: session.cancel) }
             else if session.connected { WorkbenchAction("断开", compact: true, action: session.disconnect) }
-            WorkbenchAction("驱动", compact: true, action: showDrivers)
+            WorkbenchAction("驱动管理", compact: true, action: showDrivers)
         }.padding(.horizontal, 10).frame(height: 39).help(profile.address)
     }
 
@@ -55,7 +55,7 @@ struct JDBCWorkspace: View {
             else if !catalog.ready(profile.engine) {
                 Label("安装 Java 运行时和 \(profile.engine.title) 驱动后即可连接。", systemImage: "arrow.down.circle")
                     .fixedSize(horizontal: false, vertical: true)
-                WorkbenchAction("管理数据库驱动", primary: true, action: showDrivers)
+                WorkbenchAction("驱动管理", primary: true, action: showDrivers)
             } else {
                 Label(session.failure == nil ? "未连接" : "连接未就绪", systemImage: "bolt.slash")
                 if profile.engine != .sqlite {

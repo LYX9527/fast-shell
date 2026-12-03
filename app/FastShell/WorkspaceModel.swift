@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import FastShellCore
 import Foundation
@@ -64,8 +65,9 @@ enum SessionTabCloseScope { case all, left, right, others }
 
 enum WorkbenchContent: Hashable {
     case terminal, database, drivers, rdp
+    case service(UUID)
 
-    static let auxiliaryOrder: [Self] = [.database, .rdp, .drivers]
+    static let standardAuxiliaryOrder: [Self] = [.database, .rdp, .drivers]
 }
 
 struct SessionLayout {
@@ -80,10 +82,11 @@ struct SessionLayout {
     var tabCount: Int { tabIDs.count + auxiliaryPanes.count }
 
     func auxiliaryTabs(in pane: SessionPane) -> [WorkbenchContent] {
-        WorkbenchContent.auxiliaryOrder.filter { auxiliaryPanes[$0] == pane }
+        (WorkbenchContent.standardAuxiliaryOrder + serviceOrder).filter { auxiliaryPanes[$0] == pane }
     }
 
     private var auxiliaryPanes: [WorkbenchContent: SessionPane] = [:]
+    private var serviceOrder: [WorkbenchContent] = []
     // Each auxiliary page has one home. Each pane remembers its previous auxiliary
     // selections until the user selects a Shell in that pane.
     private var auxiliaryHistory: [SessionPane: [WorkbenchContent]] = [:]
@@ -98,7 +101,8 @@ struct SessionLayout {
 
     fileprivate mutating func selectContent(_ page: WorkbenchContent, in pane: SessionPane) {
         if page == .terminal { selectShell(in: pane); return }
-        removeContent(page)
+        if let previous = auxiliaryPanes[page] { auxiliaryHistory[previous]?.removeAll { $0 == page } }
+        else if case .service = page { serviceOrder.append(page) }
         auxiliaryPanes[page] = pane
         auxiliaryHistory[pane, default: []].append(page)
         focused = pane
@@ -106,6 +110,7 @@ struct SessionLayout {
 
     fileprivate mutating func removeContent(_ page: WorkbenchContent) {
         guard let pane = auxiliaryPanes.removeValue(forKey: page) else { return }
+        if case .service = page { serviceOrder.removeAll { $0 == page } }
         auxiliaryHistory[pane]?.removeAll { $0 == page }
     }
 
@@ -239,11 +244,15 @@ final class WorkspaceModel: ObservableObject {
     private static let recentWorkspaceKey = "workbench.recentWorkspace"
     private let preferences: UserDefaults?
     let store: ProfileStore
+    typealias DownloadConflictResolver = @MainActor (SFTPDownload.Conflict) async throws -> SFTPDownload.Decision
+    private let resolveDownloadConflict: DownloadConflictResolver?
+    private let transferWindows = NSMapTable<NSUUID, NSWindow>.strongToWeakObjects()
+    private let downloadConflicts = DownloadConflictPresenter()
     private(set) lazy var transfers = TransferQueue(isConnected: { [weak self] in
         self?.hasRemoteSession($0) == true
     }, run: { [weak self] request, report in
         guard let self else { throw TransferIssue("SSH 会话已关闭。") }
-        try await self.runTransfer(request, report: report)
+        return try await self.runTransfer(request, report: report)
     })
     var sshAvailable: Bool { CoreBridge.sshAvailable }
     nonisolated static let primaryWindowID = UUID()
@@ -285,9 +294,11 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var liveForwards: [UInt64: [LiveForward]] = [:]
     private var forwardSequence: Int32 = 0
 
-    init(store: ProfileStore = ProfileStore(), preferences: UserDefaults? = nil) {
+    init(store: ProfileStore = ProfileStore(), preferences: UserDefaults? = nil,
+         resolveDownloadConflict: DownloadConflictResolver? = nil) {
         self.store = store
         self.preferences = preferences
+        self.resolveDownloadConflict = resolveDownloadConflict
         recentWorkspace = preferences?.string(forKey: Self.recentWorkspaceKey).flatMap(RecentWorkspace.init(storedValue:))
     }
 
@@ -389,28 +400,48 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    private func runTransfer(_ request: TransferRequest, report: @escaping TransferQueue.Report) async throws {
+    private func runTransfer(_ request: TransferRequest, report: @escaping TransferQueue.Report) async throws -> URL? {
         guard request.remotePath.utf8.first == 47, SFTPPathSafety.isSafeText(request.remotePath),
               SFTPPathSafety.isSafeName(request.name) else {
             throw TransferIssue("文件名或路径不能安全地用于传输。")
         }
-        do {
-            switch request.direction {
-            case .download:
-                try await SFTPDownload.save(named: request.name, to: request.localURL) { fd in
-                    _ = try await sshTool(request.session, operation: 4, path: request.remotePath, fd: fd, progress: report)
-                    guard hasRemoteSession(request.session) else { throw CancellationError() }
+        switch request.direction {
+        case .download:
+            return try await SFTPDownload.save(named: request.name, to: request.localURL, onConflict: { conflict in
+                if let resolveDownloadConflict { return try await resolveDownloadConflict(conflict) }
+                return try await downloadConflicts.resolve(conflict) {
+                    guard let window = tabs.first(where: { $0.id == request.session })?.windowID else { return nil }
+                    return transferWindows.object(forKey: window as NSUUID)
                 }
-            case .upload:
-                try await SFTPUpload.read(request.localURL) { fd in
-                    _ = try await sshTool(request.session, operation: 5, path: request.remotePath, fd: fd, progress: report)
-                }
+            }) { fd in
+                try await transferFile(request, fd: fd, report: report)
+                guard hasRemoteSession(request.session) else { throw CancellationError() }
             }
-        } catch let error as ToolFailure {
-            if error.admissionStatus == FS_BUSY || error.admissionStatus == FS_LIMIT { throw TransferQueue.AdmissionBusy() }
-            if error.targetExists { throw SFTPDownload.Collision() }
-            throw error
+        case .upload:
+            try await SFTPUpload.read(request.localURL) { fd in try await transferFile(request, fd: fd, report: report) }
+            return nil
         }
+    }
+
+    private func transferFile(_ request: TransferRequest, fd: Int32, report: @escaping TransferQueue.Report) async throws {
+        let deadline = ContinuousClock.now + .seconds(45)
+        while true {
+            do {
+                _ = try await sshTool(request.session, operation: request.direction == .download ? 4 : 5,
+                                      path: request.remotePath, fd: fd, progress: report)
+                return
+            } catch let error as ToolFailure where error.admissionStatus == FS_BUSY || error.admissionStatus == FS_LIMIT {
+                // No bytes moved on rejected admission. Resume without repeating the conflict prompt.
+                guard ContinuousClock.now < deadline else { throw TransferIssue("文件通道仍在使用，请稍后重试。") }
+                try await Task.sleep(for: .milliseconds(200))
+            } catch let error as ToolFailure where request.direction == .upload && error.targetExists {
+                throw SFTPDownload.Collision()
+            }
+        }
+    }
+
+    func attachTransferWindow(_ window: NSWindow, id: UUID) {
+        transferWindows.setObject(window, forKey: id as NSUUID)
     }
 
     private func finishTool(_ event: CoreEvent) {
@@ -569,6 +600,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func closeWindow(_ window: UUID) {
+        transferWindows.removeObject(forKey: window as NSUUID)
         rdpSessions.removeValue(forKey: window)?.close()
         let ids = layout(in: window).tabIDs
         shownWindows.remove(window)

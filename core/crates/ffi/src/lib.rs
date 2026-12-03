@@ -234,8 +234,8 @@ pub unsafe extern "C" fn fs_ssh_tool(
     engine: *mut FsEngine, session: u64, id: i32, operation: i32,
     path: *const u8, path_len: usize, other: *const u8, other_len: usize, fd: i32,
 ) -> i32 {
-    if id <= 0 || !(0..=11).contains(&operation) || (if matches!(operation, 4 | 5 | 10 | 11) { fd < 0 } else { fd != -1 })
-        || (operation == 8 && (path_len != 0 || other_len != 0))
+    if id <= 0 || !(0..=16).contains(&operation) || (if matches!(operation, 4 | 5 | 10 | 11) { fd < 0 } else { fd != -1 })
+        || (matches!(operation, 8 | 12) && (path_len != 0 || other_len != 0))
         || (operation == 9 && path_len != 0 && other_len != 0) {
         return INVALID;
     }

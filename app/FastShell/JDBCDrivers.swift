@@ -108,7 +108,7 @@ actor JDBCDriverStore {
             .appendingPathComponent("com.fastshell.workbench", isDirectory: true)
     }
 
-    private func location(_ engine: JDBCEngine?) throws -> URL {
+    private nonisolated func location(_ engine: JDBCEngine?) throws -> URL {
         let base = try root ?? Self.supportDirectory().appendingPathComponent("DatabaseDrivers", isDirectory: true)
         return if let engine { base.appendingPathComponent("\(engine.rawValue.lowercased())-\(engine.version)", isDirectory: true) }
         else { base.appendingPathComponent(Self.runtimeFolder, isDirectory: true) }
@@ -119,7 +119,17 @@ actor JDBCDriverStore {
     }
 
     func status(_ engine: JDBCEngine?) throws -> Status {
-        let directory = try location(engine)
+        try Self.status(at: location(engine), engine: engine)
+    }
+
+    /// A local-only lookup for features sharing the database driver's pinned runtime.
+    nonisolated func verifiedJavaExecutable() throws -> URL? {
+        let directory = try location(nil)
+        guard Self.status(at: directory, engine: nil) == .ready else { return nil }
+        return directory.appendingPathComponent("Contents/Home/bin/java")
+    }
+
+    private static func status(at directory: URL, engine: JDBCEngine?) -> Status {
         do {
             let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             guard values.isDirectory == true, values.isSymbolicLink == false else { return .invalid }
@@ -196,7 +206,7 @@ actor JDBCDriverStore {
 
     func executable(for engine: JDBCEngine, bridge: URL? = nil) throws -> JDBCLaunch {
         guard try status(nil) == .ready, try status(engine) == .ready else {
-            throw JDBCError("Java 运行时或此数据库的 JDBC 驱动未安装或校验失败。请打开「数据库驱动」。")
+            throw JDBCError("Java 运行时或此数据库的 JDBC 驱动未安装或校验失败。请打开「驱动管理」。")
         }
         guard let bridge = bridge ?? Bundle.main.url(forResource: "FastShellJDBC", withExtension: "jar") else {
             throw JDBCError("缺少 FastShell JDBC 工作进程。请重新安装应用。")
@@ -225,7 +235,7 @@ final class JDBCScratch: @unchecked Sendable {
     deinit { try? FileManager.default.removeItem(at: url) }
 }
 
-private enum JDBCDownload {
+enum JDBCDownload {
     static func get(_ artifact: JDBCArtifact, into file: URL) async throws {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false

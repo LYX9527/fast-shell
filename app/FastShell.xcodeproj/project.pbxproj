@@ -56,6 +56,14 @@
 		15FAA0000000000000000F19 /* KafkaWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F09; };
 		15FAA0000000000000000F1A /* DockerProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F0A; };
 		15FAA0000000000000000F1B /* DockerInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F0B; };
+		15FAA00000000000000000F1 /* VectorDBProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000F5; };
+		15FAA00000000000000000F2 /* MilvusClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000F6; };
+		15FAA00000000000000000F3 /* VectorDBSessionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000F7; };
+		15FAA00000000000000000F4 /* VectorDBWorkspaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000F8; };
+		15FAA00000000000000000F9 /* QdrantClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000FA; };
+		15FAA00000000000000000FB /* WeaviateClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000FC; };
+		15FAA00000000000000000FD /* PGVectorClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000FE; };
+		15FAA00000000000000000FF /* ElasticsearchClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000100; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -111,6 +119,14 @@
 		15FAA0000000000000000F09 /* KafkaWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaWorkbench.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000F0A /* DockerProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockerProtocol.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000F0B /* DockerInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockerInspector.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000F5 /* VectorDBProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBProfiles.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000F6 /* MilvusClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilvusClient.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000F7 /* VectorDBSessionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBSessionModel.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000F8 /* VectorDBWorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBWorkspaceViews.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000FA /* QdrantClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QdrantClient.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000FC /* WeaviateClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeaviateClient.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000FE /* PGVectorClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PGVectorClient.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000100 /* ElasticsearchClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElasticsearchClient.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -142,6 +158,7 @@
 				15FAA00000000000000000E1, 15FAA00000000000000000E2, 15FAA00000000000000000E3, 15FAA00000000000000000E5, 15FAA00000000000000000E6, 15FAA00000000000000000E7, 15FAA00000000000000000E8, 15FAA00000000000000000E9,
 				15FAA0000000000000000F00, 15FAA0000000000000000F01, 15FAA0000000000000000F02, 15FAA0000000000000000F03, 15FAA0000000000000000F04, 15FAA0000000000000000F05, 15FAA0000000000000000F06, 15FAA0000000000000000F07,
 				15FAA0000000000000000F08, 15FAA0000000000000000F09, 15FAA0000000000000000F0A, 15FAA0000000000000000F0B,
+				15FAA00000000000000000F5, 15FAA00000000000000000F6, 15FAA00000000000000000F7, 15FAA00000000000000000F8, 15FAA00000000000000000FA, 15FAA00000000000000000FC, 15FAA00000000000000000FE, 15FAA0000000000000000100,
 			);
 			path = FastShell;
 			sourceTree = "<group>";
@@ -261,6 +278,7 @@
 				15FAA00000000000000000D1, 15FAA00000000000000000D2, 15FAA00000000000000000D3, 15FAA00000000000000000D4, 15FAA00000000000000000D5, 15FAA00000000000000000D6, 15FAA00000000000000000D7, 15FAA00000000000000000D8,
 				15FAA0000000000000000F10, 15FAA0000000000000000F11, 15FAA0000000000000000F12, 15FAA0000000000000000F13, 15FAA0000000000000000F14, 15FAA0000000000000000F15, 15FAA0000000000000000F16, 15FAA0000000000000000F17,
 				15FAA0000000000000000F18, 15FAA0000000000000000F19, 15FAA0000000000000000F1A, 15FAA0000000000000000F1B,
+				15FAA00000000000000000F1, 15FAA00000000000000000F2, 15FAA00000000000000000F3, 15FAA00000000000000000F4, 15FAA00000000000000000F9, 15FAA00000000000000000FB, 15FAA00000000000000000FD, 15FAA00000000000000000FF,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

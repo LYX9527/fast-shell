@@ -9,6 +9,8 @@ struct WorkbenchView: View {
     @ObservedObject var rdp: RDPSessionModel
     @StateObject private var databaseSession = DatabaseSessionModel()
     @EnvironmentObject private var databases: DatabaseWorkbenchModel
+    @StateObject private var vectorDBSession = VectorDBSessionModel()
+    @EnvironmentObject private var vectorDBs: VectorDBWorkbenchModel
     @Environment(\.openWindow) private var openWindow
     @State private var connectionFilter: Set<ConnectionFilter> = []
     @State private var driverCategory = DriverCategory.database
@@ -16,6 +18,9 @@ struct WorkbenchView: View {
     @State private var databaseReset: DatabaseResetRequest?
     @State private var databaseRemoval: JDBCProfile?
     @State private var databaseTreeCollapsed = false
+    @State private var vectorDBEdit: VectorDBProfile?
+    @State private var vectorDBRemoval: VectorDBProfile?
+    @State private var vectorDBTreeCollapsed = false
     @State private var recentCatalogToOpen: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sidebarOpen = true
@@ -93,6 +98,13 @@ struct WorkbenchView: View {
             } message: { profile in
                 Text("删除「\(profile.name)」的本地配置和加密保存的密码，不会删除数据库或文件。")
             }
+            .alert("删除向量数据库连接？", isPresented: Binding(get: { vectorDBRemoval != nil }, set: { if !$0 { vectorDBRemoval = nil } }),
+                   presenting: vectorDBRemoval) { profile in
+                Button("删除", role: .destructive) { Task { await vectorDBs.remove(profile) } }
+                Button("取消", role: .cancel) {}
+            } message: { profile in
+                Text("删除「\(profile.name)」的本地配置和加密保存的凭据，不会影响远程向量库数据。")
+            }
             .alert("结束当前数据库会话？", isPresented: Binding(get: { databaseReset != nil }, set: { if !$0 { databaseReset = nil } }),
                    presenting: databaseReset) { request in
                 Button(request.reconnect ? "重新连接" : "断开连接", role: .destructive) { resetDatabase(request) }
@@ -127,7 +139,7 @@ struct WorkbenchView: View {
         Binding(get: { databaseRemoval != nil }, set: { if !$0 { databaseRemoval = nil } })
     }
 
-    private var shell: some View {
+    private var shellLayout: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let left: CGFloat = width <= 850 ? 146 : (width <= 1120 ? 173 : 205)
@@ -190,15 +202,18 @@ struct WorkbenchView: View {
         .foregroundStyle(ink)
         .preferredColorScheme(.dark)
         .modifier(WorkbenchToastHost(center: toasts))
-        .task { await reload() }
-        .task { await databases.load() }
+    }
+
+    private var shellLifecycle: some View {
+        shellLayout
+        .task {
+            async let dbLoad: Void = databases.load()
+            async let vdbLoad: Void = vectorDBs.load()
+            _ = await (reload(), dbLoad, vdbLoad)
+        }
         .onChange(of: model.catalogChange) { _, _ in Task { await reload(force: true) } }
         .onChange(of: tabs.filter { $0.profile != nil && $0.phase == .active }.map(\.id)) { _, ids in panels.retain(ids) }
-        .onDisappear {
-            panels.retain([])
-            databaseSession.close()
-            content.services.closeAll()
-        }
+        .onDisappear(perform: cleanupWindowSessions)
         .onChange(of: content.closeRequest) { _, request in
             if let request { closeContent(request.page) }
         }
@@ -211,6 +226,10 @@ struct WorkbenchView: View {
                 model.rememberWorkspace(.database(profile.id))
             }
         }
+    }
+
+    private var shell: some View {
+        shellLifecycle
         .onChange(of: databaseSession.activeDatabase) { _, name in
             guard let name, let profile = databaseSession.profile, profile.isServer else { return }
             model.rememberWorkspace(.database(profile.id, catalog: name))
@@ -269,7 +288,8 @@ struct WorkbenchView: View {
                 ProfileEditor(draft: initial, profiles: profiles, groups: groups, save: save)
             } else {
                 NewWorkbenchConnection(ssh: initial, profiles: profiles, groups: groups, save: save, saveRDP: saveRDP,
-                                       store: store, saveService: saveService, didSaveDatabase: finishDatabaseEdit)
+                                       store: store, saveService: saveService,
+                                       didSaveDatabase: finishDatabaseEdit, didSaveVectorDB: finishVectorDBEdit)
             }
         }
         .sheet(item: $rdpEdit, onDismiss: refreshTerminalFocus) { profile in
@@ -281,6 +301,9 @@ struct WorkbenchView: View {
         }
         .sheet(item: $databaseEdit, onDismiss: refreshTerminalFocus) { profile in
             JDBCConnectionDialog(initial: profile, group: nil, groups: groups, didSave: finishDatabaseEdit)
+        }
+        .sheet(item: $vectorDBEdit, onDismiss: refreshTerminalFocus) { profile in
+            VectorDBConnectionDialog(initial: profile, group: nil, groups: groups, didSave: finishVectorDBEdit)
         }
         .sheet(item: $groupEdit, onDismiss: refreshTerminalFocus) { action in
             ConnectionGroupEditor(edit: action, tree: groupTree) { name, parentID, icon in
@@ -432,6 +455,11 @@ struct WorkbenchView: View {
                     let icon = databases.profiles.first { $0.id == profile.id }?.icon ?? profile.icon
                     contentTab(page, pane: pane, title: profile.name, icon: icon).id(page)
                 }
+            case .vectorDB:
+                if let profile = vectorDBSession.profile {
+                    let icon = vectorDBs.profiles.first { $0.id == profile.id }?.icon ?? profile.icon
+                    contentTab(page, pane: pane, title: profile.name, icon: icon).id(page)
+                }
             case .rdp:
                 if let profile = rdp.profile {
                     let icon = rdpProfiles.first { $0.id == profile.id }?.icon ?? profile.icon
@@ -478,11 +506,13 @@ struct WorkbenchView: View {
         }
     }
 
-    private var showsInspector: Bool { inspectorOpen && (activePage == .terminal || activePage == .database) }
+    private var showsInspector: Bool { inspectorOpen && (activePage == .terminal || activePage == .database || activePage == .vectorDB) }
 
     @ViewBuilder private var workInspector: some View {
         if activePage == .database {
             JDBCObjectInspector(session: databaseSession)
+        } else if activePage == .vectorDB {
+            VectorDBInspector(session: vectorDBSession)
         } else if activePage == .terminal { inspector }
     }
 
@@ -535,6 +565,27 @@ struct WorkbenchView: View {
         revealGroup(profile.groupID)
     }
 
+    private func selectVectorDB(_ profile: VectorDBProfile) {
+        let current = vectorDBSession.profile?.id == profile.id
+        guard current || vectorDBSession.operation == nil else { return }
+        vectorDBTreeCollapsed = false
+        showContent(.vectorDB)
+        model.rememberWorkspace(.vectorDB(profile.id))
+        guard !current || (!vectorDBSession.connected && vectorDBSession.operation == nil) else { return }
+        vectorDBSession.select(profile, catalog: vectorDBs)
+    }
+
+    private func finishVectorDBEdit(_ profile: VectorDBProfile) {
+        revealGroup(profile.groupID)
+    }
+
+    private func cleanupWindowSessions() {
+        panels.retain([])
+        databaseSession.close()
+        vectorDBSession.close()
+        content.services.closeAll()
+    }
+
     private func requestDatabaseReset(_ profile: JDBCProfile, reconnect: Bool) {
         let request = DatabaseResetRequest(profile: profile, reconnect: reconnect)
         if databaseSession.documents.isEmpty { resetDatabase(request) }
@@ -574,6 +625,8 @@ struct WorkbenchView: View {
         case .database:
             recentCatalogToOpen = nil
             databaseSession.close()
+        case .vectorDB:
+            vectorDBSession.close()
         case .rdp: rdp.close()
         case let .service(id): content.services.close(id)
         case .drivers: break
@@ -779,6 +832,8 @@ struct WorkbenchView: View {
                     }
                     if let failure = databases.loadingFailure {
                         Text(failure).foregroundStyle(dim).padding(.horizontal, 5)
+                    } else if let failure = vectorDBs.loadingFailure {
+                        Text(failure).foregroundStyle(dim).padding(.horizontal, 5)
                     } else if !connectionFilter.isEmpty && itemsByGroup.isEmpty {
                         Text("没有符合筛选条件的连接").foregroundStyle(dim).padding(.horizontal, 5)
                     }
@@ -792,7 +847,7 @@ struct WorkbenchView: View {
             }
             rule
             HStack(spacing: 6) {
-                Text("\(profiles.count + databases.profiles.count + rdpProfiles.count + serviceProfiles.count) 个已保存连接").lineLimit(1)
+                Text("\(savedConnectionCount) 个已保存连接").lineLimit(1)
                 Spacer(minLength: 4)
                 Label("顶层", systemImage: "arrow.up.to.line").foregroundStyle(accent).fixedSize()
             }
@@ -816,7 +871,10 @@ struct WorkbenchView: View {
     }
 
     private func connectionFilterItems() -> [WorkbenchPopupItem] {
-        let types: [ConnectionFilter] = [.ssh, .rdp] + JDBCEngine.allCases.map(ConnectionFilter.database) + ServiceKind.allCases.map(ConnectionFilter.service)
+        let types: [ConnectionFilter] = [.ssh, .rdp]
+            + JDBCEngine.allCases.map(ConnectionFilter.database)
+            + VectorDBEngine.allCases.map(ConnectionFilter.vectorDB)
+            + ServiceKind.allCases.map(ConnectionFilter.service)
         return [WorkbenchPopupItem("全部连接", icon: "line.3.horizontal.decrease", checked: connectionFilter.isEmpty) {
             connectionFilter = []
         }] + types.map { type in
@@ -835,9 +893,16 @@ struct WorkbenchView: View {
         return id
     }
 
+    private var savedConnectionCount: Int {
+        profiles.count + databases.profiles.count + vectorDBs.profiles.count + rdpProfiles.count + serviceProfiles.count
+    }
+
     private var savedConnections: [SavedConnection] {
-        let items = profiles.map(SavedConnection.ssh) + databases.profiles.map(SavedConnection.database)
-            + rdpProfiles.map(SavedConnection.rdp) + serviceProfiles.map(SavedConnection.service)
+        let items = profiles.map(SavedConnection.ssh)
+            + databases.profiles.map(SavedConnection.database)
+            + vectorDBs.profiles.map(SavedConnection.vectorDB)
+            + rdpProfiles.map(SavedConnection.rdp)
+            + serviceProfiles.map(SavedConnection.service)
         return items.sorted { lhs, rhs in
             let order = lhs.name.localizedStandardCompare(rhs.name)
             return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
@@ -896,6 +961,57 @@ struct WorkbenchView: View {
             return items
         }
         .help(profile.engine == .sqlite ? "数据库文件：\(profile.database)" : connectionEndpointHelp(host: profile.host, port: profile.port))
+    }
+
+    private func vectorDBRow(_ profile: VectorDBProfile) -> some View {
+        let live = vectorDBSession.profile.flatMap { $0.id == profile.id ? $0 : nil }
+        let active = live != nil && activePage == .vectorDB
+        let opened = live != nil && vectorDBSession.connected
+        return HStack(spacing: 0) {
+            if opened {
+                DatabaseIconButton(vectorDBTreeCollapsed ? "chevron.right" : "chevron.down",
+                                   vectorDBTreeCollapsed ? "展开连接" : "收起连接") {
+                    vectorDBTreeCollapsed.toggle()
+                }
+            }
+            Button { selectVectorDB(profile) } label: {
+                HStack(spacing: 7) {
+                    ServerIconBadge(preset: profile.icon)
+                    Text(verbatim: profile.name).lineLimit(1)
+                    Spacer(minLength: 1)
+                    if opened { Circle().fill(good).frame(width: 6, height: 6).accessibilityHidden(true) }
+                }.padding(.leading, opened ? 0 : 19).padding(.trailing, 6).frame(height: 28).contentShape(Rectangle())
+            }.buttonStyle(WorkbenchButton(ink: ink))
+        }
+        .background(active ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 4))
+        .overlay(alignment: .leading) {
+            if active { Capsule().fill(accent).frame(width: 2).padding(.vertical, 3).allowsHitTesting(false) }
+        }
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityValue("\(profile.engine.title) 向量数据库")
+        .workbenchContextMenu(profile.name) {
+            var items = [WorkbenchPopupItem(opened ? "查看连接" : "打开连接", icon: "bolt.horizontal") { selectVectorDB(profile) }]
+            if opened {
+                let idle = vectorDBSession.operation == nil
+                items.append(WorkbenchPopupItem("刷新列表", icon: "arrow.clockwise", enabled: idle) {
+                    vectorDBSession.reloadDatabases()
+                })
+                items.append(WorkbenchPopupItem("重新连接", icon: "arrow.triangle.2.circlepath", enabled: idle) {
+                    vectorDBSession.disconnect()
+                    vectorDBSession.select(profile, catalog: vectorDBs)
+                })
+                items.append(WorkbenchPopupItem("断开连接", icon: "stop.circle", enabled: idle) {
+                    vectorDBSession.disconnect()
+                })
+            }
+            items.append(WorkbenchPopupItem("编辑", icon: "pencil") { vectorDBEdit = profile })
+            items.append(WorkbenchPopupItem("复制已保存凭据", icon: "doc.on.doc") {
+                Task { await copyStoredPassword { try await vectorDBs.savedSecret(for: profile) } }
+            })
+            items.append(WorkbenchPopupItem("删除…", icon: "trash", destructive: true, separator: true) { vectorDBRemoval = profile })
+            return items
+        }
+        .help(profile.address)
     }
 
     private func rdpRow(_ profile: RDPProfile) -> some View {
@@ -1042,6 +1158,12 @@ struct WorkbenchView: View {
                             DatabaseConnectionBranches(session: databaseSession, showWorkspace: { showContent(.database) },
                                                        showInspector: { setInspector(true) }).id(profile.id)
                         }
+                    case let .vectorDB(profile):
+                        vectorDBRow(profile).modifier(sidebarConnectionSource(item))
+                        if vectorDBSession.connected, vectorDBSession.profile?.id == profile.id, !vectorDBTreeCollapsed {
+                            VectorDBConnectionBranches(session: vectorDBSession, showWorkspace: { showContent(.vectorDB) },
+                                                       showInspector: { setInspector(true) }).id(profile.id)
+                        }
                     case let .rdp(profile):
                         rdpRow(profile).modifier(sidebarConnectionSource(item))
                     case let .service(profile):
@@ -1116,6 +1238,13 @@ struct WorkbenchView: View {
                         }
                     }
                     try await databases.moveConnection(profile.id, to: groupID)
+                case let .vectorDB(profile):
+                    if let groupID {
+                        guard try await store.catalog().groups.contains(where: { $0.id == groupID }) else {
+                            throw ProfileValidation(message: "目标分组已不存在。")
+                        }
+                    }
+                    try await vectorDBs.moveConnection(profile.id, to: groupID)
                 }
                 revealGroup(groupID)
             }
@@ -1123,6 +1252,8 @@ struct WorkbenchView: View {
         } catch let error as ProfileValidation {
             toasts.show(.init(text: error.message, icon: "exclamationmark.circle"))
         } catch let error as JDBCError {
+            toasts.show(.init(text: error.localizedDescription, icon: "exclamationmark.circle"))
+        } catch let error as VectorDBError {
             toasts.show(.init(text: error.localizedDescription, icon: "exclamationmark.circle"))
         } catch {
             toasts.show(.init(text: "未能移动，请检查本地连接目录是否可写。", icon: "exclamationmark.circle"))
@@ -1307,6 +1438,11 @@ struct WorkbenchView: View {
                 if databaseSession.profile != nil {
                     paneOverlay(.database, left: left, right: right) {
                         JDBCWorkspace(session: databaseSession, showDrivers: { showDrivers(.database) })
+                    }
+                }
+                if vectorDBSession.profile != nil {
+                    paneOverlay(.vectorDB, left: left, right: right) {
+                        VectorDBWorkspace(session: vectorDBSession)
                     }
                 }
                 if visiblePane(for: .drivers) != nil {
@@ -1570,7 +1706,7 @@ struct WorkbenchView: View {
 
     @ViewBuilder private func recentWorkspaceAction(in pane: SessionPane) -> some View {
         // Resolve saved IDs against the current catalogs. Missing profiles leave the normal welcome actions.
-        if tabs.isEmpty, databaseSession.profile == nil, layout.pane(for: .drivers) == nil,
+        if tabs.isEmpty, databaseSession.profile == nil, vectorDBSession.profile == nil, layout.pane(for: .drivers) == nil,
            let recent = model.recentWorkspace {
             switch recent {
             case .local:
@@ -1591,6 +1727,13 @@ struct WorkbenchView: View {
                     reopenWorkspaceButton(name, icon: profile.engine.symbol) {
                         guard let current = databases.profiles.first(where: { $0.id == id }) else { return }
                         selectDatabase(current, reopening: catalog)
+                    }
+                }
+            case let .vectorDB(id):
+                if let profile = vectorDBs.profiles.first(where: { $0.id == id }) {
+                    reopenWorkspaceButton(profile.name, icon: profile.engine.symbol) {
+                        guard let current = vectorDBs.profiles.first(where: { $0.id == id }) else { return }
+                        selectVectorDB(current)
                     }
                 }
             }
@@ -1933,6 +2076,13 @@ struct WorkbenchView: View {
                     Text(verbatim: profile.engine.title).lineLimit(1)
                     if let title = databaseSession.databaseTitle { Text(verbatim: title).lineLimit(1) }
                 }
+            case .vectorDB:
+                Circle().fill(vectorDBSession.connected ? good : dim).frame(width: 6, height: 6).accessibilityHidden(true)
+                Text(vectorDBSession.operation ?? (vectorDBSession.connected ? "已连接" : "未连接")).lineLimit(1)
+                if let profile = vectorDBSession.profile {
+                    Text(verbatim: profile.engine.title).lineLimit(1)
+                    if let title = vectorDBSession.databaseTitle { Text(verbatim: title).lineLimit(1) }
+                }
             case .rdp:
                 Image(systemName: ConnectionFilter.rdp.symbol).foregroundStyle(accent).accessibilityHidden(true)
                 Text(verbatim: rdp.phase.caption).lineLimit(1)
@@ -2037,7 +2187,7 @@ struct WorkbenchView: View {
     }
 
     private func openPalette() {
-        guard draft == nil, groupEdit == nil, rdpEdit == nil, databaseEdit == nil, serviceEdit == nil else { return }
+        guard draft == nil, groupEdit == nil, rdpEdit == nil, databaseEdit == nil, vectorDBEdit == nil, serviceEdit == nil else { return }
         query = ""
         paletteOpen = true
     }
@@ -2060,6 +2210,7 @@ struct WorkbenchView: View {
             switch pendingConnection {
             case let .ssh(profile): connect(profile)
             case let .database(profile): selectDatabase(profile)
+            case let .vectorDB(profile): selectVectorDB(profile)
             case let .rdp(profile): selectRDP(profile)
             case let .service(profile): selectService(profile)
             }
@@ -2177,6 +2328,7 @@ struct WorkbenchView: View {
             model.setConnectionGroup(group.id, expanded: false)
             model.catalogDidChange()
             await databases.ungroup(group.id)
+            await vectorDBs.ungroup(group.id)
         } catch let error as ProfileValidation { storageFailure = error.message }
         catch { storageFailure = "未删除分组。请检查本地数据库是否可写。" }
     }
@@ -2267,13 +2419,25 @@ private struct RDPReplacement {
 }
 
 private enum ConnectionFilter: Hashable {
-    case ssh, database(JDBCEngine), rdp, service(ServiceKind)
+    case ssh, database(JDBCEngine), vectorDB(VectorDBEngine), rdp, service(ServiceKind)
 
     var title: String {
-        switch self { case .ssh: "SSH 服务器"; case let .database(engine): engine.title; case .rdp: "远程桌面 (RDP)"; case let .service(kind): kind.title }
+        switch self {
+        case .ssh: "SSH 服务器"
+        case let .database(engine): engine.title
+        case let .vectorDB(engine): "\(engine.title)（向量库）"
+        case .rdp: "远程桌面 (RDP)"
+        case let .service(kind): kind.title
+        }
     }
     var symbol: String {
-        switch self { case .ssh: "terminal"; case let .database(engine): engine.symbol; case .rdp: "display"; case let .service(kind): kind.symbol }
+        switch self {
+        case .ssh: "terminal"
+        case let .database(engine): engine.symbol
+        case let .vectorDB(engine): engine.symbol
+        case .rdp: "display"
+        case let .service(kind): kind.symbol
+        }
     }
 }
 
@@ -2352,17 +2516,61 @@ private struct SidebarMoveTarget: ViewModifier {
 }
 
 private enum SavedConnection: Identifiable {
-    case ssh(ConnectionProfile), database(JDBCProfile), rdp(RDPProfile), service(ServiceProfile)
+    case ssh(ConnectionProfile), database(JDBCProfile), vectorDB(VectorDBProfile), rdp(RDPProfile), service(ServiceProfile)
 
     var id: String {
-        switch self { case let .ssh(p): "ssh-\(p.id)"; case let .database(p): "jdbc-\(p.id)"; case let .rdp(p): "rdp-\(p.id)"; case let .service(p): "\(p.kind.rawValue)-\(p.id)" }
+        switch self {
+        case let .ssh(p): "ssh-\(p.id)"
+        case let .database(p): "jdbc-\(p.id)"
+        case let .vectorDB(p): "vdb-\(p.id)"
+        case let .rdp(p): "rdp-\(p.id)"
+        case let .service(p): "\(p.kind.rawValue)-\(p.id)"
+        }
     }
-    var name: String { switch self { case let .ssh(p): p.name; case let .database(p): p.name; case let .rdp(p): p.name; case let .service(p): p.name } }
-    var address: String { switch self { case let .ssh(p): p.address; case let .database(p): p.address; case let .rdp(p): p.address; case let .service(p): p.address } }
-    var groupID: UUID? { switch self { case let .ssh(p): p.groupID; case let .database(p): p.groupID; case let .rdp(p): p.groupID; case let .service(p): p.groupID } }
-    var icon: ServerIconPreset { switch self { case let .ssh(p): p.icon; case let .database(p): p.icon; case let .rdp(p): p.icon; case let .service(p): p.icon } }
+    var name: String {
+        switch self {
+        case let .ssh(p): p.name
+        case let .database(p): p.name
+        case let .vectorDB(p): p.name
+        case let .rdp(p): p.name
+        case let .service(p): p.name
+        }
+    }
+    var address: String {
+        switch self {
+        case let .ssh(p): p.address
+        case let .database(p): p.address
+        case let .vectorDB(p): p.address
+        case let .rdp(p): p.address
+        case let .service(p): p.address
+        }
+    }
+    var groupID: UUID? {
+        switch self {
+        case let .ssh(p): p.groupID
+        case let .database(p): p.groupID
+        case let .vectorDB(p): p.groupID
+        case let .rdp(p): p.groupID
+        case let .service(p): p.groupID
+        }
+    }
+    var icon: ServerIconPreset {
+        switch self {
+        case let .ssh(p): p.icon
+        case let .database(p): p.icon
+        case let .vectorDB(p): p.icon
+        case let .rdp(p): p.icon
+        case let .service(p): p.icon
+        }
+    }
     var filter: ConnectionFilter {
-        switch self { case .ssh: .ssh; case let .database(p): .database(p.engine); case .rdp: .rdp; case let .service(p): .service(p.kind) }
+        switch self {
+        case .ssh: .ssh
+        case let .database(p): .database(p.engine)
+        case let .vectorDB(p): .vectorDB(p.engine)
+        case .rdp: .rdp
+        case let .service(p): .service(p.kind)
+        }
     }
 }
 
@@ -2902,11 +3110,32 @@ private struct ConnectionGroupEditor: View {
 
 private struct NewWorkbenchConnection: View {
     private enum Kind: Hashable {
-        case standard(WorkbenchConnectionKind), rdp, service(ServiceKind)
-        static let all = WorkbenchConnectionKind.allCases.map(Self.standard) + [.rdp] + ServiceKind.allCases.map(Self.service)
-        var title: String { switch self { case let .standard(type): type.title; case .rdp: ConnectionFilter.rdp.title; case let .service(kind): kind.title } }
-        var symbol: String { switch self { case let .standard(type): type.symbol; case .rdp: ConnectionFilter.rdp.symbol; case let .service(kind): kind.symbol } }
-        var caption: String { switch self { case let .standard(type): type.caption; case .rdp: "查看和操控远程 Windows 桌面"; case let .service(kind): kind.caption } }
+        case standard(WorkbenchConnectionKind), vectorDB, rdp, service(ServiceKind)
+        static let all = WorkbenchConnectionKind.allCases.map(Self.standard) + [.vectorDB, .rdp] + ServiceKind.allCases.map(Self.service)
+        var title: String {
+            switch self {
+            case let .standard(type): type.title
+            case .vectorDB: "向量数据库"
+            case .rdp: ConnectionFilter.rdp.title
+            case let .service(kind): kind.title
+            }
+        }
+        var symbol: String {
+            switch self {
+            case let .standard(type): type.symbol
+            case .vectorDB: "cube.transparent"
+            case .rdp: ConnectionFilter.rdp.symbol
+            case let .service(kind): kind.symbol
+            }
+        }
+        var caption: String {
+            switch self {
+            case let .standard(type): type.caption
+            case .vectorDB: "连接 Milvus / Qdrant / Weaviate / pgvector / Elasticsearch，浏览并检索向量"
+            case .rdp: "查看和操控远程 Windows 桌面"
+            case let .service(kind): kind.caption
+            }
+        }
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -2919,6 +3148,7 @@ private struct NewWorkbenchConnection: View {
     let store: ProfileStore
     let saveService: (ServiceProfile, ServiceProfile?, ProfileStore.ServicePasswordChange) async throws -> Void
     let didSaveDatabase: @MainActor (JDBCProfile) -> Void
+    let didSaveVectorDB: @MainActor (VectorDBProfile) -> Void
 
     var body: some View {
         switch kind {
@@ -2931,6 +3161,8 @@ private struct NewWorkbenchConnection: View {
                                  save: saveService, chooseKind: { kind = nil })
         case .standard(.database)?:
             JDBCConnectionDialog(initial: nil, group: ssh.groupID, groups: groups, didSave: didSaveDatabase, chooseKind: { kind = nil })
+        case .vectorDB?:
+            VectorDBConnectionDialog(initial: nil, group: ssh.groupID, groups: groups, didSave: didSaveVectorDB, chooseKind: { kind = nil })
         case nil:
             VStack(alignment: .leading, spacing: 11) {
                 Text("新建连接").font(.system(size: 15, weight: .semibold))

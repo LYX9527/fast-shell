@@ -1,4 +1,4 @@
-use super::{facts, metrics, sftp, Core, Engine, EventKind, Problem, SessionId, Wake};
+use super::{docker, facts, metrics, sftp, Core, Engine, EventKind, Problem, SessionId, Wake};
 use crate::{writable_job, SshTool, MIN_BATCH};
 use russh::{client, Channel, ChannelMsg};
 use std::{future::Future, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, MutexGuard}, time::Duration};
@@ -16,13 +16,16 @@ pub(super) const MALFORMED: i32 = 5;
 const CANCELLED: i32 = 9;
 
 #[derive(Clone, Copy)]
-enum Lane { Metrics, Files, Facts }
+enum Lane { Metrics, Files, Facts, Docker }
+
+const DOCKER_TIMEOUT: Duration = Duration::from_secs(25);
 
 impl Lane {
     fn for_operation(operation: i32) -> Self {
         match operation {
             0 => Self::Metrics,
             8 => Self::Facts,
+            _ if docker::is_operation(operation) => Self::Docker,
             _ => Self::Files,
         }
     }
@@ -31,7 +34,7 @@ impl Lane {
         match self {
             Self::Metrics => Some(Duration::from_secs(5)),
             Self::Facts => Some(Duration::from_secs(60)),
-            Self::Files => None,
+            Self::Files | Self::Docker => None,
         }
     }
 }
@@ -52,14 +55,14 @@ struct LaneWork {
 
 #[derive(Default)]
 pub(crate) struct Slots {
-    work: Mutex<[LaneWork; 3]>,
-    ready: [Notify; 3],
+    work: Mutex<[LaneWork; 4]>,
+    ready: [Notify; 4],
 }
 
 fn is_transfer(operation: i32) -> bool { matches!(operation, 4 | 5 | 7 | 10 | 11) }
 
 impl Slots {
-    fn lock(&self) -> MutexGuard<'_, [LaneWork; 3]> {
+    fn lock(&self) -> MutexGuard<'_, [LaneWork; 4]> {
         self.work.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -75,6 +78,8 @@ impl Slots {
     fn has_transfer(&self) -> bool {
         self.lock()[Lane::Files as usize].slot.as_ref().is_some_and(|slot| slot.transfer)
     }
+
+    fn has_docker(&self) -> bool { self.lock()[Lane::Docker as usize].slot.is_some() }
 
     fn submit(&self, request: SshTool) -> Result<(), Problem> {
         let lane = Lane::for_operation(request.operation);
@@ -126,17 +131,22 @@ impl Slots {
 
 impl Engine {
     pub fn ssh_tool(&self, session: SessionId, tool: SshTool) -> Result<(), Problem> {
-        if tool.id <= 0 || !(0..=11).contains(&tool.operation)
+        let docker_tool = docker::is_operation(tool.operation);
+        if tool.id <= 0 || !(0..=docker::STOP).contains(&tool.operation)
             || matches!(tool.operation, 4 | 5 | 10 | 11) != tool.file.is_some()
             || tool.path.len() > 4096 || tool.other.len() > 4096
             || tool.path.chars().chain(tool.other.chars()).any(char::is_control)
-            || (matches!(tool.operation, 0 | 8) && !tool.path.is_empty())
-            || (tool.operation != 9 && matches!(tool.operation, 3 | 7 | 11) == tool.other.is_empty())
+            || (docker_tool && docker::command(&tool).is_none())
+            || (!docker_tool && matches!(tool.operation, 0 | 8) && !tool.path.is_empty())
+            || (!docker_tool && tool.operation != 9 && matches!(tool.operation, 3 | 7 | 11) == tool.other.is_empty())
             || (tool.operation == 9 && !tool.path.is_empty() && !tool.other.is_empty())
             || (matches!(tool.operation, 2..=7 | 10 | 11) && tool.path.is_empty()) {
             return Err(Problem::Invalid);
         }
         let mut state = self.core.lock();
+        if docker_tool && state.jobs.values().filter(|job| {
+            matches!(&job.wake, crate::Wake::Ssh(wake) if !job.retired && !job.closing && wake.tools.has_docker())
+        }).count() >= 3 { return Err(Problem::Limit); }
         if is_transfer(tool.operation) && state.jobs.values().filter(|job| {
             matches!(&job.wake, crate::Wake::Ssh(wake) if !job.retired && !job.closing && wake.tools.has_transfer())
         }).count() >= 3 { return Err(Problem::Limit); }
@@ -159,6 +169,7 @@ pub(super) async fn serve<H: client::Handler>(core: &Core, session: SessionId, w
         run(core, session, &wake.tools, handle, Lane::Metrics),
         run(core, session, &wake.tools, handle, Lane::Files),
         run(core, session, &wake.tools, handle, Lane::Facts),
+        run(core, session, &wake.tools, handle, Lane::Docker),
     );
 }
 
@@ -168,8 +179,19 @@ async fn run<H: client::Handler>(core: &Core, session: SessionId, slots: &Slots,
         let (job, cancel) = with_idle_cursor(slots.next(lane), &mut cursor, slots).await;
         let id = job.id;
         let result = match lane {
-            Lane::Metrics => run_probe(handle, &cancel, metrics::COMMAND, metrics::MAX_OUTPUT, metrics::parse).await,
-            Lane::Facts => run_probe(handle, &cancel, facts::COMMAND, facts::MAX_OUTPUT, facts::parse).await,
+            Lane::Metrics => run_command(handle, &cancel, metrics::COMMAND, metrics::MAX_OUTPUT, PROBE_TIMEOUT, |bytes| metrics::parse(&bytes)).await,
+            Lane::Facts => run_command(handle, &cancel, facts::COMMAND, facts::MAX_OUTPUT, PROBE_TIMEOUT, |bytes| facts::parse(&bytes)).await,
+            Lane::Docker => match docker::command(&job) {
+                Some(command) => {
+                    let duration = match job.operation {
+                        docker::PROBE => PROBE_TIMEOUT,
+                        docker::START | docker::STOP => DOCKER_TIMEOUT,
+                        _ => PAGE_TIMEOUT,
+                    };
+                    run_command(handle, &cancel, &command, MIN_BATCH, duration, Ok).await
+                }
+                None => Err(REFUSED),
+            },
             Lane::Files if job.operation == 9 => {
                 run_page(open_sftp(handle), job, &cancel, &mut cursor, slots).await
             }
@@ -207,11 +229,11 @@ impl Drop for CloseProbeOnDrop {
     }
 }
 
-async fn run_probe<H: client::Handler>(
-    handle: &client::Handle<H>, cancel: &Notify, command: &'static str, max: usize,
-    parse: fn(&[u8]) -> Result<Vec<u8>, i32>,
+async fn run_command<H: client::Handler>(
+    handle: &client::Handle<H>, cancel: &Notify, command: &str, max: usize, duration: Duration,
+    parse: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, i32>,
 ) -> Result<Vec<u8>, i32> {
-    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let deadline = Instant::now() + duration;
     let result = tokio::select! {
         biased;
         _ = cancel.notified() => return Err(CANCELLED),
@@ -219,7 +241,7 @@ async fn run_probe<H: client::Handler>(
             let channel = handle.channel_open_session().await.map_err(|_| UNAVAILABLE)?;
             let mut channel = CloseProbeOnDrop(Some(channel));
             let output = collect_probe(channel.0.as_mut().unwrap(), command, max, deadline).await?;
-            parse(&output)
+            parse(output)
         }) => result.unwrap_or(Err(TIMED_OUT)),
     };
     // Tokio's Timeout checks the inner future first; never surface a late sample.
@@ -227,7 +249,7 @@ async fn run_probe<H: client::Handler>(
 }
 
 async fn collect_probe(
-    channel: &mut Channel<client::Msg>, command: &'static str, max: usize, deadline: Instant,
+    channel: &mut Channel<client::Msg>, command: &str, max: usize, deadline: Instant,
 ) -> Result<Vec<u8>, i32> {
     channel.exec(true, command).await.map_err(|_| UNAVAILABLE)?;
     channel.eof().await.map_err(|_| UNAVAILABLE)?;

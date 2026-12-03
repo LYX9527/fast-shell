@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import Observation
@@ -19,10 +20,6 @@ struct TransferRequest {
     // A chosen directory for downloads, a chosen regular file for uploads.
     let localURL: URL
     let sizeHint: UInt64?
-
-    var downloadURL: URL? {
-        direction == .download ? localURL.appendingPathComponent(name, isDirectory: false) : nil
-    }
 }
 
 struct TransferJob: Identifiable {
@@ -43,6 +40,7 @@ struct TransferJob: Identifiable {
     var sampleTime: ContinuousClock.Instant?
     var bytesPerSecond: Double?
     var sessionEnded = false
+    var savedDownloadURL: URL?
 
     var fraction: Double? {
         guard let progress, let total = progress.total else { return nil }
@@ -78,9 +76,9 @@ extension Duration {
 @MainActor @Observable
 final class TransferQueue {
     typealias Report = @MainActor (SSHTransferProgress) -> Void
-    typealias Runner = @MainActor (TransferRequest, @escaping Report) async throws -> Void
+    // Downloads return the path actually published; uploads have no local result.
+    typealias Runner = @MainActor (TransferRequest, @escaping Report) async throws -> URL?
     typealias Settlement = @MainActor (TransferJob) -> Void
-    struct AdmissionBusy: Error {}
 
     private(set) var jobs: [TransferJob] = []
     private(set) var activeSessions: Set<UInt64> = []
@@ -205,26 +203,16 @@ final class TransferQueue {
     }
 
     private func execute(_ job: TransferJob) async {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(45))
         do {
-            while true {
-                try Task.checkCancellation()
-                do {
-                    try await run(job.request) { [weak self] progress in self?.report(progress, for: job.id) }
-                    break
-                } catch is AdmissionBusy {
-                    // Only retry rejected admission: no remote work has started on this attempt.
-                    guard ContinuousClock.now < deadline else { throw TransferIssue("文件通道仍在使用，请稍后重试。") }
-                    try await Task.sleep(for: .milliseconds(200))
-                }
-            }
-            finish(job.id, state: .completed)
+            try Task.checkCancellation()
+            let url = try await run(job.request) { [weak self] progress in self?.report(progress, for: job.id) }
+            finish(job.id, state: .completed, savedDownloadURL: url)
         } catch {
             let current = jobs.first { $0.id == job.id }
             let state: TransferJob.State
             if current?.state == .cancelling { state = .cancelled }
             else if current?.sessionEnded == true { state = .failed("SSH 会话已结束，传输中断。") }
-            else if error is SFTPDownload.Collision { state = .skipped }
+            else if job.request.direction == .upload, error is SFTPDownload.Collision { state = .skipped }
             else if error is CancellationError { state = .cancelled }
             else { state = .failed(error.localizedDescription) }
             finish(job.id, state: state)
@@ -237,11 +225,12 @@ final class TransferQueue {
         jobs[index].report(progress, at: .now)
     }
 
-    private func finish(_ id: UUID, state: TransferJob.State) {
+    private func finish(_ id: UUID, state: TransferJob.State, savedDownloadURL: URL? = nil) {
         guard let index = jobs.firstIndex(where: { $0.id == id && !$0.state.terminal }) else { return }
         if running.removeValue(forKey: id) != nil { activeSessions.remove(jobs[index].request.session) }
         pendingCount -= 1
         jobs[index].state = state
+        jobs[index].savedDownloadURL = savedDownloadURL
         if let started = jobs[index].started { jobs[index].elapsed = started.duration(to: .now) }
         let job = jobs[index]
         let settled = settlements[id]
@@ -274,13 +263,40 @@ enum SFTPPathSafety {
     }
 }
 
-/// A staged download never exposes partial bytes at the destination and cannot replace any entry.
+/// Stage on the destination filesystem, exposing only finished downloads. Publication
+/// is exclusive unless the user explicitly approves replacing a regular file.
 enum SFTPDownload {
     struct Collision: Error {}
 
-    @MainActor
-    static func save(named name: String, to folder: URL, receive: (Int32) async throws -> Void) async throws {
+    enum Decision: Equatable { case overwrite, cancel, keepBoth }
+
+    struct Conflict {
+        let destination: URL
+        let canOverwrite: Bool
+    }
+
+    private struct Entry: Equatable {
+        let info: stat
+        var isRegular: Bool { info.st_mode & S_IFMT == S_IFREG }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            let a = lhs.info, b = rhs.info
+            return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_mode == b.st_mode && a.st_size == b.st_size &&
+                a.st_birthtimespec.tv_sec == b.st_birthtimespec.tv_sec && a.st_birthtimespec.tv_nsec == b.st_birthtimespec.tv_nsec &&
+                a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec &&
+                a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec
+        }
+    }
+
+    private enum Policy { case exclusive, overwrite(Entry), keepBoth }
+
+    @discardableResult @MainActor
+    static func save(named name: String, to folder: URL,
+                     onConflict: (Conflict) async throws -> Decision = { _ in throw Collision() },
+                     receive: (Int32) async throws -> Void) async throws -> URL {
         guard folder.isFileURL, SFTPPathSafety.isSafeName(name) else { throw TransferIssue("请选择有效的本机保存位置。") }
+        try Task.checkCancellation()
+        let destination = folder.appendingPathComponent(name, isDirectory: false)
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         let directory = folder.withUnsafeFileSystemRepresentation { path in
@@ -289,9 +305,20 @@ enum SFTPDownload {
         guard directory >= 0 else { throw TransferIssue("无法打开所选本机文件夹。") }
         defer { _ = Darwin.close(directory) }
 
-        var existing = stat()
-        if Darwin.fstatat(directory, name, &existing, AT_SYMLINK_NOFOLLOW) == 0 { throw Collision() }
-        guard errno == ENOENT else { throw TransferIssue("无法检查本机目标。") }
+        func resolve(_ entry: Entry) async throws -> Policy {
+            let choice = try await onConflict(Conflict(destination: destination, canOverwrite: entry.isRegular))
+            try Task.checkCancellation()
+            switch choice {
+            case .cancel: throw CancellationError()
+            case .keepBoth: return .keepBoth
+            case .overwrite:
+                guard entry.isRegular else { throw TransferIssue("只能覆盖普通文件，不会替换文件夹或链接。") }
+                return .overwrite(entry)
+            }
+        }
+
+        var policy: Policy = .exclusive
+        if let existing = try entry(in: directory, named: name) { policy = try await resolve(existing) }
         let staging = ".fastshell-\(UUID().uuidString).part"
         let fd = Darwin.openat(directory, staging, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
         guard fd >= 0 else { throw TransferIssue("无法在所选目录创建临时文件。请检查本机权限和可用空间。") }
@@ -301,12 +328,111 @@ enum SFTPDownload {
             if !published { _ = Darwin.unlinkat(directory, staging, 0) }
         }
         try await receive(fd)
-        try Task.checkCancellation()
-        if Darwin.renameatx_np(directory, staging, directory, name, UInt32(RENAME_EXCL)) != 0 {
-            if errno == EEXIST { throw Collision() }
-            throw TransferIssue("无法在此位置以不覆盖的方式保存文件。请选择其他位置。")
+        while true {
+            try Task.checkCancellation()
+            switch policy {
+            case .exclusive:
+                if try publishExclusively(directory, staging, name) { published = true; return destination }
+                if let existing = try entry(in: directory, named: name) { policy = try await resolve(existing) }
+            case let .overwrite(confirmed):
+                // Recheck without following links, after receiving the bytes and all prompts.
+                // If that entry vanished, fall back to exclusive publication.
+                guard let current = try entry(in: directory, named: name) else { policy = .exclusive; continue }
+                guard current == confirmed else { policy = try await resolve(current); continue }
+                // macOS has no compare-and-replace rename by inode. Do not suspend between
+                // checking the entry and atomically replacing the explicitly confirmed path.
+                guard Darwin.renameat(directory, staging, directory, name) == 0 else {
+                    throw TransferIssue("无法覆盖所选本机文件；原文件未被替换。")
+                }
+                published = true
+                return destination
+            case .keepBoth:
+                let candidate = try await publishCopy(directory, staging, name)
+                published = true
+                return folder.appendingPathComponent(candidate, isDirectory: false)
+            }
         }
-        published = true
+    }
+
+    private static func entry(in directory: Int32, named name: String) throws -> Entry? {
+        var info = stat()
+        if Darwin.fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 { return Entry(info: info) }
+        if errno == ENOENT { return nil }
+        throw TransferIssue("无法检查本机目标。")
+    }
+
+    private static func publishExclusively(_ directory: Int32, _ staging: String, _ name: String) throws -> Bool {
+        if Darwin.renameatx_np(directory, staging, directory, name, UInt32(RENAME_EXCL)) == 0 { return true }
+        if errno == EEXIST { return false }
+        throw TransferIssue("无法在此位置以不覆盖的方式保存文件。请选择其他位置。")
+    }
+
+    @MainActor
+    private static func publishCopy(_ directory: Int32, _ staging: String, _ name: String) async throws -> String {
+        let dot = name.lastIndex(of: ".").flatMap { $0 != name.startIndex && name.index(after: $0) != name.endIndex ? $0 : nil }
+        let stem = dot.map { name[..<$0] } ?? name[...]
+        let suffix = dot.map { name[$0...] } ?? ""
+        for number in 1..<Int.max {
+            if number.isMultiple(of: 128) { await Task.yield() }
+            try Task.checkCancellation()
+            let candidate = "\(stem) (\(number))\(suffix)"
+            if try publishExclusively(directory, staging, candidate) { return candidate }
+        }
+        throw TransferIssue("无法为下载文件找到可用的名称。")
+    }
+}
+
+/// Serialize prompts across transfer lanes, not the transfers themselves. Attach to
+/// the session's current workbench (or its open sheet, e.g. the transfer center).
+@MainActor
+final class DownloadConflictPresenter {
+    private var active: (id: UUID, window: NSWindow, alert: NSAlert)?
+
+    func resolve(_ conflict: SFTPDownload.Conflict, window: () -> NSWindow?) async throws -> SFTPDownload.Decision {
+        let parent: NSWindow
+        while true {
+            try Task.checkCancellation()
+            guard var host = window() else { throw TransferIssue("无法显示同名确认；未覆盖目标文件。") }
+            while let child = host.attachedSheet { host = child }
+            // A just-dismissed folder picker can still be attached for an animation frame.
+            if active == nil, !(host is NSSavePanel) { parent = host; break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let id = UUID()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "本机已有同名条目"
+        let detail = conflict.canOverwrite ? "覆盖会替换现有文件。保留两份会用新名称保存下载。" : "目标不是普通文件，不能覆盖。请选择保留两份或取消。"
+        alert.informativeText = "\(conflict.destination.path)\n\n\(detail)"
+        let keepBoth = alert.addButton(withTitle: "保留两份")
+        keepBoth.keyEquivalent = ""
+        let cancel = alert.addButton(withTitle: "取消")
+        cancel.keyEquivalent = "\u{1b}"
+        let overwrite = alert.addButton(withTitle: "覆盖")
+        overwrite.keyEquivalent = ""
+        overwrite.hasDestructiveAction = true
+        overwrite.isEnabled = conflict.canOverwrite
+        alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+        return try await withTaskCancellationHandler {
+            let response = await withCheckedContinuation { continuation in
+                active = (id, parent, alert)
+                alert.beginSheetModal(for: parent) { response in continuation.resume(returning: response) }
+            }
+            active = nil
+            try Task.checkCancellation()
+            switch response {
+            case .alertFirstButtonReturn: return .keepBoth
+            case .alertThirdButtonReturn where conflict.canOverwrite: return .overwrite
+            default: return .cancel
+            }
+        } onCancel: {
+            Task { @MainActor in self.dismiss(id) }
+        }
+    }
+
+    private func dismiss(_ id: UUID) {
+        guard let active, active.id == id else { return }
+        active.window.endSheet(active.alert.window, returnCode: .cancel)
     }
 }
 

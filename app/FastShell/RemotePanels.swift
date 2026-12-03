@@ -167,6 +167,14 @@ struct ServerResourcesPanel: View {
 final class SessionPanelCache {
     private var samplers: [UInt64: ResourceSampler] = [:]
     private var browsers: [UInt64: RemoteFilesSession] = [:]
+    private var dockerSessions: [UInt64: DockerInspectorSession] = [:]
+
+    func docker(for session: UInt64) -> DockerInspectorSession {
+        if let existing = dockerSessions[session] { return existing }
+        let docker = DockerInspectorSession()
+        dockerSessions[session] = docker
+        return docker
+    }
 
     func sampler(for session: UInt64) -> ResourceSampler {
         if let existing = samplers[session] { return existing }
@@ -186,6 +194,7 @@ final class SessionPanelCache {
         let remaining = Set(sessions)
         for key in samplers.keys.filter({ !remaining.contains($0) }) { samplers.removeValue(forKey: key)?.stop() }
         for key in browsers.keys.filter({ !remaining.contains($0) }) { browsers.removeValue(forKey: key)?.stop() }
+        for key in dockerSessions.keys.filter({ !remaining.contains($0) }) { dockerSessions.removeValue(forKey: key)?.stop() }
     }
 }
 
@@ -487,7 +496,13 @@ final class RemoteFilesSession {
     fileprivate var followsTerminal = false {
         didSet { if !followsTerminal { followedReport = nil } }
     }
-    private var followedReport: UInt64?
+    fileprivate var followedReport: UInt64?
+    fileprivate var composeRequest: (token: UUID, path: DockerComposePath)?
+    fileprivate var located: (token: UUID, entry: [UInt8])?
+
+    func locateComposeFile(_ file: DockerComposePath) {
+        composeRequest = (UUID(), file)
+    }
 
     func takeFollowDirectory(_ report: TerminalDirectoryReport?, idle: Bool, currentPath: String?) -> String? {
         guard followsTerminal, idle, let report, report.revision != followedReport,
@@ -519,6 +534,8 @@ final class RemoteFilesSession {
         clipboard = nil
         selection.clear()
         feedback = nil
+        composeRequest = nil
+        located = nil
     }
 }
 
@@ -683,6 +700,7 @@ struct RemoteFilesPanel: View {
         .onChange(of: fileIdle) { reconcile() }
         .onChange(of: browser.needsTransferRefresh) { reconcile() }
         .onChange(of: terminalReport) { reconcile() }
+        .onChange(of: browser.composeRequest?.token) { locateComposeFile() }
         .onChange(of: browser.followsTerminal) { _, enabled in
             trackTerminalPrompt(enabled)
             reconcile()
@@ -762,7 +780,7 @@ struct RemoteFilesPanel: View {
             PanelRule()
             HStack(alignment: .center, spacing: 10) {
                 if work == nil && !transferActive && feedback == nil && connected && chooser == nil {
-                    PanelNote("文件可在双栏间拖放；也可从访达拖到右栏。同名文件不会被覆盖。")
+                    PanelNote("文件可在双栏间拖放，也可从访达拖到右栏。下载同名文件时会询问如何处理。")
                 } else {
                     footer.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1082,11 +1100,18 @@ struct RemoteFilesPanel: View {
             if directory.entries.isEmpty {
                 PanelNote(directory.cursor == nil ? "没有可显示的条目。" : "这批没有可显示的条目，可继续加载。").padding(9)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 1) {
-                        ForEach(directory.entries) { entry in fileRow(entry, in: directory) }
-                    }.padding(4)
-                }.accessibilityLabel("远端文件")
+                GeometryReader { proxy in
+                    ScrollViewReader { scroll in
+                        ScrollView {
+                            LazyVStack(spacing: 1) {
+                                ForEach(directory.entries) { entry in fileRow(entry, in: directory, listWidth: proxy.size.width) }
+                            }.padding(4)
+                        }.accessibilityLabel("远端文件")
+                        .onChange(of: browser.located?.token, initial: true) { _, _ in
+                            if let located = browser.located { scroll.scrollTo(located.entry, anchor: .center) }
+                        }
+                    }
+                }
             }
         } else {
             directoryPlaceholder
@@ -1114,11 +1139,15 @@ struct RemoteFilesPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    @ViewBuilder private func fileRow(_ entry: RemoteEntry, in directory: RemoteDirectory, wide: Bool = false) -> some View {
+    private func fileRow(_ entry: RemoteEntry, in directory: RemoteDirectory, wide: Bool = false, listWidth: CGFloat = 0) -> some View {
+        fileRowContent(entry, in: directory, wide: wide, listWidth: listWidth).help(entry.metadataHelp)
+    }
+
+    @ViewBuilder private func fileRowContent(_ entry: RemoteEntry, in directory: RemoteDirectory, wide: Bool, listWidth: CGFloat) -> some View {
         switch entry.kind {
         case .folder:
             let path = directory.child(entry.name)
-            Button { begin(.list(path)) } label: { rowLabel(entry, wide: wide) }
+            Button { begin(.list(path)) } label: { rowLabel(entry, wide: wide, listWidth: listWidth) }
                 .buttonStyle(PanelRowStyle(selected: false, wide: wide)).disabled(!fileIdle || !Self.canBrowse(path))
                 .accessibilityHint("打开此文件夹。右键查看文件夹操作。")
                 .workbenchContextMenu(entry.name) {
@@ -1132,14 +1161,14 @@ struct RemoteFilesPanel: View {
             let selected = selection.contains(entry.id)
             let canEditText = canMutate && !selection.isBatch
             let editText: @MainActor @Sendable () -> Void = { begin(.editText(name: entry.name, path: directory.child(entry.name))) }
-            Button { selection.select(entry.id) } label: {
+            Button { browser.located = nil; selection.select(entry.id) } label: {
                 HStack(spacing: 5) {
                     if selection.isBatch {
                         Image(systemName: selected ? "checkmark.square.fill" : "square")
                             .font(.system(size: 11)).foregroundStyle(selected ? PanelPalette.accent : PanelPalette.muted)
                             .accessibilityHidden(true)
                     }
-                    rowLabel(entry, wide: wide)
+                    rowLabel(entry, wide: wide, listWidth: listWidth)
                 }
             }
             .buttonStyle(PanelRowStyle(selected: selected, wide: wide))
@@ -1166,31 +1195,38 @@ struct RemoteFilesPanel: View {
                 ]
             }
         case .link, .unknown:
-            rowLabel(entry, wide: wide).padding(.horizontal, 5).frame(minHeight: wide ? 28 : 23)
+            let located = browser.located?.entry == entry.id
+            rowLabel(entry, wide: wide, listWidth: listWidth).padding(.horizontal, 5).frame(minHeight: wide ? 28 : 23)
                 .foregroundStyle(PanelPalette.muted)
-                .help(entry.kind == .link ? "符号链接不会被打开或跟随" : "不支持操作此类型的条目")
+                .background(located ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 4))
+                .accessibilityAddTraits(located ? .isSelected : [])
         }
     }
 
-    @ViewBuilder private func rowLabel(_ entry: RemoteEntry, wide: Bool) -> some View {
+    @ViewBuilder private func rowLabel(_ entry: RemoteEntry, wide: Bool, listWidth: CGFloat) -> some View {
         if wide {
-            FileTableRow(name: entry.name, kind: entry.kind, size: entry.size, modified: entry.modified)
+            FileTableRow(name: entry.name, kind: entry.kind, size: entry.size, modified: entry.modified, metadataHelp: entry.metadataHelp)
         } else {
-            compactRowLabel(entry)
+            compactRowLabel(entry, listWidth: listWidth)
         }
     }
 
-    private func compactRowLabel(_ entry: RemoteEntry) -> some View {
+    private func compactRowLabel(_ entry: RemoteEntry, listWidth: CGFloat) -> some View {
         HStack(spacing: 6) {
             Image(systemName: entry.kind.symbol)
                 .foregroundStyle(entry.kind == .folder ? PanelPalette.accent : PanelPalette.muted)
                 .frame(width: 13).accessibilityHidden(true)
-            Text(verbatim: entry.name).lineLimit(1).truncationMode(.middle).help(entry.name)
-            Spacer(minLength: 3)
-            if let size = entry.size, entry.kind == .file {
-                Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
-                    .font(.system(size: 10)).monospacedDigit().foregroundStyle(PanelPalette.muted)
+            Text(verbatim: entry.name).lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if listWidth >= 305 {
+                fileMetadata(entry.modified?.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute()) ?? "—", width: 92)
             }
+            if listWidth >= 396 {
+                fileMetadata(entry.ownerText ?? "—", width: 84)
+            }
+            fileMetadata(entry.kind == .file ? entry.size.map {
+                ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .file)
+            } ?? "—" : "", width: 65, alignment: .trailing)
             if entry.kind == .folder {
                 Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(PanelPalette.muted)
                     .accessibilityHidden(true)
@@ -1198,7 +1234,12 @@ struct RemoteFilesPanel: View {
         }
         .font(.system(size: 11)).frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine).accessibilityLabel(Text(verbatim: "\(entry.name)，\(entry.kind.caption)"))
-        .accessibilityValue(entry.kind == .file ? entry.size.map { "\($0) 字节" } ?? "大小未知" : "")
+        .accessibilityValue(Text(verbatim: entry.fileAttributes))
+    }
+
+    private func fileMetadata(_ text: String, width: CGFloat, alignment: Alignment = .leading) -> some View {
+        Text(verbatim: text).font(.system(size: 10)).monospacedDigit().foregroundStyle(PanelPalette.muted)
+            .lineLimit(1).frame(width: width, alignment: alignment)
     }
 
     @ViewBuilder private var footer: some View {
@@ -1260,6 +1301,10 @@ struct RemoteFilesPanel: View {
 
     private func reconcile() {
         if available {
+            if case .locateCompose? = work {
+                if browser.followsTerminal { browser.followedReport = terminalReport?.revision }
+                return
+            }
             if let path = browser.takeFollowDirectory(terminalReport, idle: fileIdle && pendingDrop == nil,
                                                       currentPath: directory?.path) {
                 begin(.list(path))
@@ -1285,6 +1330,20 @@ struct RemoteFilesPanel: View {
             self.deleteAlert = nil
             deleteAlert.window.sheetParent?.endSheet(deleteAlert.window, returnCode: .cancel)
         }
+    }
+
+    private func locateComposeFile() {
+        guard let request = browser.composeRequest else { return }
+        browser.composeRequest = nil
+        guard fileIdle, pendingDrop == nil, !expanded else {
+            feedback = FileFeedback("SFTP 正忙，完成当前操作后可重新定位。", color: PanelPalette.warning)
+            return
+        }
+        guard Self.canBrowse(request.path.path), RemoteEntry.isSafeName(request.path.name) else {
+            feedback = FileFeedback("Compose 标记中的路径无法在 SFTP 安全浏览。", color: PanelPalette.warning)
+            return
+        }
+        begin(.locateCompose(request.path))
     }
 
     private func cancelWork() {
@@ -1320,6 +1379,8 @@ struct RemoteFilesPanel: View {
                 switch operation {
                 case let .list(path):
                     try await load(path)
+                case let .locateCompose(file):
+                    try await selectComposeFile(file)
                 case .nextPage:
                     try await loadNextPage()
                 case let .mkdir(path):
@@ -1367,7 +1428,10 @@ struct RemoteFilesPanel: View {
                     if operation.changesRemote { message += "请刷新目录确认结果。" }
                     feedback = FileFeedback(message, color: PanelPalette.warning)
                 } else {
-                    var message = operation.isListing ? listingFailure(error) : error.localizedDescription
+                    var message: String
+                    if case .locateCompose = operation {
+                        message = "未能定位 Compose 配置文件：\((error as? PanelProblem)?.message ?? listingFailure(error))"
+                    } else { message = operation.isListing ? listingFailure(error) : error.localizedDescription }
                     if operation.changesRemote { message += " 请刷新目录确认远端状态。" }
                     feedback = FileFeedback(message, color: PanelPalette.error)
                 }
@@ -1376,6 +1440,7 @@ struct RemoteFilesPanel: View {
     }
 
     private func load(_ path: String) async throws {
+        browser.located = nil
         browser.lastListPath = path
         if directory?.cursor != nil { browser.pageInterrupted = true }
         let bytes = try await model.sshTool(session, operation: 9, path: path)
@@ -1388,6 +1453,25 @@ struct RemoteFilesPanel: View {
         selection.clear()
         browser.needsRefresh = false
         browser.needsTransferRefresh = false
+    }
+
+    private func selectComposeFile(_ file: DockerComposePath) async throws {
+        try await load(file.directory)
+        let id = Array(file.name.utf8)
+        let deadline = ContinuousClock.now + .seconds(15)
+        for page in 0..<8 {
+            if let entry = directory?.entries.first(where: { $0.id == id }) {
+                guard entry.kind == .file || entry.kind == .link else { throw PanelProblem("标记路径不是可定位的文件。") }
+                selection.select(entry.id)
+                browser.located = (UUID(), entry.id)
+                return
+            }
+            guard let directory, directory.cursor != nil else { throw PanelProblem("远端目录中找不到该文件。") }
+            guard page < 7, directory.allowsAnotherPage, ContinuousClock.now < deadline else { break }
+            do { try await loadNextPage() }
+            catch { browser.pageInterrupted = true; throw error }
+        }
+        throw PanelProblem("目录较大，已保留已加载的条目。可继续加载以查找该文件。")
     }
 
     private func loadNextPage() async throws {
@@ -1500,7 +1584,7 @@ struct RemoteFilesPanel: View {
         let panel = NSOpenPanel()
         panel.title = entries.count == 1 ? "下载 \(entries[0].name)" : "下载 \(entries.count) 个文件"
         panel.prompt = "下载到此处"
-        panel.message = "选择保存所选文件的本机文件夹。同名条目会被跳过，不会覆盖或自动打开。"
+        panel.message = "选择保存所选文件的本机文件夹。若有同名条目，将询问如何处理。"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
@@ -1962,6 +2046,7 @@ private struct FileTableRow: View {
     let size: UInt64?
     let modified: Date?
     var marked: Bool?
+    var metadataHelp: String?
 
     var body: some View {
         HStack(spacing: FileColumns.spacing) {
@@ -1972,7 +2057,7 @@ private struct FileTableRow: View {
                 }
                 Image(systemName: kind.symbol).foregroundStyle(kind == .folder ? PanelPalette.accent : PanelPalette.muted)
                     .frame(width: 14).accessibilityHidden(true)
-                Text(verbatim: name).lineLimit(1).truncationMode(.middle).help(name)
+                Text(verbatim: name).lineLimit(1).truncationMode(.middle).help(metadataHelp ?? name)
             }.frame(maxWidth: .infinity, alignment: .leading)
             if wide {
                 Text(verbatim: modified?.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute()) ?? "—")
@@ -2058,8 +2143,9 @@ struct RemoteFileBatch {
 private enum FileWork {
     case list(String), nextPage, mkdir(String), rename(String, String), remote(RemoteFileBatch)
     case editText(name: String, path: String)
+    case locateCompose(DockerComposePath)
 
-    var isListing: Bool { switch self { case .list, .nextPage: true; default: false } }
+    var isListing: Bool { switch self { case .list, .nextPage, .locateCompose: true; default: false } }
     var isTextEdit: Bool { if case .editText = self { return true }; return false }
     var changesRemote: Bool {
         switch self { case .mkdir, .rename: true; default: false }
@@ -2075,6 +2161,7 @@ private enum FileWork {
         switch self {
         case .list: "正在读取目录…"
         case .nextPage: "正在加载更多条目…"
+        case .locateCompose: "正在定位 Compose 配置文件…"
         case .mkdir: "正在新建文件夹…"
         case .rename: "正在重命名文件…"
         case .editText: "正在读取文件开头，识别文本编码…"
@@ -2084,6 +2171,7 @@ private enum FileWork {
     var success: String? {
         switch self {
         case .list, .nextPage, .remote, .editText: nil
+        case .locateCompose: "已在 SFTP 定位 Compose 配置文件。"
         case .mkdir: "文件夹已新建。"
         case .rename: "文件已重命名。"
         }
@@ -2231,7 +2319,7 @@ struct RemoteDirectory {
         var names = Set<[UInt8]>()
         for row in lines {
             let fields = row.split(separator: 9, omittingEmptySubsequences: false)
-            guard fields.count == 3 || fields.count == 4,
+            guard (3...5).contains(fields.count),
                   let kind = RemoteEntry.Kind(rawValue: String(decoding: fields[0], as: UTF8.self)),
                   let nameBytes = fields.last, let name = String(bytes: nameBytes, encoding: .utf8), RemoteEntry.isSafeName(name),
                   names.insert(Array(nameBytes)).inserted else {
@@ -2240,14 +2328,13 @@ struct RemoteDirectory {
             let rawSize = String(decoding: fields[1], as: UTF8.self)
             let size = UInt64(rawSize)
             guard rawSize == "-" || size != nil else { throw PanelProblem("目录条目的文件大小无效。") }
-            let modified: Date?
-            if fields.count == 4 {
-                guard let seconds = UInt32(String(decoding: fields[2], as: UTF8.self)) else {
-                    throw PanelProblem("目录条目的修改时间无效。")
-                }
-                modified = Date(timeIntervalSince1970: TimeInterval(seconds))
-            } else { modified = nil }
-            entries.append(RemoteEntry(name: name, kind: kind, size: size, modified: modified))
+            let rawModified = fields.count >= 4 ? String(decoding: fields[2], as: UTF8.self) : "-"
+            let rawOwner = fields.count == 5 ? String(decoding: fields[3], as: UTF8.self) : "-"
+            let seconds = UInt32(rawModified), uid = UInt32(rawOwner)
+            guard rawModified == "-" || seconds != nil else { throw PanelProblem("目录条目的修改时间无效。") }
+            guard rawOwner == "-" || uid != nil else { throw PanelProblem("目录条目的属主 UID 无效。") }
+            let modified = seconds.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            entries.append(RemoteEntry(name: name, kind: kind, size: size, modified: modified, ownerUID: uid))
         }
         self.init(path: path, entries: entries, cursor: cursor, encodedBytes: bytes.count)
     }
@@ -2297,6 +2384,23 @@ struct RemoteEntry: Identifiable {
     let kind: Kind
     let size: UInt64?
     let modified: Date?
+    let ownerUID: UInt32?
+
+    var ownerText: String? { ownerUID.map { "UID \($0)" } }
+
+    var metadataDescription: String {
+        let time = modified?.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits)
+            .hour().minute().second().timeZone(.specificName(.short)))
+        return "修改时间：\(time ?? "未提供")\n属主：\(ownerText ?? "未提供")"
+    }
+
+    var fileAttributes: String {
+        let sizeLine = kind == .file ? "大小：\(size.map { "\($0) 字节" } ?? "未提供")\n" : ""
+        return sizeLine + metadataDescription
+    }
+
+    var metadataHelp: String { "\(name) · \(kind.caption)\n\(fileAttributes)" }
+
     // Swift String equality folds canonically equivalent Unicode; remote names are byte identities.
     var id: [UInt8] { Array(name.utf8) }
 

@@ -18,9 +18,16 @@ FastShell brings your local terminal, SSH, SFTP, databases, and Windows Remote D
 | **Query and edit databases** | MySQL, MariaDB, PostgreSQL, and SQLite. Browse databases, tables, and schemas; get dialect-aware SQL completion; filter and sort rows; and open long text or JSON right in a cell. |
 | **Use Windows Remote Desktop** | Keyboard and mouse input, common Windows key combinations, and two-way clipboard transfer for plain text and files. Full-screen sessions open in a separate window so the main workspace stays usable. |
 
+## 0.5.x preview: Redis, MQTT, and Kafka
+
+- **Redis:** Connect to a standalone TCP or TLS instance with ACL credentials, then select a database. View per-database key counts and refresh server, memory, and connection stats; browse or edit keys and run individual data commands in the selected database.
+- **MQTT:** Use MQTT 3.1, 3.1.1, or 5.0 over TCP, TLS, WS, or WSS. Topic filters and QoS are stored locally and restored on your next manual connection. Publishing supports QoS and retain; message history stays in the current tab.
+- **Kafka:** Connect using SSL or mTLS, or use SASL PLAIN, SCRAM-SHA-256, or SCRAM-SHA-512. Browse brokers, topics, partitions, configs, and consumer groups. Start receiving by partition, time, or offset, then pause or resume without joining a group or committing offsets. Filter by key or value and inspect automatically formatted JSON. Publish individual records, create or delete topics, and inspect group members and lag.
+- Redis and MQTT need no additional drivers. Kafka and database drivers are **downloaded on demand**; no broker is bundled. See the [service workbench guide](docs/service-workbench-0.5.md) for authentication options, limits, and verification.
+
 ## Everyday workflows
 
-- **Organize connections.** Put SSH, database, and RDP connections into nested groups, and pick icons for individual connections or groups. Hover to see the host and port, or use quick search to find a saved connection.
+- **Organize connections.** Put SSH, database, RDP, Redis, MQTT, and Kafka connections into nested groups, and pick icons for individual connections or groups. Hover to see the host and port, or use quick search to find a saved connection.
 - **Read the full database value.** Drag table headers to resize columns and scroll horizontally to see more columns. Double-click a cell to open its editor, then scroll inside it to read long values. Press `Enter` to save, `Shift+Enter` for a new line, or `Esc` to cancel. FastShell only writes changes back when it can safely identify and verify the original row. SQLite files open read-only.
 - **Move content between Mac and Windows.** Use clipboard commands or the remote desktop toolbar to transfer text and files. The Windows host must allow clipboard redirection.
 - **Bring your existing connections.** Preview and import OpenSSH configurations or Navicat NCX files. Importing does not connect to servers or overwrite existing connections. Passwords you choose to save are encrypted locally and only copied when you explicitly ask.
@@ -28,8 +35,8 @@ FastShell brings your local terminal, SSH, SFTP, databases, and Windows Remote D
 ## Get started
 
 1. Open FastShell on an **Apple Silicon Mac running macOS 14 or later**. If you have a `.dmg`, drag `FastShell.app` into Applications.
-2. Press `⌘T` for a local terminal, or use `+` in the connections sidebar to add an SSH, database, or RDP connection. Saving a profile does not connect automatically. Double-click the saved profile to connect.
-3. For databases, install the required runtime and engine driver from the in-app driver manager. For RDP, enable Remote Desktop and Network Level Authentication (NLA) on the Windows host.
+2. Press `⌘T` for a local terminal, or use `+` in the sidebar to add a connection. Opening a Redis, MQTT, or Kafka profile only opens the tab. Click Connect to go online; Disconnect keeps the tab open. Double-click to open SSH or RDP.
+3. Open Driver Management from the sidebar filter menu to check or install components under Databases, Messaging, or Shared Runtime. The Kafka tab opens the Messaging category directly. Redis and MQTT require no installation. For RDP, enable Remote Desktop and Network Level Authentication (NLA) on the Windows host.
 
 <details>
 <summary>Build from source</summary>

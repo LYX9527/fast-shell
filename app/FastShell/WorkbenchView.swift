@@ -11,6 +11,7 @@ struct WorkbenchView: View {
     @EnvironmentObject private var databases: DatabaseWorkbenchModel
     @Environment(\.openWindow) private var openWindow
     @State private var connectionFilter: Set<ConnectionFilter> = []
+    @State private var driverCategory = DriverCategory.database
     @State private var databaseEdit: JDBCProfile?
     @State private var databaseReset: DatabaseResetRequest?
     @State private var databaseRemoval: JDBCProfile?
@@ -19,13 +20,22 @@ struct WorkbenchView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sidebarOpen = true
     @State private var inspectorOpen = true
+    @State private var shellInspectorWidth: CGFloat?
+    @State private var inspectorDividerHovered = false
+    @State private var inspectorDrag: CGFloat = 0
     @State private var panels = SessionPanelCache()
     @State private var toasts = WorkbenchToastCenter()
     @State private var historyToasts = WorkbenchToastCenter()
     @State private var forwarding = false
+    @State private var dockerInspectorSession: UInt64?
     // Local tabs belong to this window; saved connection groups share their live state.
     @State private var localGroupOpen = false
     @State private var profiles: [ConnectionProfile] = []
+    @State private var serviceProfiles: [ServiceProfile] = []
+    private var serviceTabs: [UUID: ServiceWorkbenchTab] { content.services.tabs }
+    @State private var serviceEdit: ServiceProfile?
+    @State private var serviceRemoval: ServiceProfile?
+    @State private var serviceCatalogFailure: String?
     @State private var rdpProfiles: [RDPProfile] = []
     @State private var rdpCatalogFailure: String?
     @State private var rdpEdit: RDPProfile?
@@ -104,6 +114,13 @@ struct WorkbenchView: View {
             } message: { profile in
                 Text("删除「\(profile.name)」的本地配置，不会断开已打开的远程桌面。")
             }
+            .alert("删除已保存的连接？", isPresented: Binding(get: { serviceRemoval != nil }, set: { if !$0 { serviceRemoval = nil } }),
+                   presenting: serviceRemoval) { profile in
+                Button("删除", role: .destructive) { Task { await removeService(profile) } }
+                Button("取消", role: .cancel) {}
+            } message: { profile in
+                Text("删除「\(profile.name)」的本地配置和加密密码，不会删除远程数据或关闭已打开的会话。")
+            }
     }
 
     private var databaseRemovalPresented: Binding<Bool> {
@@ -116,6 +133,10 @@ struct WorkbenchView: View {
             let left: CGFloat = width <= 850 ? 146 : (width <= 1120 ? 173 : 205)
             let right: CGFloat = width <= 850 ? 232 : (width <= 1120 ? 271 : 330)
             let stacked = width <= 668
+            let resizable = activePage == .terminal
+            let inspectorGeometry = ShellInspectorGeometry(availableWidth: width - (sidebarOpen ? left : 0), isSplit: layout.isSplit)
+            let restingWidth = inspectorGeometry.clamp(shellInspectorWidth ?? right)
+            let drawerWidth = resizable ? inspectorGeometry.width(from: restingWidth, draggingBy: inspectorDrag) : right
             VStack(spacing: 0) {
                 titlebar(left: left, compact: stacked, hostSize: geometry.size)
                 rule
@@ -138,9 +159,13 @@ struct WorkbenchView: View {
                         }
                     } else {
                         workArea.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        drawer(width: right, open: showsInspector, alignment: .leading) {
-                            separator
-                            workInspector.frame(width: right - 1)
+                        drawer(width: drawerWidth, open: showsInspector, alignment: .leading) {
+                            if resizable && showsInspector {
+                                inspectorDivider(inspectorGeometry, restingWidth: restingWidth, displayedWidth: drawerWidth)
+                            } else {
+                                separator
+                            }
+                            workInspector.frame(width: drawerWidth - (resizable && showsInspector ? ShellInspectorGeometry.divider : 1))
                         }
                     }
                 }
@@ -169,7 +194,11 @@ struct WorkbenchView: View {
         .task { await databases.load() }
         .onChange(of: model.catalogChange) { _, _ in Task { await reload(force: true) } }
         .onChange(of: tabs.filter { $0.profile != nil && $0.phase == .active }.map(\.id)) { _, ids in panels.retain(ids) }
-        .onDisappear { panels.retain([]); databaseSession.close() }
+        .onDisappear {
+            panels.retain([])
+            databaseSession.close()
+            content.services.closeAll()
+        }
         .onChange(of: content.closeRequest) { _, request in
             if let request { closeContent(request.page) }
         }
@@ -240,12 +269,15 @@ struct WorkbenchView: View {
                 ProfileEditor(draft: initial, profiles: profiles, groups: groups, save: save)
             } else {
                 NewWorkbenchConnection(ssh: initial, profiles: profiles, groups: groups, save: save, saveRDP: saveRDP,
-                                       didSaveDatabase: finishDatabaseEdit)
+                                       store: store, saveService: saveService, didSaveDatabase: finishDatabaseEdit)
             }
         }
         .sheet(item: $rdpEdit, onDismiss: refreshTerminalFocus) { profile in
             RDPProfileEditor(initial: profile, groups: groups, store: store,
                              passwordDidChange: { await rdp.refreshPasswordStatus() }, save: saveRDP)
+        }
+        .sheet(item: $serviceEdit, onDismiss: refreshTerminalFocus) { profile in
+            ServiceProfileEditor(kind: profile.kind, initial: profile, groups: groups, store: store, save: saveService)
         }
         .sheet(item: $databaseEdit, onDismiss: refreshTerminalFocus) { profile in
             JDBCConnectionDialog(initial: profile, group: nil, groups: groups, didSave: finishDatabaseEdit)
@@ -312,6 +344,33 @@ struct WorkbenchView: View {
             .clipped().allowsHitTesting(open).accessibilityHidden(!open)
     }
 
+    private func inspectorDivider(_ geometry: ShellInspectorGeometry, restingWidth: CGFloat, displayedWidth: CGFloat) -> some View {
+        Rectangle().fill(terminal)
+            .overlay { Rectangle().fill(inspectorDividerHovered || inspectorDrag != 0 ? accent : hair)
+                .frame(width: inspectorDividerHovered || inspectorDrag != 0 ? 2 : 1) }
+            .frame(width: ShellInspectorGeometry.divider).frame(maxHeight: .infinity)
+            .overlay {
+                ShellInspectorMouseHandle(onHover: { inspectorDividerHovered = $0 }, onDrag: { inspectorDrag = $0 },
+                                          onFinish: { translation in
+                    shellInspectorWidth = geometry.width(from: restingWidth, draggingBy: translation)
+                    inspectorDrag = 0
+                }, onReset: { shellInspectorWidth = nil; inspectorDrag = 0 })
+                .accessibilityHidden(true)
+            }
+            .onDisappear { inspectorDividerHovered = false; inspectorDrag = 0 }
+            .accessibilityElement(children: .ignore).accessibilityLabel("检查栏宽度分隔线")
+            .accessibilityValue("\(Int(displayedWidth)) 点")
+            .accessibilityHint("左右拖动调整检查栏宽度，连按两次恢复默认")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: shellInspectorWidth = geometry.width(from: restingWidth, draggingBy: -24)
+                case .decrement: shellInspectorWidth = geometry.width(from: restingWidth, draggingBy: 24)
+                @unknown default: break
+                }
+            }
+            .accessibilityAction(named: Text("恢复默认宽度")) { shellInspectorWidth = nil }
+    }
+
     private func setInspector(_ open: Bool) {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { inspectorOpen = open }
     }
@@ -357,7 +416,7 @@ struct WorkbenchView: View {
                     refreshTerminalFocus()
                 }.disabled(!model.controlsEnabled)
                 iconButton("sidebar.right", "显示或隐藏检查栏", active: showsInspector) { setInspector(!inspectorOpen) }
-                    .disabled(activePage == .drivers || activePage == .rdp)
+                    .disabled(activePage != .database && activePage != .terminal)
             }
             .padding(.horizontal, 8)
         }
@@ -378,8 +437,13 @@ struct WorkbenchView: View {
                     let icon = rdpProfiles.first { $0.id == profile.id }?.icon ?? profile.icon
                     contentTab(page, pane: pane, title: profile.name, icon: icon).id(page)
                 }
+            case let .service(id):
+                if let tab = serviceTabs[id] {
+                    let current = serviceProfiles.first { $0.id == id } ?? tab.profile
+                    contentTab(page, pane: pane, title: current.name, icon: current.icon).id(page)
+                }
             case .drivers:
-                contentTab(page, pane: pane, title: "数据库驱动", symbol: "shippingbox").id(page)
+                contentTab(page, pane: pane, title: "驱动管理", symbol: "shippingbox").id(page)
             case .terminal: EmptyView()
             }
         }
@@ -490,6 +554,20 @@ struct WorkbenchView: View {
 
     private func showDrivers() { showContent(.drivers) }
 
+    private func showDrivers(_ category: DriverCategory) {
+        driverCategory = category
+        showDrivers()
+    }
+
+    private func selectService(_ profile: ServiceProfile) {
+        guard model.controlsEnabled, let current = serviceProfiles.first(where: { $0.id == profile.id }) else { return }
+        guard content.services.open(current, using: store) else {
+            toasts.show(.init(text: "此窗口最多可打开 12 个 Redis、MQTT 或 Kafka 标签，请先关闭一个。", icon: "exclamationmark.circle"))
+            return
+        }
+        showContent(.service(current.id))
+    }
+
     private func closeContent(_ page: WorkbenchContent) {
         switch page {
         case .terminal: return
@@ -497,6 +575,7 @@ struct WorkbenchView: View {
             recentCatalogToOpen = nil
             databaseSession.close()
         case .rdp: rdp.close()
+        case let .service(id): content.services.close(id)
         case .drivers: break
         }
         model.removeContent(page, in: windowID)
@@ -706,11 +785,14 @@ struct WorkbenchView: View {
                     if let rdpCatalogFailure {
                         Text(rdpCatalogFailure).foregroundStyle(muted).padding(.horizontal, 5)
                     }
+                    if let serviceCatalogFailure {
+                        Text(serviceCatalogFailure).foregroundStyle(muted).padding(.horizontal, 5)
+                    }
                 }.font(.system(size: 11)).padding(6)
             }
             rule
             HStack(spacing: 6) {
-                Text("\(profiles.count + databases.profiles.count + rdpProfiles.count) 个已保存连接").lineLimit(1)
+                Text("\(profiles.count + databases.profiles.count + rdpProfiles.count + serviceProfiles.count) 个已保存连接").lineLimit(1)
                 Spacer(minLength: 4)
                 Label("顶层", systemImage: "arrow.up.to.line").foregroundStyle(accent).fixedSize()
             }
@@ -734,14 +816,14 @@ struct WorkbenchView: View {
     }
 
     private func connectionFilterItems() -> [WorkbenchPopupItem] {
-        let types: [ConnectionFilter] = [.ssh, .rdp] + JDBCEngine.allCases.map(ConnectionFilter.database)
+        let types: [ConnectionFilter] = [.ssh, .rdp] + JDBCEngine.allCases.map(ConnectionFilter.database) + ServiceKind.allCases.map(ConnectionFilter.service)
         return [WorkbenchPopupItem("全部连接", icon: "line.3.horizontal.decrease", checked: connectionFilter.isEmpty) {
             connectionFilter = []
         }] + types.map { type in
             WorkbenchPopupItem(type.title, icon: type.symbol, checked: connectionFilter.contains(type), separator: type == .ssh) {
                 if connectionFilter.remove(type) == nil { connectionFilter.insert(type) }
             }
-        } + [WorkbenchPopupItem("数据库驱动", icon: "shippingbox", separator: true, action: showDrivers)]
+        } + [WorkbenchPopupItem("驱动管理", icon: "shippingbox", separator: true, action: showDrivers)]
     }
 
     private func matchesFilter(_ item: SavedConnection) -> Bool {
@@ -754,7 +836,9 @@ struct WorkbenchView: View {
     }
 
     private var savedConnections: [SavedConnection] {
-        (profiles.map(SavedConnection.ssh) + databases.profiles.map(SavedConnection.database) + rdpProfiles.map(SavedConnection.rdp)).sorted { lhs, rhs in
+        let items = profiles.map(SavedConnection.ssh) + databases.profiles.map(SavedConnection.database)
+            + rdpProfiles.map(SavedConnection.rdp) + serviceProfiles.map(SavedConnection.service)
+        return items.sorted { lhs, rhs in
             let order = lhs.name.localizedStandardCompare(rhs.name)
             return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
         }
@@ -861,6 +945,42 @@ struct WorkbenchView: View {
         .disabled(busy)
     }
 
+    private func serviceRow(_ profile: ServiceProfile) -> some View {
+        let page = WorkbenchContent.service(profile.id)
+        let opened = serviceTabs[profile.id] != nil
+        let active = activePage == page
+        return Button { selectService(profile) } label: {
+            HStack(spacing: 7) {
+                ServerIconBadge(preset: profile.icon)
+                Text(verbatim: profile.name).lineLimit(1)
+                Spacer(minLength: 1)
+                if opened { Circle().fill(accent).frame(width: 6, height: 6).accessibilityHidden(true) }
+            }.padding(.leading, 19).padding(.trailing, 6).frame(height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkbenchButton(ink: ink, fill: active ? PanelPalette.selected : .clear))
+        .overlay(alignment: .leading) {
+            if active { Capsule().fill(accent).frame(width: 2).padding(.vertical, 3).allowsHitTesting(false) }
+        }
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityValue("\(profile.kind.title) · \(profile.address)")
+        .workbenchContextMenu(profile.name) {
+            var items = [WorkbenchPopupItem(opened ? "查看标签" : "打开标签", icon: profile.kind.symbol, enabled: model.controlsEnabled) {
+                selectService(profile)
+            }]
+            if opened {
+                items.append(WorkbenchPopupItem("关闭标签", icon: "xmark") { closeContent(page) })
+            }
+            items.append(WorkbenchPopupItem("编辑", icon: "pencil") { serviceEdit = profile })
+            items.append(WorkbenchPopupItem("复制已保存密码", icon: "doc.on.doc") {
+                Task { await copyStoredPassword { try await store.readServicePassword(for: profile) } }
+            })
+            items.append(WorkbenchPopupItem("删除…", icon: "trash", destructive: true, separator: true) { serviceRemoval = profile })
+            return items
+        }
+        .help(connectionEndpointHelp(host: profile.host, port: profile.port))
+        .disabled(busy)
+    }
+
     private func connectionEndpointHelp(host: String, port: UInt16) -> String {
         "主机：\(host)\n端口：\(port)"
     }
@@ -924,6 +1044,8 @@ struct WorkbenchView: View {
                         }
                     case let .rdp(profile):
                         rdpRow(profile).modifier(sidebarConnectionSource(item))
+                    case let .service(profile):
+                        serviceRow(profile).modifier(sidebarConnectionSource(item))
                     }
                 }
                 .padding(.leading, leading)
@@ -983,6 +1105,10 @@ struct WorkbenchView: View {
                     try await store.moveConnection(profile.id, kind: .rdp, to: groupID)
                     rdpProfiles = try await store.rdpProfiles()
                     rdpCatalogFailure = nil
+                case let .service(profile):
+                    try await store.moveConnection(profile.id, kind: .service, to: groupID)
+                    serviceProfiles = try await store.serviceProfiles()
+                    serviceCatalogFailure = nil
                 case let .database(profile):
                     if let groupID {
                         guard try await store.catalog().groups.contains(where: { $0.id == groupID }) else {
@@ -1109,6 +1235,7 @@ struct WorkbenchView: View {
         previewedProfileID = nil
         inspectedHop = nil
         forwarding = false
+        dockerInspectorSession = nil
     }
 
     private func inspectHop(_ hop: Int, of session: UInt64) {
@@ -1179,16 +1306,30 @@ struct WorkbenchView: View {
                 // its frame, not its identity or the underlying transport/documents.
                 if databaseSession.profile != nil {
                     paneOverlay(.database, left: left, right: right) {
-                        JDBCWorkspace(session: databaseSession, showDrivers: showDrivers)
+                        JDBCWorkspace(session: databaseSession, showDrivers: { showDrivers(.database) })
                     }
                 }
                 if visiblePane(for: .drivers) != nil {
                     paneOverlay(.drivers, left: left, right: right) {
-                        JDBCDriverCenter(back: { closeContent(.drivers) })
+                        DriverCenter(category: $driverCategory, back: { closeContent(.drivers) })
                     }
                 }
                 if rdp.profile != nil, visiblePane(for: .rdp) != nil {
                     paneOverlay(.rdp, left: left, right: right) { RDPWorkbench(session: rdp) }
+                }
+                ForEach(serviceTabs.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
+                    if let tab = serviceTabs[id] {
+                        let page = WorkbenchContent.service(id)
+                        paneOverlay(page, left: left, right: right) {
+                            ServiceWorkbenchPage(tab: tab, savedProfile: serviceProfiles.first { $0.id == id },
+                                                 disconnecting: content.services.isDisconnecting(id), connect: {
+                                guard model.controlsEnabled, let profile = serviceProfiles.first(where: { $0.id == id }) else { return }
+                                content.services.connect(profile, using: store, drivers: databases)
+                            }, disconnect: {
+                                content.services.disconnect(id)
+                            }, showKafkaDrivers: { showDrivers(.messaging) }).id(ObjectIdentifier(tab))
+                        }
+                    }
                 }
                 if let pointer = tabPointer, let destination = tabDestination(at: pointer.location, from: pointer.source) {
                     let width = split ? (destination == .left ? geometry.left : geometry.right) : size.width / 2
@@ -1594,21 +1735,41 @@ struct WorkbenchView: View {
     private var inspector: some View {
         GeometryReader { proxy in
             let remote = selected.flatMap { $0.phase == .active ? $0.profile : nil }
+            let remoteID = remote == nil ? nil : selectedID
+            let docker = remoteID.map { panels.docker(for: $0) }
+            let showsDocker = remoteID != nil && dockerInspectorSession == remoteID && docker?.socket != nil
             let fraction: CGFloat = remote == nil ? 0.50 : 0.64
             let detailsLimit: CGFloat = remote == nil || forwarding ? 475 : 540
             let detailsHeight = min(proxy.size.height - 126, min(detailsLimit, proxy.size.height * fraction))
+            let compactTabs = docker?.socket != nil && proxy.size.width < 284
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
                     HStack(spacing: 4) {
-                        inspectorTab("连接详情", symbol: "info.circle", selected: !forwarding) { forwarding = false }
-                        inspectorTab("端口转发", symbol: "arrow.left.arrow.right", selected: forwarding) { forwarding = true }
+                        inspectorTab("连接详情", symbol: "info.circle", selected: !forwarding && !showsDocker, compact: compactTabs) {
+                            forwarding = false; dockerInspectorSession = nil
+                        }
+                        inspectorTab("端口转发", symbol: "arrow.left.arrow.right", selected: forwarding, compact: compactTabs) {
+                            forwarding = true; dockerInspectorSession = nil
+                        }
+                        if let remoteID, docker?.socket != nil {
+                            inspectorTab("Docker 容器", symbol: "shippingbox", selected: showsDocker) {
+                                forwarding = false; dockerInspectorSession = remoteID
+                            }
+                        }
                         Spacer(minLength: 0)
                         iconButton("xmark", "收起右栏", size: 24) { setInspector(false) }
                     }.padding(.horizontal, 7).frame(height: 35)
                     rule
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
-                            if forwarding {
+                            if showsDocker, let docker, let session = remoteID, let remote {
+                                DockerInspector(model: model, session: session, host: remote.name, docker: docker,
+                                                isCurrent: { inspectorOpen && activePage == .terminal && model.selected(in: windowID)?.id == session && model.hasRemoteSession(session) },
+                                                locate: { file in
+                                                    guard model.selected(in: windowID)?.id == session, model.hasRemoteSession(session) else { return }
+                                                    panels.files(for: session).locateComposeFile(file)
+                                                }).id(session)
+                            } else if forwarding {
                                 if let tab = selected, let profile = tab.profile {
                                     ForwardingPanel(model: model, session: tab.id, profile: profile, visible: inspectorOpen)
                                         .id(tab.id)
@@ -1636,7 +1797,7 @@ struct WorkbenchView: View {
                             } else {
                                 Text("连接后在这里查看主机与会话。").foregroundStyle(muted)
                             }
-                            if let remote, let session = selectedID {
+                            if !showsDocker, let remote, let session = remoteID {
                                 rule.padding(.vertical, 4)
                                 ServerResourcesPanel(model: model, session: session, hostName: remote.name,
                                                      visible: inspectorOpen, sampler: panels.sampler(for: session))
@@ -1664,6 +1825,11 @@ struct WorkbenchView: View {
                         Text("连接 SSH 后可浏览远端文件。").foregroundStyle(muted).padding(10)
                         Spacer(minLength: 0)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+            }
+            .task(id: showsInspector ? remoteID : nil) {
+                if showsInspector, let remoteID, let docker {
+                    docker.detect(model: model, session: remoteID)
                 }
             }
         }
@@ -1743,13 +1909,16 @@ struct WorkbenchView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func inspectorTab(_ title: String, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func inspectorTab(_ title: String, symbol: String, selected: Bool, compact: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: symbol).font(.system(size: 11)).lineLimit(1)
-                .padding(.horizontal, 7).frame(height: 25)
+            Group {
+                if compact { Image(systemName: symbol).frame(minWidth: 14) }
+                else { Label(title, systemImage: symbol) }
+            }.font(.system(size: 11)).lineLimit(1).padding(.horizontal, 7).frame(height: 25)
         }
         .buttonStyle(WorkbenchButton(ink: selected ? Color(rgb: 0xedc6b4) : muted,
                                      fill: selected ? Color(rgb: 0x3d322e) : .clear))
+        .help(title).accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -1770,7 +1939,13 @@ struct WorkbenchView: View {
                 if let profile = rdp.profile {
                     Text(verbatim: profile.address).font(.system(size: 10, design: .monospaced)).lineLimit(1)
                 }
-            case .drivers: Text(databases.installing.map { "正在处理 \($0)" } ?? "数据库驱动").lineLimit(1)
+            case let .service(id):
+                if let tab = serviceTabs[id] {
+                    Image(systemName: tab.profile.kind.symbol).foregroundStyle(accent).accessibilityHidden(true)
+                    Text(tab.profile.kind.title).lineLimit(1)
+                    Text(verbatim: tab.profile.address).font(.system(size: 10, design: .monospaced)).lineLimit(1)
+                }
+            case .drivers: Text(databases.installing.map { "正在处理 \($0)" } ?? "驱动管理").lineLimit(1)
             }
             Spacer(minLength: 4)
             separator.frame(height: 12)
@@ -1862,7 +2037,7 @@ struct WorkbenchView: View {
     }
 
     private func openPalette() {
-        guard draft == nil, groupEdit == nil, rdpEdit == nil, databaseEdit == nil else { return }
+        guard draft == nil, groupEdit == nil, rdpEdit == nil, databaseEdit == nil, serviceEdit == nil else { return }
         query = ""
         paletteOpen = true
     }
@@ -1886,6 +2061,7 @@ struct WorkbenchView: View {
             case let .ssh(profile): connect(profile)
             case let .database(profile): selectDatabase(profile)
             case let .rdp(profile): selectRDP(profile)
+            case let .service(profile): selectService(profile)
             }
         } else if let pendingDraft {
             draft = pendingDraft
@@ -1906,6 +2082,34 @@ struct WorkbenchView: View {
             rdpProfiles = try await store.rdpProfiles()
             rdpCatalogFailure = nil
         } catch { rdpCatalogFailure = "无法读取已保存的远程桌面连接。" }
+        do {
+            serviceProfiles = try await store.serviceProfiles()
+            serviceCatalogFailure = nil
+        } catch { serviceCatalogFailure = "无法读取已保存的 Redis、MQTT 或 Kafka 连接。" }
+    }
+
+    private func saveService(_ profile: ServiceProfile, _ original: ServiceProfile?,
+                             _ password: ProfileStore.ServicePasswordChange) async throws {
+        guard !busy else { throw ProfileValidation(message: "正在处理另一项连接操作。") }
+        busy = true
+        defer { finishCatalogWork() }
+        serviceProfiles = try await store.saveServiceProfile(profile, editing: original, password: password)
+        revealGroup(serviceProfiles.first { $0.id == profile.id }?.groupID)
+        serviceCatalogFailure = nil
+        model.catalogDidChange()
+    }
+
+    private func removeService(_ profile: ServiceProfile) async {
+        guard !busy else { return }
+        busy = true
+        defer { finishCatalogWork() }
+        do {
+            serviceProfiles = try await store.deleteServiceProfile(profile)
+            serviceCatalogFailure = nil
+            model.catalogDidChange()
+        } catch let validation as ProfileValidation {
+            toasts.show(.init(text: validation.message, icon: "exclamationmark.circle"))
+        } catch { serviceCatalogFailure = "未删除连接。请检查本地连接目录是否可写。" }
     }
 
     private func saveRDP(_ profile: RDPProfile) async throws {
@@ -2063,13 +2267,13 @@ private struct RDPReplacement {
 }
 
 private enum ConnectionFilter: Hashable {
-    case ssh, database(JDBCEngine), rdp
+    case ssh, database(JDBCEngine), rdp, service(ServiceKind)
 
     var title: String {
-        switch self { case .ssh: "SSH 服务器"; case let .database(engine): engine.title; case .rdp: "远程桌面 (RDP)" }
+        switch self { case .ssh: "SSH 服务器"; case let .database(engine): engine.title; case .rdp: "远程桌面 (RDP)"; case let .service(kind): kind.title }
     }
     var symbol: String {
-        switch self { case .ssh: "terminal"; case let .database(engine): engine.symbol; case .rdp: "display" }
+        switch self { case .ssh: "terminal"; case let .database(engine): engine.symbol; case .rdp: "display"; case let .service(kind): kind.symbol }
     }
 }
 
@@ -2148,17 +2352,17 @@ private struct SidebarMoveTarget: ViewModifier {
 }
 
 private enum SavedConnection: Identifiable {
-    case ssh(ConnectionProfile), database(JDBCProfile), rdp(RDPProfile)
+    case ssh(ConnectionProfile), database(JDBCProfile), rdp(RDPProfile), service(ServiceProfile)
 
     var id: String {
-        switch self { case let .ssh(p): "ssh-\(p.id)"; case let .database(p): "jdbc-\(p.id)"; case let .rdp(p): "rdp-\(p.id)" }
+        switch self { case let .ssh(p): "ssh-\(p.id)"; case let .database(p): "jdbc-\(p.id)"; case let .rdp(p): "rdp-\(p.id)"; case let .service(p): "\(p.kind.rawValue)-\(p.id)" }
     }
-    var name: String { switch self { case let .ssh(p): p.name; case let .database(p): p.name; case let .rdp(p): p.name } }
-    var address: String { switch self { case let .ssh(p): p.address; case let .database(p): p.address; case let .rdp(p): p.address } }
-    var groupID: UUID? { switch self { case let .ssh(p): p.groupID; case let .database(p): p.groupID; case let .rdp(p): p.groupID } }
-    var icon: ServerIconPreset { switch self { case let .ssh(p): p.icon; case let .database(p): p.icon; case let .rdp(p): p.icon } }
+    var name: String { switch self { case let .ssh(p): p.name; case let .database(p): p.name; case let .rdp(p): p.name; case let .service(p): p.name } }
+    var address: String { switch self { case let .ssh(p): p.address; case let .database(p): p.address; case let .rdp(p): p.address; case let .service(p): p.address } }
+    var groupID: UUID? { switch self { case let .ssh(p): p.groupID; case let .database(p): p.groupID; case let .rdp(p): p.groupID; case let .service(p): p.groupID } }
+    var icon: ServerIconPreset { switch self { case let .ssh(p): p.icon; case let .database(p): p.icon; case let .rdp(p): p.icon; case let .service(p): p.icon } }
     var filter: ConnectionFilter {
-        switch self { case .ssh: .ssh; case let .database(p): .database(p.engine); case .rdp: .rdp }
+        switch self { case .ssh: .ssh; case let .database(p): .database(p.engine); case .rdp: .rdp; case let .service(p): .service(p.kind) }
     }
 }
 
@@ -2189,6 +2393,81 @@ private extension SessionTabCloseScope {
 private struct TabCloseRequest {
     let title: String
     let ids: [UInt64]
+}
+
+struct ShellInspectorGeometry {
+    static let divider: CGFloat = 7
+    let availableWidth: CGFloat
+    let isSplit: Bool
+
+    func clamp(_ width: CGFloat) -> CGFloat {
+        let minimum: CGFloat = 232
+        let terminalReserve: CGFloat = isSplit ? 360 : 290
+        return min(max(minimum, width), max(minimum, min(650, availableWidth - terminalReserve)))
+    }
+
+    func width(from current: CGFloat, draggingBy translation: CGFloat) -> CGFloat {
+        clamp(current - translation)
+    }
+}
+
+/// Capture the mouse at the separator even while it moves across the native terminal view.
+private struct ShellInspectorMouseHandle: NSViewRepresentable {
+    var onHover: (Bool) -> Void
+    var onDrag: (CGFloat) -> Void
+    var onFinish: (CGFloat) -> Void
+    var onReset: () -> Void
+
+    func makeNSView(context: Context) -> HitView { HitView() }
+
+    func updateNSView(_ view: HitView, context: Context) {
+        view.onHover = onHover
+        view.onDrag = onDrag
+        view.onFinish = onFinish
+        view.onReset = onReset
+    }
+
+    final class HitView: NSView {
+        var onHover: ((Bool) -> Void)?
+        var onDrag: ((CGFloat) -> Void)?
+        var onFinish: ((CGFloat) -> Void)?
+        var onReset: (() -> Void)?
+        private var startX: CGFloat?
+        private var dragging = false
+        private var tracking: NSTrackingArea?
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let tracking { removeTrackingArea(tracking) }
+            let tracking = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                          owner: self, userInfo: nil)
+            addTrackingArea(tracking)
+            self.tracking = tracking
+        }
+        override func mouseEntered(with event: NSEvent) { onHover?(true) }
+        override func mouseExited(with event: NSEvent) { onHover?(false) }
+
+        override func mouseDown(with event: NSEvent) {
+            dragging = false
+            if event.clickCount == 2 { startX = nil; onReset?() }
+            else { startX = event.locationInWindow.x }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let startX else { return }
+            let translation = event.locationInWindow.x - startX
+            guard dragging || abs(translation) >= 2 else { return }
+            dragging = true
+            onDrag?(translation)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            defer { startX = nil; dragging = false }
+            if dragging, let startX { onFinish?(event.locationInWindow.x - startX) }
+        }
+    }
 }
 
 /// All pane widths are explicit, so the PTY's intrinsic size cannot bias the initial split.
@@ -2623,11 +2902,11 @@ private struct ConnectionGroupEditor: View {
 
 private struct NewWorkbenchConnection: View {
     private enum Kind: Hashable {
-        case standard(WorkbenchConnectionKind), rdp
-        static let all = WorkbenchConnectionKind.allCases.map(Self.standard) + [.rdp]
-        var title: String { switch self { case let .standard(type): type.title; case .rdp: ConnectionFilter.rdp.title } }
-        var symbol: String { switch self { case let .standard(type): type.symbol; case .rdp: ConnectionFilter.rdp.symbol } }
-        var caption: String { switch self { case let .standard(type): type.caption; case .rdp: "查看和操控远程 Windows 桌面" } }
+        case standard(WorkbenchConnectionKind), rdp, service(ServiceKind)
+        static let all = WorkbenchConnectionKind.allCases.map(Self.standard) + [.rdp] + ServiceKind.allCases.map(Self.service)
+        var title: String { switch self { case let .standard(type): type.title; case .rdp: ConnectionFilter.rdp.title; case let .service(kind): kind.title } }
+        var symbol: String { switch self { case let .standard(type): type.symbol; case .rdp: ConnectionFilter.rdp.symbol; case let .service(kind): kind.symbol } }
+        var caption: String { switch self { case let .standard(type): type.caption; case .rdp: "查看和操控远程 Windows 桌面"; case let .service(kind): kind.caption } }
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -2637,6 +2916,8 @@ private struct NewWorkbenchConnection: View {
     let groups: [ConnectionGroup]
     let save: (ConnectionProfile, ConnectionCredential?) async throws -> Void
     let saveRDP: (RDPProfile) async throws -> Void
+    let store: ProfileStore
+    let saveService: (ServiceProfile, ServiceProfile?, ProfileStore.ServicePasswordChange) async throws -> Void
     let didSaveDatabase: @MainActor (JDBCProfile) -> Void
 
     var body: some View {
@@ -2645,6 +2926,9 @@ private struct NewWorkbenchConnection: View {
             ProfileEditor(draft: ssh, profiles: profiles, groups: groups, save: save, chooseKind: { kind = nil })
         case .rdp?:
             RDPProfileEditor(group: ssh.groupID, groups: groups, save: saveRDP, chooseKind: { kind = nil })
+        case let .service(service)?:
+            ServiceProfileEditor(kind: service, group: ssh.groupID, groups: groups, store: store,
+                                 save: saveService, chooseKind: { kind = nil })
         case .standard(.database)?:
             JDBCConnectionDialog(initial: nil, group: ssh.groupID, groups: groups, didSave: didSaveDatabase, chooseKind: { kind = nil })
         case nil:

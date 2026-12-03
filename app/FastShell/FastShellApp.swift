@@ -9,6 +9,7 @@ final class WorkbenchContentRouter: ObservableObject {
     }
 
     @Published private(set) var closeRequest: CloseRequest?
+    let services = ServiceWorkbenchTabs()
     private let areas = NSMapTable<NSNumber, NSView>(keyOptions: .strongMemory, valueOptions: .weakMemory)
 
     func close(_ page: WorkbenchContent) { closeRequest = CloseRequest(page: page) }
@@ -40,6 +41,7 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
         weak var content: WorkbenchContentRouter?
     }
     private var windows: [ObjectIdentifier: Registration] = [:]
+    private var retiringServices: [UUID: Task<Void, Never>] = [:]
     private var keyMonitor: Any?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -105,6 +107,13 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               let registration = windows.removeValue(forKey: ObjectIdentifier(window)) else { return }
+        if let pending = registration.content?.services.closeAll(), !pending.isEmpty {
+            let id = registration.id
+            retiringServices[id] = Task { [weak self] in
+                for task in pending { await task.value }
+                self?.retiringServices.removeValue(forKey: id)
+            }
+        }
         workspace?.closeWindow(registration.id)
     }
 
@@ -112,11 +121,19 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         workspace?.closeAllRDP()
+        let network = windows.values.flatMap { $0.content?.services.closeAll() ?? [] } + Array(retiringServices.values)
         let finish = {
-            RDPWorkers.shared.whenIdle { sender.reply(toApplicationShouldTerminate: true) }
+            if network.isEmpty {
+                RDPWorkers.shared.whenIdle { sender.reply(toApplicationShouldTerminate: true) }
+            } else {
+                Task { @MainActor in
+                    for task in network { await task.value }
+                    RDPWorkers.shared.whenIdle { sender.reply(toApplicationShouldTerminate: true) }
+                }
+            }
         }
         if workspace?.beginShutdown(finish) == true { return .terminateLater }
-        guard RDPWorkers.shared.hasPending else { return .terminateNow }
+        guard RDPWorkers.shared.hasPending || !network.isEmpty else { return .terminateNow }
         finish()
         return .terminateLater
     }
@@ -158,6 +175,7 @@ private struct WorkbenchRoot: View {
         WorkbenchView(model: workspace, windowID: windowID, content: content, rdp: rdp)
             .focusedSceneValue(\.workbenchWindow, windowID)
             .background(WorkbenchWindowAnchor {
+                workspace.attachTransferWindow($0, id: windowID)
                 rdp.attachWindow($0)
                 delegate.register($0, id: windowID, content: content)
             })

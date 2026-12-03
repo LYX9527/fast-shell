@@ -377,7 +377,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 if raw.len() > MAX_PATH {
                     continue;
                 }
-                let Some(row) = ListingRow::new(raw, attrs) else { continue };
+                let Some(row) = ListingRow::new(raw, attrs, false) else { continue };
                 if entries == MAX_LIST_ENTRIES || output.len() + row.len() > MAX_LIST_BYTES {
                     return Err(Error::Refused);
                 }
@@ -800,7 +800,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Directory<S> {
             if let Some(names) = &mut self.pending {
                 let mut reader = Reader(&names.packet[names.offset..]);
                 let (raw, attrs) = reader.entry()?;
-                if let Some(row) = ListingRow::new(raw, attrs) {
+                if let Some(row) = ListingRow::new(raw, attrs, true) {
                     if raw.len() > MAX_PATH || header + row.len() > MAX_LIST_BYTES {
                         return Err(Error::Refused);
                     }
@@ -877,11 +877,12 @@ struct ListingRow<'a> {
     kind: u8,
     size: String,
     modified: Option<String>,
+    uid: Option<String>,
     name: &'a str,
 }
 
 impl<'a> ListingRow<'a> {
-    fn new(raw: &'a [u8], attrs: Attrs) -> Option<Self> {
+    fn new(raw: &'a [u8], attrs: Attrs, paged: bool) -> Option<Self> {
         let name = std::str::from_utf8(raw).ok()?;
         if !safe_basename_content(name) {
             return None;
@@ -889,21 +890,26 @@ impl<'a> ListingRow<'a> {
         Some(Self {
             kind: attrs.kind(),
             size: attrs.size.map_or_else(|| "-".to_owned(), |size| size.to_string()),
-            modified: attrs.modified.map(|seconds| seconds.to_string()),
+            modified: attrs.modified.map(|seconds| seconds.to_string()).or_else(|| paged.then(|| "-".to_owned())),
+            // SFTP v3 reports a UID/GID pair, not an authenticated owner name.
+            // Do not parse the server's free-form longname or issue per-row lookups.
+            uid: paged.then(|| attrs.owner.map_or_else(|| "-".to_owned(), |(uid, _)| uid.to_string())),
             name,
         })
     }
 
     fn len(&self) -> usize {
-        4 + self.size.len() + self.modified.as_ref().map_or(0, |date| date.len() + 1) + self.name.len()
+        4 + self.size.len() + self.name.len()
+            + self.modified.as_ref().map_or(0, |date| date.len() + 1)
+            + self.uid.as_ref().map_or(0, |uid| uid.len() + 1)
     }
 
     fn append_to(self, output: &mut Vec<u8>) {
         output.extend_from_slice(&[self.kind, b'\t']);
         output.extend_from_slice(self.size.as_bytes());
         output.push(b'\t');
-        if let Some(date) = self.modified {
-            output.extend_from_slice(date.as_bytes());
+        for field in [self.modified, self.uid].into_iter().flatten() {
+            output.extend_from_slice(field.as_bytes());
             output.push(b'\t');
         }
         output.extend_from_slice(self.name.as_bytes());

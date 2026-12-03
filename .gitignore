@@ -10,14 +10,16 @@
 *.dmg
 /build/
 
-# Local tests, fixtures and notes; the repository contains only production inputs.
+# Local tests, fixtures and notes; publish only the user-facing service guide.
 /app/Tests/
 /core/ssh-trust-fixture/
 /core/crates/engine/src/tests.rs
 /core/crates/engine/src/ssh/*_tests.rs
 /core/crates/ffi/tests/
 /scripts/test-*.sh
-/docs/
+/scripts/*-fixture.py
+/docs/*
+!/docs/service-workbench-0.5.md
 
 # Local connection state and credentials
 .env

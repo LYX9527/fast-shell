@@ -44,6 +44,18 @@
 		15FAA00000000000000000D6 /* SFTPTextBacking.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E7; };
 		15FAA00000000000000000D7 /* SFTPTextCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E8; };
 		15FAA00000000000000000D8 /* SFTPTextWindowChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E9; };
+		15FAA0000000000000000F10 /* ServiceProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F00; };
+		15FAA0000000000000000F11 /* ServiceChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F01; };
+		15FAA0000000000000000F12 /* ServiceProfileEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F02; };
+		15FAA0000000000000000F13 /* ServiceWorkbenchTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F03; };
+		15FAA0000000000000000F14 /* RedisClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F04; };
+		15FAA0000000000000000F15 /* RedisWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F05; };
+		15FAA0000000000000000F16 /* MQTTClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F06; };
+		15FAA0000000000000000F17 /* MQTTWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F07; };
+		15FAA0000000000000000F18 /* KafkaClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F08; };
+		15FAA0000000000000000F19 /* KafkaWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F09; };
+		15FAA0000000000000000F1A /* DockerProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F0A; };
+		15FAA0000000000000000F1B /* DockerInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F0B; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -87,6 +99,18 @@
 		15FAA00000000000000000E7 /* SFTPTextBacking.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTextBacking.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000E8 /* SFTPTextCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTextCodec.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000E9 /* SFTPTextWindowChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTextWindowChrome.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F00 /* ServiceProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceProfiles.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F01 /* ServiceChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceChannel.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F02 /* ServiceProfileEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceProfileEditor.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F03 /* ServiceWorkbenchTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceWorkbenchTab.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F04 /* RedisClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedisClient.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F05 /* RedisWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedisWorkbench.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F06 /* MQTTClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MQTTClient.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F07 /* MQTTWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MQTTWorkbench.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F08 /* KafkaClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaClient.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F09 /* KafkaWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaWorkbench.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F0A /* DockerProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockerProtocol.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000F0B /* DockerInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockerInspector.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -116,6 +140,8 @@
 				15FAA00000000000000000B1, 15FAA00000000000000000B2, 15FAA00000000000000000B3, 15FAA00000000000000000B4,
 				15FAA00000000000000000B5, 15FAA00000000000000000B6, 15FAA00000000000000000B7, 15FAA00000000000000000B8, 15FAA00000000000000000B9,
 				15FAA00000000000000000E1, 15FAA00000000000000000E2, 15FAA00000000000000000E3, 15FAA00000000000000000E5, 15FAA00000000000000000E6, 15FAA00000000000000000E7, 15FAA00000000000000000E8, 15FAA00000000000000000E9,
+				15FAA0000000000000000F00, 15FAA0000000000000000F01, 15FAA0000000000000000F02, 15FAA0000000000000000F03, 15FAA0000000000000000F04, 15FAA0000000000000000F05, 15FAA0000000000000000F06, 15FAA0000000000000000F07,
+				15FAA0000000000000000F08, 15FAA0000000000000000F09, 15FAA0000000000000000F0A, 15FAA0000000000000000F0B,
 			);
 			path = FastShell;
 			sourceTree = "<group>";
@@ -132,7 +158,7 @@
 		15FAA0000000000000000002 /* FastShell */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 15FAA0000000000000000062;
-			buildPhases = (15FAA0000000000000000051, 15FAA00000000000000000C2, 15FAA0000000000000000052, 15FAA0000000000000000031, 15FAA0000000000000000053, 15FAA00000000000000000C1,);
+			buildPhases = (15FAA0000000000000000051, 15FAA00000000000000000C2, 15FAA0000000000000000052, 15FAA0000000000000000031, 15FAA0000000000000000053, 15FAA00000000000000000C1, 15FAA00000000000000000C3,);
 			buildRules = ();
 			dependencies = ();
 			name = FastShell;
@@ -206,6 +232,17 @@
 			shellPath = /bin/bash;
 			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-rdp-macos.sh\"\n";
 		};
+		15FAA00000000000000000C3 /* Build Kafka worker */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/Worker.java", "$(SRCROOT)/../scripts/build-kafka-macos.sh",);
+			name = "Build Kafka worker";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FastShellKafka.jar",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-kafka-macos.sh\" \"$SCRIPT_OUTPUT_FILE_0\" \"$TARGET_TEMP_DIR/FastShellKafka\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -222,6 +259,8 @@
 				15FAA00000000000000000A1, 15FAA00000000000000000A2, 15FAA00000000000000000A3, 15FAA00000000000000000A4,
 				15FAA00000000000000000A5, 15FAA00000000000000000A6, 15FAA00000000000000000A7, 15FAA00000000000000000A8, 15FAA00000000000000000A9,
 				15FAA00000000000000000D1, 15FAA00000000000000000D2, 15FAA00000000000000000D3, 15FAA00000000000000000D4, 15FAA00000000000000000D5, 15FAA00000000000000000D6, 15FAA00000000000000000D7, 15FAA00000000000000000D8,
+				15FAA0000000000000000F10, 15FAA0000000000000000F11, 15FAA0000000000000000F12, 15FAA0000000000000000F13, 15FAA0000000000000000F14, 15FAA0000000000000000F15, 15FAA0000000000000000F16, 15FAA0000000000000000F17,
+				15FAA0000000000000000F18, 15FAA0000000000000000F19, 15FAA0000000000000000F1A, 15FAA0000000000000000F1B,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -249,8 +288,8 @@
 				INFOPLIST_FILE = FastShell/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 17;
-				MARKETING_VERSION = 0.4.10;
+				CURRENT_PROJECT_VERSION = 18;
+				MARKETING_VERSION = 0.5.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
@@ -272,8 +311,8 @@
 				INFOPLIST_FILE = FastShell/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 17;
-				MARKETING_VERSION = 0.4.10;
+				CURRENT_PROJECT_VERSION = 18;
+				MARKETING_VERSION = 0.5.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);

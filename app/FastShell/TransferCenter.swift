@@ -345,8 +345,10 @@ struct TransferCenter: View {
             stateLabel(queue.paused ? "排队已暂停" : "等待传输", icon: queue.paused ? "pause.circle" : "clock", tint: PanelPalette.muted,
                        note: size.map { bytes(Double($0)) })
         case .completed:
+            let savedName = job.savedDownloadURL?.lastPathComponent
+            let renamed = savedName.flatMap { $0.utf8.elementsEqual(job.request.name.utf8) ? nil : "另存为 \($0)" }
             stateLabel("已完成", icon: "checkmark.circle", tint: PanelPalette.good,
-                       note: (job.progress?.copied ?? job.progress?.total).map { bytes(Double($0)) })
+                       note: renamed ?? (job.progress?.copied ?? job.progress?.total).map { bytes(Double($0)) })
         case let .failed(reason):
             stateLabel("失败", icon: "exclamationmark.circle", tint: PanelPalette.error,
                        note: reason + (job.request.direction == .upload && job.started != nil ? " 请核对远端文件。" : ""))
@@ -377,14 +379,15 @@ struct TransferCenter: View {
                 WorkbenchAction("取消", compact: true) { queue.cancel(job.id) }.disabled(job.state == .cancelling)
                     .accessibilityLabel("取消 \(job.request.name)")
             } else {
-                if job.state == .completed, let url = job.request.downloadURL {
+                if job.state == .completed, let url = job.savedDownloadURL {
                     WorkbenchAction("在访达显示", compact: true) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                         .accessibilityLabel("在访达显示 \(job.request.name)")
                 } else if job.state != .completed {
                     let canRetry = queue.canRetry(job)
                     WorkbenchAction("重试", compact: true) {
                         do { try queue.retry(job.id); feedback = nil } catch { feedback = error.localizedDescription }
-                    }.disabled(!canRetry).help(canRetry ? "从头重试，不覆盖同名文件。" : "原 SSH 会话已结束，请重新选择文件。")
+                    }.disabled(!canRetry).help(!canRetry ? "原 SSH 会话已结束，请重新选择文件。" :
+                        job.request.direction == .download ? "从头重试，遇到同名会重新询问。" : "从头重试，不覆盖同名文件。")
                         .accessibilityLabel("重试 \(job.request.name)")
                 }
                 WorkbenchAction("移除", compact: true) { queue.remove(job.id) }

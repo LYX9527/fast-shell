@@ -1,0 +1,262 @@
+import Darwin
+import Foundation
+
+struct DockerProblem: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+    init(_ message: String) { self.message = message }
+    static let invalid = Self("Docker 响应无效、过大，或当前账户无法读取容器。")
+}
+
+enum DockerSocket: String {
+    case system, rootless
+
+    init(_ bytes: [UInt8]) throws {
+        guard bytes.last == 10, let value = Self(rawValue: String(decoding: bytes.dropLast(), as: UTF8.self)) else {
+            throw DockerProblem.invalid
+        }
+        self = value
+    }
+}
+
+enum DockerState: String {
+    case created, running, paused, restarting, removing, exited, dead, unknown
+
+    init(_ raw: String) { self = Self(rawValue: raw) ?? .unknown }
+
+    var caption: String {
+        switch self {
+        case .created: "未启动"
+        case .running: "运行中"
+        case .paused: "已暂停"
+        case .restarting: "重启中"
+        case .removing: "移除中"
+        case .exited: "已停止"
+        case .dead: "已失效"
+        case .unknown: "未知状态"
+        }
+    }
+
+    var change: DockerChange? {
+        switch self {
+        case .created, .exited: .start
+        case .running, .restarting: .stop
+        default: nil
+        }
+    }
+}
+
+enum DockerChange: Equatable {
+    case start, stop
+    var title: String { self == .start ? "启动" : "停止" }
+}
+
+struct DockerContainer: Identifiable {
+    let id: String
+    let name: String
+    private(set) var state: DockerState
+    let createdAge: String
+    private(set) var status: String
+
+    fileprivate init(_ fields: [String]) throws {
+        guard fields.count == 5, Self.validID(fields[0]), (1...512).contains(fields[1].utf8.count),
+              fields[1].utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [32, 44, 45, 46, 47, 95].contains($0) }),
+              fields[2].utf8.count <= 24, Self.isLabel(fields[3], limit: 64), Self.isLabel(fields[4], limit: 128) else {
+            throw DockerProblem.invalid
+        }
+        id = fields[0]
+        name = fields[1]
+        state = DockerState(fields[2])
+        createdAge = fields[3]
+        status = fields[4]
+    }
+
+    mutating func updateState(_ newState: DockerState) {
+        if state != newState { status = "" } // The list's duration no longer describes this state.
+        state = newState
+    }
+
+    private static func isLabel(_ value: String, limit: Int) -> Bool {
+        value.utf8.count <= limit && value.utf8.allSatisfy { (32...126).contains($0) }
+    }
+
+    static func validID(_ id: String) -> Bool {
+        id.utf8.count == 64 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
+struct DockerPage {
+    static let size = 20
+    static let limit = 500
+    static let outputLimit = 8_192
+    let items: [DockerContainer]
+    let hasMore: Bool
+
+    init(_ bytes: [UInt8], after previous: String?) throws {
+        guard bytes.count <= Self.outputLimit, bytes.last == 10 else { throw DockerProblem.invalid }
+        var lines = bytes.dropLast().split(separator: 10, omittingEmptySubsequences: false)
+        guard lines.popLast()?.elementsEqual("FASTSHELL_DOCKER_END".utf8) == true,
+              lines.count <= Self.size + (previous == nil ? 1 : 2) else { throw DockerProblem.invalid }
+        let decoder = JSONDecoder()
+        var rows = try lines.map { try DockerContainer(decoder.decode([String].self, from: Data($0))) }
+        guard Set(rows.map(\.id)).count == rows.count else { throw DockerProblem.invalid }
+        if let previous {
+            guard rows.first?.id == previous else { throw DockerProblem("容器列表已变化，请刷新后继续。") }
+            rows.removeFirst()
+        }
+        items = Array(rows.prefix(Self.size))
+        hasMore = rows.count > Self.size
+    }
+}
+
+/// A source recorded by Docker Compose, used only as a path on the SFTP channel.
+struct DockerComposePath: Identifiable, Equatable {
+    let path: String
+    let directory: String
+    let name: String
+    var id: [UInt8] { Array(path.utf8) }
+
+    init?(_ path: String) {
+        guard Self.isAbsolutePath(path), let slash = path.utf8.lastIndex(of: 47) else { return nil }
+        let basename = path.utf8.suffix(from: path.utf8.index(after: slash))
+        guard (1...255).contains(basename.count), !basename.elementsEqual([46]), !basename.elementsEqual([46, 46]) else { return nil }
+        self.path = path
+        // Preserve internal '..' segments; SFTP resolves them on the server, where
+        // a preceding directory can be a symlink. Do not normalize them on the Mac.
+        directory = slash == path.utf8.startIndex ? "/" : String(decoding: path.utf8[..<slash], as: UTF8.self)
+        name = String(decoding: basename, as: UTF8.self)
+    }
+
+    fileprivate static func isAbsolutePath(_ value: String) -> Bool {
+        value.utf8.first == 47 && value.utf8.count <= 4096 && !value.utf8.contains(92) &&
+            !value.unicodeScalars.contains { [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) }
+    }
+}
+
+enum DockerComposeFiles {
+    case unavailable, missingWorkingDirectory, invalid, paths([DockerComposePath])
+
+    init(_ label: String?, workingDirectory: String? = nil) {
+        guard let label, !label.isEmpty else { self = .unavailable; return }
+        let fields = label.utf8.split(separator: 44, maxSplits: 16, omittingEmptySubsequences: false)
+        guard fields.count <= 16 else { self = .invalid; return }
+        var paths: [DockerComposePath] = []
+        var seen = Set<[UInt8]>()
+        for field in fields {
+            let source = String(decoding: field, as: UTF8.self)
+            guard !source.isEmpty, source != "-", !source.contains("://") else { self = .invalid; return }
+            let absolute: String
+            if field.first == 47 {
+                absolute = source
+            } else {
+                guard let workingDirectory, DockerComposePath.isAbsolutePath(workingDirectory) else {
+                    self = .missingWorkingDirectory; return
+                }
+                absolute = workingDirectory + (workingDirectory.utf8.last == 47 ? "" : "/") + source
+            }
+            guard let path = DockerComposePath(absolute) else { self = .invalid; return }
+            if seen.insert(path.id).inserted { paths.append(path) }
+        }
+        self = .paths(paths)
+    }
+}
+
+/// Session-local snapshots indexed by full container ID, not by row position or name.
+struct DockerDetailCache {
+    private(set) var selectedID: String?
+    private var entries: [String: DockerDetails] = [:]
+
+    var selected: DockerDetails? { selectedID.flatMap { entries[$0] } }
+    var needsRead: String? { selected == nil ? selectedID : nil }
+
+    mutating func toggle(_ id: String) { selectedID = selectedID == id ? nil : id }
+    mutating func store(_ details: DockerDetails, for id: String) { entries[id] = details }
+    mutating func invalidate(_ id: String) { entries.removeValue(forKey: id) }
+
+    mutating func refreshed(_ rows: [DockerContainer]) {
+        let open = rows.first { $0.id == selectedID }
+        let snapshot = selected
+        entries.removeAll()
+        selectedID = open?.id
+        if let open, let snapshot, snapshot.state == open.state { entries[open.id] = snapshot }
+    }
+}
+
+struct DockerDetails {
+    struct Port: Identifiable {
+        let id: String
+        let containerPort: UInt16
+        let proto: String
+        let bindings: [String]
+        var label: String { "\(containerPort)/\(proto)" }
+        var displayLines: [String] {
+            if bindings.isEmpty { return ["\(label) 未发布"] }
+            let destination = proto == "tcp" ? String(containerPort) : label
+            return bindings.map { "\($0):\(destination)" }
+        }
+    }
+    private struct Wire: Decodable {
+        struct Binding: Decodable {
+            let hostIP: String
+            let hostPort: String
+            enum CodingKeys: String, CodingKey { case hostIP = "HostIp", hostPort = "HostPort" }
+        }
+        let id: String
+        let state: String
+        let published: [String: [Binding]?]?
+        let configured: [String: [Binding]?]?
+        let files: String?
+        let workingDirectory: String?
+    }
+    let state: DockerState
+    let ports: [Port]
+    let configOnly: Bool
+    let compose: DockerComposeFiles
+
+    init(_ bytes: [UInt8], id: String) throws {
+        guard bytes.count <= DockerPage.outputLimit else { throw DockerProblem.invalid }
+        let response = try JSONDecoder().decode(Wire.self, from: Data(bytes))
+        guard DockerContainer.validID(id), response.id == id, response.state.utf8.count <= 24 else { throw DockerProblem.invalid }
+        state = DockerState(response.state)
+        configOnly = state != .running && state != .paused && state != .restarting
+        let actual = response.published ?? [:]
+        let configured = response.configured ?? [:]
+        // Preserve exposed-but-unpublished ports, and use configured host bindings for stopped containers.
+        let values = configOnly ? actual.merging(configured) { _, configured in configured } : actual
+        guard values.count <= 128 else { throw DockerProblem.invalid }
+        ports = try values.map { key, bindings in
+            let fields = key.split(separator: "/", omittingEmptySubsequences: false)
+            guard fields.count == 2, let port = Self.portNumber(fields[0]), ["tcp", "udp", "sctp"].contains(fields[1]),
+                  (bindings?.count ?? 0) <= 32 else { throw DockerProblem.invalid }
+            var seen = Set<String>()
+            let endpoints = try (bindings ?? []).map(Self.binding).filter { seen.insert($0).inserted }
+            return Port(id: key, containerPort: port, proto: String(fields[1]), bindings: endpoints)
+        }.sorted { $0.containerPort == $1.containerPort ? $0.proto < $1.proto : $0.containerPort < $1.containerPort }
+        compose = DockerComposeFiles(response.files, workingDirectory: response.workingDirectory)
+    }
+
+    private static func portNumber(_ text: Substring) -> UInt16? {
+        guard !text.isEmpty, text.utf8.allSatisfy({ (48...57).contains($0) }), let port = UInt16(text), port > 0 else { return nil }
+        return port
+    }
+
+    private static func binding(_ item: Wire.Binding) throws -> String {
+        var ipv4 = in_addr(), ipv6 = in6_addr()
+        let host = item.hostIP
+        let v6 = host.utf8.count < 46 && !host.utf8.contains(0) && inet_pton(AF_INET6, host, &ipv6) == 1
+        guard host.isEmpty || v6 || (host.utf8.count < 16 && !host.utf8.contains(0) && inet_pton(AF_INET, host, &ipv4) == 1) else {
+            throw DockerProblem.invalid
+        }
+        let port: String
+        if item.hostPort.isEmpty || item.hostPort == "0" { port = "自动分配" }
+        else {
+            let values = item.hostPort.split(separator: "-", omittingEmptySubsequences: false)
+            guard (1...2).contains(values.count), let first = portNumber(values[0]),
+                  values.count == 1 || portNumber(values[1]).map({ $0 >= first }) == true else { throw DockerProblem.invalid }
+            port = item.hostPort
+        }
+        let wildcardV6 = v6 && withUnsafeBytes(of: &ipv6) { $0.allSatisfy { $0 == 0 } }
+        if host.isEmpty || host == "0.0.0.0" || wildcardV6 { return port }
+        return v6 ? "[\(host)]:\(port)" : "\(host):\(port)"
+    }
+}

@@ -4,11 +4,136 @@ import Foundation
 import SQLite3
 
 struct ConnectionGroup: Identifiable, Equatable, Sendable, Codable {
-    private enum CodingKeys: String, CodingKey { case id, name }
     static let ungroupedTitle = "未分组"
+    static let maxDepth = 8
+
+    enum Icon: String, CaseIterable, Sendable, Codable {
+        case folder, filled, work, network, archive, favorite
+
+        var title: String {
+            switch self {
+            case .folder: "文件夹"
+            case .filled: "实心文件夹"
+            case .work: "工作"
+            case .network: "网络"
+            case .archive: "归档"
+            case .favorite: "收藏"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .folder: "folder"
+            case .filled: "folder.fill"
+            case .work: "briefcase"
+            case .network: "network"
+            case .archive: "archivebox"
+            case .favorite: "star"
+            }
+        }
+    }
 
     let id: UUID
     let name: String
+    let parentID: UUID?
+    // Omitted for legacy/default folders, including in exported flat archives.
+    private let customIcon: Icon?
+    private enum CodingKeys: String, CodingKey { case id, name, parentID; case customIcon = "icon" }
+    var icon: Icon { customIcon ?? .folder }
+
+    init(id: UUID, name: String, parentID: UUID? = nil, icon: Icon = .folder) {
+        self.id = id
+        self.name = name
+        self.parentID = parentID
+        customIcon = icon == .folder ? nil : icon
+    }
+
+    static func validatedName(_ input: String) throws -> String {
+        let name = try validatedProfileField(input, limit: 120, error: "请输入分组名称（最多 120 字节）。")
+        guard name != ungroupedTitle else {
+            throw ProfileValidation(message: "「\(name)」用于没有分组的连接，请使用其他名称。")
+        }
+        return name
+    }
+}
+
+struct ConnectionGroupTree {
+    let byID: [UUID: ConnectionGroup]
+    let children: [UUID?: [ConnectionGroup]]
+
+    init(_ groups: [ConnectionGroup]) {
+        byID = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        children = Dictionary(grouping: groups, by: \.parentID).mapValues { siblings in
+            siblings.sorted { lhs, rhs in
+                let order = lhs.name.localizedStandardCompare(rhs.name)
+                return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
+            }
+        }
+    }
+
+    // Includes the requested group, then its parents up to the root.
+    func lineage(_ id: UUID) -> [ConnectionGroup]? {
+        var result: [ConnectionGroup] = []
+        var current: UUID? = id
+        var seen: Set<UUID> = []
+        while let next = current {
+            guard result.count < ConnectionGroup.maxDepth, seen.insert(next).inserted, let group = byID[next] else { return nil }
+            result.append(group)
+            current = group.parentID
+        }
+        return result
+    }
+
+    func path(_ id: UUID) -> String? {
+        lineage(id)?.reversed().map(\.name).joined(separator: " / ")
+    }
+
+    func depthFirst(expanded: (UUID) -> Bool = { _ in true }) -> [(group: ConnectionGroup, depth: Int)] {
+        var entries: [(ConnectionGroup, Int)] = []
+        func visit(_ parent: UUID?, at depth: Int) {
+            guard depth < ConnectionGroup.maxDepth else { return }
+            for group in children[parent] ?? [] {
+                entries.append((group, depth))
+                if expanded(group.id) { visit(group.id, at: depth + 1) }
+            }
+        }
+        visit(nil, at: 0)
+        return entries
+    }
+
+    var choices: [(UUID?, String)] {
+        [(nil, ConnectionGroup.ungroupedTitle)] + depthFirst().compactMap { entry in
+            path(entry.group.id).map { (Optional(entry.group.id), $0) }
+        }
+    }
+
+    func height(of id: UUID) -> Int {
+        1 + (children[id]?.map { height(of: $0.id) }.max() ?? 0)
+    }
+
+    func validateMove(_ id: UUID, to parentID: UUID?) throws {
+        guard let group = byID[id], lineage(id) != nil else {
+            throw ProfileValidation(message: "此分组已不存在或无法移动。")
+        }
+        if let parentID {
+            guard let line = lineage(parentID), !line.contains(where: { $0.id == id }),
+                  line.count + height(of: id) <= ConnectionGroup.maxDepth else {
+                throw ProfileValidation(message: "不能移入自身、子分组或超过 \(ConnectionGroup.maxDepth) 层的位置。")
+            }
+        }
+        guard children[parentID]?.contains(where: { $0.id != id && $0.name == group.name }) != true else {
+            throw ProfileValidation(message: "目标位置已有同名分组。")
+        }
+    }
+
+    func parentChoices(for groupID: UUID?) -> [(UUID?, String)] {
+        let height = groupID.map { height(of: $0) } ?? 1
+        return [(nil, "顶层")] + depthFirst().compactMap { entry in
+            guard let line = lineage(entry.group.id), line.count + height <= ConnectionGroup.maxDepth,
+                  !line.contains(where: { $0.id == groupID }) else { return nil }
+            return (entry.group.id, line.reversed().map(\.name).joined(separator: " / "))
+        }
+    }
 }
 
 struct ConnectionCatalog: Sendable {
@@ -18,7 +143,7 @@ struct ConnectionCatalog: Sendable {
 
 enum ServerIconPreset: String, CaseIterable, Sendable, Codable {
     // These identifiers are stored in SQLite, independently of the source SVG filenames.
-    case terminal, bastion, database, server, cloud
+    case terminal, bastion, database, desktop, server, cloud
     case network, router, cable
     case radioTower = "radio-tower"
     case satelliteDish = "satellite-dish"
@@ -40,6 +165,7 @@ enum ServerIconPreset: String, CaseIterable, Sendable, Codable {
         case .terminal: "终端"
         case .bastion: "跳板"
         case .database: "数据库"
+        case .desktop: "远程桌面"
         case .server: "服务器"
         case .cloud: "云主机"
         case .network: "网络"
@@ -117,8 +243,11 @@ struct ConnectionSearch {
     }
 
     func matches(_ profile: ConnectionProfile, groupName: String) -> Bool {
-        let fields = [profile.name, profile.address, groupName]
-        return terms.allSatisfy { term in fields.contains { $0.localizedStandardRange(of: term) != nil } }
+        matches([profile.name, profile.address, groupName])
+    }
+
+    func matches(_ fields: [String]) -> Bool {
+        terms.allSatisfy { term in fields.contains { $0.localizedStandardRange(of: term) != nil } }
     }
 
     func ranges(in text: String) -> [Range<String.Index>] {
@@ -182,14 +311,16 @@ struct ConnectionArchive: Sendable, Codable {
 
     init(groups: [ConnectionGroup] = [], profiles: [ConnectionProfile], forwards: [Forward] = []) {
         format = Self.formatName
-        version = 1
+        version = groups.contains { $0.parentID != nil || $0.icon != .folder } || profiles.contains { $0.icon == .desktop } ? 2 : 1
         self.groups = groups
         self.profiles = profiles
         self.forwards = forwards
     }
 
     func checkEnvelope() throws {
-        guard format == Self.formatName, version == 1 else { throw ProfileValidation(message: "不支持此 FastShell 配置文件的格式或版本。") }
+        guard format == Self.formatName, (1...2).contains(version) else {
+            throw ProfileValidation(message: "不支持此 FastShell 配置文件的格式或版本。")
+        }
         guard groups.count <= 512, profiles.count <= 1_024, forwards.count <= 4_096 else {
             throw ProfileValidation(message: "配置文件的分组、连接或转发模板数超过导入上限。")
         }
@@ -410,7 +541,7 @@ actor ProfileStore {
     enum Trust: Equatable, Sendable { case unknown, matches, changed(SSHHostKey) }
     private static let maxJumpHosts = 3
     private static let maxForwardPresets = 12
-    private static let currentSchemaVersion: Int32 = 8
+    private static let currentSchemaVersion: Int32 = 9
     private let location: URL?
 
     init(location: URL? = nil) { self.location = location }
@@ -447,26 +578,30 @@ actor ProfileStore {
         try archive.checkEnvelope()
         return try withDatabase { database in
             try transaction(on: database) {
+                let groups = try archive.groups.map {
+                    try ConnectionGroup(id: $0.id, name: ConnectionGroup.validatedName($0.name), parentID: $0.parentID, icon: $0.icon)
+                }
+                let incoming = ConnectionGroupTree(groups)
+                guard incoming.byID.count == groups.count, groups.allSatisfy({ incoming.lineage($0.id) != nil }) else {
+                    throw ProfileValidation(message: "导入文件的分组标识重复，或分组层级无效。")
+                }
+                for siblings in incoming.children.values {
+                    guard Set(siblings.map { Data($0.name.utf8) }).count == siblings.count else {
+                        throw ProfileValidation(message: "导入文件在同一个文件夹下有重名分组。")
+                    }
+                }
                 var groupIDs: [UUID: UUID] = [:]
-                var groupNames = Dictionary(uniqueKeysWithValues: try readGroups(database).map { (Data($0.name.utf8), $0.id) })
-                var seenNames: Set<Data> = []
-                for group in archive.groups {
-                    let name = try Self.groupName(group.name), key = Data(name.utf8)
-                    guard groupIDs[group.id] == nil, seenNames.insert(key).inserted else {
-                        throw ProfileValidation(message: "导入文件含有重复的分组。")
+                var local = ConnectionGroupTree(try readGroups(database)).children
+                for (group, _) in incoming.depthFirst() {
+                    let parentID = group.parentID.flatMap { groupIDs[$0] }
+                    if let existing = local[parentID]?.first(where: { $0.name.utf8.elementsEqual(group.name.utf8) }) {
+                        groupIDs[group.id] = existing.id
+                    } else {
+                        let copy = ConnectionGroup(id: UUID(), name: group.name, parentID: parentID, icon: group.icon)
+                        try writeGroup(copy, editing: false, on: database)
+                        groupIDs[group.id] = copy.id
+                        local[parentID, default: []].append(copy)
                     }
-                    let id: UUID
-                    if let existing = groupNames[key] { id = existing }
-                    else {
-                        id = UUID()
-                        try statement("INSERT INTO connection_groups (id, name) VALUES (?1, ?2)", on: database) { row in
-                            try bind(id.uuidString, at: 1, on: row)
-                            try bind(name, at: 2, on: row)
-                            guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
-                        }
-                        groupNames[key] = id
-                    }
-                    groupIDs[group.id] = id
                 }
 
                 var copies: [UUID: UUID] = [:]
@@ -561,38 +696,96 @@ actor ProfileStore {
         }
     }
 
-    func createGroup(named input: String) throws -> ConnectionCatalog {
-        let name = try Self.groupName(input)
-        return try withDatabase { database in
+    func createGroup(named input: String, parentID: UUID? = nil, icon: ConnectionGroup.Icon = .folder) throws -> ConnectionCatalog {
+        try saveGroup(id: UUID(), named: input, parentID: parentID, icon: icon, editing: false)
+    }
+
+    func renameGroup(_ id: UUID, named input: String) throws -> ConnectionCatalog {
+        try withDatabase { database in
             try transaction(on: database) {
-                try statement("INSERT INTO connection_groups (id, name) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING",
-                              on: database) { row in
-                    try bind(UUID().uuidString, at: 1, on: row)
-                    try bind(name, at: 2, on: row)
-                    guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
-                    guard sqlite3_changes(database) == 1 else { throw ProfileValidation(message: "此分组名称已存在。") }
+                guard let existing = try readGroups(database).first(where: { $0.id == id }) else {
+                    throw ProfileValidation(message: "此分组已不存在。")
+                }
+                let group = try ConnectionGroup(id: id, name: ConnectionGroup.validatedName(input),
+                                                parentID: existing.parentID, icon: existing.icon)
+                try writeGroup(group, editing: true, on: database)
+                return try ConnectionCatalog(profiles: readAll(database), groups: readGroups(database))
+            }
+        }
+    }
+
+    func updateGroup(_ id: UUID, named input: String, parentID: UUID?, icon: ConnectionGroup.Icon) throws -> ConnectionCatalog {
+        try saveGroup(id: id, named: input, parentID: parentID, icon: icon, editing: true)
+    }
+
+    /// Reparent the current record, not the snapshot captured at drag start.
+    func moveGroup(_ id: UUID, to parentID: UUID?) throws -> ConnectionCatalog {
+        try withDatabase { database in
+            try transaction(on: database) {
+                let groups = try readGroups(database)
+                let tree = ConnectionGroupTree(groups)
+                try tree.validateMove(id, to: parentID)
+                if let current = tree.byID[id], current.parentID != parentID {
+                    let moved = ConnectionGroup(id: id, name: current.name, parentID: parentID, icon: current.icon)
+                    try writeGroup(moved, editing: true, on: database)
                 }
                 return try ConnectionCatalog(profiles: readAll(database), groups: readGroups(database))
             }
         }
     }
 
-    func renameGroup(_ id: UUID, named input: String) throws -> ConnectionCatalog {
-        let name = try Self.groupName(input)
+    enum GroupedConnectionKind { case ssh, rdp }
+
+    func moveConnection(_ id: UUID, kind: GroupedConnectionKind, to parentID: UUID?) throws {
+        let table = switch kind { case .ssh: "profiles"; case .rdp: "rdp_profiles" }
+        try withDatabase { database in
+            try statement("""
+                UPDATE \(table) SET group_id = ?2 WHERE id = ?1
+                    AND (?2 IS NULL OR EXISTS (SELECT 1 FROM connection_groups WHERE id = ?2))
+                """, on: database) { row in
+                try bind(id.uuidString, at: 1, on: row)
+                try bind(parentID?.uuidString, at: 2, on: row)
+                guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
+                guard sqlite3_changes(database) == 1 else {
+                    throw ProfileValidation(message: "连接或目标分组已不存在。")
+                }
+            }
+        }
+    }
+
+    private func saveGroup(id: UUID, named input: String, parentID: UUID?, icon: ConnectionGroup.Icon,
+                           editing: Bool) throws -> ConnectionCatalog {
+        let group = try ConnectionGroup(id: id, name: ConnectionGroup.validatedName(input), parentID: parentID, icon: icon)
         return try withDatabase { database in
             try transaction(on: database) {
-                try statement("""
-                    UPDATE connection_groups SET name = ?2 WHERE id = ?1
-                    AND NOT EXISTS (SELECT 1 FROM connection_groups WHERE name = ?2 AND id <> ?1)
-                    """, on: database) { row in
-                    try bind(id.uuidString, at: 1, on: row)
-                    try bind(name, at: 2, on: row)
-                    guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
-                    guard sqlite3_changes(database) == 1 else {
-                        throw ProfileValidation(message: "分组不存在，或此名称已被使用。")
-                    }
+                let others = try readGroups(database).filter { $0.id != id }
+                let proposed = others + [group]
+                let tree = ConnectionGroupTree(proposed)
+                guard proposed.allSatisfy({ tree.lineage($0.id) != nil }) else {
+                    throw ProfileValidation(message: "父分组不存在、形成循环，或分组超过 \(ConnectionGroup.maxDepth) 层。")
                 }
+                try writeGroup(group, editing: editing, on: database)
                 return try ConnectionCatalog(profiles: readAll(database), groups: readGroups(database))
+            }
+        }
+    }
+
+    private func writeGroup(_ group: ConnectionGroup, editing: Bool, on database: OpaquePointer) throws {
+        let sql = editing ? """
+            UPDATE connection_groups SET name = ?2, parent_id = ?3, icon = ?4 WHERE id = ?1
+            AND NOT EXISTS (SELECT 1 FROM connection_groups WHERE parent_id IS ?3 AND name = ?2 AND id <> ?1)
+            """ : """
+            INSERT INTO connection_groups (id, name, parent_id, icon, legacy_key)
+            VALUES (?1, ?2, ?3, ?4, ?1) ON CONFLICT DO NOTHING
+            """
+        try statement(sql, on: database) { row in
+            try bind(group.id.uuidString, at: 1, on: row)
+            try bind(group.name, at: 2, on: row)
+            try bind(group.parentID?.uuidString, at: 3, on: row)
+            try bind(group.icon.rawValue, at: 4, on: row)
+            guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
+            guard sqlite3_changes(database) == 1 else {
+                throw ProfileValidation(message: "分组已不存在，或同一个文件夹下已使用此名称。")
             }
         }
     }
@@ -600,6 +793,9 @@ actor ProfileStore {
     func deleteGroup(_ id: UUID) throws -> ConnectionCatalog {
         try withDatabase { database in
             try transaction(on: database) {
+                guard try !readGroups(database).contains(where: { $0.parentID == id }) else {
+                    throw ProfileValidation(message: "请先移动或删除其中的子分组。")
+                }
                 // Only the organization record is removed. Routes, credentials and presets stay intact.
                 for sql in ["UPDATE profiles SET group_id = NULL WHERE group_id = ?1", "DELETE FROM connection_groups WHERE id = ?1"] {
                     try statement(sql, on: database) { row in
@@ -610,14 +806,6 @@ actor ProfileStore {
                 return try ConnectionCatalog(profiles: readAll(database), groups: readGroups(database))
             }
         }
-    }
-
-    private static func groupName(_ input: String) throws -> String {
-        let name = try validatedProfileField(input, limit: 120, error: "请输入分组名称（最多 120 字节）。")
-        guard name != ConnectionGroup.ungroupedTitle else {
-            throw ProfileValidation(message: "「\(name)」用于没有分组的连接，请使用其他名称。")
-        }
-        return name
     }
 
     func connectionPlan(for profile: ConnectionProfile) throws -> [ConnectionProfile] {
@@ -1002,6 +1190,19 @@ actor ProfileStore {
                           payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB)) <= 524288));
                         """, on: database)
                 }
+                if current < 9 {
+                    // Retain the table and primary keys referenced by SSH, RDP and their credentials.
+                    // The old globally unique name becomes an unused storage key; names are now sibling-scoped.
+                    try execute("""
+                        ALTER TABLE connection_groups RENAME COLUMN name TO legacy_key;
+                        ALTER TABLE connection_groups ADD COLUMN name TEXT NOT NULL DEFAULT '';
+                        ALTER TABLE connection_groups ADD COLUMN parent_id TEXT REFERENCES connection_groups(id) ON DELETE RESTRICT;
+                        ALTER TABLE connection_groups ADD COLUMN icon TEXT NOT NULL DEFAULT 'folder';
+                        UPDATE connection_groups SET name = legacy_key;
+                        CREATE UNIQUE INDEX connection_groups_sibling_name ON connection_groups(IFNULL(parent_id, ''), name);
+                        CREATE INDEX connection_groups_parent ON connection_groups(parent_id);
+                        """, on: database)
+                }
                 try execute("PRAGMA user_version = \(Self.currentSchemaVersion)", on: database)
             }
         }
@@ -1048,14 +1249,15 @@ actor ProfileStore {
     }
 
     private func readGroups(_ database: OpaquePointer) throws -> [ConnectionGroup] {
-        try statement("SELECT id, name FROM connection_groups ORDER BY name COLLATE NOCASE, id", on: database) { row in
+        try statement("SELECT id, name, parent_id, icon FROM connection_groups ORDER BY name COLLATE NOCASE, id", on: database) { row in
             var groups: [ConnectionGroup] = []
             while true {
                 switch sqlite3_step(row) {
                 case SQLITE_DONE: return groups
                 case SQLITE_ROW:
                     guard let id = try uuid(0, on: row) else { throw StoreError.invalidRecord }
-                    groups.append(try ConnectionGroup(id: id, name: text(1, on: row)))
+                    let icon = ConnectionGroup.Icon(rawValue: try text(3, on: row)) ?? .folder
+                    groups.append(try ConnectionGroup(id: id, name: text(1, on: row), parentID: uuid(2, on: row), icon: icon))
                 default: throw StoreError.database
                 }
             }

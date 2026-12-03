@@ -5,7 +5,17 @@ import UniformTypeIdentifiers
 struct WorkbenchView: View {
     @ObservedObject var model: WorkspaceModel
     let windowID: UUID
+    @ObservedObject var content: WorkbenchContentRouter
+    @ObservedObject var rdp: RDPSessionModel
+    @StateObject private var databaseSession = DatabaseSessionModel()
+    @EnvironmentObject private var databases: DatabaseWorkbenchModel
     @Environment(\.openWindow) private var openWindow
+    @State private var connectionFilter: Set<ConnectionFilter> = []
+    @State private var databaseEdit: JDBCProfile?
+    @State private var databaseReset: DatabaseResetRequest?
+    @State private var databaseRemoval: JDBCProfile?
+    @State private var databaseTreeCollapsed = false
+    @State private var recentCatalogToOpen: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sidebarOpen = true
     @State private var inspectorOpen = true
@@ -13,10 +23,16 @@ struct WorkbenchView: View {
     @State private var toasts = WorkbenchToastCenter()
     @State private var historyToasts = WorkbenchToastCenter()
     @State private var forwarding = false
-    @State private var localGroupOpen = true
-    @State private var folded: Set<UUID?> = []
+    // Local tabs belong to this window; saved connection groups share their live state.
+    @State private var localGroupOpen = false
     @State private var profiles: [ConnectionProfile] = []
+    @State private var rdpProfiles: [RDPProfile] = []
+    @State private var rdpCatalogFailure: String?
+    @State private var rdpEdit: RDPProfile?
+    @State private var rdpRemoval: RDPProfile?
+    @State private var rdpReplacement: RDPReplacement?
     @State private var groups: [ConnectionGroup] = []
+    @State private var sidebarDrag: SidebarMoveDrag?
     @State private var groupEdit: GroupEdit?
     @State private var groupDelete: ConnectionGroup?
     @State private var profileReady = false
@@ -26,11 +42,13 @@ struct WorkbenchView: View {
     @State private var paletteOpen = false
     @State private var migrationOpen = false
     @State private var workspacesOpen = false
+    @State private var transfersOpen = false
+    @State private var transferSheetSize = CGSize(width: 930, height: 610)
     @State private var previousOutput: SessionTab?
     @State private var query = ""
     @State private var draft: ProfileDraft?
     @State private var pendingDraft: ProfileDraft?
-    @State private var pendingConnection: ConnectionProfile?
+    @State private var pendingConnection: SavedConnection?
     @State private var removeCandidate: ConnectionProfile?
     @State private var previewedProfileID: UUID?
     @State private var inspectedHop: (session: UInt64, index: Int)?
@@ -43,9 +61,11 @@ struct WorkbenchView: View {
     @State private var consoleBounds = CGRect.zero
     @GestureState private var tabPointer: TabPointer?
     @FocusState private var focusedProfileID: UUID?
+    @FocusState private var focusedRDPProfileID: UUID?
     private var store: ProfileStore { model.store }
     private var tabs: [SessionTab] { model.tabs(in: windowID) }
     private var layout: SessionLayout { model.layout(in: windowID) }
+    private var activePage: WorkbenchContent { layout.selectedContent }
     private var selectedID: UInt64? { layout.selectedID }
     private var selected: SessionTab? { model.selected(in: windowID) }
 
@@ -56,13 +76,48 @@ struct WorkbenchView: View {
     private let copper = Color(rgb: 0xf39c75), good = Color(rgb: 0x87cbb0)
 
     var body: some View {
+        windowContent
+            .alert("删除数据库连接？", isPresented: databaseRemovalPresented, presenting: databaseRemoval) { profile in
+                Button("删除", role: .destructive) { Task { await databases.remove(profile) } }
+                Button("取消", role: .cancel) {}
+            } message: { profile in
+                Text("删除「\(profile.name)」的本地配置和加密保存的密码，不会删除数据库或文件。")
+            }
+            .alert("结束当前数据库会话？", isPresented: Binding(get: { databaseReset != nil }, set: { if !$0 { databaseReset = nil } }),
+                   presenting: databaseReset) { request in
+                Button(request.reconnect ? "重新连接" : "断开连接", role: .destructive) { resetDatabase(request) }
+                Button("取消", role: .cancel) { }
+            } message: { _ in
+                Text("会关闭此连接的表格和 SQL 标签页。未保存的 SQL 和未提交的事务不会保留。")
+            }
+            .alert("切换远程桌面？", isPresented: Binding(get: { rdpReplacement != nil }, set: { if !$0 { rdpReplacement = nil } }),
+                   presenting: rdpReplacement) { request in
+                Button("断开并打开", role: .destructive) { replaceRDP(request) }
+                Button("取消", role: .cancel) {}
+            } message: { request in
+                Text("此窗口只能打开一个远程桌面标签。打开「\(request.target.name)」将关闭「\(request.current.name)」及其会话。")
+            }
+            .alert("删除远程桌面连接？", isPresented: Binding(get: { rdpRemoval != nil }, set: { if !$0 { rdpRemoval = nil } }),
+                   presenting: rdpRemoval) { profile in
+                Button("删除", role: .destructive) { Task { await removeRDP(profile) } }
+                Button("取消", role: .cancel) {}
+            } message: { profile in
+                Text("删除「\(profile.name)」的本地配置，不会断开已打开的远程桌面。")
+            }
+    }
+
+    private var databaseRemovalPresented: Binding<Bool> {
+        Binding(get: { databaseRemoval != nil }, set: { if !$0 { databaseRemoval = nil } })
+    }
+
+    private var shell: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let left: CGFloat = width <= 850 ? 146 : (width <= 1120 ? 173 : 205)
             let right: CGFloat = width <= 850 ? 232 : (width <= 1120 ? 271 : 330)
             let stacked = width <= 668
             VStack(spacing: 0) {
-                titlebar(left: left, compact: stacked)
+                titlebar(left: left, compact: stacked, hostSize: geometry.size)
                 rule
                 HStack(spacing: 0) {
                     drawer(width: left, open: sidebarOpen, alignment: .trailing) {
@@ -72,20 +127,20 @@ struct WorkbenchView: View {
                     if stacked {
                         ScrollView {
                             VStack(spacing: 0) {
-                                console.frame(height: max(380, geometry.size.height - 72))
+                                workArea.frame(height: max(380, geometry.size.height - 72))
                                 VStack(spacing: 0) {
                                     rule
-                                    inspector.frame(height: 460)
+                                    workInspector.frame(height: 460)
                                 }
-                                .frame(height: inspectorOpen ? 461 : 0, alignment: .top)
-                                .clipped().allowsHitTesting(inspectorOpen).accessibilityHidden(!inspectorOpen)
+                                .frame(height: showsInspector ? 461 : 0, alignment: .top)
+                                .clipped().allowsHitTesting(showsInspector).accessibilityHidden(!showsInspector)
                             }
                         }
                     } else {
-                        console.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        drawer(width: right, open: inspectorOpen, alignment: .leading) {
+                        workArea.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        drawer(width: right, open: showsInspector, alignment: .leading) {
                             separator
-                            inspector.frame(width: right - 1)
+                            workInspector.frame(width: right - 1)
                         }
                     }
                 }
@@ -111,9 +166,34 @@ struct WorkbenchView: View {
         .preferredColorScheme(.dark)
         .modifier(WorkbenchToastHost(center: toasts))
         .task { await reload() }
+        .task { await databases.load() }
         .onChange(of: model.catalogChange) { _, _ in Task { await reload(force: true) } }
         .onChange(of: tabs.filter { $0.profile != nil && $0.phase == .active }.map(\.id)) { _, ids in panels.retain(ids) }
-        .onDisappear { panels.retain([]) }
+        .onDisappear { panels.retain([]); databaseSession.close() }
+        .onChange(of: content.closeRequest) { _, request in
+            if let request { closeContent(request.page) }
+        }
+        .onChange(of: databaseSession.operation) { _, operation in
+            guard operation == nil, databaseSession.connected, let name = recentCatalogToOpen else { return }
+            recentCatalogToOpen = nil
+            if databaseSession.databases.contains(name) {
+                databaseSession.chooseDatabase(name)
+            } else if let profile = databaseSession.profile {
+                model.rememberWorkspace(.database(profile.id))
+            }
+        }
+        .onChange(of: databaseSession.activeDatabase) { _, name in
+            guard let name, let profile = databaseSession.profile, profile.isServer else { return }
+            model.rememberWorkspace(.database(profile.id, catalog: name))
+        }
+        .onChange(of: activePage) { _, page in
+            if page == .terminal { refreshTerminalFocus() }
+            else { focusedProfileID = nil }
+            focusedRDPProfileID = nil
+        }
+        .onChange(of: rdp.profile?.id) { _, id in
+            if id == nil { model.removeContent(.rdp, in: windowID) }
+        }
         .onChange(of: layout.isSplit) { _, _ in splitFraction = 0.5 }
         .onChange(of: showingConnectedSSH) { _, connected in
             if connected { previewedProfileID = nil }
@@ -122,8 +202,18 @@ struct WorkbenchView: View {
             if id == nil || inspectedHop?.session != id { showSessionDetails() }
             refreshTerminalFocus()
         }
+    }
+
+    private var windowSheets: some View {
+        shell
         .sheet(isPresented: $paletteOpen, onDismiss: paletteDismissed) { palette }
-        .sheet(isPresented: $migrationOpen) { ConnectionMigrationPanel(store: store, didImport: model.catalogDidChange) }
+        .sheet(isPresented: $transfersOpen, onDismiss: refreshTerminalFocus) {
+            TransferCenter(queue: model.transfers, compact: transferSheetSize.width < 740) { transfersOpen = false }
+                .frame(width: transferSheetSize.width, height: transferSheetSize.height)
+        }
+        .sheet(isPresented: $migrationOpen) {
+            ConnectionMigrationPanel(store: store, groups: groups, didImport: model.catalogDidChange, didImportDatabases: revealGroup)
+        }
         .sheet(isPresented: $workspacesOpen) {
             SavedWorkspacesPanel(store: store, capture: { model.workspaceSnapshot(first: windowID) }) { workspace in
                 let ids = model.prepareWorkspace(workspace)
@@ -146,11 +236,29 @@ struct WorkbenchView: View {
             }
         }
         .sheet(item: $draft, onDismiss: { refreshTerminalFocus() }) { initial in
-            ProfileEditor(draft: initial, profiles: profiles, groups: orderedGroups, save: save)
+            if initial.editing || !initial.name.isEmpty {
+                ProfileEditor(draft: initial, profiles: profiles, groups: groups, save: save)
+            } else {
+                NewWorkbenchConnection(ssh: initial, profiles: profiles, groups: groups, save: save, saveRDP: saveRDP,
+                                       didSaveDatabase: finishDatabaseEdit)
+            }
         }
-        .sheet(item: $groupEdit, onDismiss: { refreshTerminalFocus() }) { action in
-            ConnectionGroupEditor(edit: action) { try await saveGroup($0, edit: action) }
+        .sheet(item: $rdpEdit, onDismiss: refreshTerminalFocus) { profile in
+            RDPProfileEditor(initial: profile, groups: groups, store: store,
+                             passwordDidChange: { await rdp.refreshPasswordStatus() }, save: saveRDP)
         }
+        .sheet(item: $databaseEdit, onDismiss: refreshTerminalFocus) { profile in
+            JDBCConnectionDialog(initial: profile, group: nil, groups: groups, didSave: finishDatabaseEdit)
+        }
+        .sheet(item: $groupEdit, onDismiss: refreshTerminalFocus) { action in
+            ConnectionGroupEditor(edit: action, tree: groupTree) { name, parentID, icon in
+                try await saveGroup(name, parentID: parentID, icon: icon, edit: action)
+            }
+        }
+    }
+
+    private var windowContent: some View {
+        windowSheets
         .alert("删除分组？", isPresented: Binding(get: { groupDelete != nil }, set: { if !$0 { groupDelete = nil } }),
                presenting: groupDelete) { group in
             Button("删除分组", role: .destructive) { Task { await removeGroup(group) } }
@@ -213,20 +321,17 @@ struct WorkbenchView: View {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { sidebarOpen.toggle() }
     }
 
-    private func titlebar(left: CGFloat, compact: Bool) -> some View {
+    private func titlebar(left: CGFloat, compact: Bool, hostSize: CGSize) -> some View {
         HStack(spacing: 0) {
             workbenchBrand
                 .padding(.leading, 9)
                 .frame(width: left - 1, alignment: .leading)
             separator
             if layout.isSplit {
-                Label("双栏终端", systemImage: "rectangle.split.2x1")
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(muted)
-                    .padding(.leading, 11).accessibilityHidden(true)
-                Spacer(minLength: 0)
-            } else {
-                tabStrip(.left)
-            }
+                Label("左右分屏", systemImage: "rectangle.split.2x1")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(muted).lineLimit(1)
+                    .padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
+            } else { tabStrip(.left) }
             separator
             HStack(spacing: 4) {
                 iconButton("sidebar.left", "显示或隐藏连接列表", active: sidebarOpen, action: toggleSidebar)
@@ -241,18 +346,160 @@ struct WorkbenchView: View {
                 .keyboardShortcut("k", modifiers: [.command, .shift])
                 .accessibilityLabel("快速连接")
                 .help("快速连接 (⌘⇧K)")
-                iconButton("arrow.up.arrow.down", "传输中心 (⌘⇧J)", active: model.transfers.pendingCount > 0, action: showTransfers)
+                iconButton("arrow.up.arrow.down", "传输中心", active: model.transfers.pendingCount > 0) {
+                    transferSheetSize = workbenchSheetSize(for: hostSize, minimum: CGSize(width: 524, height: 396),
+                                                          maximum: CGSize(width: 930, height: 610))
+                    transfersOpen = true
+                }
                 iconButton("square.stack.3d.up", "保存或打开工作区") { workspacesOpen = true }.disabled(!profileReady || busy)
-                iconButton("rectangle.split.2x1", layout.isSplit ? "合并终端分屏 (⌘\\)" : "左右分屏 (⌘\\)", active: layout.isSplit) {
+                iconButton("rectangle.split.2x1", layout.isSplit ? "合并左右窗格 (⌘\\)" : "左右分屏 (⌘\\)", active: layout.isSplit) {
                     model.toggleSplit(in: windowID)
                     refreshTerminalFocus()
                 }.disabled(!model.controlsEnabled)
-                iconButton("sidebar.right", "显示或隐藏检查栏", active: inspectorOpen) { setInspector(!inspectorOpen) }
+                iconButton("sidebar.right", "显示或隐藏检查栏", active: showsInspector) { setInspector(!inspectorOpen) }
+                    .disabled(activePage == .drivers || activePage == .rdp)
             }
             .padding(.horizontal, 8)
         }
         .frame(height: 42)
         .background(Color(rgb: 0x2b2b2e))
+    }
+
+    @ViewBuilder private func auxiliaryTabs(in pane: SessionPane) -> some View {
+        ForEach(layout.auxiliaryTabs(in: pane), id: \.self) { page in
+            switch page {
+            case .database:
+                if let profile = databaseSession.profile {
+                    let icon = databases.profiles.first { $0.id == profile.id }?.icon ?? profile.icon
+                    contentTab(page, pane: pane, title: profile.name, icon: icon).id(page)
+                }
+            case .rdp:
+                if let profile = rdp.profile {
+                    let icon = rdpProfiles.first { $0.id == profile.id }?.icon ?? profile.icon
+                    contentTab(page, pane: pane, title: profile.name, icon: icon).id(page)
+                }
+            case .drivers:
+                contentTab(page, pane: pane, title: "数据库驱动", symbol: "shippingbox").id(page)
+            case .terminal: EmptyView()
+            }
+        }
+    }
+
+    private func contentTab(_ page: WorkbenchContent, pane: SessionPane, title: String,
+                            icon: ServerIconPreset? = nil, symbol: String = "terminal") -> some View {
+        let visible = layout.content(in: pane) == page
+        let active = visible && layout.focused == pane
+        return HStack(spacing: 1) {
+            Button { showContent(page) } label: {
+                HStack(spacing: 5) {
+                    if let icon { ServerIconBadge(preset: icon) }
+                    else { Image(systemName: symbol).accessibilityHidden(true) }
+                    Text(verbatim: title).lineLimit(1).truncationMode(.middle)
+                }.frame(maxWidth: 135).padding(.leading, 7).padding(.trailing, 3)
+                    .frame(height: layout.isSplit ? 31 : 37).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkbenchButton(ink: visible ? ink : muted))
+            .simultaneousGesture(tabDrag(title: title, from: pane) { moveContent(page, to: $0) })
+            .accessibilityAddTraits(visible ? .isSelected : []).help(title)
+            iconButton("xmark", "关闭 \(title)", size: 20) { closeContent(page) }
+        }
+        .font(.system(size: 12))
+        .background(visible ? terminal : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .overlay(alignment: .top) {
+            if visible { Capsule().fill(active ? copper : hair).frame(height: 2).padding(.horizontal, 5).allowsHitTesting(false) }
+        }
+        .workbenchContextMenu(title) {
+            moveActions(from: pane) { moveContent(page, to: $0) } +
+                [WorkbenchPopupItem("关闭此标签", icon: "xmark", separator: true) { closeContent(page) }]
+        }
+    }
+
+    private var showsInspector: Bool { inspectorOpen && (activePage == .terminal || activePage == .database) }
+
+    @ViewBuilder private var workInspector: some View {
+        if activePage == .database {
+            JDBCObjectInspector(session: databaseSession)
+        } else if activePage == .terminal { inspector }
+    }
+
+    private func showContent(_ page: WorkbenchContent) {
+        let previousPane = layout.focused
+        let previousPage = activePage
+        model.showContent(page, in: windowID)
+        if previousPane != layout.focused || previousPage != activePage {
+            model.focusWorkbenchPane(in: windowID)
+        }
+    }
+
+    private func showRDP() { showContent(.rdp) }
+
+    private func selectRDP(_ profile: RDPProfile) {
+        guard model.controlsEnabled else { return }
+        if let current = rdp.profile {
+            if current.id == profile.id { showRDP() }
+            else { rdpReplacement = RDPReplacement(current: current, target: profile) }
+        } else {
+            rdp.open(profile)
+            showRDP()
+        }
+    }
+
+    private func replaceRDP(_ request: RDPReplacement) {
+        guard model.controlsEnabled, let target = rdpProfiles.first(where: { $0.id == request.target.id }) else { return }
+        let currentID = rdp.profile?.id
+        if currentID == target.id { showRDP() }
+        else if currentID == nil || currentID == request.current.id {
+            rdp.open(target)
+            showRDP()
+        }
+    }
+
+    private func selectDatabase(_ profile: JDBCProfile, reopening catalog: String? = nil) {
+        let current = databaseSession.profile?.id == profile.id
+        guard current || (databaseSession.operation == nil && !databaseSession.hasWriteDraft) else { return }
+        if !current { recentCatalogToOpen = profile.isServer ? catalog : nil }
+        databaseTreeCollapsed = false
+        showContent(.database)
+        let activeCatalog = current ? databaseSession.activeDatabase ?? recentCatalogToOpen : recentCatalogToOpen
+        model.rememberWorkspace(.database(profile.id, catalog: profile.isServer ? activeCatalog : nil))
+        // Selecting a live connection shows it. Only an explicit reconnect applies edited settings.
+        guard !current || (!databaseSession.connected && databaseSession.operation == nil && !databaseSession.hasWriteDraft) else { return }
+        databaseSession.select(profile, catalog: databases)
+    }
+
+    private func finishDatabaseEdit(_ profile: JDBCProfile) {
+        revealGroup(profile.groupID)
+    }
+
+    private func requestDatabaseReset(_ profile: JDBCProfile, reconnect: Bool) {
+        let request = DatabaseResetRequest(profile: profile, reconnect: reconnect)
+        if databaseSession.documents.isEmpty { resetDatabase(request) }
+        else { databaseReset = request }
+    }
+
+    private func resetDatabase(_ request: DatabaseResetRequest) {
+        guard databaseSession.profile?.id == request.profile.id, databaseSession.connected,
+              databaseSession.operation == nil, !databaseSession.hasWriteDraft else { return }
+        recentCatalogToOpen = request.reconnect && request.profile.isServer ? databaseSession.activeDatabase : nil
+        databaseSession.disconnect()
+        if request.reconnect {
+            databaseTreeCollapsed = false
+            databaseSession.select(request.profile, catalog: databases)
+        }
+    }
+
+    private func showDrivers() { showContent(.drivers) }
+
+    private func closeContent(_ page: WorkbenchContent) {
+        switch page {
+        case .terminal: return
+        case .database:
+            recentCatalogToOpen = nil
+            databaseSession.close()
+        case .rdp: rdp.close()
+        case .drivers: break
+        }
+        model.removeContent(page, in: windowID)
     }
 
     private var workbenchBrand: some View {
@@ -267,7 +514,7 @@ struct WorkbenchView: View {
             }.frame(width: size, height: size).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text("FastShell").font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                Text("SSH 工作台").font(.system(size: 9, weight: .medium)).foregroundStyle(muted).lineLimit(1)
+                Text("连接工作台").font(.system(size: 9, weight: .medium)).foregroundStyle(muted).lineLimit(1)
             }
         }.accessibilityElement(children: .combine)
     }
@@ -295,20 +542,28 @@ struct WorkbenchView: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 3) {
                         ForEach(displayed) { tab in tabCell(tab, pane: pane).id(tab.id) }
+                        auxiliaryTabs(in: pane)
                         if !split { newLocalTab(in: pane) }
                     }
                     .padding(.horizontal, split ? 2 : 5).padding(.top, 4)
                 }
                 .scrollIndicators(.hidden)
-                .onAppear { if let selectedTab { proxy.scrollTo(selectedTab) } }
-                .onChange(of: selectedTab) { _, id in if let id { proxy.scrollTo(id) } }
+                .onAppear { scrollToSelection(of: pane, shell: selectedTab, using: proxy) }
+                .onChange(of: selectedTab) { scrollToSelection(of: pane, shell: selectedTab, using: proxy) }
+                .onChange(of: layout.content(in: pane)) { scrollToSelection(of: pane, shell: selectedTab, using: proxy) }
             }
             if split { newLocalTab(in: pane).padding(.horizontal, 4) }
         }
-        .frame(height: split ? 36 : 42)
+        .frame(height: split ? Self.paneTabHeight : 42)
         .background(Color(rgb: 0x2b2b2e))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(split ? "\(pane.columnTitle)标签栏" : "终端会话")
+        .accessibilityLabel(split ? "\(pane.columnTitle)标签栏" : "工作台标签")
+    }
+
+    private func scrollToSelection(of pane: SessionPane, shell: UInt64?, using proxy: ScrollViewProxy) {
+        let page = layout.content(in: pane)
+        if page != .terminal { proxy.scrollTo(page) }
+        else if let shell { proxy.scrollTo(shell) }
     }
 
     private func newLocalTab(in pane: SessionPane) -> some View {
@@ -319,7 +574,7 @@ struct WorkbenchView: View {
     }
 
     private func tabCell(_ tab: SessionTab, pane: SessionPane) -> some View {
-        let visible = layout[pane] == tab.id
+        let visible = layout.content(in: pane) == .terminal && layout[pane] == tab.id
         let active = visible && layout.focused == pane
         return HStack(spacing: 2) {
             Button { activate(tab.id) } label: {
@@ -332,7 +587,7 @@ struct WorkbenchView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(WorkbenchButton(ink: active || visible ? ink : muted))
-            .simultaneousGesture(tabDrag(tab, from: pane))
+            .simultaneousGesture(tabDrag(title: tab.title, from: pane) { moveTab(tab.id, to: $0) })
             .help(tab.title)
             .accessibilityAddTraits(visible ? .isSelected : [])
             .accessibilityValue(layout.isSplit ? "\(pane.columnTitle) · \(tab.phase.caption)" : tab.phase.caption)
@@ -349,18 +604,20 @@ struct WorkbenchView: View {
         .workbenchContextMenu(tab.title) { tabActions(tab, pane: pane) }
     }
 
-    private func tabActions(_ tab: SessionTab, pane: SessionPane) -> [WorkbenchPopupItem] {
-        let enabled = model.controlsEnabled
-        var actions = [SessionPane.left, .right].map { destination in
+    private func moveActions(from pane: SessionPane, move: @escaping (SessionPane) -> Void) -> [WorkbenchPopupItem] {
+        [SessionPane.left, .right].map { destination in
             WorkbenchPopupItem(layout.isSplit ? "移到\(destination.columnTitle)" : "拆分到\(destination.columnTitle)",
                                icon: destination == .left ? "rectangle.lefthalf.inset.filled" : "rectangle.righthalf.inset.filled",
-                               enabled: enabled && (!layout.isSplit || pane != destination)) {
-                moveTab(tab.id, to: destination)
-            }
+                               enabled: model.controlsEnabled && (!layout.isSplit || pane != destination)) { move(destination) }
         }
+    }
+
+    private func tabActions(_ tab: SessionTab, pane: SessionPane) -> [WorkbenchPopupItem] {
+        let enabled = model.controlsEnabled
+        var actions = moveActions(from: pane) { moveTab(tab.id, to: $0) }
         actions.append(WorkbenchPopupItem("关闭此标签", icon: "xmark", enabled: enabled, separator: true) { model.close(tab.id) })
         for scope in [SessionTabCloseScope.left, .right, .others, .all] {
-            let title = scope.menuTitle
+            let title = layout.hasAuxiliaryTabs ? scope.menuTitle.replacingOccurrences(of: "标签", with: "Shell 标签") : scope.menuTitle
             let ids = model.tabIDs(toClose: scope, relativeTo: tab.id, in: windowID)
             actions.append(WorkbenchPopupItem(title + "…", icon: scope.menuIcon, enabled: enabled && !ids.isEmpty,
                                               destructive: true) {
@@ -375,17 +632,23 @@ struct WorkbenchView: View {
         guard model.controlsEnabled, tabs.contains(where: { $0.id == id }) else { return }
         showSessionDetails()
         model.moveTab(id, to: pane, in: windowID)
-        refreshTerminalFocus()
+        model.focusWorkbenchPane(in: windowID)
     }
 
-    private func tabDrag(_ tab: SessionTab, from pane: SessionPane) -> some Gesture {
+    private func moveContent(_ page: WorkbenchContent, to pane: SessionPane) {
+        guard model.controlsEnabled else { return }
+        model.moveContent(page, to: pane, in: windowID)
+        model.focusWorkbenchPane(in: windowID)
+    }
+
+    private func tabDrag(title: String, from pane: SessionPane, move: @escaping (SessionPane) -> Void) -> some Gesture {
         // This gesture is scoped to the originating window and never uses the system pasteboard.
         DragGesture(minimumDistance: 8, coordinateSpace: .named("workbench-tabs"))
             .updating($tabPointer) { value, pointer, _ in
-                if model.controlsEnabled { pointer = TabPointer(title: tab.title, source: pane, location: value.location) }
+                if model.controlsEnabled { pointer = TabPointer(title: title, source: pane, location: value.location) }
             }
             .onEnded { value in
-                if let target = tabDestination(at: value.location, from: pane) { moveTab(tab.id, to: target) }
+                if let target = tabDestination(at: value.location, from: pane) { move(target) }
             }
     }
 
@@ -405,9 +668,9 @@ struct WorkbenchView: View {
                 Text("连接").font(.system(size: 12, weight: .semibold))
                 Spacer()
                 iconButton("plus", "新建连接", size: 24) { draft = ProfileDraft() }.disabled(!profileReady || busy)
-                iconButton("folder.badge.plus", "新建分组", size: 24) { groupEdit = .create }.disabled(!profileReady || busy)
+                iconButton("folder.badge.plus", "新建分组", size: 24) { groupEdit = .create(parent: nil) }.disabled(!profileReady || busy)
                 iconButton("square.and.arrow.down", "配置导入与导出", size: 24) { migrationOpen = true }.disabled(!profileReady || busy)
-                iconButton("magnifyingglass", "搜索连接", size: 24, action: openPalette)
+                connectionFilterButton
             }.padding(.horizontal, 9).frame(height: 35)
             rule
             ScrollView {
@@ -416,50 +679,210 @@ struct WorkbenchView: View {
                     groupHeader("此 Mac", count: localTabs.count, open: localGroupOpen) { localGroupOpen.toggle() }
                     if localGroupOpen {
                         ForEach(localTabs) { tab in
-                            localRow(tab.title, selected: previewedProfileID == nil && tab.id == selectedID,
+                            localRow(tab.title, selected: activePage == .terminal && previewedProfileID == nil && tab.id == selectedID,
                                      phase: tab.phase) { activate(tab.id) }
                                 .accessibilityValue(tab.phase.caption)
                         }
                     }
-                    let itemsByGroup = Dictionary(grouping: orderedProfiles, by: \.groupID)
-                    ForEach(orderedGroups) { group in
-                        profileGroup(group.name, id: group.id, items: itemsByGroup[group.id] ?? [], editable: group)
+                    let itemsByGroup = Dictionary(grouping: savedConnections.filter(matchesFilter), by: resolvedGroupID)
+                    let tree = groupTree
+                    ForEach(tree.depthFirst(expanded: { model.expandedConnectionGroups.contains($0) }), id: \.group.id) { entry in
+                        profileGroup(entry.group.name, id: entry.group.id, items: itemsByGroup[entry.group.id] ?? [],
+                                     editable: entry.group, depth: entry.depth, hasChildren: tree.children[entry.group.id] != nil)
                     }
                     if let ungrouped = itemsByGroup[nil] {
                         profileGroup(ConnectionGroup.ungroupedTitle, id: nil, items: ungrouped)
                     }
                     if let storageFailure {
                         Text(storageFailure).foregroundStyle(muted).frame(maxWidth: .infinity, alignment: .leading)
-                    } else if profiles.isEmpty {
-                        Text(profileReady ? "还没有保存的连接" : "正在读取连接…")
-                            .foregroundStyle(dim).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
+                    } else if profiles.isEmpty && !profileReady {
+                        Text("正在读取连接…").foregroundStyle(dim).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
+                    }
+                    if let failure = databases.loadingFailure {
+                        Text(failure).foregroundStyle(dim).padding(.horizontal, 5)
+                    } else if !connectionFilter.isEmpty && itemsByGroup.isEmpty {
+                        Text("没有符合筛选条件的连接").foregroundStyle(dim).padding(.horizontal, 5)
+                    }
+                    if let rdpCatalogFailure {
+                        Text(rdpCatalogFailure).foregroundStyle(muted).padding(.horizontal, 5)
                     }
                 }.font(.system(size: 11)).padding(6)
             }
             rule
-            HStack { Text("\(profiles.count) 个已保存连接"); Spacer(); Text("⌘⇧K").foregroundStyle(accent) }
-                .font(.system(size: 11)).foregroundStyle(muted).padding(.horizontal, 9).frame(height: 30)
+            HStack(spacing: 6) {
+                Text("\(profiles.count + databases.profiles.count + rdpProfiles.count) 个已保存连接").lineLimit(1)
+                Spacer(minLength: 4)
+                Label("顶层", systemImage: "arrow.up.to.line").foregroundStyle(accent).fixedSize()
+            }
+            .font(.system(size: 11)).foregroundStyle(muted).padding(.horizontal, 9).frame(height: 30)
+            .modifier(sidebarDropTarget(nil))
+            .help("拖到这里：分组移到顶层，连接移到未分组")
+            .accessibilityHint("可将分组移到顶层，或将连接移到未分组")
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("已保存的连接")
     }
 
-    private var orderedGroups: [ConnectionGroup] {
-        groups.sorted { lhs, rhs in
+    private var connectionFilterButton: some View {
+        WorkbenchMenuButton(label: "筛选连接", items: connectionFilterItems) {
+            Image(systemName: connectionFilter.isEmpty ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                .font(.system(size: 11)).frame(width: 24, height: 24)
+        }
+        .buttonStyle(WorkbenchButton(ink: connectionFilter.isEmpty ? muted : accent,
+                                    fill: connectionFilter.isEmpty ? .clear : PanelPalette.selected))
+        .accessibilityValue(connectionFilter.isEmpty ? "全部类型" : "已筛选 \(connectionFilter.count) 种类型")
+    }
+
+    private func connectionFilterItems() -> [WorkbenchPopupItem] {
+        let types: [ConnectionFilter] = [.ssh, .rdp] + JDBCEngine.allCases.map(ConnectionFilter.database)
+        return [WorkbenchPopupItem("全部连接", icon: "line.3.horizontal.decrease", checked: connectionFilter.isEmpty) {
+            connectionFilter = []
+        }] + types.map { type in
+            WorkbenchPopupItem(type.title, icon: type.symbol, checked: connectionFilter.contains(type), separator: type == .ssh) {
+                if connectionFilter.remove(type) == nil { connectionFilter.insert(type) }
+            }
+        } + [WorkbenchPopupItem("数据库驱动", icon: "shippingbox", separator: true, action: showDrivers)]
+    }
+
+    private func matchesFilter(_ item: SavedConnection) -> Bool {
+        connectionFilter.isEmpty || connectionFilter.contains(item.filter)
+    }
+
+    private func resolvedGroupID(_ item: SavedConnection) -> UUID? {
+        guard let id = item.groupID, groups.contains(where: { $0.id == id }) else { return nil }
+        return id
+    }
+
+    private var savedConnections: [SavedConnection] {
+        (profiles.map(SavedConnection.ssh) + databases.profiles.map(SavedConnection.database) + rdpProfiles.map(SavedConnection.rdp)).sorted { lhs, rhs in
             let order = lhs.name.localizedStandardCompare(rhs.name)
-            return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
+            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
         }
     }
 
-    private func groupName(for profile: ConnectionProfile) -> String {
-        groups.first { $0.id == profile.groupID }?.name ?? ConnectionGroup.ungroupedTitle
+    private func databaseRow(_ profile: JDBCProfile) -> some View {
+        let live = databaseSession.profile.flatMap { $0.id == profile.id ? $0 : nil }
+        let active = live != nil && activePage == .database
+        let opened = live != nil && databaseSession.connected
+        return HStack(spacing: 0) {
+            if opened {
+                DatabaseIconButton(databaseTreeCollapsed ? "chevron.right" : "chevron.down", databaseTreeCollapsed ? "展开连接" : "收起连接") {
+                    databaseTreeCollapsed.toggle()
+                }
+            }
+            Button { selectDatabase(profile) } label: {
+                HStack(spacing: 7) {
+                    ServerIconBadge(preset: profile.icon)
+                    Text(verbatim: profile.name).lineLimit(1)
+                    Spacer(minLength: 1)
+                    if opened { Circle().fill(good).frame(width: 6, height: 6).accessibilityHidden(true) }
+                }.padding(.leading, opened ? 0 : 19).padding(.trailing, 6).frame(height: 28).contentShape(Rectangle())
+            }.buttonStyle(WorkbenchButton(ink: ink))
+        }
+        .background(active ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 4))
+        .overlay(alignment: .leading) {
+            if active { Capsule().fill(accent).frame(width: 2).padding(.vertical, 3).allowsHitTesting(false) }
+        }
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityValue(profile.isServer ? "\(profile.engine.title) 服务器" : profile.engine.title)
+        .workbenchContextMenu(profile.name) {
+            var items = [WorkbenchPopupItem(opened ? "查看连接" : "打开连接", icon: "bolt.horizontal") { selectDatabase(profile) }]
+            if opened, let live {
+                let idle = databaseSession.operation == nil && !databaseSession.hasWriteDraft
+                items.append(WorkbenchPopupItem(live.isServer ? "刷新数据库" : "刷新对象", icon: "arrow.clockwise", enabled: idle) {
+                    guard databaseSession.profile?.id == profile.id, databaseSession.connected,
+                          databaseSession.operation == nil, !databaseSession.hasWriteDraft else { return }
+                    if live.isServer { databaseSession.reloadDatabases() }
+                    else if let name = databaseSession.activeDatabase { databaseSession.reloadObjects(in: name) }
+                })
+                items.append(WorkbenchPopupItem("重新连接", icon: "arrow.triangle.2.circlepath", enabled: idle) {
+                    requestDatabaseReset(profile, reconnect: true)
+                })
+                items.append(WorkbenchPopupItem("断开连接", icon: "stop.circle", enabled: idle) {
+                    requestDatabaseReset(profile, reconnect: false)
+                })
+            }
+            items.append(WorkbenchPopupItem("编辑", icon: "pencil") { databaseEdit = profile })
+            if profile.engine != .sqlite {
+                items.append(WorkbenchPopupItem("复制已保存密码", icon: "doc.on.doc") {
+                    Task { await copyStoredPassword { try await databases.savedPassword(for: profile) } }
+                })
+            }
+            items.append(WorkbenchPopupItem("删除…", icon: "trash", destructive: true, separator: true) { databaseRemoval = profile })
+            return items
+        }
+        .help(profile.engine == .sqlite ? "数据库文件：\(profile.database)" : connectionEndpointHelp(host: profile.host, port: profile.port))
     }
 
-    @ViewBuilder private func profileGroup(_ title: String, id: UUID?, items: [ConnectionProfile],
-                                           editable: ConnectionGroup? = nil) -> some View {
-        let open = !folded.contains(id)
-        let header = groupHeader(title, count: items.count, open: open) {
-            if folded.remove(id) == nil { folded.insert(id) }
+    private func rdpRow(_ profile: RDPProfile) -> some View {
+        let current = rdp.profile?.id == profile.id
+        let active = current && activePage == .rdp
+        return HStack(spacing: 7) {
+            ServerIconBadge(preset: profile.icon)
+            Text(verbatim: profile.name).lineLimit(1)
+            Spacer(minLength: 1)
+            if current { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(accent).accessibilityHidden(true) }
+        }
+        .padding(.leading, 19).padding(.trailing, 6).frame(height: 28)
+        .background(active ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 4))
+        .overlay {
+            if focusedRDPProfileID == profile.id {
+                RoundedRectangle(cornerRadius: 4).strokeBorder(accent.opacity(0.72))
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .overlay(alignment: .leading) {
+            if active { Capsule().fill(accent).frame(width: 2).padding(.vertical, 3).allowsHitTesting(false) }
+        }
+        .contentShape(Rectangle())
+        .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { click in
+            focusedRDPProfileID = profile.id
+            if case .first = click { selectRDP(profile) }
+        })
+        .focusable()
+        .focused($focusedRDPProfileID, equals: profile.id)
+        .focusEffectDisabled()
+        .onKeyPress(.return) { selectRDP(profile); return .handled }
+        .onKeyPress(.space) { selectRDP(profile); return .handled }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(profile.name)
+        .accessibilityValue(current ? "\(profile.address) · \(rdp.phase.caption)" : profile.address)
+        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { selectRDP(profile) }
+        .workbenchContextMenu(profile.name) {
+            [WorkbenchPopupItem("打开远程桌面", icon: ConnectionFilter.rdp.symbol, enabled: model.controlsEnabled) { selectRDP(profile) },
+             WorkbenchPopupItem("编辑", icon: "pencil") { rdpEdit = profile },
+             WorkbenchPopupItem("复制已保存密码", icon: "doc.on.doc") {
+                 Task { await copyStoredPassword { try await store.readRDPPassword(for: profile) } }
+             },
+             WorkbenchPopupItem("删除…", icon: "trash", destructive: true, separator: true) { rdpRemoval = profile }]
+        }
+        .help(connectionEndpointHelp(host: profile.host, port: profile.port))
+        .disabled(busy)
+    }
+
+    private func connectionEndpointHelp(host: String, port: UInt16) -> String {
+        "主机：\(host)\n端口：\(port)"
+    }
+
+    private var groupTree: ConnectionGroupTree { ConnectionGroupTree(groups) }
+
+    private func groupName(for item: SavedConnection) -> String {
+        item.groupID.flatMap { groupTree.path($0) } ?? ConnectionGroup.ungroupedTitle
+    }
+
+    private func revealGroup(_ id: UUID?) {
+        if let id, let line = groupTree.lineage(id) {
+            for group in line { model.setConnectionGroup(group.id, expanded: true) }
+        } else { model.setConnectionGroup(nil, expanded: true) }
+    }
+
+    @ViewBuilder private func profileGroup(_ title: String, id: UUID?, items: [SavedConnection],
+                                           editable: ConnectionGroup? = nil, depth: Int = 0, hasChildren: Bool = false) -> some View {
+        let open = model.expandedConnectionGroups.contains(id)
+        let leading = CGFloat(depth) * 10
+        let header = groupHeader(title, count: items.count, open: open, icon: editable?.icon ?? .folder) {
+            model.setConnectionGroup(id, expanded: !open)
         }
         if let editable {
             header.workbenchContextMenu(title) {
@@ -469,21 +892,114 @@ struct WorkbenchView: View {
                         connection.groupID = editable.id
                         draft = connection
                     },
-                    WorkbenchPopupItem("重命名分组", icon: "pencil", enabled: !busy) { groupEdit = .rename(editable) },
-                    WorkbenchPopupItem("删除分组…", icon: "trash", enabled: !busy, destructive: true, separator: true) {
+                    WorkbenchPopupItem("新建子分组", icon: "folder.badge.plus", enabled: !busy && depth + 1 < ConnectionGroup.maxDepth) {
+                        groupEdit = .create(parent: editable.id)
+                    },
+                    WorkbenchPopupItem("编辑分组", icon: "pencil", enabled: !busy) { groupEdit = .edit(editable) },
+                    WorkbenchPopupItem("删除分组…", icon: "trash", enabled: !busy && !hasChildren, destructive: true, separator: true) {
                         groupDelete = editable
                     },
                 ]
             }
-        } else { header }
+            .modifier(SidebarMoveSource(enabled: profileReady && !busy) { sidebarDragProvider(.group(editable.id)) })
+            .modifier(sidebarDropTarget(editable.id))
+            .padding(.leading, leading)
+        } else { header.modifier(sidebarDropTarget(nil)) }
         if open {
-            ForEach(items) { profile in
-                let active = selected?.profile?.id == profile.id
-                let isSelected = previewedProfileID.map { $0 == profile.id } ?? active
-                profileRow(profile, selected: isSelected, phase: active ? selected?.phase : nil)
-                    .workbenchContextMenu(profile.name) { profileActions(profile) }
-                    .disabled(busy)
+            ForEach(items) { item in
+                VStack(spacing: 3) {
+                    switch item {
+                    case let .ssh(profile):
+                        let active = selected?.profile?.id == profile.id
+                        let selected = activePage == .terminal && (previewedProfileID.map { $0 == profile.id } ?? active)
+                        profileRow(profile, selected: selected, phase: active ? self.selected?.phase : nil)
+                            .workbenchContextMenu(profile.name) { profileActions(profile) }
+                            .help(connectionEndpointHelp(host: profile.host, port: profile.port)).disabled(busy)
+                            .modifier(sidebarConnectionSource(item))
+                    case let .database(profile):
+                        databaseRow(profile).modifier(sidebarConnectionSource(item))
+                        if databaseSession.connected, databaseSession.profile?.id == profile.id, !databaseTreeCollapsed {
+                            DatabaseConnectionBranches(session: databaseSession, showWorkspace: { showContent(.database) },
+                                                       showInspector: { setInspector(true) }).id(profile.id)
+                        }
+                    case let .rdp(profile):
+                        rdpRow(profile).modifier(sidebarConnectionSource(item))
+                    }
+                }
+                .padding(.leading, leading)
             }
+        }
+    }
+
+    private func sidebarConnectionSource(_ item: SavedConnection) -> SidebarMoveSource {
+        SidebarMoveSource(enabled: profileReady && !busy) { sidebarDragProvider(.connection(item.id)) }
+    }
+
+    private func sidebarDragProvider(_ item: SidebarMoveDrag.Item) -> NSItemProvider {
+        let drag = SidebarMoveDrag(item: item)
+        sidebarDrag = drag
+        return drag.provider()
+    }
+
+    private func sidebarDropTarget(_ groupID: UUID?) -> SidebarMoveTarget {
+        SidebarMoveTarget(tint: accent, eligibleDrag: {
+            guard let drag = sidebarDrag, canMoveSidebarItem(drag.item, to: groupID) else { return nil }
+            return drag
+        }) { drag in
+            guard sidebarDrag == drag else { return }
+            sidebarDrag = nil
+            Task { await moveSidebarItem(drag.item, to: groupID) }
+        }
+    }
+
+    private func canMoveSidebarItem(_ item: SidebarMoveDrag.Item, to groupID: UUID?) -> Bool {
+        guard profileReady, !busy, groupID == nil || groups.contains(where: { $0.id == groupID }) else { return false }
+        switch item {
+        case let .group(id):
+            let tree = groupTree
+            guard let group = tree.byID[id], group.parentID != groupID else { return false }
+            return (try? tree.validateMove(id, to: groupID)) != nil
+        case let .connection(id):
+            return savedConnections.first(where: { $0.id == id }).map { resolvedGroupID($0) != groupID } ?? false
+        }
+    }
+
+    private func moveSidebarItem(_ item: SidebarMoveDrag.Item, to groupID: UUID?) async {
+        guard canMoveSidebarItem(item, to: groupID) else { return }
+        busy = true
+        defer { finishCatalogWork() }
+        do {
+            switch item {
+            case let .group(id):
+                applyCatalog(try await store.moveGroup(id, to: groupID))
+                if let groupID { revealGroup(groupID) }
+            case let .connection(id):
+                guard let item = savedConnections.first(where: { $0.id == id }) else { return }
+                switch item {
+                case let .ssh(profile):
+                    try await store.moveConnection(profile.id, kind: .ssh, to: groupID)
+                    applyCatalog(try await store.catalog())
+                case let .rdp(profile):
+                    try await store.moveConnection(profile.id, kind: .rdp, to: groupID)
+                    rdpProfiles = try await store.rdpProfiles()
+                    rdpCatalogFailure = nil
+                case let .database(profile):
+                    if let groupID {
+                        guard try await store.catalog().groups.contains(where: { $0.id == groupID }) else {
+                            throw ProfileValidation(message: "目标分组已不存在。")
+                        }
+                    }
+                    try await databases.moveConnection(profile.id, to: groupID)
+                }
+                revealGroup(groupID)
+            }
+            model.catalogDidChange()
+        } catch let error as ProfileValidation {
+            toasts.show(.init(text: error.message, icon: "exclamationmark.circle"))
+        } catch let error as JDBCError {
+            toasts.show(.init(text: error.localizedDescription, icon: "exclamationmark.circle"))
+        } catch {
+            toasts.show(.init(text: "未能移动，请检查本地连接目录是否可写。", icon: "exclamationmark.circle"))
         }
     }
 
@@ -501,18 +1017,12 @@ struct WorkbenchView: View {
         ]
     }
 
-    private var orderedProfiles: [ConnectionProfile] {
-        profiles.sorted { lhs, rhs in
-            let order = lhs.name.localizedStandardCompare(rhs.name)
-            return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
-        }
-    }
-
-    private func groupHeader(_ title: String, count: Int, open: Bool, action: @escaping () -> Void) -> some View {
+    private func groupHeader(_ title: String, count: Int, open: Bool, icon: ConnectionGroup.Icon = .folder,
+                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold)).frame(width: 10)
-                Image(systemName: "folder").font(.system(size: 14))
+                Image(systemName: icon.symbol).font(.system(size: 14)).frame(width: 16).accessibilityHidden(true)
                 Text(title).lineLimit(1)
                 Spacer(minLength: 3)
                 Text("\(count)").font(.system(size: 11, design: .monospaced)).foregroundStyle(dim)
@@ -577,7 +1087,6 @@ struct WorkbenchView: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { if !busy { preview(profile) } }
         .accessibilityAction(named: Text("连接")) { if canConnect && !busy { connect(profile) } }
-        .help(showingConnectedSSH ? "双击连接：\(profile.address)" : "单击查看 · 双击连接：\(profile.address)")
     }
 
     private var showingConnectedSSH: Bool { selected?.profile != nil && selected?.phase == .active }
@@ -588,6 +1097,7 @@ struct WorkbenchView: View {
     }
 
     private func preview(_ profile: ConnectionProfile) {
+        showContent(.terminal)
         guard !showingConnectedSSH else { return }
         previewedProfileID = profile.id
         inspectedHop = nil
@@ -610,15 +1120,14 @@ struct WorkbenchView: View {
     private func activate(_ session: UInt64) {
         showSessionDetails()
         model.select(session)
-        refreshTerminalFocus()
+        model.focusWorkbenchPane(in: windowID)
     }
 
     private func connect(_ profile: ConnectionProfile) {
+        showContent(.terminal)
         showSessionDetails()
         model.openSSH(profile, in: windowID)
     }
-
-    private func showTransfers() { openWindow(id: FastShellApp.transferScene) }
 
     private func connectInNewWindow(_ profile: ConnectionProfile) {
         guard model.controlsEnabled, model.sshAvailable else { return }
@@ -626,45 +1135,104 @@ struct WorkbenchView: View {
     }
 
     private func openLocal() {
+        showContent(.terminal)
         showSessionDetails()
         model.openLocal(in: windowID)
     }
 
     private func focusPane(_ pane: SessionPane) {
         showSessionDetails()
+        guard layout.focused != pane else { return }
+        model.focus(pane, in: windowID)
+        model.focusWorkbenchPane(in: windowID)
+    }
+
+    private func activatePaneFromClick(_ pane: SessionPane, window: NSWindow) {
+        guard layout.focused != pane else { return }
+        _ = window.makeFirstResponder(nil)
+        showSessionDetails()
         model.focus(pane, in: windowID)
     }
 
-    private var console: some View {
+    private static let paneTabHeight: CGFloat = 36
+
+    private var workArea: some View {
         GeometryReader { proxy in
             let size = proxy.size
-            if layout.isSplit {
-                let geometry = TerminalSplitGeometry(width: size.width, fraction: splitFraction)
+            let split = layout.isSplit
+            let geometry = TerminalSplitGeometry(width: size.width, fraction: splitFraction)
+            let leftWidth = split ? geometry.left : size.width
+            let inset = split ? Self.paneTabHeight + 1 : 0
+            let height = max(0, size.height - inset)
+            let left = CGRect(x: 0, y: inset, width: leftWidth, height: height)
+            let right = CGRect(x: geometry.left + geometry.divider, y: inset, width: geometry.right, height: height)
+            ZStack(alignment: .topLeading) {
                 HStack(spacing: 0) {
-                    dropZone(.left, width: geometry.left, alreadySplit: true)
-                    splitDivider(geometry)
-                    dropZone(.right, width: geometry.right, alreadySplit: true)
+                    paneChrome(.left, width: leftWidth)
+                    if split {
+                        splitDivider(geometry)
+                        paneChrome(.right, width: geometry.right)
+                    }
                 }.coordinateSpace(name: "terminal-split")
-            } else {
-                dropZone(.left, width: size.width, alreadySplit: false)
-            }
-        }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workbench-tabs")) } action: { consoleBounds = $0 }
-        .background(terminal)
-    }
 
-    private func dropZone(_ pane: SessionPane, width: CGFloat, alreadySplit: Bool) -> some View {
-        let destination = tabPointer.flatMap { tabDestination(at: $0.location, from: $0.source) }
-        return terminalPane(pane)
-            .frame(width: width).frame(maxHeight: .infinity)
-            .clipped()
-            .overlay(alignment: destination == .right ? .trailing : .leading) {
-                if let destination, !alreadySplit || destination == pane {
-                    TabDropHighlight(pane: destination, splitting: !alreadySplit)
-                        .frame(width: alreadySplit ? width : width / 2)
+                // Keep a single, stable view per auxiliary type. Moving a tab changes
+                // its frame, not its identity or the underlying transport/documents.
+                if databaseSession.profile != nil {
+                    paneOverlay(.database, left: left, right: right) {
+                        JDBCWorkspace(session: databaseSession, showDrivers: showDrivers)
+                    }
+                }
+                if visiblePane(for: .drivers) != nil {
+                    paneOverlay(.drivers, left: left, right: right) {
+                        JDBCDriverCenter(back: { closeContent(.drivers) })
+                    }
+                }
+                if rdp.profile != nil, visiblePane(for: .rdp) != nil {
+                    paneOverlay(.rdp, left: left, right: right) { RDPWorkbench(session: rdp) }
+                }
+                if let pointer = tabPointer, let destination = tabDestination(at: pointer.location, from: pointer.source) {
+                    let width = split ? (destination == .left ? geometry.left : geometry.right) : size.width / 2
+                    let offset = destination == .left ? 0 : size.width - width
+                    TabDropHighlight(pane: destination, splitting: !split)
+                        .frame(width: width, height: size.height).offset(x: offset)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workbench-tabs")) } action: { consoleBounds = $0 }
+        .background(terminal).clipped()
+    }
+
+    private func visiblePane(for page: WorkbenchContent) -> SessionPane? {
+        guard let pane = layout.pane(for: page), layout.content(in: pane) == page else { return nil }
+        return pane
+    }
+
+    private func paneOverlay<Body: View>(_ page: WorkbenchContent, left: CGRect, right: CGRect,
+                                         @ViewBuilder body: () -> Body) -> some View {
+        let pane = visiblePane(for: page)
+        let frame = pane == .right ? right : left
+        return body().frame(width: frame.width, height: frame.height).clipped()
+            .offset(x: frame.minX, y: frame.minY)
+            .opacity(pane == nil ? 0 : 1).allowsHitTesting(pane != nil).disabled(pane == nil)
+            .accessibilityHidden(pane == nil)
+    }
+
+    private func paneChrome(_ pane: SessionPane, width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            if layout.isSplit {
+                tabStrip(pane)
+                Rectangle().fill(layout.focused == pane ? copper : hair).frame(height: 1).accessibilityHidden(true)
+            }
+            if layout.content(in: pane) == .terminal {
+                terminalPane(pane)
+            } else {
+                terminal
+                    .background(WorkbenchPaneProbe(pane: pane, router: content) { activatePaneFromClick(pane, window: $0) })
+                    .accessibilityHidden(true)
+            }
+        }.frame(width: width).frame(maxHeight: .infinity).clipped()
     }
 
     private func splitDivider(_ geometry: TerminalSplitGeometry) -> some View {
@@ -683,7 +1251,7 @@ struct WorkbenchView: View {
                 splitFraction = geometry.fraction(for: value.location.x - geometry.divider / 2)
             })
             .onTapGesture(count: 2) { splitFraction = 0.5 }
-            .accessibilityElement(children: .ignore).accessibilityLabel("终端分隔线")
+            .accessibilityElement(children: .ignore).accessibilityLabel("分屏分隔线")
             .accessibilityValue("左栏 \(Double(geometry.fraction(for: geometry.left)).formatted(.percent.precision(.fractionLength(0))))")
             .accessibilityHint("可调整左右栏宽度，连按两次恢复等宽")
             .accessibilityAdjustableAction { direction in
@@ -700,10 +1268,6 @@ struct WorkbenchView: View {
         let tab = model.tab(in: windowID, pane: pane)
         let focused = layout.focused == pane
         return VStack(spacing: 0) {
-            if layout.isSplit {
-                tabStrip(pane)
-                rule
-            }
             if tab != nil || layout.isSplit {
                 sessionRoute(tab, pane: pane, focused: focused)
                 Rectangle().fill(layout.isSplit && focused ? copper : hair).frame(height: 1).accessibilityHidden(true)
@@ -740,7 +1304,8 @@ struct WorkbenchView: View {
                     TerminalHost(terminal: tab.surface.view, focused: focused, onClipboard: toasts.show) {
                         let current = model.layout(in: windowID)
                         guard current[pane] == tab.id, current.focused != pane || previewedProfileID != nil else { return }
-                        focusPane(pane)
+                        showSessionDetails()
+                        model.focus(pane, in: windowID)
                     }
                     .id(tab.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -804,6 +1369,7 @@ struct WorkbenchView: View {
                         .accessibilityAddTraits(.isHeader)
                     Text("把标签拖到这里，或打开新会话。").font(.system(size: 11)).foregroundStyle(muted)
                         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    if layout.focused == pane { recentWorkspaceAction(in: pane) }
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) { emptyPaneActions(pane, compact: true) }
                         VStack(spacing: 6) { emptyPaneActions(pane, compact: true) }
@@ -818,20 +1384,24 @@ struct WorkbenchView: View {
     }
 
     private func welcome(_ pane: SessionPane, showSaved: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let orderedProfiles = savedConnections.compactMap { item -> ConnectionProfile? in
+            if case let .ssh(profile) = item { return profile }; return nil
+        }
+        return VStack(alignment: .leading, spacing: 14) {
             TerminalWelcomeMark()
             VStack(alignment: .leading, spacing: 6) {
-                Text("打开终端会话").font(.system(size: 26, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Text("通过 SSH 连接服务器，或在此 Mac 上打开一个 Shell。")
+                Text("打开工作区").font(.system(size: 26, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text("打开数据库或 SSH 连接，或在此 Mac 上启动 Shell。")
                     .font(.system(size: 12)).foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
             }
+            recentWorkspaceAction(in: pane)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { emptyPaneActions(pane, compact: false) }
                 VStack(alignment: .leading, spacing: 6) { emptyPaneActions(pane, compact: false) }
             }
             if showSaved && !orderedProfiles.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("已保存的连接").font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
+                    Text("已保存的 SSH 连接").font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
                         .accessibilityAddTraits(.isHeader).padding(.bottom, 3)
                     ForEach(Array(orderedProfiles.prefix(3))) { profile in
                         Button {
@@ -842,7 +1412,7 @@ struct WorkbenchView: View {
                                 ServerIconBadge(preset: profile.icon)
                                 Text(verbatim: profile.name).lineLimit(1)
                                 Spacer(minLength: 6)
-                                Text(verbatim: groupName(for: profile)).font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
+                                Text(verbatim: groupName(for: .ssh(profile))).font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
                                 Image(systemName: "arrow.right").font(.system(size: 9)).foregroundStyle(accent)
                             }.padding(.horizontal, 9).frame(height: 28)
                         }.buttonStyle(WorkbenchButton(ink: ink, fill: surface))
@@ -857,9 +1427,52 @@ struct WorkbenchView: View {
         }.frame(maxWidth: 378, alignment: .leading)
     }
 
+    @ViewBuilder private func recentWorkspaceAction(in pane: SessionPane) -> some View {
+        // Resolve saved IDs against the current catalogs. Missing profiles leave the normal welcome actions.
+        if tabs.isEmpty, databaseSession.profile == nil, layout.pane(for: .drivers) == nil,
+           let recent = model.recentWorkspace {
+            switch recent {
+            case .local:
+                reopenWorkspaceButton("本地终端", icon: "terminal") {
+                    focusPane(pane)
+                    openLocal()
+                }
+            case let .ssh(id):
+                if let profile = profiles.first(where: { $0.id == id }) {
+                    reopenWorkspaceButton(profile.name, icon: "terminal") {
+                        focusPane(pane)
+                        model.reopenSavedSSH(id, in: windowID)
+                    }.disabled(busy || !model.sshAvailable)
+                }
+            case let .database(id, catalog):
+                if let profile = databases.profiles.first(where: { $0.id == id }) {
+                    let name = profile.isServer ? catalog.map { "\(profile.name) › \($0)" } ?? profile.name : profile.name
+                    reopenWorkspaceButton(name, icon: profile.engine.symbol) {
+                        guard let current = databases.profiles.first(where: { $0.id == id }) else { return }
+                        selectDatabase(current, reopening: catalog)
+                    }
+                }
+            }
+        }
+    }
+
+    private func reopenWorkspaceButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon).foregroundStyle(accent).accessibilityHidden(true)
+                Text(verbatim: "重新打开：\(title)").lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Image(systemName: "arrow.right").font(.system(size: 9)).foregroundStyle(accent).accessibilityHidden(true)
+            }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 9).frame(height: 33)
+        }
+        .buttonStyle(WorkbenchButton(ink: ink, fill: PanelPalette.selected))
+        .disabled(!model.controlsEnabled)
+        .help("上次打开的工作区：\(title)")
+    }
+
     @ViewBuilder private func emptyPaneActions(_ pane: SessionPane, compact: Bool) -> some View {
-        let create = !compact && profileReady && profiles.isEmpty && storageFailure == nil
-        actionButton(create ? "新建 SSH 连接" : compact ? "连接…" : "快速连接", primary: true) {
+        let create = !compact && profileReady && savedConnections.isEmpty && storageFailure == nil
+        actionButton(create ? "新建连接" : compact ? "连接…" : "快速连接", primary: true) {
             focusPane(pane)
             if create { draft = ProfileDraft() } else { openPalette() }
         }.disabled(create && busy)
@@ -1003,7 +1616,7 @@ struct WorkbenchView: View {
                                     Text("端口转发只用于 SSH 会话。").foregroundStyle(muted)
                                 }
                             } else if let profile = previewedProfile {
-                                SavedProfileDetails(profile: profile, groupName: groupName(for: profile),
+                                SavedProfileDetails(profile: profile, groupName: groupName(for: .ssh(profile)),
                                                     visible: inspectorOpen, credentialVersion: model.passwordChange,
                                                     canConnect: model.sshAvailable && model.controlsEnabled && !busy,
                                                     plan: { try await store.connectionPlan(for: profile) },
@@ -1035,10 +1648,14 @@ struct WorkbenchView: View {
                 rule
                 if let remote, let session = selectedID {
                     RemoteFilesPanel(model: model, session: session, hostName: remote.name, profileID: remote.id,
-                                     visible: inspectorOpen, browser: panels.files(for: session), terminalDirectory: {
+                                     visible: inspectorOpen, browser: panels.files(for: session),
+                                     terminalReport: selected?.surface.directoryReport,
+                                     terminalDirectory: {
                                          guard let tab = model.selected(in: windowID), tab.id == session else { return nil }
                                          return tab.surface.directoryHint(for: remote.user)
-                                     }, openTransfers: showTransfers)
+                                     }, trackTerminalPrompt: { enabled in
+                                         selected?.surface.trackPromptDirectory(for: enabled ? remote.user : nil)
+                                     })
                         .id(session).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else {
                     VStack(alignment: .leading, spacing: 0) {
@@ -1138,11 +1755,22 @@ struct WorkbenchView: View {
 
     private var statusBar: some View {
         HStack(spacing: 7) {
-            phaseMark(selected?.phase)
-            let caption = selected.map { $0.profile != nil && $0.phase == .active ? "已连接" : $0.phase.caption }
-            Text(model.notice(in: windowID) ?? caption ?? "无活动会话").lineLimit(1)
-            if let selected {
-                Text("\(selected.profile?.address ?? "此 Mac") / UTF-8").font(.system(size: 10, design: .monospaced)).lineLimit(1)
+            switch activePage {
+            case .terminal: terminalStatus
+            case .database:
+                Circle().fill(databaseSession.connected ? good : dim).frame(width: 6, height: 6).accessibilityHidden(true)
+                Text(databaseSession.operation ?? (databaseSession.connected ? "已连接" : "未连接")).lineLimit(1)
+                if let profile = databaseSession.profile {
+                    Text(verbatim: profile.engine.title).lineLimit(1)
+                    if let title = databaseSession.databaseTitle { Text(verbatim: title).lineLimit(1) }
+                }
+            case .rdp:
+                Image(systemName: ConnectionFilter.rdp.symbol).foregroundStyle(accent).accessibilityHidden(true)
+                Text(verbatim: rdp.phase.caption).lineLimit(1)
+                if let profile = rdp.profile {
+                    Text(verbatim: profile.address).font(.system(size: 10, design: .monospaced)).lineLimit(1)
+                }
+            case .drivers: Text(databases.installing.map { "正在处理 \($0)" } ?? "数据库驱动").lineLimit(1)
             }
             Spacer(minLength: 4)
             separator.frame(height: 12)
@@ -1152,11 +1780,21 @@ struct WorkbenchView: View {
         .background(Color(rgb: 0x29292c)).accessibilityLabel("会话状态")
     }
 
+    @ViewBuilder private var terminalStatus: some View {
+            phaseMark(selected?.phase)
+            let caption = selected.map { $0.profile != nil && $0.phase == .active ? "已连接" : $0.phase.caption }
+            Text(model.notice(in: windowID) ?? caption ?? "无活动会话").lineLimit(1)
+            if let selected {
+                Text("\(selected.profile?.address ?? "此 Mac") / UTF-8").font(.system(size: 10, design: .monospaced)).lineLimit(1)
+            }
+    }
+
     private var palette: some View {
         let search = ConnectionSearch(query)
-        let results = orderedProfiles.compactMap { profile -> (profile: ConnectionProfile, group: String)? in
-            let group = groupName(for: profile)
-            return search.matches(profile, groupName: group) ? (profile, group) : nil
+        let results = savedConnections.compactMap { item -> (profile: SavedConnection, group: String)? in
+            let group = groupName(for: item)
+            let fields = [item.name, item.address, group, item.filter.title]
+            return search.matches(fields) ? (item, group) : nil
         }
         return VStack(alignment: .leading, spacing: 11) {
             HStack {
@@ -1172,7 +1810,7 @@ struct WorkbenchView: View {
                 Text(search.isEmpty ? "已保存的连接" : "\(results.count) 个匹配连接")
                 Spacer()
                 if !results.isEmpty {
-                    Text(model.sshAvailable ? "↵ 连接第一项" : "↵ 编辑第一项")
+                    Text(results.first?.profile.filter == .ssh && !model.sshAvailable ? "↵ 编辑第一项" : "↵ 打开第一项")
                 }
             }.font(.system(size: 11)).foregroundStyle(muted)
             ScrollView {
@@ -1224,7 +1862,7 @@ struct WorkbenchView: View {
     }
 
     private func openPalette() {
-        guard draft == nil, groupEdit == nil else { return }
+        guard draft == nil, groupEdit == nil, rdpEdit == nil, databaseEdit == nil else { return }
         query = ""
         paletteOpen = true
     }
@@ -1235,8 +1873,8 @@ struct WorkbenchView: View {
         paletteOpen = false
     }
 
-    private func chooseFromPalette(_ profile: ConnectionProfile) {
-        guard model.sshAvailable else { editFromPalette(profile); return }
+    private func chooseFromPalette(_ profile: SavedConnection) {
+        if case let .ssh(connection) = profile, !model.sshAvailable { editFromPalette(connection); return }
         pendingConnection = profile
         paletteOpen = false
     }
@@ -1244,14 +1882,18 @@ struct WorkbenchView: View {
     private func paletteDismissed() {
         if let pendingConnection {
             self.pendingConnection = nil
-            connect(pendingConnection)
+            switch pendingConnection {
+            case let .ssh(profile): connect(profile)
+            case let .database(profile): selectDatabase(profile)
+            case let .rdp(profile): selectRDP(profile)
+            }
         } else if let pendingDraft {
             draft = pendingDraft
             self.pendingDraft = nil
         } else { refreshTerminalFocus() }
     }
 
-    private func refreshTerminalFocus() { model.focusTerminal(in: windowID) }
+    private func refreshTerminalFocus() { if activePage == .terminal { model.focusTerminal(in: windowID) } }
 
     private func reload(force: Bool = false) async {
         guard force || !profileReady else { return }
@@ -1260,6 +1902,35 @@ struct WorkbenchView: View {
         defer { finishCatalogWork() }
         do { applyCatalog(try await store.catalog()) }
         catch { storageFailure = "无法读取本地连接。原数据库未被替换。" }
+        do {
+            rdpProfiles = try await store.rdpProfiles()
+            rdpCatalogFailure = nil
+        } catch { rdpCatalogFailure = "无法读取已保存的远程桌面连接。" }
+    }
+
+    private func saveRDP(_ profile: RDPProfile) async throws {
+        guard !busy else { throw ProfileValidation(message: "正在处理另一项连接操作。") }
+        busy = true
+        defer { finishCatalogWork() }
+        do {
+            rdpProfiles = try await store.saveRDPProfile(profile)
+            let savedGroup = rdpProfiles.first { $0.id == profile.id }?.groupID
+            revealGroup(savedGroup)
+            rdpCatalogFailure = nil
+            model.catalogDidChange()
+        } catch let validation as ProfileValidation { throw validation }
+        catch { throw ProfileValidation(message: "未保存远程桌面连接。请检查本地连接目录是否可写。") }
+    }
+
+    private func removeRDP(_ profile: RDPProfile) async {
+        guard !busy else { return }
+        busy = true
+        defer { finishCatalogWork() }
+        do {
+            rdpProfiles = try await store.deleteRDPProfile(profile.id)
+            rdpCatalogFailure = nil
+            model.catalogDidChange()
+        } catch { rdpCatalogFailure = "未删除远程桌面连接。请检查本地连接目录是否可写。" }
     }
 
     private func applyCatalog(_ catalog: ConnectionCatalog) {
@@ -1278,15 +1949,16 @@ struct WorkbenchView: View {
         }
     }
 
-    private func saveGroup(_ name: String, edit: GroupEdit) async throws {
+    private func saveGroup(_ name: String, parentID: UUID?, icon: ConnectionGroup.Icon, edit: GroupEdit) async throws {
         guard !busy else { throw ProfileValidation(message: "正在处理另一项连接操作。") }
         busy = true
         defer { finishCatalogWork() }
         do {
             switch edit {
-            case .create: applyCatalog(try await store.createGroup(named: name))
-            case let .rename(group): applyCatalog(try await store.renameGroup(group.id, named: name))
+            case .create: applyCatalog(try await store.createGroup(named: name, parentID: parentID, icon: icon))
+            case let .edit(group): applyCatalog(try await store.updateGroup(group.id, named: name, parentID: parentID, icon: icon))
             }
+            if let parentID { revealGroup(parentID) }
             model.catalogDidChange()
         } catch let validation as ProfileValidation { throw validation }
         catch { throw ProfileValidation(message: "未保存分组。请检查本地数据库是否可写。") }
@@ -1298,9 +1970,11 @@ struct WorkbenchView: View {
         defer { finishCatalogWork() }
         do {
             applyCatalog(try await store.deleteGroup(group.id))
-            folded.remove(group.id)
+            model.setConnectionGroup(group.id, expanded: false)
             model.catalogDidChange()
-        } catch { storageFailure = "未删除分组。请检查本地数据库是否可写。" }
+            await databases.ungroup(group.id)
+        } catch let error as ProfileValidation { storageFailure = error.message }
+        catch { storageFailure = "未删除分组。请检查本地数据库是否可写。" }
     }
 
     private func save(_ profile: ConnectionProfile, credential: ConnectionCredential?) async throws {
@@ -1309,6 +1983,7 @@ struct WorkbenchView: View {
         defer { finishCatalogWork() }
         do {
             profiles = try await model.saveConnection(profile, credential: credential)
+            revealGroup(resolvedGroupID(.ssh(profile)))
             storageFailure = nil
             model.catalogDidChange()
         }
@@ -1335,6 +2010,22 @@ struct WorkbenchView: View {
         }
     }
 
+    private func copyStoredPassword(_ read: () async throws -> String?) async {
+        do {
+            guard let password = try await read() else {
+                credentialFailure = "这条连接没有可复制的已保存密码。"
+                return
+            }
+            guard SavedPasswordClipboard.copy(password) else {
+                credentialFailure = "未能写入剪贴板。"
+                return
+            }
+            toasts.show(.copied("已复制密码"))
+        } catch {
+            credentialFailure = "无法读取已保存的密码。请检查本机凭据存储。"
+        }
+    }
+
     private func forgetPassword(_ profile: ConnectionProfile) async {
         guard !busy else { return }
         busy = true
@@ -1358,6 +2049,116 @@ struct WorkbenchView: View {
 
     private func phaseMark(_ phase: LocalPhase?) -> some View {
         Circle().fill(phase?.allowsInput == true ? good : dim).frame(width: 6, height: 6).accessibilityHidden(true)
+    }
+}
+
+private struct DatabaseResetRequest {
+    let profile: JDBCProfile
+    let reconnect: Bool
+}
+
+private struct RDPReplacement {
+    let current: RDPProfile
+    let target: RDPProfile
+}
+
+private enum ConnectionFilter: Hashable {
+    case ssh, database(JDBCEngine), rdp
+
+    var title: String {
+        switch self { case .ssh: "SSH 服务器"; case let .database(engine): engine.title; case .rdp: "远程桌面 (RDP)" }
+    }
+    var symbol: String {
+        switch self { case .ssh: "terminal"; case let .database(engine): engine.symbol; case .rdp: "display" }
+    }
+}
+
+private struct SidebarMoveDrag: Equatable, Sendable {
+    enum Item: Equatable, Sendable { case group(UUID), connection(String) }
+    static let type = UTType(exportedAs: "com.fastshell.workbench.sidebar-move", conformingTo: .data)
+    let item: Item
+    private let token = UUID()
+    var data: Data { Data(token.uuidString.utf8) }
+
+    func provider() -> NSItemProvider {
+        let provider = NSItemProvider()
+        let payload = data
+        provider.registerDataRepresentation(forTypeIdentifier: Self.type.identifier, visibility: .ownProcess) { completion in
+            completion(payload, nil)
+            return nil
+        }
+        return provider
+    }
+}
+
+private struct SidebarMoveSource: ViewModifier {
+    let enabled: Bool
+    let provider: @MainActor () -> NSItemProvider
+
+    func body(content: Content) -> some View {
+        if enabled { content.onDrag(provider) }
+        else { content }
+    }
+}
+
+private struct SidebarMoveTarget: ViewModifier {
+    let tint: Color
+    let eligibleDrag: @MainActor () -> SidebarMoveDrag?
+    let move: @MainActor (SidebarMoveDrag) -> Void
+    @State private var targeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(targeted ? tint.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .overlay {
+                if targeted {
+                    RoundedRectangle(cornerRadius: 5).strokeBorder(tint.opacity(0.85))
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+            .onDrop(of: [SidebarMoveDrag.type], delegate: Target(eligibleDrag: eligibleDrag, move: move, targeted: $targeted))
+    }
+
+    @MainActor private struct Target: DropDelegate {
+        let eligibleDrag: @MainActor () -> SidebarMoveDrag?
+        let move: @MainActor (SidebarMoveDrag) -> Void
+        @Binding var targeted: Bool
+
+        func validateDrop(info: DropInfo) -> Bool { eligibleDrag() != nil }
+        func dropEntered(info: DropInfo) { targeted = validateDrop(info: info) }
+        func dropExited(info: DropInfo) { targeted = false }
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            let allowed = validateDrop(info: info)
+            if targeted != allowed { targeted = allowed }
+            return DropProposal(operation: allowed ? .move : .forbidden)
+        }
+
+        func performDrop(info: DropInfo) -> Bool {
+            targeted = false
+            guard let drag = eligibleDrag(), let provider = info.itemProviders(for: [SidebarMoveDrag.type]).first else { return false }
+            let move = move
+            provider.loadDataRepresentation(forTypeIdentifier: SidebarMoveDrag.type.identifier) { data, _ in
+                guard data == drag.data else { return }
+                Task { @MainActor in move(drag) }
+            }
+            return true
+        }
+    }
+}
+
+private enum SavedConnection: Identifiable {
+    case ssh(ConnectionProfile), database(JDBCProfile), rdp(RDPProfile)
+
+    var id: String {
+        switch self { case let .ssh(p): "ssh-\(p.id)"; case let .database(p): "jdbc-\(p.id)"; case let .rdp(p): "rdp-\(p.id)" }
+    }
+    var name: String { switch self { case let .ssh(p): p.name; case let .database(p): p.name; case let .rdp(p): p.name } }
+    var address: String { switch self { case let .ssh(p): p.address; case let .database(p): p.address; case let .rdp(p): p.address } }
+    var groupID: UUID? { switch self { case let .ssh(p): p.groupID; case let .database(p): p.groupID; case let .rdp(p): p.groupID } }
+    var icon: ServerIconPreset { switch self { case let .ssh(p): p.icon; case let .database(p): p.icon; case let .rdp(p): p.icon } }
+    var filter: ConnectionFilter {
+        switch self { case .ssh: .ssh; case let .database(p): .database(p.engine); case .rdp: .rdp }
     }
 }
 
@@ -1408,6 +2209,46 @@ struct TerminalSplitGeometry {
     func fraction(for requestedLeft: CGFloat) -> CGFloat {
         guard contentWidth > 0 else { return 0.5 }
         return min(contentWidth - minimum, max(minimum, requestedLeft)) / contentWidth
+    }
+}
+
+/// Watch clicks in a pane without swallowing AppKit editor or remote-desktop input.
+private struct WorkbenchPaneProbe: NSViewRepresentable {
+    let pane: SessionPane
+    let router: WorkbenchContentRouter
+    let activate: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> Probe {
+        let view = Probe()
+        updateNSView(view, context: context)
+        view.monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak view] event in
+            MainActor.assumeIsolated {
+                if let view, let window = view.window, event.window === window, window.attachedSheet == nil,
+                   !view.isHiddenOrHasHiddenAncestor,
+                   view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
+                    view.activate?(window)
+                }
+            }
+            return event
+        }
+        return view
+    }
+
+    func updateNSView(_ view: Probe, context: Context) {
+        view.activate = activate
+        router.register(view, in: pane)
+    }
+
+    static func dismantleNSView(_ view: Probe, coordinator: ()) {
+        if let monitor = view.monitor { NSEvent.removeMonitor(monitor) }
+        view.monitor = nil
+        view.activate = nil
+    }
+
+    final class Probe: NSView {
+        var monitor: Any?
+        var activate: ((NSWindow) -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 
@@ -1480,33 +2321,6 @@ private struct TerminalWelcomeMark: View {
     }
 }
 
-private struct WorkbenchButton: ButtonStyle {
-    var ink: Color
-    var fill: Color = .clear
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        Face(label: configuration.label, ink: ink, fill: fill, pressed: configuration.isPressed, enabled: enabled)
-    }
-
-    private struct Face<Label: View>: View {
-        let label: Label
-        let ink: Color
-        let fill: Color
-        let pressed: Bool
-        let enabled: Bool
-        @State private var hovering = false
-
-        var body: some View {
-            label.foregroundStyle(ink)
-                .background(enabled && (hovering || pressed) ? Color(rgb: 0x35343a) : fill,
-                            in: RoundedRectangle(cornerRadius: 4))
-                .contentShape(Rectangle())
-                .opacity(enabled ? 1 : 0.57)
-                .onHover { hovering = $0 }
-        }
-    }
-}
 
 private extension Color {
     init(rgb: UInt32) {
@@ -1657,22 +2471,12 @@ private struct SavedProfileDetails: View {
             passwordMessage = "无法解密密码。请重新登录并保存。"
             return
         }
-        let pasteboard = NSPasteboard.general
-        let item = NSPasteboardItem()
-        item.setString(password, forType: .string)
-        item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
-        pasteboard.clearContents()
-        guard pasteboard.writeObjects([item]) else {
+        guard SavedPasswordClipboard.copy(password) else {
             passwordMessage = "未能写入剪贴板。"
             return
         }
         passwordMessage = nil
         toasts?.show(.copied("已复制密码"))
-        let change = pasteboard.changeCount
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(45))
-            if NSPasteboard.general.changeCount == change { NSPasteboard.general.clearContents() }
-        }
     }
 
     private func hideSecret() {
@@ -1740,38 +2544,64 @@ private struct PasswordEntry: View {
 }
 
 private enum GroupEdit: Identifiable {
-    case create, rename(ConnectionGroup)
+    case create(parent: UUID?), edit(ConnectionGroup)
 
-    var group: ConnectionGroup? { if case let .rename(group) = self { return group }; return nil }
-    var id: UUID? { group?.id }
-    var title: String { group == nil ? "新建分组" : "重命名分组" }
+    var group: ConnectionGroup? { if case let .edit(group) = self { return group }; return nil }
+    var parent: UUID? {
+        switch self { case let .create(parent): parent; case let .edit(group): group.parentID }
+    }
+    var id: String {
+        switch self { case let .create(parent): "new-\(parent?.uuidString ?? "root")"; case let .edit(group): group.id.uuidString }
+    }
+    var title: String { group != nil ? "编辑分组" : parent == nil ? "新建分组" : "新建子分组" }
 }
 
 private struct ConnectionGroupEditor: View {
     @Environment(\.dismiss) private var dismiss
     let edit: GroupEdit
-    let save: (String) async throws -> Void
+    let tree: ConnectionGroupTree
+    let save: (String, UUID?, ConnectionGroup.Icon) async throws -> Void
     @State private var name: String
+    @State private var parentID: UUID?
+    @State private var icon: ConnectionGroup.Icon
     @State private var saving = false
     @State private var failure: String?
+    private var validName: Bool { (try? ConnectionGroup.validatedName(name)) != nil }
 
-    init(edit: GroupEdit, save: @escaping (String) async throws -> Void) {
+    init(edit: GroupEdit, tree: ConnectionGroupTree, save: @escaping (String, UUID?, ConnectionGroup.Icon) async throws -> Void) {
         self.edit = edit
+        self.tree = tree
         self.save = save
         _name = State(initialValue: edit.group?.name ?? "")
+        _parentID = State(initialValue: edit.parent)
+        _icon = State(initialValue: edit.group?.icon ?? .folder)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(edit.title).font(.system(size: 15, weight: .semibold))
-            WorkbenchField(label: "分组名称", text: $name, placeholder: "例如：生产环境", autofocus: true)
-                .disabled(saving)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
+                GridRow {
+                    Text("名称")
+                    WorkbenchField(label: "分组名称", text: $name, placeholder: "例如：生产环境", autofocus: true, onSubmit: submit)
+                }
+                GridRow {
+                    Text("父分组")
+                    WorkbenchDropdown("父分组", selection: $parentID, choices: tree.parentChoices(for: edit.group?.id))
+                }
+                GridRow {
+                    Text("图标")
+                    WorkbenchDropdown(label: "分组图标", selection: $icon, choices: ConnectionGroup.Icon.allCases.map { ($0, $0.title) }) {
+                        Image(systemName: icon.symbol).foregroundStyle(PanelPalette.accent).accessibilityHidden(true)
+                    }
+                }
+            }.font(.system(size: 12)).disabled(saving)
             if let failure { Text(failure).font(.system(size: 11)).foregroundStyle(Color(rgb: 0xf6a49c)) }
             WorkbenchFormActions {
                 WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() }.disabled(saving)
-                WorkbenchAction(edit.group == nil ? "新建分组" : "保存名称", primary: true,
+                WorkbenchAction(edit.group == nil ? "新建分组" : "保存分组", primary: true,
                                 shortcut: .defaultAction, action: submit)
-                    .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(saving || !validName)
             }
         }
         .padding(16).frame(width: 340).background(Color(rgb: 0x2c2b30))
@@ -1779,13 +2609,275 @@ private struct ConnectionGroupEditor: View {
     }
 
     private func submit() {
-        guard !saving else { return }
+        guard !saving, validName else { return }
         saving = true
         failure = nil
-        let input = name
+        let input = name, parent = parentID, chosenIcon = icon
         Task {
             defer { saving = false }
-            do { try await save(input); dismiss() }
+            do { try await save(input, parent, chosenIcon); dismiss() }
+            catch { failure = error.localizedDescription }
+        }
+    }
+}
+
+private struct NewWorkbenchConnection: View {
+    private enum Kind: Hashable {
+        case standard(WorkbenchConnectionKind), rdp
+        static let all = WorkbenchConnectionKind.allCases.map(Self.standard) + [.rdp]
+        var title: String { switch self { case let .standard(type): type.title; case .rdp: ConnectionFilter.rdp.title } }
+        var symbol: String { switch self { case let .standard(type): type.symbol; case .rdp: ConnectionFilter.rdp.symbol } }
+        var caption: String { switch self { case let .standard(type): type.caption; case .rdp: "查看和操控远程 Windows 桌面" } }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var kind: Kind?
+    let ssh: ProfileDraft
+    let profiles: [ConnectionProfile]
+    let groups: [ConnectionGroup]
+    let save: (ConnectionProfile, ConnectionCredential?) async throws -> Void
+    let saveRDP: (RDPProfile) async throws -> Void
+    let didSaveDatabase: @MainActor (JDBCProfile) -> Void
+
+    var body: some View {
+        switch kind {
+        case .standard(.ssh)?:
+            ProfileEditor(draft: ssh, profiles: profiles, groups: groups, save: save, chooseKind: { kind = nil })
+        case .rdp?:
+            RDPProfileEditor(group: ssh.groupID, groups: groups, save: saveRDP, chooseKind: { kind = nil })
+        case .standard(.database)?:
+            JDBCConnectionDialog(initial: nil, group: ssh.groupID, groups: groups, didSave: didSaveDatabase, chooseKind: { kind = nil })
+        case nil:
+            VStack(alignment: .leading, spacing: 11) {
+                Text("新建连接").font(.system(size: 15, weight: .semibold))
+                Text("选择要连接的类型。")
+                    .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                ForEach(Kind.all, id: \.self) { type in
+                    Button { kind = type } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: type.symbol).font(.system(size: 16)).frame(width: 22)
+                                .foregroundStyle(PanelPalette.accent)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(type.title).font(.system(size: 13, weight: .semibold))
+                                Text(type.caption).font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(PanelPalette.accent)
+                        }.padding(9)
+                    }.buttonStyle(WorkbenchButton(ink: PanelPalette.ink, fill: PanelPalette.listing))
+                }
+                WorkbenchFormActions { WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() } }
+            }.padding(16).frame(width: 440).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+        }
+    }
+}
+
+private struct RDPProfileEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.workbenchToast) private var toasts
+    let groups: [ConnectionGroup]
+    let store: ProfileStore?
+    let passwordDidChange: (@MainActor () async -> Void)?
+    let save: (RDPProfile) async throws -> Void
+    let chooseKind: (@MainActor @Sendable () -> Void)?
+    private let initial: RDPProfile?
+    @State private var name: String
+    @State private var host: String
+    @State private var port: String
+    @State private var user: String
+    @State private var domain: String
+    @State private var groupID: UUID?
+    @State private var icon: ServerIconPreset
+    @State private var caPEM: String?
+    @State private var strictCA: Bool
+    @State private var advanced: Bool
+    @State private var choosingCA = false
+    @State private var readingCA = false
+    @State private var saving = false
+    @State private var hasSavedPassword = false
+    @State private var confirmPasswordRemoval = false
+    @State private var passwordWorking = false
+    @State private var failure: String?
+    private var working: Bool { saving || readingCA || passwordWorking }
+
+    init(initial: RDPProfile? = nil, group: UUID? = nil, groups: [ConnectionGroup],
+         store: ProfileStore? = nil, passwordDidChange: (@MainActor () async -> Void)? = nil,
+         save: @escaping (RDPProfile) async throws -> Void, chooseKind: (@MainActor @Sendable () -> Void)? = nil) {
+        self.initial = initial
+        self.groups = groups
+        self.store = store
+        self.passwordDidChange = passwordDidChange
+        self.save = save
+        self.chooseKind = chooseKind
+        let groupID = initial?.groupID ?? group
+        _name = State(initialValue: initial?.name ?? "")
+        _host = State(initialValue: initial?.host ?? "")
+        _port = State(initialValue: String(initial?.port ?? RDPProfile.defaultPort))
+        _user = State(initialValue: initial?.user ?? "")
+        _domain = State(initialValue: initial?.domain ?? "")
+        _groupID = State(initialValue: groupID.flatMap { id in groups.contains { $0.id == id } ? id : nil })
+        _icon = State(initialValue: initial?.icon ?? .desktop)
+        _caPEM = State(initialValue: initial?.caPEM)
+        let strictCA = initial?.trustMode == .strictCA
+        _strictCA = State(initialValue: strictCA)
+        _advanced = State(initialValue: strictCA)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: ConnectionFilter.rdp.symbol).foregroundStyle(PanelPalette.accent).accessibilityHidden(true)
+                Text(initial == nil ? "新建远程桌面连接" : "编辑远程桌面连接").font(.system(size: 15, weight: .semibold))
+                Spacer()
+                if let chooseKind { WorkbenchAction("更换连接类型", compact: true, action: chooseKind).disabled(working) }
+            }
+            Text(initial == nil ? "可在首次成功登录后加密保存密码。" : "更改将在下次连接时生效。修改主机、端口、用户名或域会移除已保存的密码。")
+                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
+                GridRow {
+                    Text("名称")
+                    WorkbenchField(label: "名称", text: $name, placeholder: "例如：办公室电脑", autofocus: true)
+                }
+                GridRow {
+                    Text("分组")
+                    WorkbenchDropdown("分组", selection: $groupID, choices: ConnectionGroupTree(groups).choices)
+                }
+                GridRow {
+                    Text("图标")
+                    ServerIconPicker(selection: $icon)
+                }
+                GridRow {
+                    Text("主机")
+                    WorkbenchField(label: "主机", text: $host, placeholder: "DNS 名称、IPv4 或 IPv6")
+                }
+                GridRow {
+                    Text("端口")
+                    WorkbenchField(label: "端口", text: $port, placeholder: String(RDPProfile.defaultPort))
+                }
+                GridRow {
+                    Text("用户名")
+                    WorkbenchField(label: "用户名", text: $user, placeholder: "用户名、域\\用户名或用户名@域")
+                }
+                GridRow {
+                    Text("域")
+                    WorkbenchField(label: "域", text: $domain, placeholder: "可选；用户名已包含域时留空")
+                }
+            }.font(.system(size: 12)).disabled(working)
+            if initial != nil, hasSavedPassword {
+                HStack(spacing: 8) {
+                    WorkbenchAction("复制已保存密码", compact: true, action: copyPassword)
+                    WorkbenchAction("移除密码…", compact: true) { confirmPasswordRemoval = true }
+                }.disabled(working)
+            }
+            DisclosureGroup(isExpanded: $advanced) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("严格 CA 验证", isOn: $strictCA).font(.system(size: 12))
+                    Text(strictCA
+                         ? "验证证书链、有效期和主机名/IP。仅在使用私有 CA 时需要导入 CA 证书。"
+                         : "首次连接或证书变化时，手动核对 SHA-256 指纹。已确认的证书无需安装 CA。")
+                        .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if strictCA {
+                        HStack(spacing: 8) {
+                            WorkbenchAction(caPEM == nil ? "选择 CA 证书…" : "更换 CA 证书…", compact: true) { choosingCA = true }
+                            if caPEM != nil {
+                                WorkbenchAction("移除", compact: true) { caPEM = nil; failure = nil }
+                            }
+                            Spacer(minLength: 0)
+                            Text(readingCA ? "正在读取证书…" : caPEM == nil ? "未添加私有 CA" : "已添加 1 张私有 CA 证书")
+                                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                        }
+                    }
+                }.padding(.top, 7).disabled(working)
+            } label: {
+                Label("服务器证书设置", systemImage: "checkmark.shield")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            if let failure {
+                Text(failure).font(.system(size: 11)).foregroundStyle(PanelPalette.error)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            WorkbenchFormActions {
+                WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() }.disabled(working)
+                WorkbenchAction("保存连接", primary: true, shortcut: .defaultAction, action: submit).disabled(working)
+            }
+        }
+        .padding(16).frame(width: 440).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+        .interactiveDismissDisabled(working)
+        .fileImporter(isPresented: $choosingCA, allowedContentTypes: [.item], onCompletion: loadCA)
+        .task {
+            if let initial, let store { hasSavedPassword = (try? await store.hasRDPPassword(for: initial)) == true }
+        }
+        .alert("移除已保存的远程桌面密码？", isPresented: $confirmPasswordRemoval) {
+            Button("移除密码", role: .destructive, action: removePassword)
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("下次连接时需要重新输入密码。")
+        }
+        .onChange(of: groups.map(\.id)) { _, ids in
+            if let groupID, !ids.contains(groupID) { self.groupID = nil }
+        }
+    }
+
+    private func copyPassword() {
+        guard let initial, let store, !working else { return }
+        passwordWorking = true
+        failure = nil
+        Task {
+            defer { passwordWorking = false }
+            do {
+                guard let password = try await store.readRDPPassword(for: initial) else {
+                    hasSavedPassword = false
+                    failure = "这条连接没有可复制的已保存密码。"
+                    return
+                }
+                guard SavedPasswordClipboard.copy(password) else { failure = "未能写入剪贴板。"; return }
+                toasts?.show(.copied("已复制密码"))
+            } catch { failure = "无法读取已保存的远程桌面密码。" }
+        }
+    }
+
+    private func removePassword() {
+        guard let initial, let store, !working else { return }
+        passwordWorking = true
+        failure = nil
+        Task {
+            defer { passwordWorking = false }
+            do {
+                try await store.removeRDPPassword(for: initial)
+                hasSavedPassword = false
+                await passwordDidChange?()
+            } catch { failure = "无法移除已保存的远程桌面密码。" }
+        }
+    }
+
+    private func loadCA(_ result: Result<URL, Error>) {
+        guard case let .success(url) = result else { failure = "无法打开所选证书。"; return }
+        readingCA = true
+        failure = nil
+        Task {
+            defer { readingCA = false }
+            do { caPEM = try await Task.detached(priority: .userInitiated) { try RDPPrivateCA.read(url) }.value }
+            catch let validation as ProfileValidation { failure = validation.message }
+            catch { failure = "无法读取所选证书。请确认文件可读。" }
+        }
+    }
+
+    private func submit() {
+        guard !working, !choosingCA else { return }
+        let portText = port.trimmingCharacters(in: .whitespaces)
+        guard !portText.isEmpty, portText.utf8.allSatisfy({ (48...57).contains($0) }), let number = UInt16(portText), number > 0 else {
+            failure = "端口必须是 1 到 65535 的整数。"
+            return
+        }
+        let profile = RDPProfile(id: initial?.id ?? UUID(), name: name, host: host, port: number, user: user,
+                                 domain: domain, groupID: groupID, caPEM: strictCA ? caPEM : nil,
+                                 trustMode: strictCA ? .strictCA : .fingerprint, icon: icon)
+        saving = true
+        failure = nil
+        Task {
+            defer { saving = false }
+            do { try await save(profile); dismiss() }
             catch { failure = error.localizedDescription }
         }
     }
@@ -1797,16 +2889,13 @@ private struct ProfileEditor: View {
     let profiles: [ConnectionProfile]
     let groups: [ConnectionGroup]
     let save: (ConnectionProfile, ConnectionCredential?) async throws -> Void
+    var chooseKind: (() -> Void)? = nil
     @State private var saving = false
     @State private var failure: String?
     @State private var password = ""
     @State private var passphrase = ""
     @State private var keyFile: URL?
     @State private var choosingKey = false
-
-    private var groupChoices: [(UUID?, String)] {
-        [(nil, ConnectionGroup.ungroupedTitle)] + groups.map { (Optional($0.id), $0.name) }
-    }
 
     private var jumpChoices: [(UUID?, String)] {
         [(nil, "无 · 直连")] + profiles.filter { $0.id != draft.id && $0.authentication.isSupported }
@@ -1815,7 +2904,11 @@ private struct ProfileEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(draft.editing ? "编辑连接" : "新建连接").font(.system(size: 15, weight: .semibold))
+            HStack {
+                Text(draft.editing ? "编辑连接" : "新建 SSH 连接").font(.system(size: 15, weight: .semibold))
+                Spacer()
+                if let chooseKind { WorkbenchAction("更换连接类型", compact: true, action: chooseKind).disabled(saving) }
+            }
             Text("连接配置和加密凭据仅保存在此 Mac。保存时不会连接服务器。")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
@@ -1825,7 +2918,7 @@ private struct ProfileEditor: View {
                 }
                 GridRow {
                     Text("分组")
-                    WorkbenchDropdown("分组", selection: $draft.groupID, choices: groupChoices)
+                    WorkbenchDropdown("分组", selection: $draft.groupID, choices: ConnectionGroupTree(groups).choices)
                 }
                 GridRow {
                     Text("图标")

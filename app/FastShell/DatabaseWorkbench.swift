@@ -1,0 +1,690 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor final class DatabaseWorkbenchModel: ObservableObject {
+    let drivers = JDBCDriverStore()
+    private let store = JDBCProfiles()
+    @Published private(set) var profiles: [JDBCProfile] = []
+    @Published private(set) var runtime: JDBCDriverStore.Status?
+    @Published private(set) var statuses: [JDBCEngine: JDBCDriverStore.Status] = [:]
+    @Published private(set) var loadingFailure: String?
+    @Published private(set) var installing: String?
+    @Published private(set) var driverFailure: String?
+    @Published private var inUse: Set<UUID> = []
+    @Published private var testing = 0
+    private var loaded = false
+
+    var canRemoveDriver: Bool { inUse.isEmpty && testing == 0 && installing == nil }
+    func ready(_ engine: JDBCEngine) -> Bool { runtime == .ready && statuses[engine] == .ready && installing == nil }
+    func setInUse(_ id: UUID, _ active: Bool) {
+        if active { inUse.insert(id) } else { inUse.remove(id) }
+    }
+
+    func load() async {
+        guard !loaded else { return }
+        loaded = true
+        do { profiles = try await store.load() }
+        catch { loadingFailure = "无法读取已保存的数据库连接，未覆盖本地目录。" }
+        await refreshDrivers()
+    }
+
+    func refreshDrivers() async {
+        do { (runtime, statuses) = try await drivers.statuses() }
+        catch { driverFailure = "无法检查本地驱动目录。" }
+    }
+
+    func changeDriver(_ engine: JDBCEngine?, remove: Bool = false) async {
+        guard installing == nil, !remove || canRemoveDriver else { return }
+        installing = engine?.title ?? JDBCDriverStore.runtimeName
+        driverFailure = nil
+        defer { installing = nil }
+        do {
+            if remove { try await drivers.remove(engine) }
+            else { try await drivers.install(engine) }
+        } catch let error as JDBCError { driverFailure = error.localizedDescription }
+        catch { driverFailure = "未能完成操作。请检查网络、本机权限或空间。" }
+        await refreshDrivers()
+    }
+
+    func test(_ profile: JDBCProfile, enteredPassword: String, savedProfile: JDBCProfile? = nil,
+              resettingToDefault: Bool = false) async throws {
+        testing += 1
+        defer { testing -= 1 }
+        let worker = try await makeWorker(for: profile)
+        let source = savedProfile.flatMap { profile.canReusePassword(from: $0, resettingToDefault: resettingToDefault) ? $0 : nil } ?? profile
+        let password = try await resolvePassword(source, entered: enteredPassword)
+        do {
+            try await worker.connect(profile, password: password)
+            if profile.isServer { _ = try await worker.databases() }
+            await worker.close()
+        } catch {
+            await worker.close()
+            throw error
+        }
+    }
+
+    func save(_ profile: JDBCProfile, password: String?, removePassword: Bool = false, resettingToDefault: Bool = false) async throws {
+        do {
+            profiles = try await store.save(profile, password: password, removePassword: removePassword, resettingToDefault: resettingToDefault)
+            loadingFailure = nil
+        }
+        catch let error as JDBCError { throw error }
+        catch { throw JDBCError("无法保存连接。请检查本地连接目录是否可写。") }
+    }
+
+    func importConnections(_ additions: [NewJDBCConnection]) async throws {
+        do { profiles = try await store.append(additions); loadingFailure = nil }
+        catch let error as JDBCError { throw error }
+        catch { throw JDBCError("未能写入本机数据库连接。没有导入任何条目。") }
+    }
+
+    func hasPassword(for profile: JDBCProfile) async throws -> Bool {
+        try await store.hasPassword(for: profile)
+    }
+
+    func savedPassword(for profile: JDBCProfile) async throws -> String? {
+        try await store.password(for: profile)
+    }
+
+    func remove(_ profile: JDBCProfile) async {
+        do { profiles = try await store.remove(profile); loadingFailure = nil }
+        catch { loadingFailure = "未能删除数据库连接或其加密凭据。" }
+    }
+
+    func moveConnection(_ id: UUID, to groupID: UUID?) async throws {
+        do { profiles = try await store.moveConnection(id, to: groupID); loadingFailure = nil }
+        catch let error as JDBCError { throw error }
+        catch { throw JDBCError("未能移动数据库连接。请检查本地连接目录是否可写。") }
+    }
+
+    func ungroup(_ id: UUID) async {
+        do { profiles = try await store.ungroup(id) }
+        catch { loadingFailure = "未能更新数据库连接的分组。连接仍显示在「未分组」。" }
+    }
+
+    func resolvePassword(_ profile: JDBCProfile, entered: String) async throws -> String {
+        if profile.engine == .sqlite { return "" }
+        if !entered.isEmpty { return entered }
+        return try await savedPassword(for: profile) ?? ""
+    }
+
+    func makeWorker(for profile: JDBCProfile) async throws -> JDBCSession {
+        JDBCSession(try await drivers.executable(for: profile.engine))
+    }
+}
+
+enum WorkbenchConnectionKind: CaseIterable, Hashable {
+    case database, ssh
+    var title: String { self == .database ? "数据库" : "SSH 服务器" }
+    var symbol: String { self == .database ? "cylinder" : "terminal" }
+    var caption: String { self == .database ? "浏览表、视图并执行 SQL" : "打开终端、SFTP 和端口转发" }
+}
+
+struct JDBCConnectionDialog: View {
+    @Environment(\.dismiss) private var dismiss
+    let initial: JDBCProfile?
+    let group: UUID?
+    let groups: [ConnectionGroup]
+    let didSave: @MainActor (JDBCProfile) -> Void
+    var chooseKind: (@MainActor () -> Void)? = nil
+    @State private var busy = false
+    @State private var managingDrivers = false
+
+    var body: some View {
+        JDBCConnectionEditor(initial: initial, group: group, groups: groups, busy: $busy,
+                             showDrivers: { managingDrivers = true }, cancel: { dismiss() },
+                             didSave: { didSave($0); dismiss() }, chooseKind: chooseKind)
+            .allowsHitTesting(!managingDrivers).disabled(managingDrivers).accessibilityHidden(managingDrivers)
+            .opacity(managingDrivers ? 0 : 1)
+            .overlay {
+                if managingDrivers {
+                    JDBCDriverCenter(back: { managingDrivers = false })
+                        .frame(width: 508, height: 420)
+                }
+            }
+            .frame(width: managingDrivers ? 508 : 440, height: managingDrivers ? 420 : nil)
+            .interactiveDismissDisabled(busy || managingDrivers)
+    }
+}
+
+private struct JDBCConnectionEditor: View {
+    private enum FilePurpose { case database, ca }
+
+    @EnvironmentObject private var model: DatabaseWorkbenchModel
+    let initial: JDBCProfile?
+    let groups: [ConnectionGroup]
+    @Binding var busy: Bool
+    let showDrivers: @MainActor () -> Void
+    let cancel: @MainActor () -> Void
+    let didSave: @MainActor (JDBCProfile) -> Void
+    let chooseKind: (@MainActor () -> Void)?
+    @State private var id: UUID
+    @State private var engine: JDBCEngine
+    @State private var name: String
+    @State private var group: UUID?
+    @State private var icon: ServerIconPreset
+    @State private var fieldsHeight: CGFloat = 282
+    @State private var host: String
+    @State private var port: String
+    @State private var database: String
+    @State private var user: String
+    @State private var tls: JDBCProfile.TLS
+    @State private var trustedCA: Data?
+    @State private var password = ""
+    @State private var remember = true
+    @State private var savedPassword = false
+    @State private var removePassword = false
+    @State private var picking = false
+    @State private var filePurpose = FilePurpose.database
+    @State private var advanced = false
+    @State private var resettingToDefault = false
+    @State private var message: String?
+    @State private var success = false
+
+    init(initial: JDBCProfile?, group: UUID?, groups: [ConnectionGroup], busy: Binding<Bool>,
+         showDrivers: @escaping @MainActor () -> Void, cancel: @escaping @MainActor () -> Void,
+         didSave: @escaping @MainActor (JDBCProfile) -> Void, chooseKind: (@MainActor () -> Void)?) {
+        self.initial = initial
+        self.groups = groups
+        self.showDrivers = showDrivers
+        self.cancel = cancel
+        self.didSave = didSave
+        self.chooseKind = chooseKind
+        _busy = busy
+        _id = State(initialValue: initial?.id ?? UUID())
+        _engine = State(initialValue: initial?.engine ?? .postgres)
+        _name = State(initialValue: initial?.name ?? "")
+        let groupID = initial?.groupID ?? group
+        _group = State(initialValue: groups.contains { $0.id == groupID } ? groupID : nil)
+        _icon = State(initialValue: initial?.icon ?? .database)
+        _host = State(initialValue: initial?.host ?? "")
+        _port = State(initialValue: initial.flatMap { $0.engine.port == $0.port ? nil : String($0.port) } ?? "")
+        _database = State(initialValue: initial?.database ?? "")
+        _user = State(initialValue: initial?.user ?? "")
+        _tls = State(initialValue: initial?.tls ?? .automatic)
+        _trustedCA = State(initialValue: initial?.trustedCA)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(initial == nil ? "新建数据库连接" : "编辑数据库连接").font(.system(size: 15, weight: .semibold))
+                Spacer()
+                if let chooseKind { WorkbenchAction("更换连接类型", compact: true, action: chooseKind).disabled(busy) }
+            }
+            Text("保存仅更新此 Mac 上的配置，不会连接数据库。")
+                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+            ScrollView {
+                fields.disabled(busy)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fieldsHeight = $0 }
+            }
+            .frame(height: min(390, fieldsHeight))
+            .scrollBounceBehavior(.basedOnSize)
+            if let message {
+                Label(message, systemImage: success ? "checkmark.circle" : "exclamationmark.circle")
+                    .foregroundStyle(success ? PanelPalette.good : PanelPalette.error).font(.system(size: 11))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            WorkbenchFormActions {
+                WorkbenchAction("测试连接", action: test).disabled(busy || !model.ready(engine))
+                WorkbenchAction("取消", shortcut: .cancelAction, action: cancel).disabled(busy)
+                WorkbenchAction("保存连接", primary: true, shortcut: .defaultAction, action: save).disabled(busy)
+            }
+            if busy { WorkbenchActivityLine() }
+        }
+        .padding(16).frame(width: 440)
+        .background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { outcome in
+            guard case let .success(file) = outcome else { return }
+            switch filePurpose {
+            case .database: database = file.path
+            case .ca: selectCA(file)
+            }
+        }
+        .onChange(of: engine) { _, _ in
+            database = ""
+            port = ""
+            tls = .automatic
+            trustedCA = nil
+            message = nil
+        }
+        .onChange(of: tls) { _, mode in resettingToDefault = initial != nil && initial?.tls != .automatic && mode == .automatic }
+        .onChange(of: trustedCA) { _, _ in message = nil }
+        .onChange(of: groups.map(\.id)) { _, ids in if let group, !ids.contains(group) { self.group = nil } }
+        .onChange(of: [name, host, port, database, user, tls.title, password]) { message = nil }
+        .task {
+            guard let initial, initial.engine != .sqlite else { return }
+            do {
+                let exists = try await model.hasPassword(for: initial)
+                if !Task.isCancelled { savedPassword = exists }
+            } catch {
+                guard !Task.isCancelled, !busy, message == nil else { return }
+                success = false
+                message = "无法检查此连接是否已保存密码。"
+            }
+        }
+    }
+
+    private var fields: some View {
+        VStack(spacing: 9) {
+            field("数据库类型") {
+                WorkbenchDropdown(label: "数据库类型", selection: $engine, choices: JDBCEngine.allCases.map { ($0, $0.title) }) {
+                    Image(systemName: engine.symbol).foregroundStyle(PanelPalette.accent)
+                }.disabled(initial != nil)
+            }
+            field("名称") { WorkbenchField(label: "名称", text: $name, placeholder: "选填，默认使用地址或文件名", autofocus: true) }
+            field("分组") { WorkbenchDropdown("分组", selection: $group, choices: ConnectionGroupTree(groups).choices) }
+            field("图标") { ServerIconPicker(selection: $icon) }
+            if !model.ready(engine) {
+                field("驱动") {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label(driverStatus, systemImage: "info.circle")
+                            .foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
+                        WorkbenchAction("管理数据库驱动", compact: true, action: showDrivers)
+                    }
+                }
+            }
+            if engine == .sqlite { fileFields } else { networkFields }
+            field(nil) {
+                WorkbenchAction(advanced ? "收起高级设置" : "高级设置…", compact: true) { advanced.toggle() }
+            }
+            if advanced { advancedFields }
+        }.font(.system(size: 12))
+    }
+
+    private var fileFields: some View {
+        field("数据库文件") {
+            VStack(alignment: .leading, spacing: 5) {
+                WorkbenchAction("选择文件…", compact: true) { chooseFile(.database) }
+                Text(verbatim: database.isEmpty ? "未选择文件" : URL(fileURLWithPath: database).lastPathComponent)
+                    .lineLimit(1).truncationMode(.middle).help(database)
+                Text("以只读模式打开已有 SQLite 数据库。")
+            }.foregroundStyle(PanelPalette.muted)
+        }
+    }
+
+    private var networkFields: some View {
+        Group {
+            field("主机") { WorkbenchField(label: "主机", text: $host, placeholder: "DNS 名称、IPv4 或 IPv6") }
+            field("端口") { WorkbenchField(label: "端口", text: $port, placeholder: String(engine.port ?? 0)) }
+            field("用户名") { WorkbenchField(label: "用户名", text: $user, placeholder: "数据库用户名") }
+            field("密码") {
+                HStack(spacing: 6) {
+                    WorkbenchField(label: "密码", text: $password, placeholder: usesSavedPassword ? "已保存，留空继续使用" : "输入数据库密码", secure: true)
+                    if savedPassword {
+                        WorkbenchAction("复制已保存密码", compact: true, action: copySavedPassword)
+                            .fixedSize()
+                            .help("复制此连接原先保存的密码，不会复制表单中尚未保存的内容。")
+                    }
+                }
+            }
+            if !password.isEmpty || !usesSavedPassword {
+                field(nil) { Toggle("加密保存密码", isOn: $remember).toggleStyle(.checkbox) }
+            }
+            if let initial, initial.tls != .automatic, tls != .automatic, !advanced {
+                field(nil) {
+                    WorkbenchAction("使用默认连接方式", compact: true, action: useDefaultConnection)
+                        .help("沿用当前账号；优先加密，服务器不提供时可能使用明文。")
+                }
+            }
+        }
+    }
+
+    private var advancedFields: some View {
+        Group {
+            if engine != .sqlite {
+                field("数据库") {
+                    WorkbenchField(label: "数据库（选填）", text: $database, placeholder: "留空列出可访问的数据库")
+                }
+                field("连接加密") { WorkbenchDropdown("连接加密", selection: $tls, choices: tlsChoices.map { ($0, $0.title) }) }
+                if tls == .verify { field("自定义 CA") { caFields } }
+                if tls == .automatic || tls == .encryptOnly {
+                    field(nil) {
+                        Text(tls == .automatic ? "自动模式不校验服务器身份；服务器不提供加密时可能明文连接。公网连接建议验证服务器身份。"
+                             : "连接会加密，但不验证服务器身份，存在中间人风险。")
+                            .font(.system(size: 11)).foregroundStyle(PanelPalette.warning).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if usesSavedPassword && password.isEmpty {
+                    field(nil) { Toggle("保存时移除已保存的密码", isOn: $removePassword).toggleStyle(.checkbox) }
+                }
+            }
+        }
+    }
+
+    private var tlsChoices: [JDBCProfile.TLS] {
+        engine == .mysql ? [.automatic, .verify, .encryptOnly, .local] : [.automatic, .verify, .local]
+    }
+
+    private func useDefaultConnection() {
+        tls = .automatic
+        resettingToDefault = true
+    }
+
+    private var caFields: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                WorkbenchAction(trustedCA == nil ? "选择 CA…" : "更换 CA…", compact: true) { chooseFile(.ca) }
+                if trustedCA != nil {
+                    WorkbenchAction("移除", compact: true) { trustedCA = nil }
+                }
+            }
+            if let trustedCA {
+                Text(verbatim: "SHA-256  \(JDBCCertificate.fingerprint(trustedCA))")
+                    .font(.system(size: 10, design: .monospaced)).textSelection(.enabled)
+            }
+            Text(trustedCA == nil ? "可留空，使用默认信任库。私有 CA 支持单张 PEM 或 DER 证书。"
+                 : "仅信任此连接指定的 CA，仍校验证书与主机名或 IP 是否匹配。")
+                .font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+        }.foregroundStyle(PanelPalette.muted)
+    }
+
+    private func chooseFile(_ purpose: FilePurpose) {
+        filePurpose = purpose
+        picking = true
+    }
+
+    private func selectCA(_ url: URL) {
+        busy = true
+        message = nil
+        success = false
+        Task {
+            defer { busy = false }
+            do {
+                trustedCA = try await Task.detached(priority: .userInitiated) {
+                    try JDBCCertificate.read(readSelectedConnectionFile(url, cap: JDBCCertificate.maxFileBytes))
+                }.value
+            } catch {
+                message = (error as? LocalizedError)?.errorDescription ?? "无法读取 CA 证书文件。"
+            }
+        }
+    }
+
+    private var usesSavedPassword: Bool {
+        guard savedPassword, let initial, let current = try? form() else { return false }
+        return current.canReusePassword(from: initial, resettingToDefault: resettingToDefault)
+    }
+
+    private func field<Content: View>(_ title: String?, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .top, spacing: 11) {
+            Text(title ?? "").frame(width: 74, alignment: .leading).padding(.top, 6).accessibilityHidden(true)
+            content().frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var driverStatus: String {
+        if let installing = model.installing { return "正在处理 \(installing)" }
+        let runtime = model.runtime.map { "Java 运行时\($0.title)" } ?? "正在检查 Java 运行时"
+        let driver = model.statuses[engine].map { "\(engine.title) 驱动\($0.title)" } ?? "正在检查 \(engine.title) 驱动"
+        return "\(runtime) · \(driver)"
+    }
+
+    private func form() throws -> JDBCProfile {
+        let defaultName = engine == .sqlite ? URL(fileURLWithPath: database).lastPathComponent
+            : ProfileDraft.normalizedHost(host.trimmingCharacters(in: .whitespaces)) ?? engine.title
+        let safeName = defaultName.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        let fallback = String(decoding: String(String.UnicodeScalarView(safeName)).utf8.prefix(156), as: UTF8.self)
+        let title = name.trimmingCharacters(in: .whitespaces).isEmpty ? fallback : name
+        let port = port.trimmingCharacters(in: .whitespaces)
+        return try JDBCProfile.validate(id: id, name: title.isEmpty ? engine.title : title, engine: engine, host: host,
+                                        port: port.isEmpty ? engine.port.map(String.init) ?? "" : port, database: database,
+                                        user: user, tls: tls, groupID: group, trustedCA: tls == .verify ? trustedCA : nil, icon: icon)
+    }
+
+    private func copySavedPassword() {
+        guard !busy, savedPassword, let initial else { return }
+        message = nil
+        success = false
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                // Use the saved profile and its exact credential scope, not this unsaved draft.
+                guard let saved = try await model.savedPassword(for: initial) else {
+                    savedPassword = false
+                    message = "此连接没有可复制的已保存密码。"
+                    return
+                }
+                guard SavedPasswordClipboard.copy(saved) else {
+                    message = "未能写入剪贴板。"
+                    return
+                }
+                message = "已将保存的密码复制到剪贴板。"
+                success = true
+            } catch {
+                message = (error as? JDBCError)?.localizedDescription ?? "无法读取此连接已保存的密码。"
+            }
+        }
+    }
+
+    private func test() {
+        perform { profile in
+            try await model.test(profile, enteredPassword: password, savedProfile: initial, resettingToDefault: resettingToDefault)
+            message = "连接成功。"
+            success = true
+        }
+    }
+
+    private func save() {
+        perform { profile in
+            try await model.save(profile, password: remember && !password.isEmpty ? password : nil,
+                                 removePassword: password.isEmpty && usesSavedPassword && removePassword,
+                                 resettingToDefault: resettingToDefault)
+            password = ""
+            didSave(profile)
+        }
+    }
+
+    private func perform(_ work: @escaping @MainActor (JDBCProfile) async throws -> Void) {
+        guard !busy else { return }
+        message = nil
+        success = false
+        do {
+            let profile = try form()
+            busy = true
+            Task {
+                defer { busy = false }
+                do { try await work(profile) }
+                catch { message = (error as? JDBCError)?.localizedDescription ?? "数据库操作未完成。" }
+            }
+        } catch { message = error.localizedDescription }
+    }
+}
+
+struct JDBCDriverCenter: View {
+    @EnvironmentObject private var model: DatabaseWorkbenchModel
+    let back: @MainActor () -> Void
+    @State private var confirming = false
+    @State private var removal: JDBCEngine?
+
+    var body: some View {
+        ScrollView {
+            content.frame(maxWidth: 680, alignment: .leading).padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+        .task { await model.load(); await model.refreshDrivers() }
+        .alert("移除已安装组件？", isPresented: $confirming) {
+            Button("移除", role: .destructive) { let engine = removal; Task { await model.changeDriver(engine, remove: true) } }
+            Button("取消", role: .cancel) {}
+        } message: { Text("移除 \(removal?.title ?? JDBCDriverStore.runtimeName) 不会删除连接配置或数据库文件。") }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack {
+                Text("数据库驱动").font(.system(size: 16, weight: .semibold))
+                Spacer()
+                WorkbenchAction("返回", compact: true, action: back)
+            }
+            Text("仅在你点选安装时下载。驱动使用固定版本，安装前会校验完整性。")
+                .font(.system(size: 12)).foregroundStyle(PanelPalette.muted)
+            VStack(spacing: 0) {
+                row(nil, title: JDBCDriverStore.runtimeName, detail: "Eclipse Foundation · Apple Silicon · GPLv2 + Classpath Exception", status: model.runtime)
+                ForEach(JDBCEngine.allCases) { engine in
+                    DatabaseRule()
+                    row(engine, title: engine.title, detail: "\(engine.version) · Maven Central · \(engine.license)", status: model.statuses[engine])
+                }
+            }.background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 7))
+            if let installing = model.installing {
+                Text("正在处理 \(installing)…").font(.system(size: 12)).foregroundStyle(PanelPalette.accent)
+                WorkbenchActivityLine()
+            }
+            if let failure = model.driverFailure { Text(failure).font(.system(size: 12)).foregroundStyle(PanelPalette.error) }
+            HStack {
+                Text("运行时独立安装；不会随 DMG 捆绑任何数据库驱动。")
+                    .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                Spacer()
+                WorkbenchAction("重新检查", compact: true) { Task { await model.refreshDrivers() } }.disabled(model.installing != nil)
+            }
+        }
+    }
+
+    private func row(_ engine: JDBCEngine?, title: String, detail: String, status: JDBCDriverStore.Status?) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: engine?.symbol ?? "cpu").foregroundStyle(PanelPalette.accent).frame(width: 20)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: title).font(.system(size: 13, weight: .semibold))
+                Text(verbatim: detail).font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Text(status?.title ?? "检查中").font(.system(size: 11))
+                .foregroundStyle(status == .ready ? PanelPalette.good : status == .invalid ? PanelPalette.error : PanelPalette.muted)
+                .fixedSize()
+            if status == .ready {
+                WorkbenchAction("移除…", compact: true) { removal = engine; confirming = true }.disabled(!model.canRemoveDriver)
+            } else {
+                WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: status == .missing, compact: true) {
+                    Task { await model.changeDriver(engine) }
+                }.disabled(model.installing != nil || status == nil)
+            }
+        }.padding(.horizontal, 11).padding(.vertical, 9).frame(minHeight: 50)
+    }
+}
+
+struct JDBCObjectInspector: View {
+    @ObservedObject var session: DatabaseSessionModel
+    @State private var showingDDL = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: session.object == nil ? "cylinder" : "sidebar.right").foregroundStyle(PanelPalette.accent)
+                Text(session.object == nil ? "连接信息" : "对象详情").font(.system(size: 12, weight: .semibold))
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            DatabaseRule()
+            if let object = session.object {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(verbatim: object.name).font(.system(size: 13, weight: .semibold)).lineLimit(2).help(object.name)
+                    if !object.schema.isEmpty {
+                        Text(verbatim: object.schema).font(.system(size: 11)).foregroundStyle(PanelPalette.muted).lineLimit(1)
+                    }
+                    HStack(spacing: 5) {
+                        modeButton("列结构", symbol: "list.bullet", active: !showingDDL) { showingDDL = false }
+                        modeButton("DDL", symbol: "doc.text", active: showingDDL) {
+                            showingDDL = true
+                            session.loadDefinition()
+                        }.disabled(session.operation != nil && session.definition == nil)
+                    }
+                }.padding(9)
+                DatabaseRule()
+                if showingDDL { ddlBody }
+                else { columnBody }
+                if let failure = session.detailFailure {
+                    Label(failure, systemImage: "exclamationmark.circle").font(.system(size: 11)).foregroundStyle(PanelPalette.error).padding(9)
+                }
+            } else { connectionDetails }
+        }.background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+        .onChange(of: session.object) { showingDDL = false }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder private var ddlBody: some View {
+        if let ddl = session.definition {
+            if ddl.approximate || ddl.truncated {
+                Label(ddl.approximate ? (ddl.truncated ? "按元数据重建，已截断" : "按元数据重建，不是完整备份") : "定义过长，已截断",
+                      systemImage: "info.circle")
+                    .font(.system(size: 11)).foregroundStyle(PanelPalette.warning).padding(8)
+            }
+            ScrollView {
+                Text(verbatim: ddl.text).font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.background(PanelPalette.listing)
+        } else {
+            inspectorHint(session.operation != nil ? "正在读取定义…" : "没有可显示的定义。")
+        }
+    }
+
+    @ViewBuilder private var columnBody: some View {
+        if let columns = session.columns, !columns.rows.isEmpty {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(columns.rows.indices, id: \.self) { index in
+                        let row = columns.rows[index]
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(verbatim: row.count > 3 ? row[3].value : String(index + 1))
+                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(PanelPalette.muted).frame(width: 21, alignment: .trailing)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: row.first?.value ?? "").font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(row.first?.value ?? "")
+                                Text(verbatim: row.count > 1 ? row[1].value : "").font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(PanelPalette.accent).lineLimit(1)
+                            }
+                            Spacer(minLength: 1)
+                            if row.count > 2, row[2].value == "NO" {
+                                Text("NOT NULL").font(.system(size: 8, weight: .medium, design: .monospaced)).foregroundStyle(PanelPalette.muted)
+                                    .fixedSize().padding(.horizontal, 4).padding(.vertical, 2).background(PanelPalette.track, in: RoundedRectangle(cornerRadius: 3))
+                            }
+                        }.padding(.horizontal, 8).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(index.isMultiple(of: 2) ? PanelPalette.listing : PanelPalette.surface)
+                    }
+                }
+                if columns.truncated { Text("只显示部分列").font(.system(size: 11)).foregroundStyle(PanelPalette.warning).padding(7) }
+            }.background(PanelPalette.listing)
+        } else { inspectorHint(session.operation != nil ? "正在读取列结构…" : "没有可显示的列。") }
+    }
+
+    private var connectionDetails: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 9) {
+                if let profile = session.profile {
+                    info("类型", profile.isServer ? "\(profile.engine.title) 服务器" : profile.engine.title)
+                    info("连接", profile.name)
+                    if profile.engine != .sqlite {
+                        info("地址", profile.address)
+                        info("用户名", profile.user)
+                        info("TLS", profile.tls.title)
+                    }
+                    if let database = session.databaseTitle { info("数据库", database) }
+                    if session.connected, session.activeDatabase != nil { inspectorHint("选择表或视图，查看列结构和 DDL。") }
+                }
+            }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func info(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+            Text(verbatim: value).font(.system(size: 12)).textSelection(.enabled)
+        }
+    }
+
+    private func inspectorHint(_ message: String) -> some View {
+        Text(message).font(.system(size: 12)).foregroundStyle(PanelPalette.muted).padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+@MainActor private func modeButton(_ title: String, symbol: String, active: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        Label(title, systemImage: symbol).font(.system(size: 11, weight: .medium)).lineLimit(1)
+            .padding(.horizontal, 8).frame(height: 25).contentShape(Rectangle())
+    }.buttonStyle(WorkbenchButton(ink: active ? PanelPalette.ink : PanelPalette.muted,
+                                  fill: active ? PanelPalette.selected : .clear))
+        .accessibilityAddTraits(active ? .isSelected : [])
+}
+
+struct DatabaseRule: View {
+    var body: some View { Rectangle().fill(PanelPalette.track).frame(height: 1).accessibilityHidden(true) }
+}

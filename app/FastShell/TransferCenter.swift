@@ -60,6 +60,8 @@ private struct TransferListItem: Identifiable {
 @MainActor
 struct TransferCenter: View {
     let queue: TransferQueue
+    let compact: Bool
+    let close: @MainActor () -> Void
     @State private var section: TransferSection?
     @State private var direction: TransferRequest.Direction?
     @State private var profile: UUID?
@@ -104,13 +106,12 @@ struct TransferCenter: View {
                 }
                 listing(now)
                 divider
-                Text("关闭窗口不影响传输 · 记录仅保留在本次运行中")
+                Text("关闭面板不影响传输 · 记录仅保留在本次运行中")
                     .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                     .padding(.horizontal, 18).frame(height: 34, alignment: .leading)
             }
         }
         .foregroundStyle(PanelPalette.ink).background(PanelPalette.surface)
-        .frame(minWidth: 740, minHeight: 450)
         .preferredColorScheme(.dark)
         .onChange(of: hosts.map(\.0)) { _, ids in if !ids.contains(profile) { profile = nil } }
         .alert("取消所有未完成的传输？", isPresented: $confirmingCancel) {
@@ -139,6 +140,7 @@ struct TransferCenter: View {
                 Text("所有 SSH 连接的文件上传与下载").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
             }
             Spacer()
+            WorkbenchAction("关闭", shortcut: .cancelAction, action: close)
         }.padding(.horizontal, 18).padding(.vertical, 14)
     }
 
@@ -208,9 +210,9 @@ struct TransferCenter: View {
 
     private var filters: some View {
         HStack(spacing: 8) {
-            WorkbenchDropdown("连接", selection: $profile, choices: hosts).frame(width: 152)
+            WorkbenchDropdown("连接", selection: $profile, choices: hosts).frame(width: compact ? 125 : 152)
             WorkbenchDropdown("传输方向", selection: $direction, choices: [(nil, "所有方向")] +
-                              TransferRequest.Direction.allCases.map { (Optional($0), $0.title) }).frame(width: 110)
+                              TransferRequest.Direction.allCases.map { (Optional($0), $0.title) }).frame(width: compact ? 94 : 110)
             WorkbenchField(label: "搜索文件名", text: $query, placeholder: "搜索文件名", icon: "magnifyingglass")
                 .frame(maxWidth: 290)
             Spacer(minLength: 0)
@@ -267,38 +269,58 @@ struct TransferCenter: View {
 
     private func row(_ job: TransferJob, now: ContinuousClock.Instant) -> some View {
         let request = job.request
-        let rate = job.rate(at: now)
-        return HStack(spacing: 11) {
-            HStack(spacing: 8) {
-                Image(systemName: "doc").font(.system(size: 13)).foregroundStyle(PanelPalette.accent)
-                    .frame(width: 18).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: request.name).font(.system(size: 12, weight: .medium))
-                        .lineLimit(1).truncationMode(.middle).help(request.name)
-                    Label(request.hostName, systemImage: "server.rack").font(.system(size: 10))
-                        .foregroundStyle(PanelPalette.muted).lineLimit(1).help(request.hostName)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(minWidth: 155, maxWidth: .infinity, alignment: .leading)
-            Label(request.direction.title, systemImage: request.direction.symbol)
-                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).frame(width: 51, alignment: .leading)
-            details(job).frame(width: 184, alignment: .leading)
-            VStack(alignment: .leading, spacing: 3) {
-                if let rate {
-                    Text("\(bytes(rate))/s").font(.system(size: 11))
-                    if let total = job.progress?.total, let copied = job.progress?.copied, total > copied {
-                        let seconds = Double(total - copied) / rate
-                        if seconds.isFinite, seconds <= 86_400 {
-                            Text("约 \(time(Int(ceil(seconds))))").font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
-                        }
-                    }
-                } else if let elapsed = job.elapsed, job.state == .completed {
-                    Text("用时 \(time(max(1, Int(elapsed.components.seconds))))").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+        let direction = Label(request.direction.title, systemImage: request.direction.symbol)
+            .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).frame(width: 51, alignment: .leading)
+        return Group {
+            if compact {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 11) { fileIdentity(request); direction; timing(job, now: now) }
+                    HStack(spacing: 11) {
+                        details(job).frame(maxWidth: .infinity, alignment: .leading)
+                        actions(job)
+                    }.padding(.leading, 26)
                 }
-            }.monospacedDigit().frame(width: 88, alignment: .leading)
-            actions(job).frame(width: 123, alignment: .trailing)
+            } else {
+                HStack(spacing: 11) {
+                    fileIdentity(request)
+                    direction
+                    details(job).frame(width: 184, alignment: .leading)
+                    timing(job, now: now)
+                    actions(job).frame(width: 123, alignment: .trailing)
+                }
+            }
         }.padding(.horizontal, 6).padding(.vertical, 6).frame(minHeight: 48)
             .overlay(alignment: .bottom) { divider }
             .accessibilityElement(children: .contain)
+    }
+
+    private func fileIdentity(_ request: TransferRequest) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "doc").font(.system(size: 13)).foregroundStyle(PanelPalette.accent)
+                .frame(width: 18).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: request.name).font(.system(size: 12, weight: .medium))
+                    .lineLimit(1).truncationMode(.middle).help(request.name)
+                Label(request.hostName, systemImage: "server.rack").font(.system(size: 10))
+                    .foregroundStyle(PanelPalette.muted).lineLimit(1).help(request.hostName)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(minWidth: 155, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func timing(_ job: TransferJob, now: ContinuousClock.Instant) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let rate = job.rate(at: now) {
+                Text("\(bytes(rate))/s").font(.system(size: 11))
+                if let total = job.progress?.total, let copied = job.progress?.copied, total > copied {
+                    let seconds = Double(total - copied) / rate
+                    if seconds.isFinite, seconds <= 86_400 {
+                        Text("约 \(time(Int(ceil(seconds))))").font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
+                    }
+                }
+            } else if let elapsed = job.elapsed, job.state == .completed {
+                Text("用时 \(time(max(1, Int(elapsed.components.seconds))))").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+            }
+        }.monospacedDigit().frame(width: 88, alignment: .leading)
     }
 
     @ViewBuilder private func details(_ job: TransferJob) -> some View {

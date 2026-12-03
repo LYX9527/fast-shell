@@ -476,6 +476,7 @@ final class RemoteFilesSession {
     fileprivate var clipboard: SFTPRemoteClipboard?
     fileprivate var work: FileWork?
     fileprivate var transferStatus: FileTransferStatus?
+    fileprivate var textStage: String?
     @ObservationIgnored fileprivate var task: Task<Void, Never>?
     fileprivate var cancelling = false
     fileprivate var reloading = false
@@ -483,6 +484,18 @@ final class RemoteFilesSession {
     fileprivate var needsTransferRefresh = false
     fileprivate var attemptedHome = false
     fileprivate var lastListPath = ""
+    fileprivate var followsTerminal = false {
+        didSet { if !followsTerminal { followedReport = nil } }
+    }
+    private var followedReport: UInt64?
+
+    func takeFollowDirectory(_ report: TerminalDirectoryReport?, idle: Bool, currentPath: String?) -> String? {
+        guard followsTerminal, idle, let report, report.revision != followedReport,
+              report.path.utf8.first == 47, RemoteEntry.isSafeText(report.path) else { return nil }
+        followedReport = report.revision // Consume before listing, even if the server rejects the path.
+        return currentPath?.utf8.elementsEqual(report.path.utf8) == true ? nil : report.path
+    }
+
     fileprivate var pageInterrupted = false
     fileprivate var feedback: FileFeedback?
     fileprivate let local = LocalSFTPBrowser()
@@ -509,6 +522,11 @@ final class RemoteFilesSession {
     }
 }
 
+func workbenchSheetSize(for host: CGSize, minimum: CGSize, maximum: CGSize) -> CGSize {
+    CGSize(width: min(maximum.width, max(minimum.width, host.width - 32)),
+           height: min(maximum.height, max(minimum.height, host.height - 36)))
+}
+
 @MainActor
 struct RemoteFilesPanel: View {
     @ObservedObject var model: WorkspaceModel
@@ -517,8 +535,9 @@ struct RemoteFilesPanel: View {
     let profileID: UUID
     let visible: Bool
     let browser: RemoteFilesSession
+    let terminalReport: TerminalDirectoryReport?
     let terminalDirectory: @MainActor () -> String?
-    let openTransfers: @MainActor () -> Void
+    let trackTerminalPrompt: @MainActor (Bool) -> Void
 
     @Environment(\.workbenchToast) private var windowToasts
     @State private var expandedToasts = WorkbenchToastCenter()
@@ -537,6 +556,8 @@ struct RemoteFilesPanel: View {
     @State private var remoteFilter = ""
     @State private var enteringExplicitPath = false
     @State private var pendingDrop: UUID?
+    @State private var followAnchorHovered = false
+    @State private var expandedFollowAnchorHovered = false
 
     private var directory: RemoteDirectory? { browser.directory }
     private var work: FileWork? { browser.work }
@@ -582,6 +603,30 @@ struct RemoteFilesPanel: View {
         path.utf8.first == 47 && RemoteEntry.isSafeText(path)
     }
 
+    private var followsTerminal: Binding<Bool> {
+        Binding(get: { browser.followsTerminal }, set: { browser.followsTerminal = $0 })
+    }
+
+    private func terminalDirectoryControl(inExpanded: Bool = false) -> some View {
+        TerminalDirectoryControl(canJump: fileIdle, following: followsTerminal, jump: jumpToTerminalDirectory) { inside in
+            if inExpanded { expandedFollowAnchorHovered = inside }
+            else { followAnchorHovered = inside }
+        }
+    }
+
+    private func followOverlay(_ anchor: Anchor<CGRect>?, inExpanded: Bool) -> some View {
+        GeometryReader { proxy in
+            if let anchor {
+                let button = proxy[anchor]
+                let width = min(186, max(0, proxy.size.width - 12))
+                let x = min(max(6, button.midX - width / 2), max(6, proxy.size.width - width - 6))
+                TerminalDirectoryFollowCard(anchorHovered: inExpanded ? expandedFollowAnchorHovered : followAnchorHovered,
+                                            following: followsTerminal, width: width)
+                    .offset(x: x, y: button.maxY + 2)
+            }
+        }
+    }
+
     private func jumpToTerminalDirectory() {
         guard fileIdle else { return }
         if let path = terminalDirectory(), Self.canBrowse(path) {
@@ -612,7 +657,7 @@ struct RemoteFilesPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header.padding(.horizontal, 8).frame(minHeight: 34)
+            header.padding(.horizontal, 8).frame(minHeight: 34).zIndex(1)
             PanelRule()
             VStack(alignment: .leading, spacing: 0) {
                 location.padding(.horizontal, 8).frame(minHeight: 30)
@@ -630,18 +675,26 @@ struct RemoteFilesPanel: View {
         .foregroundStyle(PanelPalette.ink)
         .background(PanelPalette.surface)
         .background(PanelWindowProbe { host, _ in window.value = host })
+        .overlayPreferenceValue(TerminalDirectoryAnchor.self) { followOverlay($0, inExpanded: false) }
         .onAppear { appeared = true; reconcile() }
         .onDisappear { appeared = false; reconcile() }
         .onChange(of: visible) { reconcile() }
         .onChange(of: connected) { reconcile() }
         .onChange(of: fileIdle) { reconcile() }
         .onChange(of: browser.needsTransferRefresh) { reconcile() }
+        .onChange(of: terminalReport) { reconcile() }
+        .onChange(of: browser.followsTerminal) { _, enabled in
+            trackTerminalPrompt(enabled)
+            reconcile()
+        }
+        .onChange(of: pendingDrop) { reconcile() }
         .sheet(item: editBinding(inExpanded: false)) { editing in nameSheet(editing) }
         .sheet(isPresented: pathBinding(inExpanded: false)) { pathSheet }
         .sheet(isPresented: $expanded, onDismiss: {
             expandedWindow.value = nil
             resetDrop()
         }) { expandedBrowser }
+        .onChange(of: expanded) { followAnchorHovered = false; expandedFollowAnchorHovered = false }
         .accessibilityElement(children: .contain)
     }
 
@@ -659,7 +712,7 @@ struct RemoteFilesPanel: View {
             Text(verbatim: hostName).font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
                 .lineLimit(1).truncationMode(.middle).help(hostName)
             Spacer(minLength: 0)
-            PanelIconButton("terminal", "跳转到终端当前目录", action: jumpToTerminalDirectory).disabled(!fileIdle)
+            terminalDirectoryControl()
             PanelIconButton("folder.badge.plus", "新建文件夹") { editName(.mkdir) }.disabled(!canMutate)
             PanelIconButton("arrow.up.to.line", "上传文件（可多选）") { chooseUpload() }.disabled(!canSelectFiles || window.value == nil)
             if !selection.isBatch {
@@ -677,8 +730,8 @@ struct RemoteFilesPanel: View {
     private func openExpanded() {
         guard idle, let host = window.value else { return }
         let hostSize = host.contentView?.bounds.size ?? host.frame.size
-        expandedSize = CGSize(width: min(1120, max(524, hostSize.width - 32)),
-                              height: min(690, max(396, hostSize.height - 36)))
+        expandedSize = workbenchSheetSize(for: hostSize, minimum: CGSize(width: 524, height: 396),
+                                          maximum: CGSize(width: 1120, height: 690))
         remoteFilter = ""
         resetDrop()
         expanded = true
@@ -694,7 +747,6 @@ struct RemoteFilesPanel: View {
                     Text("在本机与当前 SSH 会话之间传输文件").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                 }
                 Spacer(minLength: 8)
-                WorkbenchAction("传输中心", action: openTransfers)
                 WorkbenchAction("关闭", shortcut: .cancelAction) { expanded = false }
                     .disabled(work != nil || chooser != nil || edit != nil || enteringPath || deleteAlert != nil)
             }.padding(.horizontal, 14).frame(height: 56)
@@ -733,12 +785,12 @@ struct RemoteFilesPanel: View {
     private var expandedRemotePane: some View {
         VStack(alignment: .leading, spacing: 0) {
             FilePaneToolbar(title: hostName, subtitle: "服务器", symbol: "server.rack") {
-                PanelIconButton("terminal", "跳转到终端当前目录", action: jumpToTerminalDirectory).disabled(!fileIdle)
+                terminalDirectoryControl(inExpanded: true)
                 PanelIconButton("folder.badge.plus", "新建远端文件夹") { editName(.mkdir) }.disabled(!canMutate)
                 PanelIconButton("checklist", selection.isBatch ? "退出远端批量选择" : "批量选取远端文件") {
                     if selection.isBatch { selection.clear() } else { selection.startBatch() }
                 }.disabled(!canSelectFiles || directory?.entries.contains(where: { $0.kind == .file }) != true)
-            }
+            }.zIndex(1)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 2) {
                     PanelIconButton("arrow.up", "远端上一级目录") {
@@ -765,6 +817,7 @@ struct RemoteFilesPanel: View {
                 paginationBar
             }.modifier(uploadZone(expanded: true))
         }.background(PanelPalette.surface)
+            .overlayPreferenceValue(TerminalDirectoryAnchor.self) { followOverlay($0, inExpanded: true) }
             .accessibilityElement(children: .contain).accessibilityLabel("服务器文件")
     }
 
@@ -1077,6 +1130,8 @@ struct RemoteFilesPanel: View {
                 }
         case .file:
             let selected = selection.contains(entry.id)
+            let canEditText = canMutate && !selection.isBatch
+            let editText: @MainActor @Sendable () -> Void = { begin(.editText(name: entry.name, path: directory.child(entry.name))) }
             Button { selection.select(entry.id) } label: {
                 HStack(spacing: 5) {
                     if selection.isBatch {
@@ -1090,14 +1145,16 @@ struct RemoteFilesPanel: View {
             .buttonStyle(PanelRowStyle(selected: selected, wide: wide))
             .disabled(!canSelectFiles)
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityHint(selection.isBatch ? "切换此文件的勾选状态" : "选择此文件。打开上下文菜单查看文件操作。")
+            .accessibilityHint(selection.isBatch ? "切换此文件的勾选状态" :
+                "单击选择，双击尝试以文本打开。")
+            .simultaneousGesture(TapGesture(count: 2).onEnded { editText() }, including: canEditText ? .all : .none)
             .modifier(SFTPDragSource(enabled: wide && canDownloadInExpanded, provider: {
                 guard canDownloadInExpanded else { return NSItemProvider() }
                 let ids = selection.isBatch && selection.contains(entry.id) ? selectedFiles.map(\.id) : [entry.id]
                 return browser.dragStore.provider(for: .remote(path: directory.path, files: ids))
             }))
             .workbenchContextMenu(entry.name) {
-                [
+                [WorkbenchPopupItem("以文本打开", icon: "square.and.pencil", enabled: canEditText, action: editText)] + [
                     WorkbenchPopupItem(wide ? "下载到本机当前目录" : "下载", icon: "arrow.down.to.line",
                                        enabled: wide ? canDownloadInExpanded : canSelectFiles && activeWindow != nil) { chooseDownload([entry]) },
                     WorkbenchPopupItem("重命名", icon: "pencil", enabled: canMutate) { editName(.rename(entry)) },
@@ -1149,7 +1206,7 @@ struct RemoteFilesPanel: View {
             if let status = transferStatus, let (activity, count) = work.transferDisplay, !reloading {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        PanelNote(cancelling ? "正在停止传输…" : "\(activity) \(status.index + 1) / \(count)")
+                        PanelNote(cancelling ? "正在停止传输…" : (work.isTextEdit ? activity : "\(activity) \(status.index + 1) / \(count)"))
                         Spacer(minLength: 0)
                         cancelButton
                     }
@@ -1177,7 +1234,7 @@ struct RemoteFilesPanel: View {
             } else {
                 HStack(spacing: 6) {
                     if !cancelling { WorkbenchActivityLine().frame(width: 27) }
-                    PanelNote(cancelling ? "正在取消…" : (reloading ? "正在刷新目录…" : work.activity))
+                    PanelNote(cancelling ? "正在取消…" : (reloading ? "正在刷新目录…" : (browser.textStage ?? work.activity)))
                     Spacer(minLength: 0)
                     cancelButton
                 }
@@ -1189,11 +1246,7 @@ struct RemoteFilesPanel: View {
         } else if let feedback {
             PanelNote(feedback.message, color: feedback.color)
         } else if transferActive {
-            HStack(spacing: 6) {
-                PanelNote("本会话正在传输文件")
-                Spacer(minLength: 0)
-                WorkbenchAction("查看传输", compact: true, action: openTransfers)
-            }
+            PanelNote("本会话正在传输文件")
         } else if let clipboard = clipboardForSession {
             PanelNote(canPaste ? "已复制 \(clipboard.names.count) 个文件，可粘贴到此目录。" : "已复制 \(clipboard.names.count) 个文件。打开另一个目录以粘贴。")
         } else {
@@ -1207,7 +1260,10 @@ struct RemoteFilesPanel: View {
 
     private func reconcile() {
         if available {
-            if fileIdle && !browser.attemptedHome {
+            if let path = browser.takeFollowDirectory(terminalReport, idle: fileIdle && pendingDrop == nil,
+                                                      currentPath: directory?.path) {
+                begin(.list(path))
+            } else if fileIdle && !browser.attemptedHome {
                 begin(.list(model.restoredDirectory(for: session) ?? ""))
             } else if fileIdle && browser.needsTransferRefresh, let directory {
                 browser.needsTransferRefresh = false
@@ -1248,6 +1304,7 @@ struct RemoteFilesPanel: View {
             defer {
                 browser.task = nil
                 browser.work = nil
+                browser.textStage = nil
                 transferStatus = nil
                 browser.reloading = false
                 browser.cancelling = false
@@ -1269,6 +1326,15 @@ struct RemoteFilesPanel: View {
                     _ = try await model.sshTool(session, operation: 2, path: path)
                 case let .rename(source, dest):
                     _ = try await model.sshTool(session, operation: 3, path: source, other: dest)
+                case let .editText(name, path):
+                    let fileSession = browser
+                    try await SFTPTextEditor.open(in: model, session: session, host: hostName, path: path, name: name,
+                                                  onStage: { fileSession.textStage = $0; fileSession.transferStatus = nil },
+                                                  progress: { [weak fileSession] progress in
+                        fileSession?.transferStatus = FileTransferStatus(index: 0, name: name, progress: progress)
+                    }, onUpload: { [weak fileSession] in
+                        fileSession?.needsTransferRefresh = true
+                    })
                 case .remote:
                     return // handled by the batch runners above
                 }
@@ -1461,7 +1527,7 @@ struct RemoteFilesPanel: View {
             try model.transfers.enqueue(requests) { [weak browser] job in browser?.transferSettled(job) }
             selection.clear()
             feedback = nil
-            openTransfers()
+            toasts?.show(.init(text: "已加入传输队列（\(requests.count) 项）", icon: "arrow.up.arrow.down"))
         } catch { feedback = FileFeedback(error.localizedDescription, color: PanelPalette.error) }
     }
 
@@ -1746,6 +1812,100 @@ private struct FilePaneToolbar<Actions: View>: View {
     }
 }
 
+private struct TerminalDirectoryAnchor: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+private struct TerminalDirectoryControl: View {
+    let canJump: Bool
+    @Binding var following: Bool
+    let jump: @MainActor () -> Void
+    let hover: (Bool) -> Void
+
+    var body: some View {
+        Button(action: jump) {
+            Image(systemName: following ? "arrow.triangle.2.circlepath" : "terminal")
+                .font(.system(size: 11)).frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless).controlSize(.small).foregroundStyle(PanelPalette.accent)
+        .disabled(!canJump)
+        .overlay { DirectoryButtonTracking(hover: hover) }
+        .anchorPreference(key: TerminalDirectoryAnchor.self, value: .bounds) { $0 }
+        .padding(2)
+        .accessibilityLabel("跳转到终端当前目录")
+        .accessibilityValue(following ? "自动跟随已开启" : "自动跟随已关闭")
+        .accessibilityAction(named: Text(following ? "关闭自动跟随" : "开启自动跟随")) { following.toggle() }
+    }
+}
+
+/// Track the button's visible native bounds, independent of the floating card's layout.
+private struct DirectoryButtonTracking: NSViewRepresentable {
+    let hover: (Bool) -> Void
+
+    func makeNSView(context: Context) -> TrackingView { TrackingView() }
+    func updateNSView(_ view: TrackingView, context: Context) { view.hover = hover }
+
+    final class TrackingView: NSView {
+        var hover: ((Bool) -> Void)?
+        private var area: NSTrackingArea?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            // A SwiftUI host's visibleRect can extend beyond this representable's bounds.
+            let rect = bounds.intersection(visibleRect)
+            guard area?.rect != rect else { return }
+            if let area { removeTrackingArea(area) }
+            area = nil
+            guard !rect.isEmpty else { return }
+            let tracking = NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .activeInKeyWindow],
+                                          owner: self, userInfo: nil)
+            addTrackingArea(tracking)
+            area = tracking
+        }
+        override func mouseEntered(with event: NSEvent) {
+            guard bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil)) else { return }
+            hover?(true)
+        }
+        override func mouseExited(with event: NSEvent) { hover?(false) }
+    }
+}
+
+private struct TerminalDirectoryFollowCard: View {
+    let anchorHovered: Bool
+    @Binding var following: Bool
+    let width: CGFloat
+    @State private var cardHovered = false
+    @State private var revealed = false
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if revealed {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("自动跟随终端目录", isOn: $following).toggleStyle(.switch).controlSize(.mini)
+                    Text("仅当前 Shell · 无法识别时可手动跳转")
+                        .font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
+                }
+                .font(.system(size: 11)).padding(9).frame(width: width, alignment: .leading)
+                .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 7))
+                .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(PanelPalette.track) }
+                .shadow(color: .black.opacity(0.35), radius: 7, y: 3)
+                .contentShape(Rectangle()).onHover { cardHovered = $0 }
+            }
+        }
+        .task(id: anchorHovered || cardHovered) {
+            if anchorHovered || cardHovered { revealed = true }
+            else {
+                do { try await Task.sleep(for: .milliseconds(140)); revealed = false }
+                catch {} // Let the pointer cross the two-point gap into the card.
+            }
+        }
+    }
+}
+
 private struct FilePathLabel: View {
     let path: String
     var editable = false
@@ -1897,13 +2057,17 @@ struct RemoteFileBatch {
 
 private enum FileWork {
     case list(String), nextPage, mkdir(String), rename(String, String), remote(RemoteFileBatch)
+    case editText(name: String, path: String)
+
     var isListing: Bool { switch self { case .list, .nextPage: true; default: false } }
+    var isTextEdit: Bool { if case .editText = self { return true }; return false }
     var changesRemote: Bool {
         switch self { case .mkdir, .rename: true; default: false }
     }
     var transferDisplay: (String, Int)? {
         switch self {
         case let .remote(batch) where batch.isCopy: ("正在复制", batch.items.count)
+        case .editText: ("正在下载文本", 1)
         default: nil
         }
     }
@@ -1913,12 +2077,13 @@ private enum FileWork {
         case .nextPage: "正在加载更多条目…"
         case .mkdir: "正在新建文件夹…"
         case .rename: "正在重命名文件…"
+        case .editText: "正在读取文件开头，识别文本编码…"
         case let .remote(batch): batch.isCopy ? "正在复制文件…" : "正在删除文件…"
         }
     }
     var success: String? {
         switch self {
-        case .list, .nextPage, .remote: nil
+        case .list, .nextPage, .remote, .editText: nil
         case .mkdir: "文件夹已新建。"
         case .rename: "文件已重命名。"
         }
@@ -2153,6 +2318,7 @@ enum PanelPalette {
     static let track = rgb(0x3b3a40)
     static let accent = rgb(0xb8a7d9)
     static let selected = rgb(0x3b334b)
+    static let hover = rgb(0x35343a)
     static let good = rgb(0x87cbb0)
     static let warning = rgb(0xf2cb8e)
     static let error = rgb(0xf6a49c)

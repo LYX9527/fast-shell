@@ -1,0 +1,49 @@
+<p align="center">
+  <img src="app/FastShell/Assets.xcassets/AppIcon.appiconset/AppIcon-128.png" alt="FastShell icon" width="96" height="96">
+</p>
+
+<h1 align="center">FastShell</h1>
+<p align="center"><strong>A shell tool that's more than a shell.</strong></p>
+<p align="center">Apple Silicon · macOS 14+ · <a href="README.md">简体中文</a></p>
+
+FastShell brings your local terminal, SSH, SFTP, databases, and Windows Remote Desktop into one macOS workspace. Troubleshoot a service, edit a remote configuration file, then query a database without switching apps.
+
+## One workspace, five ways to use it
+
+| What you want to do | What FastShell offers |
+| --- | --- |
+| **Open a local terminal** | Tabs, split panes, and terminal search. Keep local commands and remote sessions side by side. |
+| **Manage SSH servers** | Password or OpenSSH private key sign-in, SSH jump hosts, local port forwarding, and an overview of CPU, memory, disk, and network usage on Linux servers. |
+| **Transfer or edit remote files** | Dual-pane SFTP, drag-and-drop and batch transfers, and a dedicated transfer center. Double-click a text file to edit it, even if it has no extension. Open multiple files independently and edit large files in sections. |
+| **Query and edit databases** | MySQL, MariaDB, PostgreSQL, and SQLite. Browse databases, tables, and schemas; get dialect-aware SQL completion; filter and sort rows; and open long text or JSON right in a cell. |
+| **Use Windows Remote Desktop** | Keyboard and mouse input, common Windows key combinations, and two-way clipboard transfer for plain text and files. Full-screen sessions open in a separate window so the main workspace stays usable. |
+
+## Everyday workflows
+
+- **Organize connections.** Put SSH, database, and RDP connections into nested groups, and pick icons for individual connections or groups. Hover to see the host and port, or use quick search to find a saved connection.
+- **Read the full database value.** Drag table headers to resize columns and scroll horizontally to see more columns. Double-click a cell to open its editor, then scroll inside it to read long values. Press `Enter` to save, `Shift+Enter` for a new line, or `Esc` to cancel. FastShell only writes changes back when it can safely identify and verify the original row. SQLite files open read-only.
+- **Move content between Mac and Windows.** Use clipboard commands or the remote desktop toolbar to transfer text and files. The Windows host must allow clipboard redirection.
+- **Bring your existing connections.** Preview and import OpenSSH configurations or Navicat NCX files. Importing does not connect to servers or overwrite existing connections. Passwords you choose to save are encrypted locally and only copied when you explicitly ask.
+
+## Get started
+
+1. Open FastShell on an **Apple Silicon Mac running macOS 14 or later**. If you have a `.dmg`, drag `FastShell.app` into Applications.
+2. Press `⌘T` for a local terminal, or use `+` in the connections sidebar to add an SSH, database, or RDP connection. Saving a profile does not connect automatically. Double-click the saved profile to connect.
+3. For databases, install the required runtime and engine driver from the in-app driver manager. For RDP, enable Remote Desktop and Network Level Authentication (NLA) on the Windows host.
+
+<details>
+<summary>Build from source</summary>
+
+Install Xcode 26.2 or later, the Rust 1.100.0 toolchain, and an ARM64 JDK 21. Run this from the project root:
+
+```bash
+FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release
+```
+
+The built app is at `build/macos-ssh/Build/Products/Release/FastShell.app`. Local builds are not notarized by Apple.
+
+</details>
+
+## Feedback and contact
+
+Share suggestions or report problems in [GitHub Issues](https://github.com/LYX9527/fast-shell/issues), or email [fp4u5h7k@gmail.com](mailto:fp4u5h7k@gmail.com). Please include your FastShell version and steps to reproduce, and remove sensitive details such as server addresses, usernames, and passwords.

@@ -18,7 +18,6 @@
 /core/crates/ffi/tests/
 /scripts/test-*.sh
 /docs/
-/README.md
 
 # Local connection state and credentials
 .env

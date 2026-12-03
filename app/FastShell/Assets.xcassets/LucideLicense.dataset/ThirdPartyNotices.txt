@@ -1,4 +1,4 @@
-Lucide 0.468.0 (unchanged SVGs from the icons directory)
+Lucide 0.468.0 (SVGs from the icons directory, with stroke color adapted for the About panel)
 https://github.com/lucide-icons/lucide/tree/f12b0de177fbc2a6795e99be065887e72b237123
 
 ISC License

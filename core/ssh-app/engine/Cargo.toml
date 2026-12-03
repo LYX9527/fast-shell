@@ -9,10 +9,11 @@ publish = false
 path = "../../crates/engine/src/lib.rs"
 
 [features]
-ssh = ["dep:russh", "dep:tokio", "dep:zeroize"]
+ssh = ["dep:russh", "dep:sha2", "dep:tokio", "dep:zeroize"]
 
 [dependencies]
 libc = "=0.2.191"
 russh = { version = "=0.65.4", optional = true, default-features = false, features = ["ring"] }
+sha2 = { version = "=0.11.3", optional = true }
 tokio = { version = "=1.54.1", optional = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 zeroize = { version = "=1.9.2", optional = true }

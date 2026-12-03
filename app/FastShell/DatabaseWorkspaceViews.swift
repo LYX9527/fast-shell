@@ -28,7 +28,7 @@ struct JDBCWorkspace: View {
             password = ""
             hasStoredPassword = false
             if let profile = session.profile {
-                let stored = await catalog.hasPassword(for: profile)
+                let stored = (try? await catalog.hasPassword(for: profile)) == true
                 if !Task.isCancelled { hasStoredPassword = stored }
             }
         }
@@ -139,7 +139,8 @@ struct JDBCWorkspace: View {
         let engine = session.profile?.engine
         let dialect: DatabaseSQLDialect = switch engine {
         case .postgres: .postgres
-        case .mysql, .mariadb: .mysql
+        case .mysql: .mysql
+        case .mariadb: .mariadb
         default: .sqlite
         }
         let relations = (session.branches[document.database]?.items ?? []).map { item in
@@ -345,20 +346,22 @@ struct DatabaseSQLPreview: View {
 
 private struct DatabaseQueryResults: View {
     let result: JDBCResult?
+    @State private var resizedWidths: [Int: CGFloat] = [:]
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 Text("查询结果").fontWeight(.semibold)
                 if let result {
-                    if !result.columns.isEmpty { Text("\(result.rows.count) 行").foregroundStyle(PanelPalette.muted) }
-                    if result.truncated { Text("结果已截断").foregroundStyle(PanelPalette.warning) }
-                    if result.shortened { Text("部分值已缩短").foregroundStyle(PanelPalette.warning) }
+                    if !result.columns.isEmpty {
+                        Text(result.truncated ? "仅显示前 \(result.rows.count) 行" : "\(result.rows.count) 行")
+                            .foregroundStyle(PanelPalette.muted)
+                    }
                 }
                 Spacer(minLength: 0)
             }.font(.system(size: 11)).padding(.horizontal, 9).frame(height: 29)
             DatabaseRule()
-            if let result, !result.columns.isEmpty { DatabaseDataGrid(result: result) }
+            if let result, !result.columns.isEmpty { DatabaseDataGrid(result: result, allowsLocalEdits: true, resizedWidths: $resizedWidths) }
             else {
                 Text(result.map { $0.updates >= 0 ? "操作完成，影响 \($0.updates) 行" : "操作完成，没有返回结果集" } ?? "运行 SQL 后在此查看结果。")
                     .font(.system(size: 12)).foregroundStyle(PanelPalette.muted).padding(8)

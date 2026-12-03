@@ -79,13 +79,23 @@ import UniformTypeIdentifiers
         catch { throw JDBCError("未能写入本机数据库连接。没有导入任何条目。") }
     }
 
-    func hasPassword(for profile: JDBCProfile) async -> Bool {
-        (try? await store.hasPassword(for: profile)) == true
+    func hasPassword(for profile: JDBCProfile) async throws -> Bool {
+        try await store.hasPassword(for: profile)
+    }
+
+    func savedPassword(for profile: JDBCProfile) async throws -> String? {
+        try await store.password(for: profile)
     }
 
     func remove(_ profile: JDBCProfile) async {
         do { profiles = try await store.remove(profile); loadingFailure = nil }
         catch { loadingFailure = "未能删除数据库连接或其加密凭据。" }
+    }
+
+    func moveConnection(_ id: UUID, to groupID: UUID?) async throws {
+        do { profiles = try await store.moveConnection(id, to: groupID); loadingFailure = nil }
+        catch let error as JDBCError { throw error }
+        catch { throw JDBCError("未能移动数据库连接。请检查本地连接目录是否可写。") }
     }
 
     func ungroup(_ id: UUID) async {
@@ -96,7 +106,7 @@ import UniformTypeIdentifiers
     func resolvePassword(_ profile: JDBCProfile, entered: String) async throws -> String {
         if profile.engine == .sqlite { return "" }
         if !entered.isEmpty { return entered }
-        return try await store.password(for: profile) ?? ""
+        return try await savedPassword(for: profile) ?? ""
     }
 
     func makeWorker(for profile: JDBCProfile) async throws -> JDBCSession {
@@ -111,7 +121,34 @@ enum WorkbenchConnectionKind: CaseIterable, Hashable {
     var caption: String { self == .database ? "浏览表、视图并执行 SQL" : "打开终端、SFTP 和端口转发" }
 }
 
-struct JDBCConnectionEditor: View {
+struct JDBCConnectionDialog: View {
+    @Environment(\.dismiss) private var dismiss
+    let initial: JDBCProfile?
+    let group: UUID?
+    let groups: [ConnectionGroup]
+    let didSave: @MainActor (JDBCProfile) -> Void
+    var chooseKind: (@MainActor () -> Void)? = nil
+    @State private var busy = false
+    @State private var managingDrivers = false
+
+    var body: some View {
+        JDBCConnectionEditor(initial: initial, group: group, groups: groups, busy: $busy,
+                             showDrivers: { managingDrivers = true }, cancel: { dismiss() },
+                             didSave: { didSave($0); dismiss() }, chooseKind: chooseKind)
+            .allowsHitTesting(!managingDrivers).disabled(managingDrivers).accessibilityHidden(managingDrivers)
+            .opacity(managingDrivers ? 0 : 1)
+            .overlay {
+                if managingDrivers {
+                    JDBCDriverCenter(back: { managingDrivers = false })
+                        .frame(width: 508, height: 420)
+                }
+            }
+            .frame(width: managingDrivers ? 508 : 440, height: managingDrivers ? 420 : nil)
+            .interactiveDismissDisabled(busy || managingDrivers)
+    }
+}
+
+private struct JDBCConnectionEditor: View {
     private enum FilePurpose { case database, ca }
 
     @EnvironmentObject private var model: DatabaseWorkbenchModel
@@ -121,10 +158,13 @@ struct JDBCConnectionEditor: View {
     let showDrivers: @MainActor () -> Void
     let cancel: @MainActor () -> Void
     let didSave: @MainActor (JDBCProfile) -> Void
+    let chooseKind: (@MainActor () -> Void)?
     @State private var id: UUID
     @State private var engine: JDBCEngine
     @State private var name: String
     @State private var group: UUID?
+    @State private var icon: ServerIconPreset
+    @State private var fieldsHeight: CGFloat = 282
     @State private var host: String
     @State private var port: String
     @State private var database: String
@@ -143,18 +183,21 @@ struct JDBCConnectionEditor: View {
     @State private var success = false
 
     init(initial: JDBCProfile?, group: UUID?, groups: [ConnectionGroup], busy: Binding<Bool>,
-         showDrivers: @escaping @MainActor () -> Void, cancel: @escaping @MainActor () -> Void, didSave: @escaping @MainActor (JDBCProfile) -> Void) {
+         showDrivers: @escaping @MainActor () -> Void, cancel: @escaping @MainActor () -> Void,
+         didSave: @escaping @MainActor (JDBCProfile) -> Void, chooseKind: (@MainActor () -> Void)?) {
         self.initial = initial
         self.groups = groups
         self.showDrivers = showDrivers
         self.cancel = cancel
         self.didSave = didSave
+        self.chooseKind = chooseKind
         _busy = busy
         _id = State(initialValue: initial?.id ?? UUID())
         _engine = State(initialValue: initial?.engine ?? .postgres)
         _name = State(initialValue: initial?.name ?? "")
         let groupID = initial?.groupID ?? group
         _group = State(initialValue: groups.contains { $0.id == groupID } ? groupID : nil)
+        _icon = State(initialValue: initial?.icon ?? .database)
         _host = State(initialValue: initial?.host ?? "")
         _port = State(initialValue: initial.flatMap { $0.engine.port == $0.port ? nil : String($0.port) } ?? "")
         _database = State(initialValue: initial?.database ?? "")
@@ -164,28 +207,33 @@ struct JDBCConnectionEditor: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 13) {
-                Text(initial == nil ? "新建数据库连接" : "编辑数据库连接").font(.system(size: 16, weight: .semibold))
-                Text("保存仅更新此 Mac 上的配置，不会连接数据库。")
-                    .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-                DatabaseRule()
-                fields.disabled(busy)
-                if let message {
-                    Label(message, systemImage: success ? "checkmark.circle" : "exclamationmark.circle")
-                        .foregroundStyle(success ? PanelPalette.good : PanelPalette.error).font(.system(size: 11))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                WorkbenchFormActions {
-                    WorkbenchAction("测试连接", action: test).disabled(busy || !model.ready(engine))
-                    WorkbenchAction("取消", shortcut: .cancelAction, action: cancel).disabled(busy)
-                    WorkbenchAction("保存连接", primary: true, shortcut: .defaultAction, action: save).disabled(busy)
-                }
-                if busy { WorkbenchActivityLine() }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(initial == nil ? "新建数据库连接" : "编辑数据库连接").font(.system(size: 15, weight: .semibold))
+                Spacer()
+                if let chooseKind { WorkbenchAction("更换连接类型", compact: true, action: chooseKind).disabled(busy) }
             }
-            .frame(maxWidth: 500, alignment: .leading).padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text("保存仅更新此 Mac 上的配置，不会连接数据库。")
+                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+            ScrollView {
+                fields.disabled(busy)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fieldsHeight = $0 }
+            }
+            .frame(height: min(390, fieldsHeight))
+            .scrollBounceBehavior(.basedOnSize)
+            if let message {
+                Label(message, systemImage: success ? "checkmark.circle" : "exclamationmark.circle")
+                    .foregroundStyle(success ? PanelPalette.good : PanelPalette.error).font(.system(size: 11))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            WorkbenchFormActions {
+                WorkbenchAction("测试连接", action: test).disabled(busy || !model.ready(engine))
+                WorkbenchAction("取消", shortcut: .cancelAction, action: cancel).disabled(busy)
+                WorkbenchAction("保存连接", primary: true, shortcut: .defaultAction, action: save).disabled(busy)
+            }
+            if busy { WorkbenchActivityLine() }
         }
+        .padding(16).frame(width: 440)
         .background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { outcome in
             guard case let .success(file) = outcome else { return }
@@ -205,7 +253,17 @@ struct JDBCConnectionEditor: View {
         .onChange(of: trustedCA) { _, _ in message = nil }
         .onChange(of: groups.map(\.id)) { _, ids in if let group, !ids.contains(group) { self.group = nil } }
         .onChange(of: [name, host, port, database, user, tls.title, password]) { message = nil }
-        .task { if let initial { savedPassword = await model.hasPassword(for: initial) } }
+        .task {
+            guard let initial, initial.engine != .sqlite else { return }
+            do {
+                let exists = try await model.hasPassword(for: initial)
+                if !Task.isCancelled { savedPassword = exists }
+            } catch {
+                guard !Task.isCancelled, !busy, message == nil else { return }
+                success = false
+                message = "无法检查此连接是否已保存密码。"
+            }
+        }
     }
 
     private var fields: some View {
@@ -215,6 +273,9 @@ struct JDBCConnectionEditor: View {
                     Image(systemName: engine.symbol).foregroundStyle(PanelPalette.accent)
                 }.disabled(initial != nil)
             }
+            field("名称") { WorkbenchField(label: "名称", text: $name, placeholder: "选填，默认使用地址或文件名", autofocus: true) }
+            field("分组") { WorkbenchDropdown("分组", selection: $group, choices: ConnectionGroupTree(groups).choices) }
+            field("图标") { ServerIconPicker(selection: $icon) }
             if !model.ready(engine) {
                 field("驱动") {
                     VStack(alignment: .leading, spacing: 5) {
@@ -249,7 +310,14 @@ struct JDBCConnectionEditor: View {
             field("端口") { WorkbenchField(label: "端口", text: $port, placeholder: String(engine.port ?? 0)) }
             field("用户名") { WorkbenchField(label: "用户名", text: $user, placeholder: "数据库用户名") }
             field("密码") {
-                WorkbenchField(label: "密码", text: $password, placeholder: usesSavedPassword ? "已保存，留空继续使用" : "输入数据库密码", secure: true)
+                HStack(spacing: 6) {
+                    WorkbenchField(label: "密码", text: $password, placeholder: usesSavedPassword ? "已保存，留空继续使用" : "输入数据库密码", secure: true)
+                    if savedPassword {
+                        WorkbenchAction("复制已保存密码", compact: true, action: copySavedPassword)
+                            .fixedSize()
+                            .help("复制此连接原先保存的密码，不会复制表单中尚未保存的内容。")
+                    }
+                }
             }
             if !password.isEmpty || !usesSavedPassword {
                 field(nil) { Toggle("加密保存密码", isOn: $remember).toggleStyle(.checkbox) }
@@ -265,11 +333,6 @@ struct JDBCConnectionEditor: View {
 
     private var advancedFields: some View {
         Group {
-            field("名称") { WorkbenchField(label: "名称", text: $name, placeholder: "选填，默认使用地址或文件名") }
-            field("分组") {
-                WorkbenchDropdown("分组", selection: $group,
-                                  choices: [(nil, ConnectionGroup.ungroupedTitle)] + groups.map { (Optional($0.id), $0.name) })
-            }
             if engine != .sqlite {
                 field("数据库") {
                     WorkbenchField(label: "数据库（选填）", text: $database, placeholder: "留空列出可访问的数据库")
@@ -366,7 +429,33 @@ struct JDBCConnectionEditor: View {
         let port = port.trimmingCharacters(in: .whitespaces)
         return try JDBCProfile.validate(id: id, name: title.isEmpty ? engine.title : title, engine: engine, host: host,
                                         port: port.isEmpty ? engine.port.map(String.init) ?? "" : port, database: database,
-                                        user: user, tls: tls, groupID: group, trustedCA: tls == .verify ? trustedCA : nil)
+                                        user: user, tls: tls, groupID: group, trustedCA: tls == .verify ? trustedCA : nil, icon: icon)
+    }
+
+    private func copySavedPassword() {
+        guard !busy, savedPassword, let initial else { return }
+        message = nil
+        success = false
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                // Use the saved profile and its exact credential scope, not this unsaved draft.
+                guard let saved = try await model.savedPassword(for: initial) else {
+                    savedPassword = false
+                    message = "此连接没有可复制的已保存密码。"
+                    return
+                }
+                guard SavedPasswordClipboard.copy(saved) else {
+                    message = "未能写入剪贴板。"
+                    return
+                }
+                message = "已将保存的密码复制到剪贴板。"
+                success = true
+            } catch {
+                message = (error as? JDBCError)?.localizedDescription ?? "无法读取此连接已保存的密码。"
+            }
+        }
     }
 
     private func test() {

@@ -55,25 +55,42 @@ struct JDBCProfile: Codable, Identifiable, Equatable, Sendable {
     let tls: TLS
     let groupID: UUID?
     let trustedCA: Data? // One public DER X.509 certificate, scoped to this profile.
+    // Optional storage preserves compatibility with v1/v2 files written before icon selection.
+    private let customIcon: ServerIconPreset?
+    private enum CodingKeys: String, CodingKey {
+        case id, name, engine, host, port, database, user, tls, groupID, trustedCA
+        case customIcon = "icon"
+    }
+    var icon: ServerIconPreset { customIcon ?? .database }
+
+    init(id: UUID, name: String, engine: JDBCEngine, host: String, port: UInt16, database: String,
+         user: String, tls: TLS, groupID: UUID?, trustedCA: Data?, icon: ServerIconPreset = .database) {
+        (self.id, self.name, self.engine, self.host, self.port) = (id, name, engine, host, port)
+        (self.database, self.user, self.tls, self.groupID, self.trustedCA) = (database, user, tls, groupID, trustedCA)
+        self.customIcon = icon == .database ? nil : icon
+    }
 
     var isServer: Bool { engine != .sqlite && database.isEmpty }
+    var endpoint: String { "\(host.contains(":") ? "[\(host)]" : host):\(port)" }
 
     var address: String {
         if engine == .sqlite { return database }
-        let endpoint = "\(host.contains(":") ? "[\(host)]" : host):\(port)"
         return database.isEmpty ? endpoint : "\(endpoint)/\(database)"
     }
 
     func using(database: String) -> Self {
-        .init(id: id, name: name, engine: engine, host: host, port: port, database: database, user: user, tls: tls, groupID: groupID, trustedCA: trustedCA)
+        .init(id: id, name: name, engine: engine, host: host, port: port, database: database, user: user, tls: tls,
+              groupID: groupID, trustedCA: trustedCA, icon: icon)
     }
 
     func grouped(in groupID: UUID?) -> Self {
-        .init(id: id, name: name, engine: engine, host: host, port: port, database: database, user: user, tls: tls, groupID: groupID, trustedCA: trustedCA)
+        .init(id: id, name: name, engine: engine, host: host, port: port, database: database, user: user, tls: tls,
+              groupID: groupID, trustedCA: trustedCA, icon: icon)
     }
 
     static func validate(id: UUID, name: String, engine: JDBCEngine, host: String, port: String, database: String,
-                         user: String, tls: TLS, groupID: UUID? = nil, trustedCA: Data? = nil) throws -> Self {
+                         user: String, tls: TLS, groupID: UUID? = nil, trustedCA: Data? = nil,
+                         icon: ServerIconPreset = .database) throws -> Self {
         func field(_ value: String, limit: Int, message: String) throws -> String {
             let text = value.trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty, text.utf8.count <= limit, !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
@@ -87,7 +104,7 @@ struct JDBCProfile: Codable, Identifiable, Equatable, Sendable {
             guard trustedCA == nil else { throw JDBCError("SQLite 文件连接不使用自定义 CA。") }
             guard database.hasPrefix("/"), database.utf8.count < 4_096, !database.utf8.contains(0) else { throw JDBCError("请选择 SQLite 文件。") }
             return Self(id: id, name: title, engine: engine, host: "", port: 0, database: database, user: "", tls: .verify,
-                        groupID: groupID, trustedCA: nil)
+                        groupID: groupID, trustedCA: nil, icon: icon)
         }
         let input = host.trimmingCharacters(in: .whitespaces)
         guard let normalized = ProfileDraft.normalizedHost(input), let number = UInt16(port), number > 0 else {
@@ -101,7 +118,7 @@ struct JDBCProfile: Codable, Identifiable, Equatable, Sendable {
         let username = try field(user, limit: 512, message: "请输入用户名（最多 512 字节）。")
         guard tls == .verify || trustedCA == nil else { throw JDBCError("自定义 CA 仅与证书验证模式一起使用。") }
         return Self(id: id, name: title, engine: engine, host: normalized, port: number, database: catalog,
-                    user: username, tls: tls, groupID: groupID, trustedCA: try trustedCA.map(JDBCCertificate.validate))
+                    user: username, tls: tls, groupID: groupID, trustedCA: try trustedCA.map(JDBCCertificate.validate), icon: icon)
     }
 
     func isSameLogin(as other: Self) -> Bool {
@@ -131,7 +148,7 @@ struct JDBCProfile: Codable, Identifiable, Equatable, Sendable {
 
     fileprivate func validated() throws -> Self {
         try Self.validate(id: id, name: name, engine: engine, host: host, port: String(port),
-                          database: database, user: user, tls: tls, groupID: groupID, trustedCA: trustedCA)
+                          database: database, user: user, tls: tls, groupID: groupID, trustedCA: trustedCA, icon: icon)
     }
 }
 
@@ -209,6 +226,18 @@ actor JDBCProfiles {
             bytes.append(chunk)
         }
         throw JDBCError("数据库连接目录超过大小限制。")
+    }
+
+    func moveConnection(_ id: UUID, to groupID: UUID?) throws -> [JDBCProfile] {
+        try locked { location in
+            var records = try records(at: location)
+            guard let index = records.firstIndex(where: { $0.profile.id == id }) else {
+                throw JDBCError("此数据库连接已不存在。")
+            }
+            if records[index].profile.groupID == groupID { return records.map(\.profile) }
+            records[index].profile = records[index].profile.grouped(in: groupID)
+            return try persist(records, to: location)
+        }
     }
 
     func ungroup(_ id: UUID) throws -> [JDBCProfile] {
@@ -371,8 +400,13 @@ struct JDBCObject: Identifiable, Hashable, Sendable {
     }
 }
 
+enum JDBCGridLimits {
+    static let cellBytes = 4 * 1024 * 1024
+    static let replyBytes = 8 * 1024 * 1024
+}
+
 struct JDBCCell: Sendable {
-    enum Kind: UInt8, Sendable { case text, number, null, blob }
+    enum Kind: UInt8, Sendable { case text, number, null, blob, oversized }
     let kind: Kind
     let value: String
 }
@@ -388,7 +422,6 @@ struct JDBCResult: Sendable {
     let columns: [String]
     let rows: [[JDBCCell]]
     let truncated: Bool
-    let shortened: Bool
     let updates: Int64
 }
 
@@ -698,8 +731,11 @@ actor JDBCSession {
     }
 
     private func tableEdit(snapshot: UInt32, row: Int, column: Int, value: String?) throws -> Wire {
-        guard snapshot > 0, (0..<200).contains(row), (0..<128).contains(column), validTableValue(value ?? "") else {
-            throw JDBCError("单元格更新参数无效，值最多 4096 字节。")
+        guard snapshot > 0, (0..<200).contains(row), (0..<128).contains(column) else {
+            throw JDBCError("单元格更新参数无效。")
+        }
+        guard (value?.utf8.count ?? 0) <= JDBCGridLimits.cellBytes else {
+            throw JDBCError("新值超过 4 MiB，未更新。")
         }
         var request = Wire()
         request.integer(snapshot)
@@ -721,7 +757,7 @@ actor JDBCSession {
 
     private func decode(_ wire: Wire) throws -> JDBCResult {
         var body = wire
-        let truncated = try body.boolean(), shortened = try body.boolean()
+        let truncated = try body.boolean()
         let updated: Int64 = try body.integer()
         var columns: [String] = []
         for _ in 0..<(try body.count(atMost: 128)) { columns.append(try body.text()) }
@@ -730,12 +766,14 @@ actor JDBCSession {
             var row: [JDBCCell] = []
             for _ in columns {
                 guard let kind = JDBCCell.Kind(rawValue: try body.integer()) else { throw Wire.invalid }
-                row.append(.init(kind: kind, value: try body.text()))
+                let value = try body.text(atMost: JDBCGridLimits.cellBytes)
+                guard (kind != .oversized && kind != .null) || value.isEmpty else { throw Wire.invalid }
+                row.append(.init(kind: kind, value: value))
             }
             rows.append(row)
         }
         try body.end()
-        return .init(columns: columns, rows: rows, truncated: truncated, shortened: shortened, updates: updated)
+        return .init(columns: columns, rows: rows, truncated: truncated, updates: updated)
     }
 
     private func exchange(_ op: UInt8, _ body: Wire = Wire(), seconds: Double = 25) throws -> Wire {
@@ -744,15 +782,17 @@ actor JDBCSession {
         sequence += 1
         var header = Wire()
         header.integer(UInt32(body.data.count + 6))
-        header.integer(UInt8(1))
+        let version: UInt8 = 2
+        header.integer(version)
         header.integer(sequence)
         header.integer(op)
         header.data.append(body.data)
         var reply: Wire
         let status: UInt8
         do {
-            reply = Wire(data: try child.exchange(header.data, seconds: seconds))
-            guard try reply.integer() as UInt8 == 1, try reply.integer() as UInt32 == sequence else { throw Wire.invalid }
+            let limit = [4, 5, 9].contains(op) ? JDBCGridLimits.replyBytes : 1024 * 1024
+            reply = Wire(data: try child.exchange(header.data, seconds: seconds, replyLimit: limit))
+            guard try reply.integer() as UInt8 == version, try reply.integer() as UInt32 == sequence else { throw Wire.invalid }
             status = try reply.integer()
         } catch {
             close()
@@ -782,7 +822,7 @@ actor JDBCSession {
         case 10: "TLS 证书验证失败。请检查签发 CA、证书有效期，以及证书是否与连接的主机名或 IP 匹配。"
         case 11: "TLS 握手失败。请检查服务器是否支持兼容的 TLS 协议和加密套件。"
         case 12: "此 MySQL 账号在未加密连接上需要服务器公钥，FastShell 不会自动信任远程公钥。请让服务器提供 TLS，或使用配置了兼容认证的账号。"
-        case 13: "此单元格当前不可编辑。请刷新数据；视图、无可用主键、只读或已截断的值不支持直接更新。"
+        case 13: "未写入数据库：无法确认可更新的原始行。"
         case 14 where op == 12 || op == 13: "新增未提交：值无法原样写入，或表结构已改变。请核对字段后重试。"
         case 14 where op == 14 || op == 15: "所选行或表结构已改变，删除未提交。请刷新后重新选择。"
         case 14: "数据在读取后已改变，更新未提交。请刷新后再试。"
@@ -791,9 +831,14 @@ actor JDBCSession {
         case 16: "这次编辑的数据已过期，未写入。可先复制新值，再刷新数据重试。"
         case 17: "无法安全执行此行操作。请刷新数据；视图、只读表或无法核对原值的行不支持此操作。"
         case 18: "请填写所有必填字段，并确认不允许为空的字段没有设为 NULL。"
+        case 19 where op == 10 || op == 11: "数据库转换后的值超过 4 MiB，未更新。"
+        case 19: "单行数据超过读取上限。请查询较少的列再试。"
+        case 20: "原值匹配到多行，未保存。"
+        case 21: "新值与另一行冲突，未保存。"
         default: "数据库工作进程返回未知状态。"
         }
-        throw JDBCError(message, requiresEditRefresh: status == 14 || status == 16)
+        let rejectedEdit = op == 11 && (status == 4 || status == 6)
+        throw JDBCError(message, requiresEditRefresh: status == 14 || status == 16 || rejectedEdit)
     }
 }
 
@@ -817,8 +862,8 @@ private struct Wire {
         integer(UInt32(value.utf8.count))
         data.append(contentsOf: value.utf8)
     }
-    mutating func text() throws -> String {
-        let bytes = try count(atMost: data.count - start)
+    mutating func text(atMost max: Int = .max) throws -> String {
+        let bytes = try count(atMost: min(max, data.count - start))
         guard bytes <= data.count - start, let text = String(data: data[start..<(start + bytes)], encoding: .utf8) else { throw Self.invalid }
         start += bytes
         return text
@@ -868,7 +913,7 @@ private final class JDBCChild {
         try? pipes.input.fileHandleForWriting.close()
     }
 
-    func exchange(_ input: Data, seconds: Double) throws -> Data {
+    func exchange(_ input: Data, seconds: Double, replyLimit: Int) throws -> Data {
         let readFD = pipes.output.fileHandleForReading.fileDescriptor, writeFD = pipes.input.fileHandleForWriting.fileDescriptor
         let deadline = ProcessInfo.processInfo.systemUptime + seconds
         var offset = 0, size: Int?, result = Data()
@@ -890,7 +935,7 @@ private final class JDBCChild {
                     result.append(contentsOf: buffer.prefix(count))
                     if size == nil, result.count >= 4 {
                         let length = result.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) }
-                        guard (6...1_048_576).contains(length) else { throw Wire.invalid }
+                        guard (6...replyLimit).contains(Int(length)) else { throw Wire.invalid }
                         size = Int(length) + 4
                     }
                     if let size, result.count >= size {

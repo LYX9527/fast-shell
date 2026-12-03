@@ -176,7 +176,7 @@ struct ConnectionMigrationPanel: View {
             HStack(spacing: 8) {
                 Text("导入到分组").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                 WorkbenchDropdown("导入到分组", selection: $destinationGroup,
-                                  choices: [(nil, ConnectionGroup.ungroupedTitle)] + groups.map { (Optional($0.id), $0.name) })
+                                  choices: ConnectionGroupTree(groups).choices)
                     .frame(maxWidth: 190)
                 Spacer()
                 Text("已选 \(selectedNCX.count) 项").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)

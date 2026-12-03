@@ -36,6 +36,14 @@
 		15FAA00000000000000000A7 /* DatabaseTableBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B7; };
 		15FAA00000000000000000A8 /* DatabaseSQLEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B8; };
 		15FAA00000000000000000A9 /* DatabaseDataGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B9; };
+		15FAA00000000000000000D1 /* RDPProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E1; };
+		15FAA00000000000000000D2 /* RDPSessionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E2; };
+		15FAA00000000000000000D3 /* RDPDesktopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E3; };
+		15FAA00000000000000000D4 /* SFTPTextEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E5; };
+		15FAA00000000000000000D5 /* SFTPTextSyntax.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E6; };
+		15FAA00000000000000000D6 /* SFTPTextBacking.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E7; };
+		15FAA00000000000000000D7 /* SFTPTextCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E8; };
+		15FAA00000000000000000D8 /* SFTPTextWindowChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E9; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -70,6 +78,15 @@
 		15FAA00000000000000000B7 /* DatabaseTableBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseTableBrowser.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B8 /* DatabaseSQLEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSQLEditor.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B9 /* DatabaseDataGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseDataGrid.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000E1 /* RDPProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RDPProfiles.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000E2 /* RDPSessionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RDPSessionModel.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000E3 /* RDPDesktopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RDPDesktopView.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000E4 /* libfastshell_rdp.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libfastshell_rdp.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		15FAA00000000000000000E5 /* SFTPTextEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTextEditor.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000E6 /* SFTPTextSyntax.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTextSyntax.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000E7 /* SFTPTextBacking.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTextBacking.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000E8 /* SFTPTextCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTextCodec.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000E9 /* SFTPTextWindowChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTextWindowChrome.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -98,13 +115,14 @@
 				15FAA0000000000000000076, 15FAA0000000000000000078, 15FAA000000000000000007A, 15FAA000000000000000007E, 15FAA0000000000000000092, 15FAA000000000000000007C,
 				15FAA00000000000000000B1, 15FAA00000000000000000B2, 15FAA00000000000000000B3, 15FAA00000000000000000B4,
 				15FAA00000000000000000B5, 15FAA00000000000000000B6, 15FAA00000000000000000B7, 15FAA00000000000000000B8, 15FAA00000000000000000B9,
+				15FAA00000000000000000E1, 15FAA00000000000000000E2, 15FAA00000000000000000E3, 15FAA00000000000000000E5, 15FAA00000000000000000E6, 15FAA00000000000000000E7, 15FAA00000000000000000E8, 15FAA00000000000000000E9,
 			);
 			path = FastShell;
 			sourceTree = "<group>";
 		};
 		15FAA0000000000000000043 /* Products */ = {
 			isa = PBXGroup;
-			children = (15FAA0000000000000000027,);
+			children = (15FAA0000000000000000027, 15FAA00000000000000000E4,);
 			name = Products;
 			sourceTree = "<group>";
 		};
@@ -114,7 +132,7 @@
 		15FAA0000000000000000002 /* FastShell */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 15FAA0000000000000000062;
-			buildPhases = (15FAA0000000000000000051, 15FAA0000000000000000052, 15FAA0000000000000000031, 15FAA0000000000000000053, 15FAA00000000000000000C1,);
+			buildPhases = (15FAA0000000000000000051, 15FAA00000000000000000C2, 15FAA0000000000000000052, 15FAA0000000000000000031, 15FAA0000000000000000053, 15FAA00000000000000000C1,);
 			buildRules = ();
 			dependencies = ();
 			name = FastShell;
@@ -163,7 +181,7 @@
 			outputPaths = ("$(BUILT_PRODUCTS_DIR)/libfastshell_core.a",);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
-			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-rust-macos.sh\"\n";
+			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-rust-macos.sh\" --app\n";
 		};
 		15FAA00000000000000000C1 /* Build JDBC worker */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -175,6 +193,18 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
 			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-jdbc-macos.sh\" \"$SCRIPT_OUTPUT_FILE_0\" \"$TARGET_TEMP_DIR/FastShellJDBC\"\n";
+		};
+		15FAA00000000000000000C2 /* Build embedded RDP */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Build embedded RDP";
+			outputPaths = ("$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-rdp-macos.sh\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -191,6 +221,7 @@
 				15FAA0000000000000000075, 15FAA0000000000000000077, 15FAA0000000000000000079, 15FAA000000000000000007D, 15FAA0000000000000000091, 15FAA000000000000000007B,
 				15FAA00000000000000000A1, 15FAA00000000000000000A2, 15FAA00000000000000000A3, 15FAA00000000000000000A4,
 				15FAA00000000000000000A5, 15FAA00000000000000000A6, 15FAA00000000000000000A7, 15FAA00000000000000000A8, 15FAA00000000000000000A9,
+				15FAA00000000000000000D1, 15FAA00000000000000000D2, 15FAA00000000000000000D3, 15FAA00000000000000000D4, 15FAA00000000000000000D5, 15FAA00000000000000000D6, 15FAA00000000000000000D7, 15FAA00000000000000000D8,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -218,11 +249,11 @@
 				INFOPLIST_FILE = FastShell/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 0.4.9;
+				CURRENT_PROJECT_VERSION = 17;
+				MARKETING_VERSION = 0.4.10;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				OTHER_LDFLAGS = ("$(inherited)", "-framework", Security,);
+				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
 				FASTSHELL_EXPERIMENTAL_SSH = 1;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_INCLUDE_PATHS = ("$(inherited)", "$(SRCROOT)/../core/include",);
@@ -241,11 +272,11 @@
 				INFOPLIST_FILE = FastShell/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 0.4.9;
+				CURRENT_PROJECT_VERSION = 17;
+				MARKETING_VERSION = 0.4.10;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				OTHER_LDFLAGS = ("$(inherited)", "-framework", Security,);
+				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
 				SWIFT_INCLUDE_PATHS = ("$(inherited)", "$(SRCROOT)/../core/include",);
 			};
 			name = Release;

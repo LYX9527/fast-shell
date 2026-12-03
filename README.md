@@ -1,0 +1,49 @@
+<p align="center">
+  <img src="app/FastShell/Assets.xcassets/AppIcon.appiconset/AppIcon-128.png" alt="FastShell 图标" width="96" height="96">
+</p>
+
+<h1 align="center">FastShell</h1>
+<p align="center"><strong>一个不止 Shell 的 Shell 工具</strong></p>
+<p align="center">Apple Silicon · macOS 14+ · <a href="README_US.md">English</a></p>
+
+把本地终端、SSH、SFTP、数据库和 Windows 远程桌面放进同一个 macOS 工作台。从终端排查服务，到编辑远端配置、查询数据库，不必来回切换应用。
+
+## 同一个工作台，五种用法
+
+| 你要做的事 | FastShell 提供什么 |
+| --- | --- |
+| **打开本地终端** | 多标签、左右分屏和终端查找。把本地命令与远端会话并排放在手边。 |
+| **管理 SSH 服务器** | 密码或 OpenSSH 私钥登录、SSH 跳板、本地端口转发，以及 Linux 服务器的 CPU、内存、磁盘和网络概况。 |
+| **传输或编辑远端文件** | 双栏 SFTP、拖放与批量传输、独立传输中心。双击文本可直接编辑，无后缀文本也能识别；可同时打开多个文件，较大的文件按段编辑。 |
+| **查询和编辑数据库** | 支持 MySQL、MariaDB、PostgreSQL 和 SQLite。浏览库表与结构，按数据库方言补全 SQL，筛选和排序数据，直接在格内打开长文本或 JSON。 |
+| **操作 Windows 远程桌面** | 支持键鼠输入和常用 Windows 组合键，Mac 与 Windows 之间可双向复制粘贴纯文本和文件。全屏桌面在独立窗口打开，主窗口仍可操作。 |
+
+## 几个常用操作
+
+- **整理连接**：把 SSH、数据库和 RDP 放入多级分组，给连接和分组选择图标。悬停可预览主机和端口，也可用快速搜索找到已保存的连接。
+- **看完整的数据库值**：拖动表头调整各列宽度，横向滚动查看更多列。双击单元格后在格内滚动长文本；`Enter` 保存、`Shift+Enter` 换行、`Esc` 取消。只有能安全定位和核对原行时才会写回数据库；SQLite 文件以只读模式打开。
+- **在 Mac 和 Windows 之间移动内容**：在远程会话中使用剪贴板操作或工具栏菜单传递文字和文件。Windows 端需允许剪贴板重定向。
+- **迁移已有连接**：通过「配置导入与迁移」预览并导入 OpenSSH 配置或 Navicat NCX。导入不会连接服务器，也不会覆盖现有连接。选择保存的密码在本机加密，复制密码需要主动操作。
+
+## 快速开始
+
+1. 在 **Apple Silicon Mac（macOS 14 或更新版本）** 上打开 FastShell。若使用 `.dmg`，将 `FastShell.app` 拖入「应用程序」。
+2. 按 `⌘T` 打开本地终端，或用连接侧栏的 `+` 新建 SSH、数据库或 RDP 连接。保存配置不会自动连接，双击已保存的项目即可连接。
+3. 初次使用数据库时，可在应用内「数据库驱动」安装所需的运行时和对应驱动。连接 RDP 前，请确认 Windows 已启用远程桌面与网络级别身份验证（NLA）。
+
+<details>
+<summary>从源码构建</summary>
+
+准备 Xcode 26.2+、Rust 1.100.0 工具链和 ARM64 JDK 21，在项目根目录运行：
+
+```bash
+FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release
+```
+
+构建结果位于 `build/macos-ssh/Build/Products/Release/FastShell.app`。本地构建未经过 Apple 公证。
+
+</details>
+
+## 反馈与联系
+
+欢迎在 [GitHub Issues](https://github.com/LYX9527/fast-shell/issues) 提交建议或问题，也可邮件联系 [fp4u5h7k@gmail.com](mailto:fp4u5h7k@gmail.com)。反馈时请附上 FastShell 版本和复现步骤，并移除服务器地址、账号、密码等敏感信息。

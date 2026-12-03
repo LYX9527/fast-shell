@@ -292,11 +292,13 @@ struct FastShellApp: App {
     @NSApplicationDelegateAdaptor(FastShellAppDelegate.self) private var delegate
     @StateObject private var workspace = WorkspaceModel(preferences: .standard)
     @StateObject private var databases = DatabaseWorkbenchModel()
+    @StateObject private var vectorDBs = VectorDBWorkbenchModel()
 
     var body: some Scene {
         WindowGroup("FastShell", id: Self.workbenchScene, for: UUID.self) { $windowID in
             WorkbenchRoot(workspace: workspace, delegate: delegate, windowID: windowID)
                 .environmentObject(databases)
+                .environmentObject(vectorDBs)
         } defaultValue: {
             UUID()
         }

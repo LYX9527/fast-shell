@@ -67,7 +67,16 @@ struct DatabaseEditDraft: Identifiable, Equatable {
     var value: String
     var isNull: Bool
     var needsRefresh = false
+    let canWrite: Bool
     var replacement: String? { isNull ? nil : value }
+    // Swift String equality treats canonically equivalent Unicode as equal; a database value may not.
+    var hasChanges: Bool {
+        switch (original, replacement) {
+        case (nil, nil): false
+        case let (old?, new?): !old.utf8.elementsEqual(new.utf8)
+        default: true
+        }
+    }
 }
 
 enum DatabaseInsertMode: String, Hashable {
@@ -119,7 +128,6 @@ struct DatabaseRowDraft: Identifiable {
     @Published private(set) var definition: JDBCDDL?
     @Published private(set) var detailFailure: String?
     @Published private(set) var editDraft: DatabaseEditDraft?
-    @Published private(set) var editStatement: String?
     @Published private(set) var rowDraft: DatabaseRowDraft?
     @Published private(set) var operation: String?
     @Published private(set) var failure: String?
@@ -426,73 +434,66 @@ struct DatabaseRowDraft: Identifiable {
     func beginEdit(_ id: UUID, row: Int, column: Int) {
         guard job == nil, !hasWriteDraft,
               let document = documents.first(where: { $0.id == id }), case let .table(table) = document.content,
-              let page = table.page, page.canEdit(row: row, column: column),
+              let page = table.page, page.result.rows.indices.contains(row), page.result.columns.indices.contains(column),
               page.result.rows[row].indices.contains(column) else { return }
         let cell = page.result.rows[row][column]
-        guard cell.kind != .blob else { return }
-        let old = cell.kind == .null ? nil : cell.value
+        let old = cell.kind == .null ? nil : cell.kind == .blob ? "0x" + cell.value : cell.value
         editDraft = DatabaseEditDraft(document: id, snapshot: page.snapshot, row: row, column: column,
-                                     field: page.result.columns[column], original: old, value: old ?? "", isNull: old == nil)
-        editStatement = nil
-        failure = nil
+                                     field: page.result.columns[column], original: old, value: old ?? "", isNull: old == nil,
+                                     canWrite: page.canEdit(row: row, column: column) && cell.kind != .blob && cell.kind != .oversized)
+        failure = cell.kind == .oversized ? "原值超过读取上限，未载入编辑格。" : nil
+        notice = nil
     }
 
     func updateEdit(_ draft: DatabaseEditDraft) {
         guard editDraft?.id == draft.id, job == nil else { return }
         editDraft = draft
-        editStatement = nil
         if !draft.needsRefresh { failure = nil }
     }
 
-    func cancelEdit() { guard job == nil else { return }; editDraft = nil; editStatement = nil; failure = nil }
+    func cancelEdit() {
+        guard job == nil else { return }
+        let refresh = editDraft.flatMap { $0.needsRefresh ? $0.document : nil }
+        editDraft = nil
+        failure = nil
+        if let refresh { refreshTable(refresh) }
+    }
 
-    func reviewEdit() {
-        guard let draft = editDraft, !draft.needsRefresh, draft.original != draft.replacement,
-              let document = documents.first(where: { $0.id == draft.document }), let worker = browseWorkers[document.database] else { return }
-        work("正在准备更新") {
-            do {
-                let statement = try await worker.planEdit(snapshot: draft.snapshot, row: draft.row, column: draft.column, value: draft.replacement)
-                try Task.checkCancellation()
-                self.editStatement = statement
-            } catch {
-                try Task.checkCancellation()
-                _ = self.keepStaleEdit(draft, after: error)
-                throw error
-            }
+    func saveEdit() {
+        guard job == nil, let draft = editDraft else { return }
+        guard draft.hasChanges else { cancelEdit(); return }
+        guard !draft.needsRefresh else {
+            failure = "请先复制修改，按 Esc 刷新，再编辑后保存。"
+            return
         }
-    }
-
-    private func keepStaleEdit(_ draft: DatabaseEditDraft, after error: Error) -> Bool {
-        guard (error as? JDBCError)?.requiresEditRefresh == true, editDraft?.id == draft.id else { return false }
-        var retained = draft
-        retained.needsRefresh = true
-        editDraft = retained
-        editStatement = nil
-        return true
-    }
-
-    func confirmEdit() {
-        guard job == nil, let draft = editDraft, !draft.needsRefresh, editStatement != nil,
+        guard draft.canWrite,
               let document = documents.first(where: { $0.id == draft.document }), case let .table(table) = document.content,
-              let worker = browseWorkers[document.database] else { return }
-        // Disable repeated submission even if the connection fails after the server committed.
-        editStatement = nil
-        work("正在更新单元格") {
+              let worker = browseWorkers[document.database] else {
+            failure = "未写入数据库：无法确认可更新的原始行。可以复制编辑后的值。"
+            return
+        }
+        work("正在保存单元格") {
             do {
                 try await worker.applyEdit(snapshot: draft.snapshot, row: draft.row, column: draft.column, value: draft.replacement)
                 try Task.checkCancellation()
             } catch {
                 try Task.checkCancellation()
-                if !self.keepStaleEdit(draft, after: error) {
-                    self.editDraft = nil
-                    self.invalidatePages(in: document.database)
+                if (error as? JDBCError)?.requiresEditRefresh == true, self.editDraft?.id == draft.id {
+                    var retained = draft
+                    retained.needsRefresh = true
+                    self.editDraft = retained
                 }
                 throw error
             }
             self.editDraft = nil
-            self.invalidatePages(in: document.database)
             self.notice = "已更新 1 行。"
-            try await self.readPage(document.id, database: document.database, table: table)
+            do {
+                try await self.readPage(document.id, database: document.database, table: table)
+                self.invalidatePages(in: document.database, except: document.id)
+            } catch {
+                self.invalidatePages(in: document.database)
+                throw error
+            }
         }
     }
 
@@ -610,7 +611,6 @@ struct DatabaseRowDraft: Identifiable {
         failure = nil
         notice = nil
         editDraft = nil
-        editStatement = nil
         rowDraft = nil
         completionFields = [:]
         metadataEpochs = [:]
@@ -690,8 +690,8 @@ struct DatabaseRowDraft: Identifiable {
         updateContent(&documents[index].content)
     }
 
-    private func invalidatePages(in name: String, resetRules: Bool = false) {
-        for document in documents where document.database == name {
+    private func invalidatePages(in name: String, resetRules: Bool = false, except preserved: UUID? = nil) {
+        for document in documents where document.database == name && document.id != preserved {
             update(document.id) { content in
                 guard case var .table(table) = content else { return }
                 table.page = nil
@@ -712,7 +712,7 @@ struct DatabaseRowDraft: Identifiable {
         invalidateCompletion(in: name)
         let removed = Set(documents.filter { $0.database == name }.map(\.id))
         if let draft = rowDraft, removed.contains(draft.document) { rowDraft = nil }
-        if let draft = editDraft, removed.contains(draft.document) { editDraft = nil; editStatement = nil }
+        if let draft = editDraft, removed.contains(draft.document) { editDraft = nil }
         documents.removeAll { $0.database == name }
         if activeDatabase == name { activeDatabase = nil; activeDocumentID = nil }
         if inspectedDatabase == name { clearInspection() }

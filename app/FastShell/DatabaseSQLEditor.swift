@@ -2,10 +2,12 @@ import AppKit
 import SwiftUI
 
 enum DatabaseSQLDialect {
-    case sqlite, postgres, mysql
+    case sqlite, postgres, mysql, mariadb
+
+    var usesMySQLSyntax: Bool { self == .mysql || self == .mariadb }
 
     func quote(_ identifier: String) -> String {
-        let delimiter = self == .mysql ? "`" : "\""
+        let delimiter = usesMySQLSyntax ? "`" : "\""
         return delimiter + identifier.replacingOccurrences(of: delimiter, with: delimiter + delimiter) + delimiter
     }
 }
@@ -69,6 +71,7 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
     private let ink = NSColor(PanelPalette.ink)
     private let accent = NSColor(PanelPalette.accent)
     private let track = NSColor(PanelPalette.track)
+    private var dialect: DatabaseSQLDialect = .sqlite
     private var document = SQLLexedText("", dialect: .sqlite)
     private var relations: [DatabaseSQLRelation] = []
     private var metadataRevision: UUID?
@@ -169,6 +172,7 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
     required init?(coder: NSCoder) { nil }
 
     func update(sql: String, dialect: DatabaseSQLDialect, relations: [DatabaseSQLRelation], metadataRevision: UUID?, enabled: Bool) {
+        self.dialect = dialect
         let catalogChanged = self.relations != relations || self.metadataRevision != metadataRevision
         if catalogChanged {
             self.relations = relations
@@ -182,7 +186,7 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
         if editor.isComposing {
             deferredSQL = document.hasSource(sql) ? nil : sql
         } else if !document.hasSource(sql) {
-            replaceDocument(with: sql, dialect: dialect)
+            replaceDocument(with: sql)
         } else if document.dialect != dialect {
             document = SQLLexedText(sql, dialect: dialect)
             recolor()
@@ -192,7 +196,7 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
         }
     }
 
-    private func replaceDocument(with sql: String, dialect: DatabaseSQLDialect? = nil) {
+    private func replaceDocument(with sql: String) {
         deferredSQL = nil
         replacing = true
         defer { replacing = false }
@@ -200,7 +204,7 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
         let oldSelection = editor.selectedRanges
         let origin = scroll.contentView.bounds.origin
         editor.string = sql
-        document = SQLLexedText(sql, dialect: dialect ?? document.dialect)
+        document = SQLLexedText(sql, dialect: dialect)
         let text = sql as NSString
         editor.selectedRanges = oldSelection.map { selection in
             let range = selection.rangeValue
@@ -240,12 +244,14 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
 
     private func acceptEditorChange() {
         let sql = editor.string
-        guard !replacing, !document.hasSource(sql) else { return }
-        document = SQLLexedText(sql, dialect: document.dialect)
+        guard !replacing else { return }
+        let textChanged = !document.hasSource(sql)
+        guard textChanged || document.dialect != dialect else { return }
+        document = SQLLexedText(sql, dialect: dialect)
         recolor()
-        wantsCompletions = true
+        if textChanged { wantsCompletions = true }
         refreshCompletions()
-        onChange?(sql)
+        if textChanged { onChange?(sql) }
     }
 
     private func recolor() {
@@ -284,7 +290,6 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
             return
         }
         completion = context
-        let currentText = document.substring(context.range)
         let relationChoices = context.relationChoices(from: relations, dialect: document.dialect)
         if !context.prefix.isEmpty, relationChoices.count == 1, let candidate = relationChoices.first {
             uniqueTable = candidate
@@ -292,10 +297,7 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
         let fields = context.fieldSources(from: relations, dialect: document.dialect)
         requestColumns(for: fields.map(\.relation.object))
         let fieldChoices = context.fieldChoices(from: fields, columns: columns, dialect: document.dialect)
-        let keywords = context.keywords.lazy.filter {
-            context.matches($0) && currentText.caseInsensitiveCompare($0) != .orderedSame
-        }.prefix(rows.count).map { SQLChoice(title: $0, kind: .keyword, detail: "关键字", replacement: $0) }
-        choices = relationChoices + fieldChoices + keywords
+        choices = relationChoices + fieldChoices + context.keywordChoices
         if previous == context {
             if let previouslySelected { selectedChoice = choices.firstIndex(of: previouslySelected) }
         } else {
@@ -565,6 +567,237 @@ private final class SQLCompletionRow: NSButton {
     @objc private func activate() { actionHandler?() }
 }
 
+// Completion vocabulary is separate from the lexer's highlighting and scope rules. This is an
+// engine-family reference, not a grammar or a check of the connected server's version/SQL mode.
+private struct SQLKeywordCatalog: Sendable {
+    struct Entry: Sendable {
+        let title: String
+        let words: [String]
+    }
+
+    let entries: [Entry]
+    let byTitle: [String: Entry]
+    let continuations: [[String]: [Entry]]
+    let maxPhraseWords: Int
+
+    private init(words: [String], phrases: [String]) {
+        let singles = words.flatMap { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
+        let phrases = phrases.flatMap { $0.split(separator: "|").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } }
+        var index: [String: Entry] = [:]
+        var entries: [Entry] = []
+        var continuations: [[String]: [Entry]] = [:]
+        for title in singles + phrases where !title.isEmpty && index[title] == nil {
+            let entry = Entry(title: title, words: title.split(separator: " ").map(String.init))
+            index[title] = entry
+            entries.append(entry)
+            for length in 1..<entry.words.count {
+                continuations[Array(entry.words.prefix(length)), default: []].append(entry)
+            }
+        }
+        self.entries = entries
+        byTitle = index
+        self.continuations = continuations
+        maxPhraseWords = entries.map(\.words.count).max() ?? 1
+    }
+
+    static func forDialect(_ dialect: DatabaseSQLDialect) -> Self {
+        switch dialect {
+        case .sqlite: sqlite
+        case .postgres: postgres
+        case .mysql: mysql
+        case .mariadb: mariadb
+        }
+    }
+
+    private static let commonWords = """
+        SELECT WITH RECURSIVE INSERT UPDATE DELETE CREATE ALTER DROP EXPLAIN VALUES BEGIN COMMIT ROLLBACK
+        FROM JOIN WHERE GROUP BY HAVING ORDER LIMIT OFFSET UNION INTERSECT EXCEPT SET ON USING AS INTO DISTINCT ALL
+        ASC DESC AND OR NOT IN IS NULL TRUE FALSE LIKE BETWEEN EXISTS CASE WHEN THEN ELSE END ESCAPE
+        OVER PARTITION WINDOW ROW ROWS RANGE CURRENT PRECEDING FOLLOWING UNBOUNDED
+        INNER LEFT RIGHT CROSS NATURAL OUTER TABLE VIEW INDEX TEMPORARY TRIGGER DATABASE
+        ADD RENAME TO COLUMN DEFAULT PRIMARY KEY FOREIGN REFERENCES UNIQUE CHECK CONSTRAINT IF CASCADE RESTRICT
+        COLLATE NO ACTION SAVEPOINT RELEASE TRANSACTION WORK BEFORE AFTER FOR EACH OF DO MATCH GENERATED ALWAYS
+        ABS AVG CAST COALESCE COUNT CUME_DIST CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP DENSE_RANK FIRST_VALUE
+        LAG LAST_VALUE LEAD LENGTH LOWER
+        LTRIM MAX MIN NULLIF NTILE NTH_VALUE PERCENT_RANK RANK REPLACE ROUND ROW_NUMBER RTRIM SUBSTR SUBSTRING
+        SUM TRIM UPPER
+        """
+    private static let commonPhrases = """
+        SELECT DISTINCT | WITH RECURSIVE | INSERT INTO | DELETE FROM |
+        INNER JOIN | LEFT JOIN | LEFT OUTER JOIN | RIGHT JOIN | RIGHT OUTER JOIN | CROSS JOIN |
+        NATURAL JOIN | NATURAL INNER JOIN | NATURAL LEFT JOIN | NATURAL LEFT OUTER JOIN |
+        NATURAL RIGHT JOIN | NATURAL RIGHT OUTER JOIN |
+        GROUP BY | ORDER BY | PARTITION BY | UNION ALL | IS NULL | IS NOT NULL | IS TRUE | IS NOT TRUE |
+        IS FALSE | IS NOT FALSE | NOT IN | NOT BETWEEN | NOT LIKE | NOT EXISTS | CASE WHEN | ELSE NULL |
+        ROWS BETWEEN | RANGE BETWEEN | CURRENT ROW | UNBOUNDED PRECEDING | UNBOUNDED FOLLOWING |
+        CREATE TABLE | CREATE TABLE IF NOT EXISTS | CREATE TEMPORARY TABLE | CREATE TEMPORARY TABLE IF NOT EXISTS |
+        CREATE VIEW | CREATE INDEX | CREATE UNIQUE INDEX | CREATE TRIGGER | ALTER TABLE | DROP TABLE |
+        DROP TABLE IF EXISTS | DROP VIEW | DROP VIEW IF EXISTS | DROP TRIGGER | DROP TRIGGER IF EXISTS |
+        ADD COLUMN | DROP COLUMN | RENAME COLUMN | RENAME TO | PRIMARY KEY | FOREIGN KEY |
+        NOT NULL | ON DELETE | ON UPDATE | ON DELETE CASCADE | ON UPDATE CASCADE |
+        ON DELETE RESTRICT | ON UPDATE RESTRICT | ON DELETE SET NULL | ON UPDATE SET NULL |
+        ON DELETE NO ACTION | ON UPDATE NO ACTION | GENERATED ALWAYS AS | FOR EACH ROW |
+        BEFORE INSERT | BEFORE UPDATE | BEFORE DELETE | AFTER INSERT | AFTER UPDATE | AFTER DELETE |
+        ROLLBACK TO | ROLLBACK TO SAVEPOINT | RELEASE SAVEPOINT
+        """
+    private static let fullJoins = "FULL JOIN | FULL OUTER JOIN | NATURAL FULL JOIN | NATURAL FULL OUTER JOIN"
+    private static let conflictInsert = """
+        ON CONFLICT | DO NOTHING | DO UPDATE | DO UPDATE SET | ON CONFLICT DO NOTHING |
+        AS MATERIALIZED | AS NOT MATERIALIZED | CREATE INDEX IF NOT EXISTS | CREATE UNIQUE INDEX IF NOT EXISTS |
+        CREATE TEMP TABLE | CREATE TEMP TABLE IF NOT EXISTS | DROP INDEX IF EXISTS |
+        INSTEAD OF | INSTEAD OF INSERT | INSTEAD OF UPDATE | INSTEAD OF DELETE |
+        ON DELETE SET DEFAULT | ON UPDATE SET DEFAULT | IS DISTINCT FROM | IS NOT DISTINCT FROM |
+        NULLS FIRST | NULLS LAST | ASC NULLS FIRST | ASC NULLS LAST | DESC NULLS FIRST | DESC NULLS LAST |
+        GROUPS BETWEEN | EXCLUDE CURRENT ROW | EXCLUDE GROUP | EXCLUDE TIES | EXCLUDE NO OTHERS |
+        DEFERRABLE INITIALLY DEFERRED | DEFERRABLE INITIALLY IMMEDIATE | NOT DEFERRABLE
+        """
+    private static let sqlite = Self(words: [commonWords, """
+        ABORT ACTION ANALYZE ATTACH AUTOINCREMENT BLOB CONFLICT DATABASE DEFERRED DEFERRABLE DETACH EACH EXCLUDE
+        EXCLUSIVE FAIL FILTER FIRST FULL GLOB GROUPS IGNORE IMMEDIATE INDEXED INITIALLY INSTEAD INT INTEGER ISNULL LAST
+        MATERIALIZED NOTHING NOTNULL NULLS NUMERIC OTHERS PLAN PRAGMA QUERY RAISE REAL REGEXP REINDEX REPLACE RETURNING
+        SQL STRICT STORED TEMP TEXT
+        TIES VACUUM VIRTUAL WITHOUT
+        CHANGES DATE DATETIME FORMAT GLOB GROUP_CONCAT HEX IFNULL IIF INSTR JSON JSON_ARRAY JSON_ARRAY_LENGTH
+        JSON_EACH JSON_EXTRACT JSON_GROUP_ARRAY JSON_GROUP_OBJECT JSON_INSERT JSON_OBJECT JSON_PATCH JSON_QUOTE
+        JSON_REMOVE JSON_REPLACE JSON_SET JSON_TREE JSON_TYPE JSON_VALID JSONB JULIANDAY LAST_INSERT_ROWID
+        LIKELIHOOD LIKELY OCTET_LENGTH PRINTF QUOTE RANDOM RANDOMBLOB SIGN SOUNDEX SQLITE_SOURCE_ID SQLITE_VERSION
+        STRFTIME TIME TIMEDIFF TOTAL TOTAL_CHANGES TYPEOF UNHEX UNICODE UNIXEPOCH UNLIKELY ZEROBLOB
+        """], phrases: [commonPhrases, fullJoins, conflictInsert, """
+        EXPLAIN QUERY PLAN | ATTACH DATABASE | DETACH DATABASE | VACUUM INTO |
+        PRAGMA TABLE_INFO | PRAGMA TABLE_XINFO | PRAGMA INDEX_LIST | PRAGMA INDEX_INFO | PRAGMA FOREIGN_KEYS |
+        PRAGMA DATABASE_LIST | PRAGMA INTEGRITY_CHECK | PRAGMA JOURNAL_MODE | PRAGMA USER_VERSION |
+        INSERT OR ABORT | INSERT OR FAIL | INSERT OR IGNORE | INSERT OR REPLACE | INSERT OR ROLLBACK |
+        INSERT OR IGNORE INTO | INSERT OR REPLACE INTO | REPLACE INTO | UPDATE OR ABORT | UPDATE OR FAIL |
+        UPDATE OR IGNORE | UPDATE OR REPLACE | UPDATE OR ROLLBACK | INDEXED BY | NOT INDEXED |
+        CREATE VIRTUAL TABLE | CREATE VIRTUAL TABLE IF NOT EXISTS | CREATE VIEW IF NOT EXISTS |
+        CREATE TRIGGER IF NOT EXISTS | WITHOUT ROWID | ON CONFLICT DO UPDATE SET | NOT GLOB | NOT REGEXP |
+        BEGIN TRANSACTION | BEGIN DEFERRED | BEGIN IMMEDIATE | BEGIN EXCLUSIVE | COMMIT TRANSACTION | ROLLBACK TRANSACTION
+        """])
+    private static let postgres = Self(words: [commonWords, """
+        ABORT AGGREGATE ALSO ANALYZE ARRAY AT AUTHORIZATION BINARY BIGINT BIT BOOLEAN BOTH BYPASSRLS CALL CASCADED CATALOG
+        CLUSTER COMMENT COMMENTS CONCURRENTLY CONFIGURATION CONFLICT CONNECTION CONSTRAINTS CONVERSION COPY COST CUBE
+        CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DEALLOCATE DECLARE DEFERRABLE
+        DEFERRED DEFINER DISCARD DOCUMENT DOMAIN DOUBLE ENABLE ENCODING ENUM EVENT EXCLUDE EXECUTE EXTENSION EXTRACT FETCH
+        FILTER FIRST FORCE FREEZE FULL FUNCTION FUNCTIONS GRANT GROUPING GROUPS IDENTITY ILIKE IMMEDIATE IMMUTABLE IMPLICIT IMPORT
+        INCLUDE INHERIT INHERITS INITIALLY INSTEAD INT INTEGER INTERVAL JSON JSONB LABEL LANGUAGE LAST LATERAL LEADING LEAKPROOF
+        LISTEN LOAD LOCAL LOCALTIME LOCALTIMESTAMP LOCK LOCKED LOGGED MAPPING MATERIALIZED MERGE MODE MOVE NAME NAMES NEXT
+        NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT NOLOGIN NOTHING NOTIFY NOWAIT NULLS NUMERIC OBJECT OF OIDS ONLY OPERATOR
+        OPTION ORDINALITY OTHERS OVERLAPS OVERRIDING OWNER PARALLEL PARAMETER PLACING POLICY PREPARE PREPARED PROCEDURE
+        PUBLICATION QUOTE REAL REASSIGN RECHECK REFRESH REINDEX REPLICA RESET RESTART RETURN RETURNING REVOKE ROLE ROLLUP
+        ROUTINE RULE SCHEMA SCHEMAS SCROLL SEARCH SECURITY SEQUENCE SERIAL SERIALIZABLE SERVER SESSION SESSION_USER SHARE
+        SIMILAR SKIP SMALLINT SNAPSHOT STABLE STATISTICS STDIN STDOUT STORED STRICT SUBSCRIPTION SYMMETRIC SYSTEM TABLESAMPLE
+        TABLESPACE TEMP TEXT TIES TIMESTAMP TIMESTAMPTZ TRAILING TRUNCATE TRUSTED TYPE TYPES UNCOMMITTED UNLISTEN UNLOGGED
+        UNTIL USER VACUUM VALID VALIDATE VALIDATOR VARIADIC VERBOSE VOLATILE WAL WHITESPACE XML ZONE
+        ARRAY_AGG BTRIM CARDINALITY CHAR_LENGTH CONCAT CONCAT_WS DATE_BIN DATE_PART DATE_TRUNC FORMAT GENERATE_SERIES GREATEST
+        JSON_AGG JSON_BUILD_ARRAY JSON_BUILD_OBJECT JSON_EXISTS JSON_OBJECT_AGG JSON_QUERY JSON_TABLE JSON_VALUE
+        JSONB_AGG JSONB_ARRAY_ELEMENTS JSONB_BUILD_OBJECT JSONB_EACH JSONB_SET LEAST NOW PG_TYPEOF REGEXP_MATCH
+        REGEXP_REPLACE SPLIT_PART STRING_AGG TO_CHAR TO_DATE
+        TO_JSON TO_JSONB TO_NUMBER TO_TIMESTAMP UNNEST
+        """], phrases: [commonPhrases, fullJoins, conflictInsert, """
+        DISTINCT ON | INTERSECT ALL | EXCEPT ALL | NOT ILIKE | SIMILAR TO | NOT SIMILAR TO |
+        AT TIME ZONE | WITH TIME ZONE | WITHOUT TIME ZONE | DOUBLE PRECISION |
+        FETCH FIRST | FETCH NEXT | ROW ONLY | ROWS ONLY | ROWS WITH TIES | LIMIT ALL |
+        WITH ORDINALITY | WITHIN GROUP | GROUPING SETS |
+        CROSS JOIN LATERAL | INNER JOIN LATERAL | LEFT JOIN LATERAL | LEFT OUTER JOIN LATERAL | JOIN LATERAL | FROM LATERAL | FROM ONLY |
+        FOR UPDATE | FOR NO KEY UPDATE | FOR SHARE | FOR KEY SHARE | FOR UPDATE NOWAIT | FOR UPDATE SKIP LOCKED | SKIP LOCKED |
+        UPDATE ONLY | DELETE FROM ONLY | OVERRIDING SYSTEM VALUE | OVERRIDING USER VALUE |
+        MERGE INTO | WHEN MATCHED | WHEN NOT MATCHED | WHEN NOT MATCHED BY SOURCE | WHEN NOT MATCHED BY TARGET |
+        CREATE DATABASE | DROP DATABASE | DROP DATABASE IF EXISTS | CREATE SCHEMA | CREATE SCHEMA IF NOT EXISTS |
+        ALTER SCHEMA | DROP SCHEMA | DROP SCHEMA IF EXISTS | CREATE TYPE | ALTER TYPE | DROP TYPE |
+        CREATE EXTENSION | CREATE EXTENSION IF NOT EXISTS | DROP EXTENSION | DROP EXTENSION IF EXISTS |
+        CREATE MATERIALIZED VIEW | CREATE MATERIALIZED VIEW IF NOT EXISTS | DROP MATERIALIZED VIEW | REFRESH MATERIALIZED VIEW |
+        REFRESH MATERIALIZED VIEW CONCURRENTLY | CREATE OR REPLACE VIEW | CREATE OR REPLACE FUNCTION |
+        CREATE OR REPLACE PROCEDURE | CREATE FUNCTION | CREATE PROCEDURE | CREATE SEQUENCE | DROP SEQUENCE |
+        CREATE INDEX CONCURRENTLY | DROP INDEX CONCURRENTLY | CREATE UNLOGGED TABLE | CREATE POLICY | DROP POLICY |
+        ENABLE ROW LEVEL SECURITY | DISABLE ROW LEVEL SECURITY | GENERATED ALWAYS AS IDENTITY | GENERATED BY DEFAULT AS IDENTITY |
+        ALTER COLUMN | ALTER COLUMN TYPE | SET DATA TYPE | SET DEFAULT | DROP DEFAULT | SET NOT NULL | DROP NOT NULL |
+        ALTER TABLE IF EXISTS | ADD COLUMN IF NOT EXISTS | DROP COLUMN IF EXISTS | ADD CONSTRAINT | VALIDATE CONSTRAINT |
+        DROP CONSTRAINT | TRUNCATE TABLE | RESTART IDENTITY | CONTINUE IDENTITY | FROM STDIN | TO STDOUT |
+        COMMENT ON | EXPLAIN ANALYZE |
+        SECURITY DEFINER | SECURITY INVOKER | LANGUAGE SQL | LANGUAGE PLPGSQL | ON COMMIT DROP |
+        BEGIN TRANSACTION | BEGIN WORK | START TRANSACTION | SET TRANSACTION | SET TRANSACTION ISOLATION LEVEL |
+        SET CONSTRAINTS | PREPARE TRANSACTION |
+        READ COMMITTED | READ UNCOMMITTED | REPEATABLE READ | READ ONLY | READ WRITE | SET ROLE | RESET ROLE |
+        GRANT SELECT | GRANT ALL PRIVILEGES | WITH GRANT OPTION | REVOKE SELECT | REVOKE ALL PRIVILEGES
+        """])
+
+    private static let mysqlFamilyWords = """
+        ACCESSIBLE ACCOUNT ADD ADMIN ALGORITHM ANALYZE AUTO_INCREMENT BIGINT BINARY BINLOG BIT BLOB BOTH BTREE CALL CHANGE
+        CHARACTER CHARSET CHECKSUM CLOSE COLLATION CONDITION CONNECTION CONTINUE CONVERT CURRENT_DATE CURRENT_TIME
+        CURRENT_TIMESTAMP CURRENT_USER CURSOR DATA DATABASES DECIMAL DECLARE DEFINER DELAYED DESCRIBE DETERMINISTIC DISTINCTROW
+        DIV DOUBLE DUPLICATE DYNAMIC ELSEIF ENGINE ENGINES ENUM ERROR ERRORS EVENT EVENTS EXECUTE EXIT EXTRACT FALSE FIXED FLOAT
+        FLUSH FORCE FORMAT FOUND FULLTEXT FUNCTION GENERAL GET GRANT GRANTS HANDLER HASH HIGH_PRIORITY HOUR IDENTIFIED IGNORE
+        INDEXES INFILE INNODB INOUT INT INTEGER INTERVAL INVISIBLE IO JSON JSON_TABLE KEYS KILL LEADING LEAVE LEVEL LINEAR LINES
+        LOAD LOCAL LOCALTIME LOCK LOCKED LOGFILE LOGS LONGBLOB LONGTEXT LOOP LOW_PRIORITY MASTER MAXVALUE MEDIUMBLOB MEDIUMINT
+        MEDIUMTEXT MINUTE MOD MODE NATURAL NO_WRITE_TO_BINLOG NOWAIT NUMERIC OPTIMIZE OPTION OPTIONALLY OUT OUTFILE PASSWORD
+        PERSISTENT PLUGINS PRECISION PREPARE PROCEDURE PROCESSLIST PURGE READ REFERENCES REGEXP RELOAD REORGANIZE REPAIR REPEAT
+        RESIGNAL RETURN REVOKE RLIKE ROLE ROLLUP SCHEMA SCHEMAS SECOND SECURITY SENSITIVE SEPARATOR SERIAL SERIALIZABLE SESSION
+        SHARE SHOW SIGNAL SKIP SMALLINT SPATIAL SQL SQL_BIG_RESULT SQL_BUFFER_RESULT SQL_CALC_FOUND_ROWS SQL_SMALL_RESULT
+        SQLEXCEPTION SQLSTATE SQLWARNING START STATUS STORED STRAIGHT_JOIN SYSTEM TABLES TABLESPACE TERMINATED TEXT TIMESTAMP
+        TINYBLOB TINYINT TINYTEXT TRAILING TRIGGER TRIGGERS TRUNCATE TYPES UNCOMMITTED UNDO UNLOCK UNSIGNED UPGRADE USAGE USE USER
+        VARIABLES VARBINARY VARCHAR VIRTUAL VISIBLE WARNINGS WHILE WRITE XOR YEAR ZEROFILL
+        ADDDATE CHAR_LENGTH CONCAT CONCAT_WS CURDATE CURTIME DATE DATE_ADD DATE_FORMAT DATE_SUB DATEDIFF DAY GROUP_CONCAT GREATEST IFNULL
+        INSTR JSON_ARRAY JSON_ARRAYAGG JSON_CONTAINS JSON_EXTRACT JSON_KEYS JSON_LENGTH JSON_OBJECT JSON_OBJECTAGG JSON_QUOTE
+        JSON_REMOVE JSON_REPLACE JSON_SET JSON_TYPE JSON_UNQUOTE JSON_VALID LEAST LOCATE NOW RAND REGEXP_REPLACE TIME TIMESTAMPADD
+        TIMESTAMPDIFF UNIX_TIMESTAMP UUID WEEK
+        """
+    private static let mysqlFamilyPhrases = """
+        SELECT DISTINCTROW | SELECT STRAIGHT_JOIN | SELECT SQL_CALC_FOUND_ROWS | SELECT HIGH_PRIORITY |
+        SELECT SQL_BIG_RESULT | SELECT SQL_SMALL_RESULT | STRAIGHT_JOIN | GROUP BY | WITH ROLLUP |
+        IS UNKNOWN | IS NOT UNKNOWN | NOT REGEXP | NOT RLIKE |
+        ON DUPLICATE KEY UPDATE | INSERT IGNORE | INSERT IGNORE INTO | INSERT LOW_PRIORITY | INSERT LOW_PRIORITY INTO |
+        INSERT HIGH_PRIORITY | INSERT HIGH_PRIORITY INTO | UPDATE IGNORE | UPDATE LOW_PRIORITY | DELETE IGNORE |
+        DELETE LOW_PRIORITY | DELETE QUICK | REPLACE INTO | REPLACE LOW_PRIORITY | REPLACE LOW_PRIORITY INTO |
+        CREATE DATABASE | CREATE DATABASE IF NOT EXISTS | DROP DATABASE | DROP DATABASE IF EXISTS |
+        CREATE SCHEMA | CREATE SCHEMA IF NOT EXISTS | DROP SCHEMA | DROP SCHEMA IF EXISTS |
+        CREATE OR REPLACE VIEW | ALTER VIEW | CREATE FULLTEXT INDEX | CREATE SPATIAL INDEX | DROP PRIMARY KEY |
+        MODIFY COLUMN | CHANGE COLUMN | ADD INDEX | DROP FOREIGN KEY | DROP KEY | RENAME INDEX | RENAME TABLE |
+        DEFAULT CHARACTER SET | CHARACTER SET | SET CHARACTER SET | DEFAULT COLLATE | AUTO_INCREMENT |
+        USE INDEX | FORCE INDEX | IGNORE INDEX | USE KEY | FORCE KEY | IGNORE KEY | FOR JOIN | FOR ORDER BY | FOR GROUP BY |
+        PARTITION BY RANGE | PARTITION BY LIST | PARTITION BY HASH | PARTITION BY KEY | TRUNCATE TABLE |
+        CREATE PROCEDURE | DROP PROCEDURE | CREATE FUNCTION | DROP FUNCTION | CREATE EVENT | DROP EVENT | CREATE USER |
+        ALTER USER | DROP USER | CREATE ROLE | DROP ROLE | SET PASSWORD | IDENTIFIED BY | WITH GRANT OPTION |
+        GRANT SELECT | GRANT ALL PRIVILEGES | REVOKE SELECT | REVOKE ALL PRIVILEGES |
+        BEGIN WORK | START TRANSACTION | SET TRANSACTION | SET SESSION TRANSACTION | SET GLOBAL TRANSACTION |
+        SET TRANSACTION ISOLATION LEVEL | READ COMMITTED | READ UNCOMMITTED | REPEATABLE READ | READ ONLY | READ WRITE |
+        FOR UPDATE | FOR UPDATE NOWAIT | FOR UPDATE SKIP LOCKED | SKIP LOCKED | LOCK IN SHARE MODE | LOCK TABLES | UNLOCK TABLES |
+        SHOW DATABASES | SHOW SCHEMAS | SHOW TABLES | SHOW FULL TABLES | SHOW COLUMNS | SHOW FULL COLUMNS | SHOW FIELDS |
+        SHOW INDEX | SHOW INDEXES | SHOW KEYS | SHOW TABLE STATUS | SHOW CREATE TABLE | SHOW CREATE VIEW | SHOW CREATE DATABASE |
+        SHOW CREATE TRIGGER | SHOW CREATE PROCEDURE | SHOW CREATE FUNCTION | SHOW TRIGGERS | SHOW EVENTS | SHOW ENGINES |
+        SHOW PROCESSLIST | SHOW FULL PROCESSLIST | SHOW WARNINGS | SHOW ERRORS | SHOW GRANTS | SHOW STATUS | SHOW VARIABLES |
+        SHOW SESSION VARIABLES | SHOW GLOBAL VARIABLES | SHOW CHARACTER SET | SHOW COLLATION | SHOW ENGINE INNODB STATUS |
+        DESCRIBE | EXPLAIN FORMAT | ANALYZE TABLE | CHECK TABLE | CHECKSUM TABLE | OPTIMIZE TABLE | REPAIR TABLE | FLUSH TABLES |
+        LOAD DATA | LOAD DATA INFILE | LOAD DATA LOCAL INFILE | LOAD XML | INTO OUTFILE | INTO DUMPFILE |
+        FIELDS TERMINATED BY | OPTIONALLY ENCLOSED BY | LINES TERMINATED BY
+        """
+    private static let mysql = Self(words: [commonWords, mysqlFamilyWords, """
+        ATTRIBUTE AUTHENTICATION BUCKETS CLONE COMPONENT EMPTY ENFORCED EXCEPT GEOMCOLLECTION HISTOGRAM INACTIVE INTERSECT LATERAL
+        MEMBER NESTED NETWORK_NAMESPACE OFF OPTIONAL ORDINALITY PERSIST PERSIST_ONLY PRIVILEGES RANDOM RECURSIVE REFERENCE
+        REPLICA REPLICAS REPLICATION RESOURCE RESTART RETAIN SECONDARY SECONDARY_ENGINE SOURCE SRID TLS TREE VCPU
+        ANY_VALUE GROUPING JSON_OVERLAPS JSON_SCHEMA_VALID JSON_VALUE REGEXP_INSTR REGEXP_LIKE REGEXP_SUBSTR ST_DISTANCE
+        """], phrases: [commonPhrases, mysqlFamilyPhrases, """
+        EXPLAIN ANALYZE | FORMAT TREE | INTERSECT ALL | EXCEPT ALL | FOR UPDATE OF |
+        FOR SHARE | FOR SHARE OF | FOR SHARE NOWAIT | FOR SHARE SKIP LOCKED |
+        JOIN LATERAL | INNER JOIN LATERAL | CROSS JOIN LATERAL | LEFT JOIN LATERAL | MEMBER OF | NOT ENFORCED |
+        UPDATE HISTOGRAM | DROP HISTOGRAM | INSTALL COMPONENT | UNINSTALL COMPONENT | SET PERSIST | SET PERSIST_ONLY |
+        RESET PERSIST | SET DEFAULT ROLE | CHANGE REPLICATION SOURCE TO | START REPLICA | STOP REPLICA | SHOW REPLICA STATUS
+        """])
+    private static let mariadb = Self(words: [commonWords, mysqlFamilyWords, """
+        BODY EXCEPTION FETCH FIRST HISTORY LAST MINUS NEXT NOCYCLE OFFSET OTHERS OVERLAPS PERIOD PORTION RETURNING ROWCOUNT
+        ROWTYPE SEQUENCE SYSTEM_TIME SYSTEM_VERSIONING TIES VERSIONING WAIT WITHOUT
+        COLUMN_ADD COLUMN_CREATE COLUMN_DELETE COLUMN_EXISTS COLUMN_GET COLUMN_JSON COLUMN_LIST MEDIAN PERCENTILE_CONT
+        PERCENTILE_DISC
+        """], phrases: [commonPhrases, mysqlFamilyPhrases, """
+        SELECT SQL_NO_CACHE | INSERT DELAYED | INSERT DELAYED INTO | REPLACE DELAYED | REPLACE DELAYED INTO |
+        CREATE OR REPLACE TABLE | CREATE OR REPLACE DATABASE | CREATE SEQUENCE | CREATE SEQUENCE IF NOT EXISTS |
+        ALTER SEQUENCE | DROP SEQUENCE | NEXT VALUE FOR | PREVIOUS VALUE FOR | FOR UPDATE WAIT | LOCK IN SHARE MODE NOWAIT |
+        WITH SYSTEM VERSIONING | WITHOUT SYSTEM VERSIONING | ADD SYSTEM VERSIONING | DROP SYSTEM VERSIONING |
+        FOR SYSTEM_TIME | FOR SYSTEM_TIME AS OF | FOR SYSTEM_TIME BETWEEN | FOR SYSTEM_TIME ALL | FOR PORTION OF |
+        ADD COLUMN IF NOT EXISTS | DROP COLUMN IF EXISTS | CREATE INDEX IF NOT EXISTS | DROP INDEX IF EXISTS |
+        FETCH FIRST | FETCH NEXT | ROW ONLY | ROWS ONLY | ROWS WITH TIES | WITHIN GROUP | ANALYZE FORMAT
+        """])
+}
+
 private struct SQLLexedText {
     struct Token {
         enum Kind {
@@ -612,7 +845,7 @@ private struct SQLLexedText {
         let expectsRelation: Bool
         let sources: [Source]
         let shadowed: Set<String>?
-        let keywords: [String]
+        let keywordChoices: [SQLChoice]
 
         func matches(_ candidate: String) -> Bool {
             prefix.isEmpty || candidate.range(of: prefix, options: [.anchored, .caseInsensitive]) != nil
@@ -678,7 +911,7 @@ private struct SQLLexedText {
                 for column in columns[fieldSource.relation.object] ?? [] where matches(column) {
                     let typedMatches = typed.map { identifier in
                         // MySQL column names (unlike table names) are case insensitive.
-                        dialect == .mysql ? identifier.name.caseInsensitiveCompare(column) == .orderedSame
+                        dialect.usesMySQLSyntax ? identifier.name.caseInsensitiveCompare(column) == .orderedSame
                             : identifier.key(in: dialect) == catalogKey(column, dialect: dialect)
                     } ?? false
                     guard !typedMatches || (prepend && sources.count > 1) else { continue }
@@ -704,9 +937,9 @@ private struct SQLLexedText {
 
     // MySQL normally treats double quotes as strings, not identifiers (ANSI_QUOTES is not known here).
     private static func pattern(for dialect: DatabaseSQLDialect) -> NSRegularExpression {
-        let line = dialect == .mysql ? #"(?:--(?=[\s\p{Cc}]|\z)|\x23)"# : "--"
-        let single = dialect == .mysql ? #"(?:\\[\s\S]|''|[^'\\])*"# : #"(?:''|[^'])*"#
-        let double = dialect == .mysql ? #"(?:\\[\s\S]|""|[^"\\])*"# : #"(?:""|[^"])*"#
+        let line = dialect.usesMySQLSyntax ? #"(?:--(?=[\s\p{Cc}]|\z)|\x23)"# : "--"
+        let single = dialect.usesMySQLSyntax ? #"(?:\\[\s\S]|''|[^'\\])*"# : #"(?:''|[^'])*"#
+        let double = dialect.usesMySQLSyntax ? #"(?:\\[\s\S]|""|[^"\\])*"# : #"(?:""|[^"])*"#
         return try! NSRegularExpression(pattern: #"""
             (?<line>\#(line)[^\r\n\u0085\p{Zl}\p{Zp}]*)
             |(?<block>/\*[\s\S]*?(?<blockEnd>\*/|\z))
@@ -747,7 +980,7 @@ private struct SQLLexedText {
         let pattern = switch dialect {
         case .sqlite: Self.sqlitePattern
         case .postgres: Self.postgresPattern
-        case .mysql: Self.mysqlPattern
+        case .mysql, .mariadb: Self.mysqlPattern
         }
         var lexed: [Token] = []
         var start = 0
@@ -774,7 +1007,7 @@ private struct SQLLexedText {
                 } else if has("string") { kind = .string; isClosed = closed("stringEnd") }
                 else if has("escapeString") { kind = .string; isClosed = closed("escapeEnd") }
                 else if has("dollarString") { kind = .string; isClosed = closed("dollarEnd") }
-                else if has("double") { kind = dialect == .mysql ? .string : .quoted("\""); isClosed = closed("doubleEnd") }
+                else if has("double") { kind = dialect.usesMySQLSyntax ? .string : .quoted("\""); isClosed = closed("doubleEnd") }
                 else if has("backtick") { kind = .quoted("`"); isClosed = closed("backtickEnd") }
                 else if has("bracket") { kind = .quoted("["); isClosed = closed("bracketEnd") }
                 else if has("number") { kind = .number; isClosed = true }
@@ -890,6 +1123,60 @@ private struct SQLLexedText {
         default: expectsTable = Self.relations.contains(anchor)
         }
         if prefix.isEmpty, !expectsTable, !inQuotedIdentifier, last.isEmpty || last == ";" { return nil }
+        let keywords = inQuotedIdentifier || !qualifier.isEmpty ? [] : keywordChoices(
+            at: range, prefix: prefix, before: previous, last: last, scope: scope, expectsTable: expectsTable)
+        let sources = Self.expressionClauses.contains(scope.clause) ? scope.sources : []
+        return Completion(range: range, prefix: prefix, typed: typed, qualifier: qualifier, expectsRelation: expectsTable,
+                          sources: sources, shadowed: scope.shadowed, keywordChoices: keywords)
+    }
+
+    private func keywordChoices(at range: NSRange, prefix: String, before previous: Int, last: String,
+                                scope: Scope, expectsTable: Bool) -> [SQLChoice] {
+        guard !expectsTable || !prefix.isEmpty else { return [] }
+        let catalog = SQLKeywordCatalog.forDialect(dialect)
+        let prefix = prefix.uppercased()
+        let currentText = substring(range)
+
+        // Match preceding words nearest the caret first, stopping at punctuation or a literal.
+        // Ignore comments as SQL does, but replace only the active token so comments and spacing survive.
+        var preceding: [String] = []
+        for token in tokens[..<previous].reversed() {
+            if isComment(token) { continue }
+            guard preceding.count < catalog.maxPhraseWords - 1, let word = bareWord(token) else { break }
+            preceding.insert(word, at: 0)
+        }
+        let nextIndex = previous + (range.length > 0 ? 1 : 0)
+        let nextTouchesCaret = range.length == 0 && tokens.indices.contains(nextIndex) &&
+            tokens[nextIndex].range.location == range.location && bareWord(tokens[nextIndex]) != nil
+        var following: [String] = []
+        for token in tokens.dropFirst(nextIndex) {
+            if isComment(token) { continue }
+            guard following.count < catalog.maxPhraseWords - 1, let word = bareWord(token) else { break }
+            following.append(word)
+        }
+
+        var choices: [SQLChoice] = []
+        var titles: Set<String> = []
+        var replacements: Set<String> = []
+        func append(_ entry: SQLKeywordCatalog.Entry, dropping entered: Int = 0) {
+            let suffix = entry.words.dropFirst(entered)
+            guard suffix.first?.hasPrefix(prefix) == true else { return }
+            // While editing existing SQL, reuse matching trailing words instead of inserting them twice.
+            var reuse = min(following.count, suffix.count - (range.length > 0 ? 1 : 0))
+            while reuse > 0, !suffix.suffix(reuse).elementsEqual(following.prefix(reuse)) { reuse -= 1 }
+            var replacement = suffix.dropLast(reuse).joined(separator: " ")
+            guard !replacement.isEmpty, currentText.caseInsensitiveCompare(replacement) != .orderedSame,
+                  !titles.contains(entry.title), replacements.insert(replacement).inserted else { return }
+            titles.insert(entry.title)
+            if nextTouchesCaret { replacement += " " }
+            choices.append(SQLChoice(title: entry.title, kind: .keyword, detail: "关键字", replacement: replacement))
+        }
+        for start in preceding.indices {
+            let words = Array(preceding[start...])
+            for entry in catalog.continuations[words] ?? [] { append(entry, dropping: words.count) }
+        }
+        guard !expectsTable else { return choices } // Keep the table-name slot focused on actual catalog objects.
+
         let likely: [String]
         switch last {
         case "", ";", "(": likely = Self.statements
@@ -903,17 +1190,26 @@ private struct SQLLexedText {
         case "DELETE": likely = ["FROM"]
         case "CREATE", "ALTER", "DROP": likely = ["TABLE", "VIEW", "INDEX", "SCHEMA", "DATABASE"]
         case "WHERE", "AND", "OR", "HAVING", "WHEN", "ON": likely = ["NOT", "EXISTS", "NULL", "CASE", "TRUE", "FALSE"]
-        default: likely = expectsTable ? [] : ["FROM", "WHERE", "JOIN", "ORDER", "GROUP", "LIMIT", "AS"]
+        default:
+            if Self.sourceClauses.contains(scope.clause) || ["ON", "USING"].contains(scope.clause) {
+                likely = ["WHERE", "ON", "JOIN", "INNER JOIN", "LEFT JOIN", "LEFT OUTER JOIN", "RIGHT JOIN",
+                          "FULL JOIN", "CROSS JOIN", "GROUP BY", "ORDER BY", "LIMIT", "AS"]
+            } else {
+                likely = ["FROM", "WHERE", "JOIN", "ORDER BY", "GROUP BY", "LIMIT", "AS"]
+            }
         }
-        let candidates: [String]
-        if inQuotedIdentifier || !qualifier.isEmpty { candidates = [] }
-        else if prefix.isEmpty { candidates = likely }
-        else if last.isEmpty || last == ";" { candidates = Self.statements }
-        else if !likely.isEmpty { candidates = likely + (Self.clauses + Self.statements).filter { !likely.contains($0) } }
-        else { candidates = [] }
-        let sources = Self.expressionClauses.contains(scope.clause) ? scope.sources : []
-        return Completion(range: range, prefix: prefix, typed: typed, qualifier: qualifier, expectsRelation: expectsTable,
-                          sources: sources, shadowed: scope.shadowed, keywords: candidates)
+        for title in likely { if let entry = catalog.byTitle[title] { append(entry) } }
+        if !prefix.isEmpty {
+            for entry in catalog.entries { append(entry) }
+        }
+        return choices
+    }
+
+    private func bareWord(_ token: Token) -> String? {
+        switch token.kind {
+        case .keyword, .word: return syntax(token)
+        default: return nil
+        }
     }
 
     private func isComment(_ token: Token) -> Bool {

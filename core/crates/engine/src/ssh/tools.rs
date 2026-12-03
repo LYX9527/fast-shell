@@ -56,7 +56,7 @@ pub(crate) struct Slots {
     ready: [Notify; 3],
 }
 
-fn is_transfer(operation: i32) -> bool { matches!(operation, 4 | 5 | 7) }
+fn is_transfer(operation: i32) -> bool { matches!(operation, 4 | 5 | 7 | 10 | 11) }
 
 impl Slots {
     fn lock(&self) -> MutexGuard<'_, [LaneWork; 3]> {
@@ -126,14 +126,14 @@ impl Slots {
 
 impl Engine {
     pub fn ssh_tool(&self, session: SessionId, tool: SshTool) -> Result<(), Problem> {
-        if tool.id <= 0 || !(0..=9).contains(&tool.operation)
-            || matches!(tool.operation, 4 | 5) != tool.file.is_some()
+        if tool.id <= 0 || !(0..=11).contains(&tool.operation)
+            || matches!(tool.operation, 4 | 5 | 10 | 11) != tool.file.is_some()
             || tool.path.len() > 4096 || tool.other.len() > 4096
             || tool.path.chars().chain(tool.other.chars()).any(char::is_control)
             || (matches!(tool.operation, 0 | 8) && !tool.path.is_empty())
-            || (tool.operation != 9 && matches!(tool.operation, 3 | 7) == tool.other.is_empty())
+            || (tool.operation != 9 && matches!(tool.operation, 3 | 7 | 11) == tool.other.is_empty())
             || (tool.operation == 9 && !tool.path.is_empty() && !tool.other.is_empty())
-            || ((2..=7).contains(&tool.operation) && tool.path.is_empty()) {
+            || (matches!(tool.operation, 2..=7 | 10 | 11) && tool.path.is_empty()) {
             return Err(Problem::Invalid);
         }
         let mut state = self.core.lock();

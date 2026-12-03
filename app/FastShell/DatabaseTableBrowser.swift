@@ -8,6 +8,8 @@ struct DatabaseTableBrowser: View {
     @State private var rules = JDBCTableRequest()
     @State private var selectedRows: [Int] = []
     @State private var selectedPage: UUID?
+    @State private var resizedWidths: [Int: CGFloat] = [:]
+    @State private var widthColumns: [String] = []
 
     private var idle: Bool { session.operation == nil && !session.hasWriteDraft }
     private var activeRowDraft: DatabaseRowDraft? {
@@ -27,10 +29,7 @@ struct DatabaseTableBrowser: View {
             }
             if let page = table.page {
                 grid(page)
-                if let draft = session.editDraft, draft.document == document.id {
-                    DatabaseRule()
-                    editBar(draft)
-                } else if let draft = activeRowDraft {
+                if let draft = activeRowDraft {
                     DatabaseRule()
                     rowEditor(draft, page: page)
                 } else {
@@ -46,7 +45,12 @@ struct DatabaseTableBrowser: View {
         }
         .background(PanelPalette.listing)
         .onChange(of: table.request) { rules = table.request }
-        .onChange(of: table.page?.result.columns) { rules = table.request }
+        .onChange(of: table.page?.result.columns, initial: true) { _, columns in
+            rules = table.request
+            guard let columns, columns != widthColumns else { return }
+            widthColumns = columns
+            resizedWidths = [:]
+        }
     }
 
     private var toolbar: some View {
@@ -55,9 +59,6 @@ struct DatabaseTableBrowser: View {
             Text(verbatim: table.object.schema.isEmpty ? table.object.name : "\(table.object.schema).\(table.object.name)")
                 .fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
-            if let page = table.page, page.snapshot == 0, page.insertColumns.isEmpty {
-                Text("只读查看").foregroundStyle(PanelPalette.muted).lineLimit(1)
-            }
             Button {
                 if !rulesOpen { rules = table.request }
                 rulesOpen.toggle()
@@ -74,16 +75,16 @@ struct DatabaseTableBrowser: View {
     private func grid(_ page: JDBCTablePage) -> some View {
         let sort = table.request.sorts.first
         let sortAction: ((Int) -> Void)? = idle && !rulesOpen ? { session.sortTable(document.id, column: $0) } : nil
-        let editAction: ((Int, Int) -> Void)? = idle && !rulesOpen && page.snapshot != 0
-            ? { session.beginEdit(document.id, row: $0, column: $1) } : nil
+        let editAction: ((Int, Int) -> Void)? = idle ? { session.beginEdit(document.id, row: $0, column: $1) } : nil
         let deleteAction: (([Int]) -> Void)? = page.deletableRows.contains(true) ? { session.beginDelete(document.id, rows: $0) } : nil
         let exitRows: (() -> Void)? = activeRowDraft == nil ? nil : { session.cancelRows() }
         return DatabaseDataGrid(result: page.result, rowOffset: table.request.offset,
                                 sortColumn: sort?.column, ascending: sort?.ascending ?? true,
-                                onSort: sortAction, onEdit: editAction, canEdit: page.canEdit(row:column:), inlineEdit: activeEdit,
+                                onSort: sortAction, onEdit: editAction, tableEdit: activeEdit,
                                 onSelectionChange: { selectedPage = page.result.id; selectedRows = $0 },
                                 onDeleteRows: deleteAction, canDeleteRows: { idle && !rulesOpen && page.canDelete(rows: $0) },
-                                selectionEnabled: activeRowDraft == nil, onExitRowDraft: exitRows)
+                                selectionEnabled: activeRowDraft == nil, onExitRowDraft: exitRows,
+                                resizedWidths: $resizedWidths)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -100,7 +101,6 @@ struct DatabaseTableBrowser: View {
                 .disabled(!canDelete).help(selectionNote)
             Text(count == 0 ? "0 行" : "第 \(table.request.offset + 1)–\(table.request.offset + count) 行")
                 .font(.system(size: 11, design: .monospaced))
-            if page.result.shortened { Text("部分值已缩短").foregroundStyle(PanelPalette.warning) }
             Spacer(minLength: 2)
             Text("每页").fixedSize()
             WorkbenchDropdown("每页行数", selection: Binding(get: { table.request.size }, set: { size in
@@ -215,62 +215,23 @@ struct DatabaseTableBrowser: View {
     private var activeEdit: DatabaseGridEdit? {
         guard let draft = session.editDraft, draft.document == document.id else { return nil }
         return DatabaseGridEdit(id: draft.id, row: draft.row, column: draft.column,
-                                value: Binding(get: { session.editDraft?.value ?? draft.value }, set: { value in
+                                value: Binding(get: {
+                                    guard let current = session.editDraft, current.id == draft.id else { return draft.value }
+                                    return current.isNull ? "" : current.value
+                                }, set: { value in
                                     guard var next = session.editDraft, next.id == draft.id else { return }
                                     next.value = value
+                                    next.isNull = false
                                     session.updateEdit(next)
-                                }), isNull: draft.isNull, busy: session.operation != nil, canReview: canReview(draft),
-                                canLeaveWithoutChanges: session.operation == nil && !draft.needsRefresh && draft.original == draft.replacement,
-                                review: session.reviewEdit, cancel: session.cancelEdit, toggleNull: { toggleNull(draft.id) })
-    }
-
-    private func canReview(_ draft: DatabaseEditDraft) -> Bool {
-        !draft.needsRefresh && session.operation == nil && session.editStatement == nil && draft.original != draft.replacement
-            && (draft.isNull || draft.value.utf8.count <= 4096)
+                                }), isNull: draft.isNull, busy: session.operation != nil,
+                                canLeaveWithoutChanges: session.operation == nil && !draft.needsRefresh && !draft.hasChanges,
+                                save: session.saveEdit, cancel: session.cancelEdit, toggleNull: { toggleNull(draft.id) })
     }
 
     private func toggleNull(_ id: UUID) {
-        guard var next = session.editDraft, next.id == id, !next.needsRefresh else { return }
+        guard var next = session.editDraft, next.id == id else { return }
         next.isNull.toggle()
         session.updateEdit(next)
-    }
-
-    private func editBar(_ draft: DatabaseEditDraft) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 7) {
-                Image(systemName: "pencil").foregroundStyle(PanelPalette.accent)
-                Text("第 \(table.request.offset + draft.row + 1) 行").foregroundStyle(PanelPalette.muted).fixedSize()
-                Text(verbatim: draft.field).foregroundStyle(PanelPalette.accent).lineLimit(1)
-                    .help(draft.original.map { $0.isEmpty ? "原值为空字符串" : "原值：\($0)" } ?? "原值为 NULL")
-                Spacer(minLength: 3)
-                if draft.needsRefresh {
-                    WorkbenchAction("放弃草稿并刷新", primary: true, compact: true) {
-                        session.cancelEdit()
-                        session.refreshTable(document.id)
-                    }.disabled(session.operation != nil)
-                } else {
-                    if !draft.isNull, draft.value.utf8.count > 4096 {
-                        Text("新值过长").foregroundStyle(PanelPalette.warning)
-                    }
-                    WorkbenchAction(draft.isNull ? "输入值" : "设为 NULL", compact: true) { toggleNull(draft.id) }
-                        .disabled(session.operation != nil)
-                    if session.editStatement != nil {
-                        WorkbenchAction("确认更新 1 行", primary: true, compact: true, action: session.confirmEdit)
-                            .disabled(session.operation != nil)
-                    } else {
-                        WorkbenchAction("查看更新语句", primary: true, compact: true, action: session.reviewEdit)
-                            .disabled(!canReview(draft))
-                    }
-                }
-                DatabaseIconButton("xmark", "取消编辑", action: session.cancelEdit).disabled(session.operation != nil)
-            }
-            if let statement = session.editStatement {
-                Text(verbatim: statement).font(.system(size: 11, design: .monospaced)).foregroundStyle(PanelPalette.accent)
-                    .textSelection(.enabled).lineLimit(3)
-                Text("确认后按主键更新一行。原值有变化时不覆盖；触发器仍会执行。")
-                    .foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
-            }
-        }.font(.system(size: 11)).padding(.horizontal, 9).padding(.vertical, 5).background(PanelPalette.surface)
     }
 }
 

@@ -1,6 +1,7 @@
 #ifndef FASTSHELL_CORE_H
 #define FASTSHELL_CORE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -108,8 +109,17 @@ int32_t fs_open_ssh_route(FS_Engine *engine, FS_Size size, const uint8_t *route,
    session teardown, or 45 seconds idle closes/drops the cursor. Status 6 includes a
    missing, stale or expired cursor; status 8 includes a path or row too large to return.
    Cancel the in-flight page or use the ID that returned the current token to discard it.
-   For 3 and 7, other is the destination. 4 and 5 require a live regular-file descriptor
-   (borrowed then duplicated); otherwise fd is -1. One operation per lane (files, metrics,
+   For 3 and 7, other is the destination. 10 copies up to the first 64 KiB of a
+   regular file into an empty descriptor for content sniffing. Larger files are not
+   an error; use 4 for the full download. 11 streams the draft from offset zero into
+   same-directory staging, preserves owner and mode, and checks the remote contents
+   against other (the lowercase SHA-256 hex of the original bytes) before publishing
+   via OpenSSH atomic rename. The server must report the target size for verification.
+   If the remote bytes already match the draft, 11 succeeds without renaming. Status 10
+   means a detected conflicting remote change; SFTP v3 cannot make the check and rename
+   atomic together. 10 and 11 require an absolute file path. Operations 4, 5, 10, and 11
+   require a live regular-file descriptor (borrowed then duplicated); otherwise fd
+   is -1. One operation per lane (files, metrics,
    facts) in flight per active SSH session. Metrics and facts submissions are rate-limited
    to one per 5 and 60 seconds respectively. IDs must be positive and not reused.
    The result event returns value=id, signal=operation status (0 success). Facts success
@@ -179,6 +189,121 @@ void fs_release_batch(FS_Batch *batch);
    UI thread, after returning all batches and ending concurrent engine calls. */
 int32_t fs_shutdown(FS_Engine *engine);
 void fs_engine_destroy(FS_Engine *engine);
+
+/* Independent desktop ABI (desktop app builds only). The terminal engine ABI above is unchanged. */
+typedef struct RdpSession FS_RDPSession;
+typedef struct RdpFrame FS_RDPFrame;
+typedef struct {
+    const char *host;
+    uint16_t port;
+    const char *user;
+    const char *domain;
+    const char *password;
+    const char *ca_pem;
+    uint8_t trust_mode; /* 0: strict CA validation; 1: explicit certificate fingerprint */
+    const char *fingerprint; /* NULL or 64 lowercase hex digits of the pinned SHA-256 */
+} FS_RDPOptions;
+
+typedef struct {
+    uint8_t kind, flags;
+    uint16_t code, x, y;
+    int16_t delta;
+} FS_RDPInput;
+
+typedef struct {
+    uint16_t width, height;
+    const uint8_t *bytes;
+    size_t length;
+} FS_RDPFrameInfo;
+
+typedef struct {
+    uint64_t received_bytes, sent_bytes, published_frames;
+    uint16_t width, height;
+} FS_RDPStats;
+
+#define FS_RDP_CONNECTING 1
+#define FS_RDP_NEGOTIATING 2
+#define FS_RDP_VERIFYING 3
+#define FS_RDP_AUTHENTICATING 4
+#define FS_RDP_ACTIVE 5
+#define FS_RDP_DISCONNECTED 6
+#define FS_RDP_NETWORK 7
+#define FS_RDP_PROTOCOL 8
+#define FS_RDP_CERTIFICATE 9
+#define FS_RDP_AUTHENTICATION 10
+#define FS_RDP_TIMEOUT 11
+#define FS_RDP_CONFIRM_CERTIFICATE 12
+#define FS_RDP_FINGERPRINT_LENGTH 64
+
+#define FS_RDP_MOVE 1
+#define FS_RDP_BUTTON 2
+#define FS_RDP_WHEEL 3
+#define FS_RDP_SCAN 4
+#define FS_RDP_UNICODE 5
+#define FS_RDP_RELEASE_ALL 6
+#define FS_RDP_SHORTCUT 7
+
+/* Copies NUL-terminated UTF-8 before return. Only fingerprint is nullable; domain
+   and ca_pem may be empty. A fingerprint is accepted only in mode 1, and ca_pem
+   must be empty in that mode. NULL result means invalid input or failure to start. */
+FS_RDPSession *fs_rdp_open(const FS_RDPOptions *options);
+int32_t fs_rdp_phase(const FS_RDPSession *session);
+/* Active-session metrics. Bytes count TCP payload including TLS overhead; frames
+   count changed desktops published by the renderer. Returns 0 when inactive. */
+int32_t fs_rdp_stats(const FS_RDPSession *session, FS_RDPStats *out);
+/* While confirming, copy 64 lowercase hex digits plus NUL to out (capacity >= 65).
+   Confirm only the exact string shown to the user. Both return 1 on success and
+   0 when invalid or no longer pending. Confirmation unblocks NLA on this TLS socket. */
+int32_t fs_rdp_pending_fingerprint(const FS_RDPSession *session, char *out, size_t capacity);
+int32_t fs_rdp_confirm_fingerprint(const FS_RDPSession *session, const char *fingerprint);
+/* Flags: 1 is down for buttons and keys, horizontal for wheel; 0 is up/vertical.
+   Buttons: left=1, right=2, middle=3. Extended scan codes use prefix 0xE0.
+   Unicode events carry UTF-16 code units; shortcuts: SAS=1, Win=2, Win+R=3, Alt+Tab=4,
+   Ctrl+V=5, Ctrl+C=6. */
+void fs_rdp_input(const FS_RDPSession *session, FS_RDPInput input);
+
+#define FS_RDP_CLIP_TEXT 1
+#define FS_RDP_CLIP_FILES 2
+#define FS_RDP_CLIP_SENT 1
+#define FS_RDP_CLIP_PASTE 2
+#define FS_RDP_CLIP_RECEIVED_TEXT 3
+#define FS_RDP_CLIP_RECEIVED_FILES 4
+#define FS_RDP_CLIP_UNAVAILABLE 5
+#define FS_RDP_CLIP_INVALID 6
+#define FS_RDP_CLIP_REJECTED 7
+#define FS_RDP_CLIP_TIMEOUT 8
+#define FS_RDP_CLIP_MAX_TEXT 1048576
+#define FS_RDP_CLIP_MAX_FILES 16
+
+typedef struct FS_RDPClipboardResult FS_RDPClipboardResult;
+/* Only the foreground RDP presentation may set focus. Losing focus revokes the
+   advertised local offer and discards pending work. Capability bits describe the
+   negotiated channel, not which formats the peer has copied. */
+void fs_rdp_clipboard_focus(const FS_RDPSession *session, bool focused);
+/* Revoke local offers while allowing a gesture-authorized incoming transfer. */
+void fs_rdp_clipboard_suspend(const FS_RDPSession *session);
+uint64_t fs_rdp_clipboard_revision(const FS_RDPSession *session);
+bool fs_rdp_clipboard_receive_revision(const FS_RDPSession *session, uint64_t revision);
+uint8_t fs_rdp_clipboard_capabilities(const FS_RDPSession *session);
+/* Copies inputs before return. Only one operation may be outstanding. If paste
+   is true, the completion asks the foreground view to send Ctrl+V after ACK. */
+bool fs_rdp_clipboard_send_text(const FS_RDPSession *session, const uint8_t *utf8, size_t length, bool paste);
+bool fs_rdp_clipboard_send_files(const FS_RDPSession *session, const char *const *paths, size_t count, bool paste);
+bool fs_rdp_clipboard_receive(const FS_RDPSession *session);
+/* Take one completion or NULL. Borrowed C strings and any received files are
+   valid only while their result lease exists, including after session teardown. */
+FS_RDPClipboardResult *fs_rdp_clipboard_take(const FS_RDPSession *session, uint8_t *kind, size_t *count);
+const char *fs_rdp_clipboard_text(const FS_RDPClipboardResult *result);
+const char *fs_rdp_clipboard_path(const FS_RDPClipboardResult *result, size_t index);
+void fs_rdp_clipboard_release(FS_RDPClipboardResult *result);
+/* Takes the latest complete, top-to-bottom RGBA32 frame or NULL. Bytes remain
+   valid until the lease is released, including after the session is destroyed. */
+FS_RDPFrame *fs_rdp_take_frame(const FS_RDPSession *session, FS_RDPFrameInfo *out);
+void fs_rdp_frame_release(FS_RDPFrame *frame);
+/* Cancel is nonblocking. Call destroy exactly once, after other calls on the
+   session have stopped, on a background thread; it joins the worker. */
+void fs_rdp_cancel(const FS_RDPSession *session);
+void fs_rdp_destroy(FS_RDPSession *session);
 
 #ifdef __cplusplus
 }

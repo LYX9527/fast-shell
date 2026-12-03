@@ -1,0 +1,22 @@
+[package]
+name = "fastshell-rdp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+publish = false
+
+# Resolve IronRDP's prerelease crypto stack independently of the SSH workspace.
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+ironrdp = { version = "=0.16.0", default-features = false, features = ["cliprdr", "connector", "core", "graphics", "input", "pdu", "session", "svc"] }
+ironrdp-tokio = { version = "=0.9.0", default-features = false }
+libc = "=0.2.186"
+ring = "=0.17.14"
+rustls-native-certs = "=0.8.3"
+tokio = { version = "=1.54.1", features = ["macros", "net", "rt", "sync", "time", "io-util"] }
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
+x509-cert = { version = "=0.2.5", default-features = false, features = ["std"] }

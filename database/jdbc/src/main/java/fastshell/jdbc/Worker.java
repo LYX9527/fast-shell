@@ -21,7 +21,10 @@ import javax.net.ssl.SSLPeerUnverifiedException;
 
 /** One worker, one JDBC driver and one session. The versioned protocol uses only inherited pipes. */
 public final class Worker {
-    private static final int VERSION = 1, REQUEST_MAX = 256 * 1024, REPLY_MAX = 1024 * 1024;
+    private static final int VERSION = 2, REQUEST_MAX = 256 * 1024, REPLY_MAX = 1024 * 1024;
+    // Match JDBCGridLimits in the app. A cell is sent whole or explicitly unavailable, never as a prefix.
+    private static final int CELL_MAX = 4 * 1024 * 1024, GRID_REPLY_MAX = 8 * 1024 * 1024;
+    private static final int EDIT_REQUEST_MAX = CELL_MAX + 23; // Header, three indexes, NULL flag, string length.
     private static final int ROW_MAX = 500, OBJECT_MAX = 1000, COL_MAX = 128, TEXT_MAX = 512, DDL_MAX = 64 * 1024;
     private static final int CONNECT = 1, OBJECTS = 2, COLUMNS = 3, PREVIEW = 4, EXECUTE = 5, CLOSE = 6,
             DATABASES = 7, DDL = 8, TABLE_DATA = 9, PLAN_EDIT = 10, APPLY_EDIT = 11,
@@ -30,7 +33,8 @@ public final class Worker {
             ERROR_QUERY = 4, ERROR_RANGE = 5, ERROR_TIMEOUT = 6, ERROR_READ_ONLY = 7, ERROR_DDL_UNSUPPORTED = 8,
             ERROR_CUSTOM_CA = 9, ERROR_CERTIFICATE = 10, ERROR_TLS = 11, ERROR_AUTH_PUBLIC_KEY = 12,
             ERROR_EDIT_UNAVAILABLE = 13, ERROR_EDIT_CONFLICT = 14, ERROR_FILTER_VALUE = 15, ERROR_EDIT_SNAPSHOT = 16,
-            ERROR_MUTATION_UNAVAILABLE = 17, ERROR_INSERT_REQUIRED = 18;
+            ERROR_MUTATION_UNAVAILABLE = 17, ERROR_INSERT_REQUIRED = 18, ERROR_GRID_ROW_SIZE = 19,
+            ERROR_EDIT_AMBIGUOUS = 20, ERROR_EDIT_DUPLICATE = 21;
     private static final int VALUE_MAX = 4096, SNAPSHOT_MAX = 4, COMMENT_MAX = 512;
     private static final int INSERT_VALUE = 1, INSERT_NULL = 2, INSERT_OMIT = 4;
     private static final Set<String> MUTATION_CONFLICT_STATES = Set.of("40001", "40P01", "42P01", "42703", "42S02", "42S22", "55P03");
@@ -53,8 +57,9 @@ public final class Worker {
 
     private record ObjectRef(String catalog, String schema, String name, String type) {}
     private record Cell(int kind, String value) {}
-    private record QueryResult(List<String> columns, List<List<Cell>> rows, boolean more, boolean shortened, long updates) {}
-    private enum ValueType { TEXT, INTEGER, TINYINT_BOOLEAN, DECIMAL, REAL, DOUBLE, BOOLEAN, DATE, TIME,
+    private static final Cell OVERSIZED_CELL = new Cell(4, "");
+    private record QueryResult(List<String> columns, List<List<Cell>> rows, boolean more, long updates) {}
+    private enum ValueType { TEXT, MYSQL_JSON, INTEGER, TINYINT_BOOLEAN, DECIMAL, REAL, DOUBLE, BOOLEAN, DATE, TIME,
                              DATETIME, OFFSET_TIMESTAMP, UUID, UNKNOWN }
     private record Column(String name, int position, ValueType type, int integerBits, boolean unsigned,
                           boolean writable, boolean nullable, String descriptor, String defaultFingerprint,
@@ -81,7 +86,8 @@ public final class Worker {
     private record Sort(int column, boolean ascending) {}
     private record Snapshot(Shape shape, List<List<Cell>> rows, List<BitSet> eligible, BitSet deletable,
                             List<String> deleteTokens, long createdAt) {}
-    private record Edit(Shape shape, List<Cell> row, List<Object> keys, int column, Object value, String where, String sql) {}
+    private record Edit(Shape shape, List<Cell> row, List<Object> keys, int column, Object value, Object expected,
+                        String where, String sql) {}
     private sealed interface Mutation permits Insert, Delete {
         Shape shape();
         String sql();
@@ -90,7 +96,6 @@ public final class Worker {
     private record DeleteRow(List<Cell> originals, List<Object> keys, String token) {}
     private record Delete(Shape shape, List<DeleteRow> rows, String where, String sql, long snapshotCreatedAt) implements Mutation {}
     private record MutationPlan(int applyOp, byte[] payload, Mutation mutation, long createdAt) {}
-    private record Sample(Cell cell, boolean shortened) {}
     private static final class Rejected extends Exception {
         private static final long serialVersionUID = 1L;
         final int code;
@@ -133,12 +138,17 @@ public final class Worker {
             while (true) {
                 final int size;
                 try { size = pipe.readInt(); } catch (EOFException ex) { return; }
-                if (size < 6 || size > REQUEST_MAX) return;
-                byte[] frame = pipe.readNBytes(size);
-                if (frame.length != size) return;
+                if (size < 6 || size > EDIT_REQUEST_MAX) return;
+                byte[] header = pipe.readNBytes(6);
+                if (header.length != 6) return;
+                var envelope = new DataInputStream(new ByteArrayInputStream(header));
+                if (envelope.readUnsignedByte() != VERSION) return;
+                int id = envelope.readInt(), request = envelope.readUnsignedByte();
+                boolean cellEdit = request == PLAN_EDIT || request == APPLY_EDIT;
+                if (!cellEdit && size > REQUEST_MAX) return;
+                byte[] frame = pipe.readNBytes(size - 6);
+                if (frame.length != size - 6) return;
                 var in = new DataInputStream(new ByteArrayInputStream(frame));
-                if (in.readUnsignedByte() != VERSION) return;
-                int id = in.readInt(), request = in.readUnsignedByte();
                 ByteArrayOutputStream bytes;
                 try {
                     if (request != CONNECT && connection == null) throw new Rejected(ERROR_INVALID);
@@ -185,7 +195,8 @@ public final class Worker {
                         case PLAN_INSERT, APPLY_INSERT, PLAN_DELETE, APPLY_DELETE -> mutate(in, body, request);
                         default -> throw new Rejected(ERROR_INVALID);
                     }
-                    if (bytes.size() > REPLY_MAX) throw new Rejected(ERROR_RANGE);
+                    int replyLimit = request == TABLE_DATA || request == EXECUTE || request == PREVIEW ? GRID_REPLY_MAX : REPLY_MAX;
+                    if (bytes.size() > replyLimit) throw new Rejected(ERROR_RANGE);
                 } catch (Rejected ex) {
                     bytes = reply(id, ex.code);
                 } catch (SQLTimeoutException ex) {
@@ -650,7 +661,7 @@ public final class Worker {
                         cell(0, columns.getString("IS_NULLABLE")), cell(1, columns.getString("ORDINAL_POSITION"))));
             }
         }
-        writeResult(out, new QueryResult(List.of("Name", "Type", "Nullable", "Position"), rows, more, false, -1));
+        writeResult(out, new QueryResult(List.of("Name", "Type", "Nullable", "Position"), rows, more, -1));
     }
 
     private void writeDDL(DataOutputStream out, ObjectRef object) throws SQLException, IOException, Rejected {
@@ -1018,9 +1029,10 @@ public final class Worker {
         };
     }
 
-    private static ValueType mysqlType(String name, String detail) {
+    private ValueType mysqlType(String name, String detail) {
         return switch (name) {
             case "char", "varchar", "tinytext", "text", "mediumtext", "longtext" -> ValueType.TEXT;
+            case "json" -> engine == Engine.MYSQL ? ValueType.MYSQL_JSON : ValueType.TEXT;
             case "tinyint" -> detail.equals("tinyint(1)") ? ValueType.TINYINT_BOOLEAN : ValueType.INTEGER;
             case "smallint", "mediumint", "int", "bigint" -> ValueType.INTEGER;
             case "decimal" -> ValueType.DECIMAL;
@@ -1103,13 +1115,14 @@ public final class Worker {
         int previewSize = includeSQL ? encodedSize(statementSQL) : 0;
         if (previewSize > REPLY_MAX / 2) throw new Rejected(ERROR_RANGE);
         var writable = new BitSet(shape.columns.size());
-        boolean context = (shape.editCapable || (includeMutations && shape.mutationTable)) && editContext();
-        if (shape.editCapable && context) {
+        boolean context = (shape.editCapable || (shape.mutationTable && (mysqlFamily() || includeMutations))) && editContext();
+        boolean fullMutationShape = context && shape.mutationTable && (mysqlFamily() || includeMutations) && browseMutationShape(shape);
+        boolean fullRowEdits = fullMutationShape && mysqlFamily();
+        if (context && (shape.editCapable || fullRowEdits)) {
             for (int i = 0; i < shape.columns.size(); i++) if (writable(shape, i)) writable.set(i);
         }
-        boolean fullMutationShape = includeMutations && context && shape.mutationTable && browseMutationShape(shape);
-        byte[] insertColumns = fullMutationShape ? insertColumns(shape) : new byte[0];
-        boolean mayDelete = fullMutationShape && shape.editCapable;
+        byte[] insertColumns = includeMutations && fullMutationShape ? insertColumns(shape) : new byte[0];
+        boolean mayDelete = includeMutations && fullMutationShape && shape.editCapable;
         boolean maySnapshot = !writable.isEmpty() || mayDelete;
         var completeCells = new ArrayList<BitSet>(size);
         String deleteToken = mayDelete ? deleteToken(shape) : "";
@@ -1120,6 +1133,7 @@ public final class Worker {
         QueryResult result;
         String browseSQL = deleteTokens == null ? statementSQL : "SELECT " + deleteToken + ", " + statementSQL.substring(7);
         try (var statement = prepared(browseSQL)) {
+            streamRows(statement);
             int parameter = 1;
             for (Object value : values) bind(statement, parameter++, value);
             statement.setInt(parameter++, size + 1);
@@ -1142,18 +1156,13 @@ public final class Worker {
         var deletable = new BitSet(size);
         for (int i = 0; i < completeCells.size(); i++) {
             BitSet cells = completeCells.get(i);
-            if ((writable.isEmpty() && !mayDelete) || !shape.key.stream().allMatch(cells::get)) {
-                cells.clear();
-                continue;
-            }
             List<Cell> row = result.rows.get(i);
-            try { keys(shape, row); }
-            catch (Rejected ex) { cells.clear(); continue; }
+            boolean primary = hasPrimaryLocator(shape, row);
             boolean complete = cells.cardinality() == columns;
-            if (mayDelete && complete && (deleteTokens == null || deleteTokens.get(i) != null)
+            boolean fullRow = fullRowEdits && complete && canLocateFullRow(shape, row);
+            if (mayDelete && primary && complete && (deleteTokens == null || deleteTokens.get(i) != null)
                     && verifiableRow(shape, row)) deletable.set(i);
-            // Updates compare only the full PK and the target. Legacy clients require a complete row.
-            if (!includeCellFlags && !complete) cells.clear();
+            if ((!primary && !fullRow) || (!includeCellFlags && !complete)) cells.clear();
             cells.and(writable);
             for (int col = cells.nextSetBit(0); col >= 0; col = cells.nextSetBit(col + 1)) {
                 if (!usableOriginal(shape.columns.get(col), row.get(col))) cells.clear(col);
@@ -1186,6 +1195,7 @@ public final class Worker {
     private String filter(Shape shape, Filter f, List<Object> values) throws Rejected {
         int index = bounded(f.column, 0, shape.columns.size() - 1);
         Column column = shape.columns.get(index);
+        if (column.type == ValueType.MYSQL_JSON && f.op != 9 && f.op != 10) throw new Rejected(ERROR_FILTER_VALUE);
         String name = shape.column(index);
         return switch (f.op) {
             case 9 -> name + " IS NULL";
@@ -1229,14 +1239,31 @@ public final class Worker {
         return engine != Engine.SQLITE && !editsDisabled && connection.getAutoCommit() && !connection.isReadOnly();
     }
 
-    private static boolean writable(Shape shape, int index) {
+    private boolean writable(Shape shape, int index) {
         Column column = shape.columns.get(index);
-        return column.writable && column.type != ValueType.UNKNOWN && !shape.key.contains(index);
+        return (column.writable || (mysqlFamily() && column.generatedKey)) && column.type != ValueType.UNKNOWN
+                && (mysqlFamily() || !shape.key.contains(index));
+    }
+
+    private boolean hasPrimaryLocator(Shape shape, List<Cell> row) {
+        if (!shape.editCapable) return false;
+        try { keys(shape, row); return true; }
+        catch (Rejected ex) { return false; }
+    }
+
+    private boolean canLocateFullRow(Shape shape, List<Cell> row) {
+        for (int i = 0; i < row.size(); i++) {
+            Column column = shape.columns.get(i);
+            if (column.type == ValueType.UNKNOWN || !usableOriginal(column, row.get(i))) return false;
+        }
+        return true;
     }
 
     private boolean usableOriginal(Column column, Cell cell) {
         if (cell.kind == 2) return true;
-        if (cell.kind == 3) return false;
+        if (cell.kind == 3 || cell.kind == 4) return false;
+        if (column.type != ValueType.TEXT && column.type != ValueType.MYSQL_JSON
+                && (cell.value.length() > VALUE_MAX || encodedSize(cell.value) - 4 > VALUE_MAX)) return false;
         try { value(column, cell.value); return true; }
         catch (Rejected ex) { return false; }
     }
@@ -1289,7 +1316,8 @@ public final class Worker {
         for (int i = 0; i < flags.length; i++) {
             Column column = shape.columns.get(i);
             // A PostgreSQL serial column is an ordinary default, not attidentity.
-            boolean supply = column.writable && !column.sequenceDefault && column.type != ValueType.UNKNOWN;
+            boolean supply = column.writable && !column.sequenceDefault && column.type != ValueType.UNKNOWN
+                    && column.type != ValueType.MYSQL_JSON; // Native JSON normalization is supported by cell updates.
             boolean omit = column.omittable();
             if (mysqlFamily() && shape.key.contains(i) && !column.generatedKey) {
                 // No INSERT RETURNING in the shared dialect: without a generated key, the
@@ -1369,7 +1397,7 @@ public final class Worker {
         var keys = new ArrayList<Object>();
         for (int index : shape.key) {
             Cell cell = row.get(index);
-            if (cell.kind == 2) throw new Rejected(ERROR_EDIT_UNAVAILABLE);
+            if (cell.kind != 0 && cell.kind != 1 || cell.value.length() > TEXT_MAX) throw new Rejected(ERROR_EDIT_UNAVAILABLE);
             try { keys.add(value(shape.columns.get(index), cell.value)); }
             catch (Rejected ex) { throw new Rejected(ERROR_EDIT_UNAVAILABLE); }
         }
@@ -1379,7 +1407,7 @@ public final class Worker {
     private Object value(Column column, String text) throws Rejected {
         try {
             return switch (column.type) {
-                case TEXT -> text;
+                case TEXT, MYSQL_JSON -> text;
                 case INTEGER -> integer(column, text);
                 case TINYINT_BOOLEAN -> switch (text.toLowerCase(Locale.ROOT)) {
                     case "true", "t" -> BigInteger.ONE;
@@ -1720,11 +1748,11 @@ public final class Worker {
         var metadata = rows.getMetaData();
         int i = 1;
         for (var entry : insert.supplied.entrySet()) {
-            Sample sample = sample(rows, metadata.getColumnType(i), i++, VALUE_MAX);
-            if (sample.shortened || sample.cell.kind == 3) throw new Rejected(ERROR_EDIT_CONFLICT);
+            Cell current = readCell(rows, metadata.getColumnType(i), i++, VALUE_MAX);
+            if (current.kind == 3 || current.kind == 4) throw new Rejected(ERROR_EDIT_CONFLICT);
             Object stored;
             try {
-                stored = sample.cell.kind == 2 ? null : value(insert.shape.columns.get(entry.getKey()), sample.cell.value);
+                stored = current.kind == 2 ? null : value(insert.shape.columns.get(entry.getKey()), current.value);
             } catch (Rejected ex) { throw new Rejected(ERROR_EDIT_CONFLICT); }
             if (!sameValue(entry.getValue(), stored)) throw new Rejected(ERROR_EDIT_CONFLICT);
         }
@@ -1775,8 +1803,8 @@ public final class Worker {
             if (!rows.next()) throw new Rejected(ERROR_EDIT_CONFLICT);
             var metadata = rows.getMetaData();
             for (int i = 1; i <= shape.columns.size(); i++) {
-                Sample sample = sample(rows, metadata.getColumnType(i), i, TEXT_MAX);
-                if (sample.shortened || !sample.cell.equals(row.originals.get(i - 1))) throw new Rejected(ERROR_EDIT_CONFLICT);
+                Cell current = readCell(rows, metadata.getColumnType(i), i, CELL_MAX);
+                if (!current.equals(row.originals.get(i - 1))) throw new Rejected(ERROR_EDIT_CONFLICT);
             }
             if (row.token != null && !row.token.equals(rows.getString(shape.columns.size() + 1))) {
                 throw new Rejected(ERROR_EDIT_CONFLICT);
@@ -1807,7 +1835,7 @@ public final class Worker {
             rowIndex = in.readInt();
             columnIndex = in.readInt();
             isNull = bool(in);
-            replacement = text(in, VALUE_MAX);
+            replacement = text(in, CELL_MAX, true);
             requireEnd(in);
         } catch (EOFException ex) { throw new Rejected(ERROR_INVALID); }
         Snapshot snapshot = snapshots.get(id);
@@ -1821,28 +1849,41 @@ public final class Worker {
         }
         Shape shape = snapshot.shape;
         if (rowIndex < 0 || rowIndex >= snapshot.rows.size() || columnIndex < 0 || columnIndex >= shape.columns.size()
-                || !snapshot.eligible.get(rowIndex).get(columnIndex) || !writable(shape, columnIndex)) {
+                || !snapshot.eligible.get(rowIndex).get(columnIndex)) {
             throw new Rejected(ERROR_EDIT_UNAVAILABLE);
         }
         Column column = shape.columns.get(columnIndex);
         List<Cell> row = snapshot.rows.get(rowIndex);
-        if (isNull && !column.nullable) throw new Rejected(ERROR_FILTER_VALUE);
+        if (isNull && (!column.nullable || !replacement.isEmpty())) throw new Rejected(ERROR_FILTER_VALUE);
+        boolean longText = column.type == ValueType.TEXT || column.type == ValueType.MYSQL_JSON;
+        if (!longText && (utf8Length(replacement) > VALUE_MAX || replacement.indexOf(0) >= 0)) throw new Rejected(ERROR_FILTER_VALUE);
         Object replacementValue = isNull ? null : value(column, replacement);
-        var condition = new StringJoiner(" AND ");
-        for (int key : shape.key) condition.add(shape.column(key) + " = ?");
-        String where = condition.toString();
-        var edit = new Edit(shape, row, keys(shape, row), columnIndex, replacementValue, where,
-                "UPDATE " + editSource(shape) + " SET " + shape.column(columnIndex) + " = ? WHERE " + where);
+        Object expected = !isNull && column.type == ValueType.MYSQL_JSON ? normalizeMySQLJSON(replacement) : replacementValue;
+        boolean fullRow = !hasPrimaryLocator(shape, row);
+        if (!writable(shape, columnIndex) || (fullRow && (!mysqlFamily() || !shape.mutationTable || !canLocateFullRow(shape, row)))) {
+            throw new Rejected(ERROR_EDIT_UNAVAILABLE);
+        }
+        String where = fullRow ? fullRowWhere(shape) : keyWhere(shape);
+        var edit = new Edit(shape, row, fullRow ? fullRowValues(shape, row) : keys(shape, row), columnIndex, replacementValue, expected, where,
+                "UPDATE " + editSource(shape) + " SET " + shape.column(columnIndex) + " = ? WHERE " + where + (fullRow ? " LIMIT 1" : ""));
         try {
             if (apply) {
-                snapshots.clear(); // Every write attempt consumes the current browse state.
-                out.writeLong(applyEdit(edit));
+                // Full-row matches are checked in the transaction. Known wholly rolled-back matches
+                // can be corrected without requiring the user to discard the draft.
+                out.writeLong(fullRow ? applyFullRowEdit(edit) : applyEdit(edit));
+                snapshots.clear();
             } else {
-                verifyShape(edit);
-                verifyEditRow(edit, false, false);
+                if (fullRow) {
+                    verifyMutationShape(shape);
+                    verifyFullRow(edit, edit.keys, false, false);
+                } else {
+                    verifyShape(edit);
+                    verifyEditRow(edit, edit.keys, false, false);
+                }
                 text(out, edit.sql);
             }
         } catch (SQLException ex) {
+            if (apply) snapshots.clear();
             String state = ex.getSQLState();
             if (state != null && Set.of("40001", "40P01", "42P01", "42703", "42S02", "42S22", "55P03").contains(state)) {
                 snapshots.remove(id);
@@ -1851,6 +1892,137 @@ public final class Worker {
             throw ex;
         } catch (Rejected ex) {
             if (ex.code == ERROR_EDIT_CONFLICT) snapshots.remove(id);
+            throw ex;
+        }
+    }
+
+    private static String fullRowWhere(Shape shape) {
+        var conditions = new StringJoiner(" AND ");
+        for (int i = 0; i < shape.columns.size(); i++) {
+            String column = shape.column(i);
+            ValueType type = shape.columns.get(i).type;
+            // Use bytes in a common character set, rather than a collation that folds distinct text.
+            conditions.add(type == ValueType.TEXT || type == ValueType.MYSQL_JSON
+                    ? "CAST(CAST(" + column + " AS CHAR CHARACTER SET utf8mb4) AS BINARY) <=> CAST(? AS BINARY)"
+                    : column + " <=> ?");
+        }
+        return conditions.toString();
+    }
+
+    private List<Object> fullRowValues(Shape shape, List<Cell> row) throws Rejected {
+        var values = new ArrayList<Object>(row.size());
+        for (int i = 0; i < row.size(); i++) {
+            Cell cell = row.get(i);
+            values.add(cell.kind == 2 ? null : value(shape.columns.get(i), cell.value));
+        }
+        return values;
+    }
+
+    private int beginCellTransaction(boolean gapLocks) throws SQLException, Rejected {
+        int restoreIsolation = Connection.TRANSACTION_NONE;
+        try {
+            if (gapLocks) {
+                int isolation = connection.getTransactionIsolation();
+                if (isolation == Connection.TRANSACTION_NONE) throw new Rejected(ERROR_EDIT_UNAVAILABLE);
+                if (isolation != Connection.TRANSACTION_REPEATABLE_READ && isolation != Connection.TRANSACTION_SERIALIZABLE) {
+                    connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                    restoreIsolation = isolation;
+                }
+            }
+            connection.clearWarnings();
+            connection.setAutoCommit(false);
+            return restoreIsolation;
+        } catch (SQLException ex) { discardEditConnection(ex); throw ex; }
+    }
+
+    private void endCellTransaction(boolean committed, int restoreIsolation) throws SQLException {
+        try {
+            if (!committed) connection.rollback();
+            connection.setAutoCommit(true);
+            if (restoreIsolation != Connection.TRANSACTION_NONE) connection.setTransactionIsolation(restoreIsolation);
+        } catch (SQLException ex) {
+            discardEditConnection(ex);
+            if (!committed) throw ex;
+        }
+    }
+
+    private long applyFullRowEdit(Edit edit) throws SQLException, Rejected {
+        int restoreIsolation = beginCellTransaction(true);
+        boolean committed = false;
+        try {
+            lockMutationRelation(edit.shape);
+            verifyMutationShape(edit.shape);
+            verifyFullRow(edit, edit.keys, false, true);
+            var updatedKeys = new ArrayList<>(edit.keys);
+            Object old = updatedKeys.set(edit.column, edit.expected);
+            if (!sameValue(old, edit.expected)) {
+                // Lock the expected destination too. A pre-existing match must not be mistaken
+                // for our own write if a trigger diverts the update to a different value.
+                try (var statement = missingRowStatement(editSource(edit.shape), edit.where)) {
+                    bindKeys(statement, 1, updatedKeys);
+                    try (var rows = statement.executeQuery()) {
+                        if (rows.next()) throw new Rejected(ERROR_EDIT_DUPLICATE);
+                        rejectWarnings(statement, rows);
+                    }
+                }
+            }
+            try (var statement = prepared(edit.sql)) {
+                bind(statement, 1, edit.value);
+                bindKeys(statement, 2, edit.keys);
+                if (statement.executeLargeUpdate() != 1) throw new Rejected(ERROR_EDIT_CONFLICT);
+                rejectWarnings(statement, null);
+            }
+            verifyFullRow(edit, updatedKeys, true, true);
+            connection.commit();
+            committed = true;
+            return 1;
+        } finally {
+            endCellTransaction(committed, restoreIsolation);
+        }
+    }
+
+    private void verifyFullRow(Edit edit, List<Object> locator, boolean updated, boolean lock) throws SQLException, Rejected {
+        var projection = new StringJoiner(", ");
+        for (int i = 0; i < edit.row.size(); i++) projection.add(edit.shape.projection(i));
+        String sql = "SELECT " + projection + " FROM " + editSource(edit.shape) + " WHERE " + edit.where + " LIMIT 2"
+                + (lock ? " FOR UPDATE" : "");
+        try (var statement = prepared(sql)) {
+            bindKeys(statement, 1, locator);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next()) throw new Rejected(ERROR_EDIT_CONFLICT);
+                var metadata = rows.getMetaData();
+                for (int i = 0; i < edit.row.size(); i++) {
+                    Cell current = readCell(rows, metadata.getColumnType(i + 1), i + 1, CELL_MAX);
+                    if (updated && i == edit.column) {
+                        if (current.kind == 3 || current.kind == 4) throw new Rejected(ERROR_EDIT_CONFLICT);
+                        Object stored;
+                        try { stored = current.kind == 2 ? null : value(edit.shape.columns.get(i), current.value); }
+                        catch (Rejected ex) { throw new Rejected(ERROR_EDIT_CONFLICT); }
+                        if (!sameValue(edit.expected, stored)) throw new Rejected(ERROR_EDIT_CONFLICT);
+                    } else if (!current.equals(edit.row.get(i))) {
+                        throw new Rejected(ERROR_EDIT_CONFLICT);
+                    }
+                }
+                if (rows.next()) throw new Rejected(updated ? ERROR_EDIT_CONFLICT : ERROR_EDIT_AMBIGUOUS);
+                rejectWarnings(statement, rows);
+            }
+        }
+    }
+
+    private String normalizeMySQLJSON(String replacement) throws SQLException, Rejected, IOException {
+        // MySQL stores native JSON in binary form; its own parser determines whitespace and key order.
+        // Bind the user's text unchanged and verify the resulting value against that same normalization.
+        try (var statement = prepared("SELECT CAST(CAST(? AS JSON) AS CHAR CHARACTER SET utf8mb4)")) {
+            statement.setString(1, replacement);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next()) throw new Rejected(ERROR_FILTER_VALUE);
+                Cell normalized = readCell(rows, Types.VARCHAR, 1, CELL_MAX);
+                if (normalized.kind == 4) throw new Rejected(ERROR_GRID_ROW_SIZE);
+                rejectWarnings(statement, rows);
+                return normalized.value;
+            }
+        } catch (SQLException ex) {
+            if (ex.getErrorCode() == 3140 || ex.getErrorCode() == 3141) throw new Rejected(ERROR_FILTER_VALUE);
             throw ex;
         }
     }
@@ -1865,12 +2037,18 @@ public final class Worker {
     private long applyEdit(Edit edit) throws SQLException, Rejected, IOException {
         // Only a pristine, idle browse session can enter here. Never commit or toggle
         // auto-commit on an unrelated JDBC or raw-SQL transaction.
-        try { connection.setAutoCommit(false); }
-        catch (SQLException ex) { discardEditConnection(ex); throw ex; }
+        int keyPosition = edit.shape.key.indexOf(edit.column);
+        int restoreIsolation = beginCellTransaction(keyPosition >= 0);
         boolean committed = false;
         try {
-            verifyEditRow(edit, true, false); // Holds the row and relation locks until commit/rollback.
+            verifyEditRow(edit, edit.keys, true, false); // Holds the row and relation locks until commit/rollback.
             verifyShape(edit); // Recheck identity, full PK, columns and InnoDB under the relation lock.
+            List<Object> resultKeys = edit.keys;
+            if (keyPosition >= 0) {
+                resultKeys = new ArrayList<>(edit.keys);
+                resultKeys.set(keyPosition, edit.expected);
+                verifyKeyDestination(edit, resultKeys);
+            }
             long affected;
             try (var statement = prepared(edit.sql)) {
                 bind(statement, 1, edit.value);
@@ -1880,18 +2058,33 @@ public final class Worker {
             }
             // In permissive SQL modes, reject silent coercion or substitution rather than
             // committing a different value from the requested correction.
-            verifyEditRow(edit, false, true);
+            flushDeferredConstraints();
+            verifyEditRow(edit, resultKeys, false, true);
             connection.commit();
             committed = true;
             return affected;
         } finally {
-            try {
-                if (!committed) connection.rollback();
-                connection.setAutoCommit(true);
-            } catch (SQLException ex) {
-                // setAutoCommit(true) can itself commit, so never call it after a failed rollback.
-                discardEditConnection(ex);
-                if (!committed) throw ex;
+            endCellTransaction(committed, restoreIsolation);
+        }
+    }
+
+    private void verifyKeyDestination(Edit edit, List<Object> resultKeys) throws SQLException, Rejected {
+        var columns = new StringJoiner(", ");
+        for (int key : edit.shape.key) columns.add(edit.shape.projection(key));
+        String sql = "SELECT " + columns + " FROM " + editSource(edit.shape) + " WHERE " + edit.where + " LIMIT 2 FOR UPDATE";
+        try (var statement = prepared(sql)) {
+            bindKeys(statement, 1, resultKeys);
+            try (var result = statement.executeQuery()) {
+                if (result.next()) {
+                    var metadata = result.getMetaData();
+                    int i = 1;
+                    for (int key : edit.shape.key) {
+                        Cell current = readCell(result, metadata.getColumnType(i), i++, 4 * TEXT_MAX);
+                        if (!current.equals(edit.row.get(key))) throw new Rejected(ERROR_EDIT_DUPLICATE);
+                    }
+                    if (result.next()) throw new Rejected(ERROR_EDIT_DUPLICATE);
+                }
+                rejectWarnings(statement, result);
             }
         }
     }
@@ -1906,7 +2099,7 @@ public final class Worker {
         for (Object key : keys) bind(statement, parameter++, key);
     }
 
-    private void verifyEditRow(Edit edit, boolean lock, boolean checkReplacement) throws SQLException, Rejected, IOException {
+    private void verifyEditRow(Edit edit, List<Object> locator, boolean lock, boolean checkReplacement) throws SQLException, Rejected, IOException {
         Shape shape = edit.shape;
         var projection = new StringJoiner(", ");
         for (int key : shape.key) projection.add(shape.projection(key));
@@ -1914,24 +2107,26 @@ public final class Worker {
         String sql = "SELECT " + projection + " FROM " + editSource(shape) + " WHERE " + edit.where + " LIMIT 2"
                 + (lock ? " FOR UPDATE" : "");
         try (var statement = prepared(sql)) {
-            bindKeys(statement, 1, edit.keys);
+            bindKeys(statement, 1, locator);
             try (var result = statement.executeQuery()) {
                 if (!result.next()) throw new Rejected(ERROR_EDIT_CONFLICT);
                 var metadata = result.getMetaData();
                 int i = 1;
                 for (int key : shape.key) {
-                    Sample current = sample(result, metadata.getColumnType(i), i++, TEXT_MAX);
-                    if (current.shortened || !current.cell.equals(edit.row.get(key))) throw new Rejected(ERROR_EDIT_CONFLICT);
+                    if (checkReplacement && key == edit.column) { i++; continue; } // Checked in the target projection below.
+                    Cell current = readCell(result, metadata.getColumnType(i), i++, 4 * TEXT_MAX);
+                    if (!current.equals(edit.row.get(key))) throw new Rejected(ERROR_EDIT_CONFLICT);
                 }
-                Sample current = sample(result, metadata.getColumnType(i), i, checkReplacement ? VALUE_MAX : TEXT_MAX);
-                if (current.shortened || result.next()) throw new Rejected(ERROR_EDIT_CONFLICT);
+                Cell current = readCell(result, metadata.getColumnType(i), i, CELL_MAX);
+                if (current.kind == 4 || result.next()) throw new Rejected(ERROR_EDIT_CONFLICT);
+                rejectWarnings(statement, result);
                 if (!checkReplacement) {
-                    if (!current.cell.equals(edit.row.get(edit.column))) throw new Rejected(ERROR_EDIT_CONFLICT);
+                    if (!current.equals(edit.row.get(edit.column))) throw new Rejected(ERROR_EDIT_CONFLICT);
                 } else {
                     Object stored;
-                    try { stored = current.cell.kind == 2 ? null : value(shape.columns.get(edit.column), current.cell.value); }
+                    try { stored = current.kind == 2 ? null : value(shape.columns.get(edit.column), current.value); }
                     catch (Rejected ex) { throw new Rejected(ERROR_EDIT_CONFLICT); }
-                    if (!sameValue(edit.value, stored)) throw new Rejected(ERROR_EDIT_CONFLICT);
+                    if (!sameValue(edit.expected, stored)) throw new Rejected(ERROR_EDIT_CONFLICT);
                 }
             }
         }
@@ -1968,6 +2163,11 @@ public final class Worker {
 
     private static String quote(String value, String quote) { return quote + value.replace(quote, quote + quote) + quote; }
 
+    private void streamRows(Statement statement) throws SQLException {
+        // Connector/J otherwise buffers every row of a page, even once the byte budget has been reached.
+        if (engine == Engine.MYSQL) statement.setFetchSize(Integer.MIN_VALUE);
+    }
+
     private QueryResult execute(String sql, boolean preview) throws SQLException, Rejected, IOException {
         if (sql.isBlank()) throw new Rejected(ERROR_INVALID);
         boolean sqlite = engine == Engine.SQLITE;
@@ -1976,8 +2176,9 @@ public final class Worker {
         try (var statement = connection.createStatement()) {
             statement.setMaxRows(limit + 1);
             statement.setQueryTimeout(15);
+            if (preview) streamRows(statement);
             if (sqlite) try (var result = statement.executeQuery(sql)) { return records(result, limit); }
-            if (!statement.execute(sql)) return new QueryResult(List.of(), List.of(), false, false, statement.getLargeUpdateCount());
+            if (!statement.execute(sql)) return new QueryResult(List.of(), List.of(), false, statement.getLargeUpdateCount());
             try (var result = statement.getResultSet()) { return records(result, limit); }
         }
     }
@@ -1994,94 +2195,107 @@ public final class Worker {
         if (count > COL_MAX) throw new Rejected(ERROR_RANGE);
         var columns = new ArrayList<String>();
         var rows = new ArrayList<List<Cell>>();
-        boolean more = false, shortened = false;
-        int bytes = 0;
+        boolean more = false;
+        int budget = GRID_REPLY_MAX - 32 - reserved;
         for (int i = 1; i <= count; i++) {
             String name = metadata.getColumnLabel(i + hidden);
             if (name == null) name = "";
-            if (name.length() > TEXT_MAX) { shortened = true; name = name.substring(0, TEXT_MAX) + "…"; }
             columns.add(name);
-            bytes += encodedSize(name);
+            budget -= 4 + utf8Length(name);
+            if (budget < 0) throw new Rejected(ERROR_GRID_ROW_SIZE);
         }
         while (set.next()) {
             if (rows.size() == limit) { more = true; break; }
-            var row = new ArrayList<Cell>();
+            var row = new ArrayList<Cell>(count);
+            String token = deleteTokens == null ? null : set.getString(1);
             BitSet complete = completeCells == null ? null : new BitSet(count);
-            boolean rowShortened = false;
             for (int i = 1; i <= count; i++) {
                 // SQLite's types are per value; re-read metadata on the active row rather than assuming the first row's type.
-                Sample field = sample(set, metadata.getColumnType(i + hidden), i + hidden, TEXT_MAX, completeCells == null);
-                row.add(field.cell);
-                if (complete != null && !field.shortened) complete.set(i - 1);
-                rowShortened |= field.shortened;
-                bytes += 1 + encodedSize(field.cell.value);
-                if (bytes > REPLY_MAX - 32 - reserved) { more = true; break; }
+                Cell field = readCell(set, metadata.getColumnType(i + hidden), i + hidden, CELL_MAX);
+                if (complete != null && field.kind != 4) complete.set(i - 1);
+                budget -= 5 + utf8Length(field.value);
+                if (budget < 0) {
+                    // Cut only between rows. A first row that cannot fit must not become an empty, unpageable result.
+                    if (rows.isEmpty()) throw new Rejected(ERROR_GRID_ROW_SIZE);
+                    more = true;
+                    break;
+                }
+                row.add(field);
             }
-            shortened |= rowShortened;
             if (more) break;
             if (completeCells != null) completeCells.add(complete);
-            if (deleteTokens != null) deleteTokens.add(set.getString(1));
+            if (deleteTokens != null) deleteTokens.add(token);
             rows.add(row);
         }
-        return new QueryResult(columns, rows, more, shortened, -1);
+        return new QueryResult(columns, rows, more, -1);
     }
 
-    private static Sample sample(ResultSet set, int type, int index, int limit) throws SQLException, IOException {
-        return sample(set, type, index, limit, false);
-    }
-
-    private static Sample sample(ResultSet set, int type, int index, int limit, boolean legacy) throws SQLException, IOException {
-        return switch (type) {
-            case Types.BLOB, Types.BINARY, Types.VARBINARY, Types.LONGVARBINARY -> {
-                try (var stream = set.getBinaryStream(index)) {
-                    if (stream == null) yield new Sample(cell(2, ""), false);
-                    byte[] bytes = stream.readNBytes(33);
-                    boolean shortened = bytes.length > 32;
-                    yield new Sample(cell(3, HexFormat.of().formatHex(bytes, 0, Math.min(32, bytes.length)) + (shortened ? "…" : "")), shortened);
-                }
-            }
-            case Types.TINYINT, Types.SMALLINT, Types.INTEGER, Types.BIGINT, Types.NUMERIC, Types.DECIMAL, Types.FLOAT, Types.REAL, Types.DOUBLE -> {
-                String value = set.getString(index);
-                boolean shortened = value != null && value.length() > limit + (legacy ? 1 : 0);
-                yield new Sample(cell(1, shortened ? value.substring(0, limit) + "…" : value), shortened);
-            }
-            default -> {
-                if (!legacy) {
-                    switch (type) {
-                        case Types.BOOLEAN, Types.BIT, Types.DATE, Types.TIME, Types.TIME_WITH_TIMEZONE,
-                             Types.TIMESTAMP, Types.TIMESTAMP_WITH_TIMEZONE -> {
-                            yield sampledString(set.getString(index), limit);
-                        }
-                        default -> { }
+    private Cell readCell(ResultSet set, int type, int index, int limit) throws SQLException {
+        try {
+            return switch (type) {
+                case Types.BLOB, Types.BINARY, Types.VARBINARY, Types.LONGVARBINARY -> {
+                    try (var stream = set.getBinaryStream(index)) {
+                        if (stream == null) yield cell(2, "");
+                        byte[] bytes = stream.readNBytes(limit / 2 + 1);
+                        yield bytes.length > limit / 2 ? OVERSIZED_CELL : cell(3, HexFormat.of().formatHex(bytes));
                     }
                 }
-                try (Reader reader = set.getCharacterStream(index)) {
-                    if (reader == null) yield new Sample(cell(2, ""), false);
-                    char[] chars = new char[limit + 1];
-                    int length = 0;
-                    for (int read; length < chars.length && (read = reader.read(chars, length, chars.length - length)) > 0; ) length += read;
-                    boolean shortened = length > limit;
-                    int end = Math.min(limit, length);
-                    if (!legacy && shortened && Character.isHighSurrogate(chars[end - 1])) end--;
-                    yield new Sample(cell(0, new String(chars, 0, end) + (shortened ? "…" : "")), shortened);
-                } catch (SQLDataException | SQLFeatureNotSupportedException ex) {
-                    if (legacy) throw ex;
-                    yield sampledString(set.getString(index), limit);
+                case Types.TINYINT, Types.SMALLINT, Types.INTEGER, Types.BIGINT, Types.NUMERIC,
+                     Types.DECIMAL, Types.FLOAT, Types.REAL, Types.DOUBLE -> boundedCell(1, set.getString(index), limit);
+                // Connector/J implements getCharacterStream via byte conversion, which these types may reject.
+                case Types.BOOLEAN, Types.DATE, Types.TIME, Types.TIME_WITH_TIMEZONE,
+                     Types.TIMESTAMP, Types.TIMESTAMP_WITH_TIMEZONE -> boundedCell(0, set.getString(index), limit);
+                case Types.BIT -> {
+                    String value = set.getString(index);
+                    // Connector/J renders the top half of BIT(64) as a signed long. Do not change signed TINYINT(1).
+                    if (engine == Engine.MYSQL && value != null && value.startsWith("-") && set.getMetaData().getPrecision(index) == Long.SIZE) {
+                        value = Long.toUnsignedString(Long.parseLong(value));
+                    }
+                    yield boundedCell(0, value, limit);
                 }
-            }
-        };
+                default -> {
+                    try (Reader reader = set.getCharacterStream(index)) {
+                        if (reader == null) yield cell(2, "");
+                        var text = new StringBuilder();
+                        char[] chars = new char[1024];
+                        while (text.length() <= limit) {
+                            int count = reader.read(chars, 0, Math.min(chars.length, limit + 1 - text.length()));
+                            if (count < 0) break;
+                            if (count == 0) throw new IOException("JDBC reader made no progress");
+                            text.append(chars, 0, count);
+                        }
+                        yield text.length() > limit ? OVERSIZED_CELL : boundedCell(0, text.toString(), limit);
+                    } catch (SQLDataException | SQLFeatureNotSupportedException ex) {
+                        yield boundedCell(0, set.getString(index), limit);
+                    }
+                }
+            };
+        } catch (IOException ex) {
+            throw new SQLException("Unable to read the complete JDBC value", "58030", ex);
+        }
     }
 
-    private static Sample sampledString(String value, int limit) {
-        boolean shortened = value != null && value.length() > limit;
-        int end = shortened && Character.isHighSurrogate(value.charAt(limit - 1)) ? limit - 1 : limit;
-        return new Sample(cell(0, shortened ? value.substring(0, end) + "…" : value), shortened);
+    private static Cell boundedCell(int kind, String value, int limit) throws SQLException {
+        return value != null && (value.length() > limit || utf8Length(value) > limit) ? OVERSIZED_CELL : cell(kind, value);
+    }
+
+    private static int utf8Length(String value) throws SQLException {
+        int bytes = 0;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x80) bytes++;
+            else if (c < 0x800) bytes += 2;
+            else if (!Character.isSurrogate(c)) bytes += 3;
+            else if (Character.isHighSurrogate(c) && i + 1 < value.length() && Character.isLowSurrogate(value.charAt(++i))) bytes += 4;
+            else throw new SQLException("Invalid Unicode in JDBC result", "22021");
+        }
+        return bytes;
     }
 
     private static Cell cell(int kind, String value) { return value == null ? new Cell(2, "") : new Cell(kind, value); }
 
     private static void writeResult(DataOutputStream out, QueryResult result) throws IOException {
-        out.writeBoolean(result.more); out.writeBoolean(result.shortened); out.writeLong(result.updates);
+        out.writeBoolean(result.more); out.writeLong(result.updates);
         out.writeInt(result.columns.size());
         for (String column : result.columns) text(out, column);
         out.writeInt(result.rows.size());
@@ -2095,13 +2309,17 @@ public final class Worker {
         return bytes;
     }
 
-    private static String text(DataInputStream in, int limit) throws IOException, Rejected {
+    private static String text(DataInputStream in, int limit) throws IOException, Rejected { return text(in, limit, false); }
+
+    private static String text(DataInputStream in, int limit, boolean allowNUL) throws IOException, Rejected {
         int size = in.readInt();
         if (size < 0 || size > limit) throw new Rejected(ERROR_INVALID);
         byte[] bytes = in.readNBytes(size);
         if (bytes.length != size) throw new Rejected(ERROR_INVALID);
         String value = new String(bytes, StandardCharsets.UTF_8);
-        if (value.indexOf(0) >= 0 || !Arrays.equals(bytes, value.getBytes(StandardCharsets.UTF_8))) throw new Rejected(ERROR_INVALID);
+        if ((!allowNUL && value.indexOf(0) >= 0) || !Arrays.equals(bytes, value.getBytes(StandardCharsets.UTF_8))) {
+            throw new Rejected(ERROR_INVALID);
+        }
         return value;
     }
 

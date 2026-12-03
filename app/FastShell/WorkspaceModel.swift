@@ -62,6 +62,12 @@ struct SSHChallenge: Equatable, Identifiable {
 enum SessionPane { case left, right }
 enum SessionTabCloseScope { case all, left, right, others }
 
+enum WorkbenchContent: Hashable {
+    case terminal, database, drivers, rdp
+
+    static let auxiliaryOrder: [Self] = [.database, .rdp, .drivers]
+}
+
 struct SessionLayout {
     var left: UInt64?
     var right: UInt64?
@@ -69,6 +75,39 @@ struct SessionLayout {
     fileprivate var rightPaneID: UUID?
     var isSplit: Bool { rightPaneID != nil }
     var selectedID: UInt64? { self[focused] }
+    var selectedContent: WorkbenchContent { content(in: focused) }
+    var hasAuxiliaryTabs: Bool { !auxiliaryPanes.isEmpty }
+    var tabCount: Int { tabIDs.count + auxiliaryPanes.count }
+
+    func auxiliaryTabs(in pane: SessionPane) -> [WorkbenchContent] {
+        WorkbenchContent.auxiliaryOrder.filter { auxiliaryPanes[$0] == pane }
+    }
+
+    private var auxiliaryPanes: [WorkbenchContent: SessionPane] = [:]
+    // Each auxiliary page has one home. Each pane remembers its previous auxiliary
+    // selections until the user selects a Shell in that pane.
+    private var auxiliaryHistory: [SessionPane: [WorkbenchContent]] = [:]
+
+    func content(in pane: SessionPane) -> WorkbenchContent { auxiliaryHistory[pane]?.last ?? .terminal }
+    func pane(for page: WorkbenchContent) -> SessionPane? { auxiliaryPanes[page] }
+
+    fileprivate mutating func selectShell(in pane: SessionPane) {
+        auxiliaryHistory[pane] = nil
+        focused = pane
+    }
+
+    fileprivate mutating func selectContent(_ page: WorkbenchContent, in pane: SessionPane) {
+        if page == .terminal { selectShell(in: pane); return }
+        removeContent(page)
+        auxiliaryPanes[page] = pane
+        auxiliaryHistory[pane, default: []].append(page)
+        focused = pane
+    }
+
+    fileprivate mutating func removeContent(_ page: WorkbenchContent) {
+        guard let pane = auxiliaryPanes.removeValue(forKey: page) else { return }
+        auxiliaryHistory[pane]?.removeAll { $0 == page }
+    }
 
     private var leftTabs: [UInt64] = []
     private var rightTabs: [UInt64] = []
@@ -95,6 +134,9 @@ struct SessionLayout {
     }
 
     fileprivate mutating func collapseSplit() {
+        let history = auxiliaryHistory[focused] ?? []
+        auxiliaryHistory = [.left: history]
+        for page in Array(auxiliaryPanes.keys) { auxiliaryPanes[page] = .left }
         left = selectedID ?? left ?? right
         self[tabsIn: .left] = tabIDs
         self[tabsIn: .right] = []
@@ -211,6 +253,7 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var controlsEnabled = true
     @Published private(set) var catalogChange = UUID()
 
+    private var rdpSessions: [UUID: RDPSessionModel] = [:]
     private var initialConnections: [UUID: ConnectionProfile] = [:]
     private var workspaceWindows: [UUID: SavedWorkspace.Window] = [:]
     private var shownWindows: Set<UUID> = []
@@ -375,7 +418,8 @@ final class WorkspaceModel: ObservableObject {
         tools.removeValue(forKey: event.value)
         let messages: [Int32: String] = [1: "该服务器未提供此功能。", 2: "请求超时，远端操作结果可能需要刷新确认。",
             3: "服务器拒绝请求或权限不足。", 4: "目标已存在，未覆盖。", 5: "服务器响应无效或超出大小上限。",
-            6: "远端路径不存在。", 7: "无法读取或写入本地文件。", 8: "此操作在当前服务器上不可安全执行。"]
+            6: "远端路径不存在。", 7: "无法读取或写入本地文件。", 8: "此操作在当前服务器上不可安全执行。",
+            10: "远端文件在编辑期间已发生变化，未覆盖。请重新打开远端文件并合并修改。"]
         if event.signal == 0 { entry.reply.resume(returning: event.bytes) }
         else if event.signal == 9 { entry.reply.resume(throwing: CancellationError()) }
         else {
@@ -513,7 +557,19 @@ final class WorkspaceModel: ObservableObject {
 
     func restoredDirectory(for id: UInt64) -> String? { tabs.first(where: { $0.id == id })?.lastRemoteDirectory }
 
+    func rdpSession(in window: UUID) -> RDPSessionModel {
+        if let session = rdpSessions[window] { return session }
+        let session = RDPSessionModel(store: store)
+        rdpSessions[window] = session
+        return session
+    }
+
+    func closeAllRDP() {
+        rdpSessions.values.forEach { $0.close() }
+    }
+
     func closeWindow(_ window: UUID) {
+        rdpSessions.removeValue(forKey: window)?.close()
         let ids = layout(in: window).tabIDs
         shownWindows.remove(window)
         windows.removeValue(forKey: window)
@@ -529,15 +585,46 @@ final class WorkspaceModel: ObservableObject {
             layout.collapseSplit()
         } else {
             layout.rightPaneID = UUID()
-            if let id = tabs.last(where: { $0.windowID == window && $0.id != layout.left })?.id {
+            let shellFocused = layout.selectedContent == .terminal
+            let alternative = layout[tabsIn: .left].last { $0 != layout.left }
+            if let id = shellFocused ? alternative : (layout.left ?? alternative) {
                 layout.removeTabs([id], from: .left)
                 layout[tabsIn: .right] = [id]
                 layout.right = id
             }
-            layout.focused = .right
+            if shellFocused { layout.focused = .right }
         }
         windows[window] = layout
         updateNotice(in: window, for: layout.selectedID)
+    }
+
+    func showContent(_ page: WorkbenchContent, in window: UUID) {
+        guard var layout = windows[window] else { return }
+        layout.selectContent(page, in: layout.pane(for: page) ?? layout.focused)
+        windows[window] = layout
+        updateNotice(in: window, for: layout.selectedID)
+    }
+
+    func moveContent(_ page: WorkbenchContent, to pane: SessionPane, in window: UUID) {
+        guard controlsEnabled, page != .terminal, var layout = windows[window],
+              let source = layout.pane(for: page) else { return }
+        if !layout.isSplit {
+            layout.rightPaneID = UUID()
+            if pane == .left, let id = layout.left ?? layout[tabsIn: .left].last {
+                layout.removeTabs([id], from: .left)
+                layout[tabsIn: .right] = [id]
+                layout.right = id
+            }
+        } else if source == pane { return }
+        layout.selectContent(page, in: pane)
+        windows[window] = layout
+        updateNotice(in: window, for: layout.selectedID)
+    }
+
+    func removeContent(_ page: WorkbenchContent, in window: UUID) {
+        guard var layout = windows[window], layout.pane(for: page) != nil else { return }
+        layout.removeContent(page)
+        windows[window] = layout
     }
 
     func moveTab(_ id: UInt64, to pane: SessionPane, in window: UUID) {
@@ -561,7 +648,7 @@ final class WorkspaceModel: ObservableObject {
             layout[tabsIn: pane].append(id)
         }
         layout[pane] = id
-        layout.focused = pane
+        layout.selectShell(in: pane)
         windows[window] = layout
         updateNotice(in: window, for: id)
     }
@@ -776,14 +863,23 @@ final class WorkspaceModel: ObservableObject {
         guard let tab = tabs.first(where: { $0.id == id }), var layout = windows[tab.windowID],
               let target = layout.pane(containing: id) else { return }
         layout[target] = id
-        layout.focused = target
+        layout.selectShell(in: target)
         windows[tab.windowID] = layout
         updateNotice(in: tab.windowID, for: id)
     }
 
     func select(number: Int, in window: UUID) {
-        let ids = layout(in: window).tabIDs
-        if number > 0, number <= ids.count { select(ids[number - 1]) }
+        guard number > 0 else { return }
+        let layout = layout(in: window)
+        var offset = number - 1
+        for pane in [SessionPane.left, .right] {
+            let shells = layout[tabsIn: pane]
+            if shells.indices.contains(offset) { select(shells[offset]); return }
+            offset -= shells.count
+            let auxiliary = layout.auxiliaryTabs(in: pane)
+            if auxiliary.indices.contains(offset) { showContent(auxiliary[offset], in: window); return }
+            offset -= auxiliary.count
+        }
     }
 
     func tabIDs(toClose scope: SessionTabCloseScope, relativeTo id: UInt64, in window: UUID) -> [UInt64] {
@@ -829,14 +925,15 @@ final class WorkspaceModel: ObservableObject {
         layout.removeTabs(closedIDs, from: .left)
         layout.removeTabs(closedIDs, from: .right)
         let reset = resetEmptyLayout && layout.tabIDs.isEmpty
-        if reset {
+        if reset && !layout.hasAuxiliaryTabs {
             layout = SessionLayout()
-        } else if hadRightTabs, layout[tabsIn: .right].isEmpty {
+        } else if hadRightTabs, layout[tabsIn: .right].isEmpty, !layout.hasAuxiliaryTabs {
             // Only closing an occupied right pane should undo a split; a new empty split is intentional.
             layout.collapseSplit()
-        } else if previousSelection != layout.selectedID, layout.selectedID == nil, layout.isSplit {
+        } else if previousSelection != layout.selectedID, layout.selectedID == nil, layout.isSplit,
+                  layout.selectedContent == .terminal {
             let other: SessionPane = layout.focused == .left ? .right : .left
-            if layout[other] != nil { layout.focused = other }
+            if layout[other] != nil || layout.content(in: other) != .terminal { layout.focused = other }
         }
         windows[window] = layout
         if reset || previousSelection != layout.selectedID { updateNotice(in: window, for: layout.selectedID) }

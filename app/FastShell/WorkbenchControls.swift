@@ -13,11 +13,25 @@ enum FastShellBrand {
     }()
 
     static func showAbout() {
-        if let icon {
-            NSApp.orderFrontStandardAboutPanel(options: [.applicationIcon: icon])
-        } else {
-            NSApp.orderFrontStandardAboutPanel(nil)
-        }
+        let email = "fp4u5h7k@gmail.com"
+        let titleStyle = NSMutableParagraphStyle()
+        titleStyle.alignment = .center
+        let credits = NSMutableAttributedString(string: "一个不止 Shell 的 Shell 工具\n\n", attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .paragraphStyle: titleStyle,
+        ])
+        credits.append(NSAttributedString(string: "Powered by LYX\n联系邮箱：", attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .paragraphStyle: titleStyle,
+        ]))
+        credits.append(NSAttributedString(string: email, attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .paragraphStyle: titleStyle,
+            .link: URL(string: "mailto:\(email)")!,
+        ]))
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [.credits: credits]
+        if let icon { options[.applicationIcon] = icon }
+        NSApp.orderFrontStandardAboutPanel(options: options)
     }
 }
 
@@ -87,6 +101,23 @@ struct WorkbenchActivityLine: View {
     static func color(_ hex: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,
                 blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+}
+
+@MainActor
+enum SavedPasswordClipboard {
+    static func copy(_ password: String, to board: NSPasteboard = .general) -> Bool {
+        let item = NSPasteboardItem()
+        item.setString(password, forType: .string)
+        item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+        board.prepareForNewContents(with: .currentHostOnly)
+        guard board.writeObjects([item]) else { return false }
+        let change = board.changeCount
+        Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(45)) } catch { return }
+            if board.changeCount == change { board.clearContents() }
+        }
+        return true
     }
 }
 
@@ -284,7 +315,7 @@ private struct ServerIconGlyph: View {
     let size: CGFloat
 
     var body: some View {
-        Image(preset.assetName).renderingMode(.template)
+        (preset == .desktop ? Image(systemName: "display") : Image(preset.assetName)).renderingMode(.template)
             .resizable().scaledToFit().frame(width: size, height: size)
             .accessibilityHidden(true)
     }

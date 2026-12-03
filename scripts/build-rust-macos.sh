@@ -23,7 +23,8 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/build/rust}"
 destination="${BUILT_PRODUCTS_DIR:-$root/build/rust-library}"
 cargo_command=(cargo)
 manifest="$root/core/Cargo.toml"
-# Pure-local builds and standalone regressions remain on the local-only workspace.
+# Match the RDP archive's Rust runtime when both archives link into the app.
+# Standalone PTY regressions still use the default toolchain and local-only workspace.
 if [[ "${FASTSHELL_EXPERIMENTAL_SSH:-0}" == 1 ]]; then
   scratch="$(mktemp -d)"
   trap 'rm -rf "$scratch"' EXIT
@@ -31,6 +32,9 @@ if [[ "${FASTSHELL_EXPERIMENTAL_SSH:-0}" == 1 ]]; then
   cargo_command=(cargo +1.100.0 --config "patch.crates-io.russh.path=\"$upstream\"")
   manifest="$root/core/ssh-app/Cargo.toml"
   export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/experimental-ssh"
+elif [[ "${1:-}" == --app ]]; then
+  cargo_command=(cargo +1.100.0)
+  export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/app-local"
 fi
 args=(build --manifest-path "$manifest" --locked -p fastshell-core --target aarch64-apple-darwin)
 profile=debug

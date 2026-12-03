@@ -53,9 +53,30 @@ private struct ConnectionsDocument: FileDocument {
 
 @MainActor
 struct ConnectionMigrationPanel: View {
-    private enum Source { case openSSH, fastShell }
+    private enum Source: Sendable {
+        case openSSH, fastShell, navicat
+
+        var cap: Int {
+            switch self {
+            case .openSSH: OpenSSHConfigImport.maxInputBytes
+            case .fastShell: ConnectionArchive.maxBytes
+            case .navicat: NavicatConfigImport.maxBytes
+            }
+        }
+
+        var fileTypes: [UTType] {
+            switch self {
+            case .openSSH: [.item]
+            case .fastShell: [.json]
+            case .navicat: [UTType(filenameExtension: "ncx") ?? .data]
+            }
+        }
+    }
     let store: ProfileStore
+    let groups: [ConnectionGroup]
     let didImport: () -> Void
+    let didImportDatabases: (UUID?) -> Void
+    @EnvironmentObject private var databases: DatabaseWorkbenchModel
     @Environment(\.dismiss) private var dismiss
     @State private var source = Source.openSSH
     @State private var picking = false
@@ -63,6 +84,11 @@ struct ConnectionMigrationPanel: View {
     @State private var document: ConnectionsDocument?
     @State private var preview: OpenSSHConfigImport.Preview?
     @State private var archive: ConnectionArchive?
+    @State private var ncx: [NavicatConfigImport.Entry]?
+    @State private var selectedNCX: Set<Int> = []
+    @State private var saveNCXPasswords = true
+    @State private var destinationGroup: UUID?
+    @State private var importSummary: String?
     @State private var selected: Set<String> = []
     @State private var busy = false
     @State private var message: String?
@@ -71,13 +97,14 @@ struct ConnectionMigrationPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("配置导入与迁移").font(.title3.weight(.semibold))
-            Text("仅迁移连接配置。不会读取私钥，也不会导入或导出密码、私钥内容或主机信任记录。")
+            Text("先预览，再确认导入。导入不会连接服务器，导出不包含凭据或主机信任记录。")
                 .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
             HStack(spacing: 7) {
-                WorkbenchAction("选择 OpenSSH 配置…") { choose(.openSSH) }
-                WorkbenchAction("选择 FastShell 配置…") { choose(.fastShell) }
+                WorkbenchAction("OpenSSH…", compact: true) { choose(.openSSH) }
+                WorkbenchAction("FastShell JSON…", compact: true) { choose(.fastShell) }
+                WorkbenchAction("Navicat NCX…", compact: true) { choose(.navicat) }
                 Spacer(minLength: 0)
-                WorkbenchAction("导出 FastShell 配置…") { export() }
+                WorkbenchAction("导出 FastShell 配置…", compact: true) { export() }
             }.disabled(busy)
             if let preview {
                 ScrollView {
@@ -103,22 +130,28 @@ struct ConnectionMigrationPanel: View {
                     }.frame(maxHeight: 175)
                 }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                     .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
+            } else if let ncx {
+                navicatPreview(ncx)
+            } else if let importSummary {
+                note(importSummary).frame(maxWidth: .infinity, minHeight: 100, alignment: .leading)
+                    .accessibilityAddTraits(.updatesFrequently)
             } else {
-                note("可选择 ~/.ssh/config 或 FastShell 导出的 JSON。先预览，再确认导入。")
+                note("选择 OpenSSH 配置、FastShell 导出的 JSON，或 Navicat 导出的 .ncx 文件。")
                     .frame(maxWidth: .infinity, minHeight: 100, alignment: .leading)
             }
             if let message { note(message, warning: true).accessibilityAddTraits(.updatesFrequently) }
             WorkbenchFormActions {
                 WorkbenchAction("关闭", shortcut: .cancelAction) { dismiss() }.disabled(busy)
-                if preview != nil || archive != nil {
-                    WorkbenchAction(busy ? "处理中…" : "确认导入", primary: true) { performImport() }
-                        .disabled(busy || (archive == nil && selected.isEmpty))
+                if preview != nil || archive != nil || ncx != nil {
+                    WorkbenchAction(busy ? "处理中…" : "确认导入", primary: true) {
+                        if ncx == nil { performImport() } else { importNavicat() }
+                    }.disabled(busy || (ncx != nil ? selectedNCX.isEmpty : archive == nil && selected.isEmpty))
                 }
             }
         }.padding(18).frame(width: 600)
             .background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
             .interactiveDismissDisabled(busy)
-            .fileImporter(isPresented: $picking, allowedContentTypes: source == .openSSH ? [.item] : [.json]) { result in
+            .fileImporter(isPresented: $picking, allowedContentTypes: source.fileTypes) { result in
                 let kind = source
                 switch result {
                 case let .success(url): read(url, as: kind)
@@ -129,6 +162,51 @@ struct ConnectionMigrationPanel: View {
                 if case .failure = result { message = "未能写入导出文件。" }
                 document = nil
             }
+    }
+
+    private func navicatPreview(_ entries: [NavicatConfigImport.Entry]) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 5) {
+                    if entries.isEmpty { note("没有可预览的连接条目。") }
+                    ForEach(entries) { entry in navicatRow(entry) }
+                }.padding(9)
+            }.frame(minHeight: 170, maxHeight: 300)
+                .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
+            HStack(spacing: 8) {
+                Text("导入到分组").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                WorkbenchDropdown("导入到分组", selection: $destinationGroup,
+                                  choices: ConnectionGroupTree(groups).choices)
+                    .frame(maxWidth: 190)
+                Spacer()
+                Text("已选 \(selectedNCX.count) 项").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+            }
+            Toggle("将文件中兼容的密码加密保存在本机", isOn: $saveNCXPasswords).toggleStyle(.checkbox)
+                .font(.system(size: 12)).disabled(!entries.contains { $0.profile != nil && $0.hasPassword })
+            note("兼容 Navicat 12/15+ 格式。未导出或无法解密的密码需重新输入；普通连接使用默认连接方式。")
+        }.disabled(busy)
+    }
+
+    private func navicatRow(_ entry: NavicatConfigImport.Entry) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Toggle(isOn: Binding(get: { selectedNCX.contains(entry.id) }, set: { value in
+                if value { selectedNCX.insert(entry.id) } else { selectedNCX.remove(entry.id) }
+            })) { Text(verbatim: entry.name) }.labelsHidden().toggleStyle(.checkbox).disabled(entry.profile == nil)
+            Image(systemName: entry.profile?.engine.symbol ?? "exclamationmark.circle")
+                .foregroundStyle(entry.profile == nil ? PanelPalette.warning : PanelPalette.accent).frame(width: 17)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(verbatim: entry.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(verbatim: entry.kind).font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                }
+                if let profile = entry.profile {
+                    note(profile.address)
+                    if profile.engine != .sqlite { note(entry.hasPassword ? "文件包含密码" : "文件未包含密码") }
+                }
+                if let warning = entry.warning { note(warning, warning: true) }
+            }
+        }.padding(7).background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 5))
     }
 
     private func row(_ host: OpenSSHConfigImport.Host) -> some View {
@@ -162,18 +240,32 @@ struct ConnectionMigrationPanel: View {
         message = nil
         preview = nil
         archive = nil
+        ncx = nil
+        importSummary = nil
         selected = []
-        let cap = kind == .openSSH ? OpenSSHConfigImport.maxInputBytes : ConnectionArchive.maxBytes
+        selectedNCX = []
+        saveNCXPasswords = true
+        destinationGroup = nil
         Task {
             defer { busy = false }
             do {
-                let data = try await Task.detached(priority: .userInitiated) { try readMigrationFile(url, cap: cap) }.value
+                if kind == .navicat {
+                    guard url.pathExtension.caseInsensitiveCompare("ncx") == .orderedSame else { throw JDBCError("请选择 Navicat 导出的 .ncx 文件。") }
+                    let entries = try await Task.detached(priority: .userInitiated) {
+                        try NavicatConfigImport.parse(readSelectedConnectionFile(url, cap: NavicatConfigImport.maxBytes))
+                    }.value
+                    ncx = entries
+                    selectedNCX = Set(entries.filter { $0.profile != nil }.map(\.id))
+                    return
+                }
+                let data = try await Task.detached(priority: .userInitiated) { try readSelectedConnectionFile(url, cap: kind.cap) }.value
                 switch kind {
                 case .openSSH:
                     let parsed = try OpenSSHConfigImport.parse(data)
                     preview = parsed
                     selected = Set(parsed.hosts.filter(\.canImport).map(\.id))
                 case .fastShell: archive = try ConnectionArchive.decode(data)
+                case .navicat: break
                 }
             } catch { message = (error as? LocalizedError)?.errorDescription ?? "无法读取配置文件。" }
         }
@@ -193,6 +285,31 @@ struct ConnectionMigrationPanel: View {
         }
     }
 
+    private func importNavicat() {
+        guard let ncx, !selectedNCX.isEmpty, !busy else { return }
+        let selected = selectedNCX
+        let savePasswords = saveNCXPasswords
+        let group = groups.contains { $0.id == destinationGroup } ? destinationGroup : nil
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            do {
+                let prepared = await Task.detached(priority: .userInitiated) {
+                    NavicatConfigImport.prepareImport(ncx, selecting: selected, group: group, savePasswords: savePasswords)
+                }.value
+                try await databases.importConnections(prepared.connections)
+                self.ncx = nil
+                selectedNCX = []
+                importSummary = "已导入 \(prepared.connections.count) 个数据库连接；已加密保存 \(prepared.savedPasswords) 个密码。"
+                if prepared.failedPasswords > 0 {
+                    message = "其中 \(prepared.failedPasswords) 个密码无法解密，连接已导入，请重新输入密码。"
+                }
+                didImportDatabases(group)
+            } catch { message = (error as? LocalizedError)?.errorDescription ?? "未能导入。没有修改现有配置。" }
+        }
+    }
+
     private func export() {
         busy = true
         message = nil
@@ -207,7 +324,7 @@ struct ConnectionMigrationPanel: View {
     }
 }
 
-private func readMigrationFile(_ url: URL, cap: Int) throws -> Data {
+func readSelectedConnectionFile(_ url: URL, cap: Int) throws -> Data {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     let problem = ProfileValidation(message: "请选择大小合适的本机普通文件。不跟随符号链接。")

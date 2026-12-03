@@ -13,10 +13,52 @@ enum FastShellBrand {
     }()
 
     static func showAbout() {
-        if let icon {
-            NSApp.orderFrontStandardAboutPanel(options: [.applicationIcon: icon])
-        } else {
-            NSApp.orderFrontStandardAboutPanel(nil)
+        let email = "fp4u5h7k@gmail.com"
+        let titleStyle = NSMutableParagraphStyle()
+        titleStyle.alignment = .center
+        let credits = NSMutableAttributedString(string: "一个不止 Shell 的 Shell 工具\n\n", attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .paragraphStyle: titleStyle,
+        ])
+        credits.append(NSAttributedString(string: "Powered by LYX\n联系邮箱：", attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .paragraphStyle: titleStyle,
+        ]))
+        credits.append(NSAttributedString(string: email, attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .paragraphStyle: titleStyle,
+            .link: URL(string: "mailto:\(email)")!,
+        ]))
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [.credits: credits]
+        if let icon { options[.applicationIcon] = icon }
+        NSApp.orderFrontStandardAboutPanel(options: options)
+    }
+}
+
+struct WorkbenchButton: ButtonStyle {
+    var ink: Color
+    var fill: Color = .clear
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(label: configuration.label, ink: ink, fill: fill, pressed: configuration.isPressed, enabled: enabled)
+    }
+
+    private struct Face<Label: View>: View {
+        let label: Label
+        let ink: Color
+        let fill: Color
+        let pressed: Bool
+        let enabled: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            label.foregroundStyle(ink)
+                .background(enabled && (hovering || pressed) ? PanelPalette.hover : fill,
+                            in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(Rectangle())
+                .opacity(enabled ? 1 : 0.57)
+                .onHover { hovering = $0 }
         }
     }
 }
@@ -59,6 +101,23 @@ struct WorkbenchActivityLine: View {
     static func color(_ hex: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,
                 blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+}
+
+@MainActor
+enum SavedPasswordClipboard {
+    static func copy(_ password: String, to board: NSPasteboard = .general) -> Bool {
+        let item = NSPasteboardItem()
+        item.setString(password, forType: .string)
+        item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+        board.prepareForNewContents(with: .currentHostOnly)
+        guard board.writeObjects([item]) else { return false }
+        let change = board.changeCount
+        Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(45)) } catch { return }
+            if board.changeCount == change { board.clearContents() }
+        }
+        return true
     }
 }
 
@@ -200,6 +259,23 @@ struct WorkbenchDropdown<Value: Hashable, Leading: View>: View {
     }
 }
 
+struct WorkbenchMenuButton<Label: View>: View {
+    let label: String
+    let items: () -> [WorkbenchPopupItem]
+    @ViewBuilder var content: () -> Label
+    @State private var popup = WorkbenchPopup()
+
+    var body: some View {
+        Button {
+            if popup.isOpen { popup.dismiss() }
+            else { popup.show(title: nil, items: items()) }
+        } label: { content() }
+        .background(PopupAnchor(popup: popup))
+        .onDisappear { popup.dismiss() }
+        .help(label).accessibilityLabel(label)
+    }
+}
+
 extension WorkbenchDropdown where Leading == EmptyView {
     init(_ label: String, selection: Binding<Value>, choices: [(Value, String)]) {
         self.init(label: label, selection: selection, choices: choices, leading: { EmptyView() })
@@ -239,7 +315,7 @@ private struct ServerIconGlyph: View {
     let size: CGFloat
 
     var body: some View {
-        Image(preset.assetName).renderingMode(.template)
+        (preset == .desktop ? Image(systemName: "display") : Image(preset.assetName)).renderingMode(.template)
             .resizable().scaledToFit().frame(width: size, height: size)
             .accessibilityHidden(true)
     }
@@ -547,24 +623,30 @@ struct WorkbenchPopupItem {
 
 extension View {
     func workbenchContextMenu(_ title: String, items: @escaping () -> [WorkbenchPopupItem]) -> some View {
-        modifier(WorkbenchContextMenu(title: title, items: items))
+        workbenchContextMenu { _ in (title, items()) }
+    }
+
+    /// `location` is in the decorated view, or nil for the accessibility action.
+    func workbenchContextMenu(at menu: @escaping (CGPoint?) -> (String, [WorkbenchPopupItem])) -> some View {
+        modifier(WorkbenchContextMenu(menu: menu))
     }
 }
 
 private struct WorkbenchContextMenu: ViewModifier {
-    let title: String
-    let items: () -> [WorkbenchPopupItem]
+    let menu: (CGPoint?) -> (String, [WorkbenchPopupItem])
     @State private var popup = WorkbenchPopup()
 
     func body(content: Content) -> some View {
         content.overlay {
-            PopupAnchor(popup: popup, onContextClick: { point in
-                popup.show(title: title, items: items(), at: point)
+            PopupAnchor(popup: popup, onContextClick: { point, local in
+                let (title, items) = menu(local)
+                popup.show(title: title, items: items, at: point)
             })
             .accessibilityHidden(true)
         }
         .accessibilityAction(named: Text("显示操作菜单")) {
-            popup.show(title: title, items: items())
+            let (title, items) = menu(nil)
+            popup.show(title: title, items: items)
         }
         .onDisappear { popup.dismiss() }
     }
@@ -573,7 +655,7 @@ private struct WorkbenchContextMenu: ViewModifier {
 /// An AppKit anchor for the SwiftUI popup. Normal clicks and scrolling pass through to the row.
 private struct PopupAnchor: NSViewRepresentable {
     let popup: WorkbenchPopup
-    var onContextClick: ((NSPoint) -> Void)? = nil
+    var onContextClick: ((NSPoint, NSPoint) -> Void)? = nil
 
     func makeNSView(context: Context) -> Anchor { Anchor(frame: .zero) }
 
@@ -593,7 +675,7 @@ private struct PopupAnchor: NSViewRepresentable {
 
     final class Anchor: NSView {
         weak var popup: WorkbenchPopup?
-        var onContextClick: ((NSPoint) -> Void)?
+        var onContextClick: ((NSPoint, NSPoint) -> Void)?
 
         override func hitTest(_ point: NSPoint) -> NSView? {
             guard onContextClick != nil, let event = NSApp.currentEvent,
@@ -607,10 +689,15 @@ private struct PopupAnchor: NSViewRepresentable {
             return event.type == .rightMouseDown || event.modifierFlags.contains(.control)
         }
 
-        override func rightMouseDown(with event: NSEvent) { onContextClick?(event.locationInWindow) }
+        override func rightMouseDown(with event: NSEvent) { presentMenu(event) }
         override func mouseDown(with event: NSEvent) {
-            if event.modifierFlags.contains(.control) { onContextClick?(event.locationInWindow) }
+            if event.modifierFlags.contains(.control) { presentMenu(event) }
             else { super.mouseDown(with: event) }
+        }
+
+        private func presentMenu(_ event: NSEvent) {
+            let point = event.locationInWindow
+            onContextClick?(point, convert(point, from: nil))
         }
     }
 }

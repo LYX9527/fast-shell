@@ -2,8 +2,9 @@
 //! Requests are strictly serial; only the parent decides the deadline/cancellation.
 //! Legacy browse refuses incomplete results; paged browse retains an open handle.
 //! Mutations and transfers return no payload; a lost mutation reply leaves its
-//! outcome unknown. An interrupted upload or copy may leave a remote temporary name.
+//! outcome unknown. An interrupted upload, copy, or edit may leave a remote temporary name.
 
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{ErrorKind, Read as _};
 use std::os::unix::fs::FileExt;
@@ -47,6 +48,7 @@ const READ: u8 = 5;
 const WRITE: u8 = 6;
 const LSTAT: u8 = 7;
 const FSTAT: u8 = 8;
+const FSETSTAT: u8 = 10;
 const OPENDIR: u8 = 11;
 const READDIR: u8 = 12;
 const REMOVE: u8 = 13;
@@ -67,6 +69,8 @@ const FXF_WRITE: u32 = 2;
 const FXF_CREAT: u32 = 8;
 const FXF_EXCL: u32 = 32;
 const HARDLINK: &[u8] = b"hardlink@openssh.com";
+const POSIX_RENAME: &[u8] = b"posix-rename@openssh.com";
+const SNIFF_PREFIX: u64 = 64 * 1024;
 
 const MAX_PACKET: usize = 256 * 1024;
 const MAX_PATH: usize = 4096;
@@ -82,6 +86,7 @@ const CLOSE_BUDGET: Duration = Duration::from_millis(200);
 enum Error {
     Unavailable,
     Conflict,
+    EditConflict,
     Invalid,
     LocalIo,
     Refused,
@@ -96,6 +101,7 @@ impl Error {
             Self::Unavailable | Self::Status(6 | 7) => 1,
             Self::Status(3 | 12) => 3,
             Self::Conflict | Self::Status(11) => 4,
+            Self::EditConflict => 10,
             Self::Invalid | Self::Status(FX_OK | FX_EOF | 5) => 5,
             Self::Status(2 | 10) => 6,
             Self::LocalIo => 7,
@@ -105,7 +111,7 @@ impl Error {
 
     // Don't send cleanup requests on a broken stream or after an invalid reply.
     fn can_continue(self) -> bool {
-        matches!(self, Self::LocalIo | Self::Conflict | Self::Refused)
+        matches!(self, Self::LocalIo | Self::Conflict | Self::EditConflict | Self::Refused)
             || matches!(self, Self::Status(code) if !matches!(code, FX_OK | 5 | 6 | 7))
     }
 }
@@ -133,12 +139,13 @@ async fn operation<S: AsyncRead + AsyncWrite + Unpin>(
     report: Report<'_>,
     published: &mut bool,
 ) -> Result<Vec<u8>> {
-    if !matches!(op, 1..=7)
+    if !matches!(op, 1..=7 | 10 | 11)
         || !safe_text(&path)
         || !safe_text(&other)
         || (op != 1 && path.is_empty())
-        || (matches!(op, 3 | 7) == other.is_empty())
-        || (matches!(op, 4 | 5) != file.is_some())
+        || (matches!(op, 3 | 7 | 11) == other.is_empty())
+        || (matches!(op, 4 | 5 | 10 | 11) != file.is_some())
+        || (matches!(op, 10 | 11) && !safe_edit_path(&path))
     {
         return Err(Error::Invalid);
     }
@@ -170,7 +177,9 @@ async fn operation<S: AsyncRead + AsyncWrite + Unpin>(
             client.destination_status(result, &path).await?;
         }
         (3, _) => client.rename(&path, &other).await?,
-        (4, Some(file)) => client.download(&path, file, report).await?,
+        (4, Some(file)) => client.download(&path, file, report, None).await?,
+        (10, Some(file)) => client.download(&path, file, report, Some(SNIFF_PREFIX)).await?,
+        (11, Some(file)) => client.replace_edited(&path, parse_digest(&other)?, file, report, published).await?,
         (5, Some(file)) => client.upload(&path, file, report, published).await?,
         (6, _) => client.delete_file(&path).await?,
         (7, _) => client.copy_file(&path, &other, report, published).await?,
@@ -183,6 +192,7 @@ struct Client<S> {
     stream: S,
     id: u32,
     hardlink: bool,
+    posix_rename: bool,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
@@ -191,6 +201,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             stream,
             id: 0,
             hardlink: false,
+            posix_rename: false,
         };
         client.send(&[INIT, 0, 0, 0, 3]).await?;
         let packet = client.receive().await?;
@@ -202,6 +213,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             return Err(Error::Refused);
         }
         let mut seen_hardlink = false;
+        let mut seen_posix_rename = false;
         while !reader.0.is_empty() {
             let name = reader.string()?;
             let version = reader.string()?;
@@ -211,6 +223,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 }
                 seen_hardlink = true;
                 client.hardlink = version == b"1";
+            } else if name == POSIX_RENAME {
+                if seen_posix_rename {
+                    return Err(Error::Invalid);
+                }
+                seen_posix_rename = true;
+                client.posix_rename = version == b"1";
             }
         }
         Ok(client)
@@ -430,12 +448,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         Ok(attrs)
     }
 
-    async fn read_chunk(&mut self, handle: &[u8], offset: u64) -> Result<Option<Vec<u8>>> {
+    async fn read_chunk(&mut self, handle: &[u8], offset: u64, count: usize) -> Result<Option<Vec<u8>>> {
         let reply = self
             .request(READ, |p| {
                 string(p, handle);
                 p.extend_from_slice(&offset.to_be_bytes());
-                u32_field(p, CHUNK as u32);
+                u32_field(p, count as u32);
             })
             .await?;
         let mut data = match reply.payload(DATA) {
@@ -444,7 +462,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         };
         let chunk = data.string()?;
         data.finish()?;
-        if chunk.is_empty() || chunk.len() > CHUNK {
+        if chunk.is_empty() || chunk.len() > count {
             return Err(Error::Invalid);
         }
         Ok(Some(chunk.to_vec()))
@@ -458,18 +476,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         }).await
     }
 
-    async fn download(&mut self, path: &str, file: File, report: Report<'_>) -> Result<()> {
+    async fn download(&mut self, path: &str, file: File, report: Report<'_>, prefix: Option<u64>) -> Result<()> {
         let handle = self.open_read(path).await?;
-        let result = self.download_body(&handle, file, report).await;
+        let result = self.download_body(&handle, file, report, prefix).await;
         let file = self.close_after(&handle, result).await?;
         local(move || file.sync_all()).await
     }
 
-    async fn download_body(&mut self, handle: &[u8], mut file: File, report: Report<'_>) -> Result<File> {
+    async fn download_body(&mut self, handle: &[u8], mut file: File, report: Report<'_>, prefix: Option<u64>) -> Result<File> {
         let attrs = self.regular_attrs(handle).await?;
-        let mut progress = Progress::new(report, attrs.size);
+        let total = attrs.size.map(|size| size.min(prefix.unwrap_or(size)));
+        let mut progress = Progress::new(report, total);
         let mut offset = 0u64;
-        while let Some(chunk) = self.read_chunk(handle, offset).await? {
+        loop {
+            let count = prefix.map_or(CHUNK, |end| (end - offset).min(CHUNK as u64) as usize);
+            if count == 0 {
+                break;
+            }
+            let Some(chunk) = self.read_chunk(handle, offset, count).await? else { break };
             let next = offset.checked_add(chunk.len() as u64).ok_or(Error::Invalid)?;
             file = local(move || {
                 file.write_all_at(&chunk, offset)?;
@@ -543,9 +567,121 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             return Err(Error::Refused);
         }
         let (temp, handle) = self.open_staging(dest, "upload").await?;
-        let result = self.upload_body(&handle, file, report).await;
-        let result = self.close_after(&handle, result).await;
+        let result = self.upload_body(&handle, file, report, None).await;
+        let result = self.close_after(&handle, result).await.map(|_| ());
         self.finish_staging(&temp, dest, result, published).await
+    }
+
+    async fn replace_edited(
+        &mut self, path: &str, expected: [u8; 32], file: File, report: Report<'_>, published: &mut bool,
+    ) -> Result<()> {
+        if !self.posix_rename {
+            return Err(Error::Refused);
+        }
+        let original = self.lstat(path).await?;
+        original.require(b'f')?;
+        let size = original.size.ok_or(Error::Refused)?;
+        let (uid, gid) = original.owner.ok_or(Error::Refused)?;
+        let mode = original.mode & 0o7777;
+        if mode & 0o7000 != 0 || original.modified.is_none() {
+            return Err(Error::Refused);
+        }
+        if mode & 0o222 == 0 {
+            return Err(Error::Status(3));
+        }
+        // A writable directory alone must not let editing bypass permissions on the file.
+        // Open for writing without TRUNC or CREAT and never write to this descriptor.
+        let target = self.handle(OPEN, |p| {
+            string(p, path.as_bytes());
+            u32_field(p, FXF_WRITE);
+            u32_field(p, 0);
+        }).await?;
+        let verified = self.regular_attrs(&target).await.and_then(|attrs| {
+            if attrs == original { Ok(()) } else { Err(Error::EditConflict) }
+        });
+        self.close_after(&target, verified).await?;
+
+        let (temp, handle) = self.open_staging(path, "edit").await?;
+        let mut digest = Sha256::new();
+        let upload = async {
+            let size = self.upload_body(&handle, file, report, Some(&mut digest)).await?;
+            let staged = self.regular_attrs(&handle).await?;
+            if staged.owner != original.owner {
+                self.status(FSETSTAT, |p| {
+                    string(p, &handle);
+                    u32_field(p, 2); // UID/GID before applying the final permissions.
+                    u32_field(p, uid);
+                    u32_field(p, gid);
+                }).await?;
+            }
+            self.status(FSETSTAT, |p| {
+                string(p, &handle);
+                u32_field(p, 4);
+                u32_field(p, mode);
+            }).await?;
+            let staged = self.regular_attrs(&handle).await?;
+            if staged.owner != original.owner || staged.mode != original.mode || staged.size != Some(size) {
+                return Err(Error::Refused);
+            }
+            Ok(())
+        }.await;
+        let ready = self.close_after(&handle, upload).await;
+        let commit = async {
+            ready?;
+            let current = self.hash_edit_target(path, &original, size).await?;
+            let edited_digest: [u8; 32] = digest.finalize().into();
+            if current == edited_digest {
+                // A previous rename may have succeeded even though its reply was lost.
+                *published = true;
+                let _ = self.remove(&temp).await;
+                return Ok(());
+            }
+            if current != expected {
+                return Err(Error::EditConflict);
+            }
+            // SFTP v3 has no compare-and-swap rename. The bounded re-read and LSTAT
+            // narrow, but cannot eliminate, the race with an independent writer.
+            self.status(EXTENDED, |p| {
+                string(p, POSIX_RENAME);
+                paths(p, &temp, path);
+            }).await?;
+            *published = true;
+            Ok(())
+        }.await;
+        if commit.as_ref().is_err_and(|err| err.can_continue()) {
+            let _ = self.remove(&temp).await;
+        }
+        commit
+    }
+
+    async fn hash_edit_target(&mut self, path: &str, expected: &Attrs, size: u64) -> Result<[u8; 32]> {
+        if &self.lstat(path).await? != expected {
+            return Err(Error::EditConflict);
+        }
+        let handle = self.open_read(path).await?;
+        let result = async {
+            if &self.regular_attrs(&handle).await? != expected {
+                return Err(Error::EditConflict);
+            }
+            let mut digest = Sha256::new();
+            let mut offset = 0;
+            while offset < size {
+                let count = (size - offset).min(CHUNK as u64) as usize;
+                let chunk = self.read_chunk(&handle, offset, count).await?.ok_or(Error::EditConflict)?;
+                offset += chunk.len() as u64;
+                digest.update(&chunk);
+            }
+            // A one-byte probe detects growth even when the reported size is stale.
+            if self.read_chunk(&handle, size, 1).await?.is_some()
+                || &self.regular_attrs(&handle).await? != expected
+            {
+                return Err(Error::EditConflict);
+            }
+            Ok(digest.finalize().into())
+        }.await;
+        let digest = self.close_after(&handle, result).await?;
+        if &self.lstat(path).await? != expected { return Err(Error::EditConflict); }
+        Ok(digest)
     }
 
     async fn copy_file(&mut self, source: &str, dest: &str, report: Report<'_>, published: &mut bool) -> Result<()> {
@@ -577,7 +713,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     async fn copy_body(&mut self, input: &[u8], output: &[u8], total: Option<u64>, report: Report<'_>) -> Result<()> {
         let mut progress = Progress::new(report, total);
         let mut offset = 0u64;
-        while let Some(chunk) = self.read_chunk(input, offset).await? {
+        while let Some(chunk) = self.read_chunk(input, offset, CHUNK).await? {
             let next = offset.checked_add(chunk.len() as u64).ok_or(Error::Invalid)?;
             self.write_chunk(output, offset, &chunk).await?;
             offset = next;
@@ -587,7 +723,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         Ok(())
     }
 
-    async fn upload_body(&mut self, handle: &[u8], file: File, report: Report<'_>) -> Result<()> {
+    async fn upload_body(
+        &mut self, handle: &[u8], file: File, report: Report<'_>, mut digest: Option<&mut Sha256>,
+    ) -> Result<u64> {
         let (mut file, total) = local(move || {
             let total = file.metadata()?.len();
             Ok((file, total))
@@ -606,10 +744,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             .await?;
             if count == 0 {
                 progress.eof(offset);
-                return Ok(());
+                return Ok(offset);
             }
             let next = offset.checked_add(count as u64).ok_or(Error::Invalid)?;
             self.write_chunk(handle, offset, &buf[..count]).await?;
+            if let Some(digest) = digest.as_deref_mut() {
+                digest.update(&buf[..count]);
+            }
             offset = next;
             progress.copied(offset);
         }
@@ -802,6 +943,27 @@ fn safe_file_path(path: &str) -> bool {
     safe_basename(path.rsplit('/').next().unwrap_or_default())
 }
 
+fn safe_edit_path(path: &str) -> bool {
+    path.starts_with('/') && !path.contains('\\') && safe_file_path(path)
+        && path[1..].split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn parse_digest(hex: &str) -> Result<[u8; 32]> {
+    fn digit(byte: u8) -> Result<u8> {
+        match byte {
+            b'0'..=b'9' => Ok(byte - b'0'),
+            b'a'..=b'f' => Ok(byte - b'a' + 10),
+            _ => Err(Error::Invalid),
+        }
+    }
+    if hex.len() != 64 { return Err(Error::Invalid); }
+    let mut result = [0; 32];
+    for (index, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
+        result[index] = (digit(pair[0])? << 4) | digit(pair[1])?;
+    }
+    Ok(result)
+}
+
 // Trailing slashes or '/.' otherwise make Unix LSTAT follow a final directory
 // link. V3 cannot guarantee NOFOLLOW for ancestors or concurrent changes.
 fn checked_spelling(mut path: &str) -> &str {
@@ -906,9 +1068,7 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
-        if flags & 2 != 0 {
-            self.take(8)?; // uid, gid
-        }
+        let owner = if flags & 2 != 0 { Some((self.u32()?, self.u32()?)) } else { None };
         let mode = if flags & 4 != 0 { self.u32()? } else { 0 };
         let modified = if flags & 8 != 0 {
             self.u32()?; // atime
@@ -926,7 +1086,7 @@ impl<'a> Reader<'a> {
                 self.string()?;
             }
         }
-        Ok(Attrs { size, mode, modified })
+        Ok(Attrs { size, owner, mode, modified })
     }
 
     fn finish(self) -> Result<()> {
@@ -944,8 +1104,10 @@ fn parse_attrs(mut reader: Reader<'_>) -> Result<Attrs> {
     Ok(attrs)
 }
 
+#[derive(PartialEq, Eq)]
 struct Attrs {
     size: Option<u64>,
+    owner: Option<(u32, u32)>,
     mode: u32,
     modified: Option<u32>,
 }
@@ -966,5 +1128,272 @@ impl Attrs {
         } else {
             Err(Error::Refused)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_operations_require_an_absolute_file_path_and_canonical_digest() {
+        assert!(safe_edit_path("/etc/example.conf"));
+        for path in ["", "/", "example.conf", "/./config", "/../config", "/dir//config", "/config/"] {
+            assert!(!safe_edit_path(path), "accepted {path:?}");
+        }
+        assert_eq!(parse_digest(&"ab".repeat(32)), Ok([0xab; 32]));
+        assert_eq!(parse_digest(&"AB".repeat(32)), Err(Error::Invalid));
+        assert_eq!(parse_digest(&"ab".repeat(31)), Err(Error::Invalid));
+    }
+
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::DuplexStream;
+
+    const TARGET: &str = "/etc/example.conf";
+    const ORIGINAL: &[u8] = b"original";
+    const STAGED: &[u8] = b"staged";
+    const ORIGINAL_MODE: u32 = 0o100640;
+    const STAGED_MODE: u32 = 0o100600;
+    const ORIGINAL_OWNER: (u32, u32) = (1001, 1002);
+    const STAGED_OWNER: (u32, u32) = (1003, 1004);
+
+    fn private_file() -> File {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "fastshell-edit-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let file = std::fs::OpenOptions::new().read(true).write(true)
+            .create_new(true).mode(0o600).open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        file
+    }
+
+    struct Fixture(Client<DuplexStream>);
+
+    impl Fixture {
+        async fn connect(stream: DuplexStream) -> Self {
+            let mut server = Client { stream, id: 0, hardlink: false, posix_rename: false };
+            assert_eq!(server.receive().await.unwrap(), [INIT, 0, 0, 0, 3]);
+            let mut reply = vec![VERSION, 0, 0, 0, 3];
+            string(&mut reply, POSIX_RENAME);
+            string(&mut reply, b"1");
+            server.send(&reply).await.unwrap();
+            Self(server)
+        }
+
+        async fn exchange(&mut self, request_kind: u8, reply_kind: u8, encode: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+            let request = self.0.receive().await.unwrap();
+            assert_eq!(request[0], request_kind);
+            let mut reply = vec![reply_kind];
+            reply.extend_from_slice(&request[1..5]);
+            encode(&mut reply);
+            self.0.send(&reply).await.unwrap();
+            request[5..].to_vec()
+        }
+
+        async fn status(&mut self, kind: u8, code: u32) -> Vec<u8> {
+            self.exchange(kind, STATUS, |p| {
+                u32_field(p, code);
+                string(p, b"");
+                string(p, b"");
+            }).await
+        }
+
+        async fn attrs(&mut self, kind: u8, name: &[u8], size: Option<u64>, owner: (u32, u32), mode: u32) {
+            let request = self.exchange(kind, ATTRS, |p| {
+                u32_field(p, 0xe | u32::from(size.is_some()));
+                if let Some(size) = size {
+                    p.extend_from_slice(&size.to_be_bytes());
+                }
+                u32_field(p, owner.0);
+                u32_field(p, owner.1);
+                u32_field(p, mode);
+                u32_field(p, 0);
+                u32_field(p, 1);
+            }).await;
+            Self::assert_name(&request, name);
+        }
+
+        async fn open(&mut self, handle: &[u8], flags: u32) -> Vec<u8> {
+            let request = self.exchange(OPEN, HANDLE, |p| string(p, handle)).await;
+            let mut args = Reader(&request);
+            let name = args.string().unwrap();
+            assert_eq!(args.u32().unwrap(), flags);
+            if flags & FXF_CREAT != 0 {
+                assert_eq!(args.u32().unwrap(), 4);
+                assert_eq!(args.u32().unwrap(), 0o600);
+            } else {
+                assert_eq!(args.u32().unwrap(), 0);
+            }
+            args.finish().unwrap();
+            name.to_vec()
+        }
+
+        async fn read(&mut self, offset: usize, count: usize, data: &[u8]) {
+            let request = if data.is_empty() {
+                self.status(READ, FX_EOF).await
+            } else {
+                self.exchange(READ, DATA, |p| string(p, data)).await
+            };
+            let mut args = Reader(&request);
+            assert_eq!(args.string().unwrap(), ORIGINAL);
+            assert_eq!(args.u64().unwrap(), offset as u64);
+            assert_eq!(args.u32().unwrap(), count as u32);
+            args.finish().unwrap();
+        }
+
+        fn assert_name(request: &[u8], name: &[u8]) {
+            let mut args = Reader(request);
+            assert_eq!(args.string().unwrap(), name);
+            args.finish().unwrap();
+        }
+
+        async fn close(&mut self, handle: &[u8]) {
+            Self::assert_name(&self.status(CLOSE, FX_OK).await, handle);
+        }
+    }
+
+    #[tokio::test]
+    async fn sniff_copies_only_the_prefix_with_or_without_a_reported_size() {
+        let prefix = SNIFF_PREFIX as usize;
+        for (size, data_len) in [(Some(prefix + 23), prefix + 23), (None, prefix + 23), (Some(5), 5)] {
+            let (stream, peer) = tokio::io::duplex(1024);
+            let file = private_file();
+            let mut progress = Vec::new();
+            let mut report = |copied, total| progress.push((copied, total));
+            let mut published = false;
+            let data: Vec<_> = (0..data_len).map(|i| (i % 251) as u8).collect();
+            let fixture = async {
+                let mut server = Fixture::connect(peer).await;
+                let size = size.map(|size| size as u64);
+                server.attrs(LSTAT, TARGET.as_bytes(), size, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+                assert_eq!(server.open(ORIGINAL, FXF_READ).await, TARGET.as_bytes());
+                server.attrs(FSTAT, ORIGINAL, size, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+                let first = data_len.min(CHUNK - 9); // A short DATA response must not advance by the request size.
+                server.read(0, CHUNK, &data[..first]).await;
+                if data_len > prefix {
+                    server.read(first, CHUNK, &data[first..first + CHUNK]).await;
+                    server.read(first + CHUNK, 9, &data[first + CHUNK..prefix]).await;
+                } else {
+                    server.read(first, CHUNK, b"").await;
+                }
+                server.close(ORIGINAL).await; // No further READ once the prefix is complete.
+            };
+            let (result, ()) = tokio::join!(run(
+                stream, 10, TARGET.to_owned(), String::new(), Some(file.try_clone().unwrap()), &mut report, &mut published,
+            ), fixture);
+            assert_eq!(result, Ok(Vec::new()));
+            let expected = &data[..data_len.min(prefix)];
+            let mut actual = Vec::new();
+            (&file).read_to_end(&mut actual).unwrap();
+            assert_eq!(actual, expected);
+            let copied = expected.len() as u64;
+            assert_eq!(progress.last(), Some(&(copied, Some(copied))));
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum EditCase { Publish, AlreadyApplied, Conflict, Grew }
+
+    async fn check_edit(case: EditCase) {
+        let (stream, peer) = tokio::io::duplex(1024);
+        let draft = vec![b'd'; CHUNK * 80 + 17];
+        let original = vec![b'o'; draft.len() - 10];
+        let draft_file = private_file();
+        draft_file.write_all_at(&draft, 0).unwrap();
+        let digest = Sha256::digest(&original).iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut progress = |_, _| {};
+        let mut published = false;
+        let fixture = async {
+            let mut server = Fixture::connect(peer).await;
+            let mut conflict = original.clone();
+            *conflict.last_mut().unwrap() = b'X';
+            let current = match case {
+                EditCase::Publish | EditCase::Grew => &original,
+                EditCase::AlreadyApplied => &draft,
+                EditCase::Conflict => &conflict,
+            };
+            let size = Some(current.len() as u64);
+            let draft_size = Some(draft.len() as u64);
+            server.attrs(LSTAT, TARGET.as_bytes(), size, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            assert_eq!(server.open(ORIGINAL, FXF_WRITE).await, TARGET.as_bytes());
+            server.attrs(FSTAT, ORIGINAL, size, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            server.close(ORIGINAL).await;
+
+            let temp = server.open(STAGED, FXF_WRITE | FXF_CREAT | FXF_EXCL).await;
+            assert!(temp.starts_with(b"/etc/.fastshell-edit-"));
+            for (index, chunk) in draft.chunks(CHUNK).enumerate() {
+                let request = server.status(WRITE, FX_OK).await;
+                let mut args = Reader(&request);
+                assert_eq!(args.string().unwrap(), STAGED);
+                assert_eq!(args.u64().unwrap(), (index * CHUNK) as u64);
+                assert_eq!(args.string().unwrap(), chunk);
+                args.finish().unwrap();
+            }
+            server.attrs(FSTAT, STAGED, draft_size, STAGED_OWNER, STAGED_MODE).await;
+            let mut fields = Vec::new();
+            string(&mut fields, STAGED);
+            let common = fields.len();
+            u32_field(&mut fields, 2);
+            u32_field(&mut fields, ORIGINAL_OWNER.0);
+            u32_field(&mut fields, ORIGINAL_OWNER.1);
+            assert_eq!(server.status(FSETSTAT, FX_OK).await, fields);
+            fields.truncate(common);
+            u32_field(&mut fields, 4);
+            u32_field(&mut fields, ORIGINAL_MODE & 0o7777);
+            assert_eq!(server.status(FSETSTAT, FX_OK).await, fields);
+            server.attrs(FSTAT, STAGED, draft_size, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            server.close(STAGED).await;
+
+            server.attrs(LSTAT, TARGET.as_bytes(), size, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            server.attrs(LSTAT, TARGET.as_bytes(), size, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            assert_eq!(server.open(ORIGINAL, FXF_READ).await, TARGET.as_bytes());
+            server.attrs(FSTAT, ORIGINAL, size, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            for (index, chunk) in current.chunks(CHUNK).enumerate() {
+                server.read(index * CHUNK, chunk.len(), chunk).await;
+            }
+            let grew = matches!(case, EditCase::Grew);
+            server.read(current.len(), 1, if grew { b"X" } else { b"" }).await;
+            if !grew {
+                server.attrs(FSTAT, ORIGINAL, size, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            }
+            server.close(ORIGINAL).await;
+            if !grew {
+                server.attrs(LSTAT, TARGET.as_bytes(), size, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            }
+            if matches!(case, EditCase::Publish) {
+                let request = server.status(EXTENDED, FX_OK).await;
+                let mut args = Reader(&request);
+                assert_eq!(args.string().unwrap(), POSIX_RENAME);
+                assert_eq!(args.string().unwrap(), temp);
+                assert_eq!(args.string().unwrap(), TARGET.as_bytes());
+                args.finish().unwrap();
+            } else {
+                Fixture::assert_name(&server.status(REMOVE, FX_OK).await, &temp);
+            }
+        };
+        let (result, ()) = tokio::join!(run(
+            stream, 11, TARGET.to_owned(), digest, Some(draft_file), &mut progress, &mut published,
+        ), fixture);
+        let success = matches!(case, EditCase::Publish | EditCase::AlreadyApplied);
+        assert_eq!(result, if success { Ok(Vec::new()) } else { Err(10) });
+        assert_eq!(published, success);
+    }
+
+    #[tokio::test]
+    async fn edit_streams_and_publishes_a_large_draft() {
+        check_edit(EditCase::Publish).await;
+    }
+
+    #[tokio::test]
+    async fn edit_succeeds_without_renaming_when_already_applied() {
+        check_edit(EditCase::AlreadyApplied).await;
+    }
+
+    #[tokio::test]
+    async fn edit_does_not_publish_if_target_content_differs_or_grows() {
+        check_edit(EditCase::Conflict).await;
+        check_edit(EditCase::Grew).await;
     }
 }

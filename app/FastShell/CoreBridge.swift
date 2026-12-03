@@ -45,7 +45,7 @@ struct CoreEvent: Sendable {
                 bytes = []
             }
         case FS_EVENT_SSH_TOOL_RESULT:
-            guard item.value > 0, (0...9).contains(item.signal), item.length <= min(8192, remainingBytes),
+            guard item.value > 0, (0...11).contains(item.signal), item.length <= min(8192, remainingBytes),
                   item.signal == 0 || item.length == 0 else { return nil }
             if item.length == 0 {
                 guard item.bytes == nil else { return nil }

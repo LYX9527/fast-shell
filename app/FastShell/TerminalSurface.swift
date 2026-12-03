@@ -423,6 +423,11 @@ final class ShellTerminalView: TerminalView {
     }
 }
 
+struct TerminalDirectoryReport: Equatable {
+    let path: String
+    let revision: UInt64
+}
+
 @MainActor
 final class TerminalSurface: TerminalViewDelegate {
     static let canvas = color(0x212125)
@@ -447,9 +452,40 @@ final class TerminalSurface: TerminalViewDelegate {
     var onSize: ((TerminalSize) -> Void)?
     var onDirectory: (() -> Void)?
     var currentRemoteDirectory: String? { filter.remoteDirectory }
+    private(set) var directoryReport: TerminalDirectoryReport?
     private var filter = TerminalOutputFilter()
     private var lastSize: TerminalSize?
     private var awaitingInputEcho = false
+    private var promptDirectoryUser: String?
+    private var promptDirectoryTask: Task<Void, Never>?
+
+    func trackPromptDirectory(for user: String?) {
+        guard promptDirectoryUser != user else { return }
+        promptDirectoryUser = user
+        promptDirectoryTask?.cancel()
+        promptDirectoryTask = nil
+        if user != nil { samplePromptDirectory() }
+        else if currentRemoteDirectory == nil { directoryReport = nil }
+    }
+
+    private func samplePromptDirectory() {
+        guard currentRemoteDirectory == nil, let user = promptDirectoryUser, promptDirectoryTask == nil else { return }
+        // Sample at most once per output burst instead of inspecting each terminal chunk.
+        promptDirectoryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
+            guard let self else { return }
+            promptDirectoryTask = nil
+            guard currentRemoteDirectory == nil, let path = directoryHint(for: user) else { return }
+            recordDirectory(path)
+        }
+    }
+
+    private func recordDirectory(_ path: String) {
+        // The server may distinguish canonically equivalent Unicode filenames.
+        guard directoryReport?.path.utf8.elementsEqual(path.utf8) != true else { return }
+        directoryReport = TerminalDirectoryReport(path: path, revision: (directoryReport?.revision ?? 0) &+ 1)
+        onDirectory?()
+    }
 
     /// A best-effort SFTP path hint, never a command or proof of the remote cwd.
     func directoryHint(for user: String) -> String? {
@@ -511,16 +547,13 @@ final class TerminalSurface: TerminalViewDelegate {
     }
 
     func feed(_ bytes: [UInt8]) {
-        let previous = filter.remoteDirectory
         let printable = filter.process(bytes)
         if !printable.isEmpty {
             view.feed(byteArray: printable[...])
             awaitingInputEcho = false
         }
-        // The server may distinguish canonically equivalent Unicode filenames.
-        if let current = filter.remoteDirectory, previous?.utf8.elementsEqual(current.utf8) != true {
-            onDirectory?()
-        }
+        if let reported = currentRemoteDirectory { recordDirectory(reported) }
+        else if !printable.isEmpty { samplePromptDirectory() }
     }
 
     func showFind() {

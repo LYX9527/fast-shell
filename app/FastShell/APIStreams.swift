@@ -424,10 +424,11 @@ struct APIStreamsPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 7) {
-                WorkbenchDropdown("流协议", selection: Binding(get: { model.kind }, set: model.select),
+                // Explicit setters avoid a Swift 6.3 IR generation crash for actor-isolated method references.
+                WorkbenchDropdown("流协议", selection: Binding(get: { model.kind }, set: { model.select($0) }),
                                   choices: APIStreamKind.allCases.map { ($0, $0.title) })
                     .frame(width: 112).disabled(model.phase.active)
-                WorkbenchField(label: "流地址", text: Binding(get: { model.address }, set: model.setAddress),
+                WorkbenchField(label: "流地址", text: Binding(get: { model.address }, set: { model.setAddress($0) }),
                                placeholder: model.kind.placeholder, icon: "link", onSubmit: model.connect)
                     .disabled(model.phase.active)
                 WorkbenchAction("连接", primary: true, action: model.connect)
@@ -448,7 +449,7 @@ struct APIStreamsPage: View {
             }
             if model.kind == .webSocket {
                 HStack(spacing: 7) {
-                    WorkbenchField(label: "WebSocket 文本消息", text: Binding(get: { model.draft }, set: model.setDraft),
+                    WorkbenchField(label: "WebSocket 文本消息", text: Binding(get: { model.draft }, set: { model.setDraft($0) }),
                                    placeholder: "输入文本消息", onSubmit: model.send)
                         .disabled(model.phase != .connected || model.sending)
                     WorkbenchAction(model.sending ? "发送中…" : "发送", action: model.send).disabled(!model.canSend)

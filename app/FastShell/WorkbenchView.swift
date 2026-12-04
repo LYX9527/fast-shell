@@ -28,7 +28,7 @@ struct WorkbenchView: View {
     @AppStorage("workbench.terminal.toolsEnabled") private var terminalToolsEnabled = true
     @AppStorage("workbench.terminal.sftpEnabled") private var terminalSFTPEnabled = true
     @State private var shellInspectorWidth: CGFloat?
-    @State private var databaseSidebarWidth: CGFloat?
+    @State private var sidebarWidth: CGFloat?
     @State private var databaseInspectorWidth: CGFloat?
     @State private var sidebarResizeDrag: CGFloat = 0
     @State private var inspectorDrag: CGFloat = 0
@@ -151,25 +151,24 @@ struct WorkbenchView: View {
             let stacked = width <= 668
             let database = activePage == .database
             let canResizeRight = database || activePage == .terminal
-            let rightPreference = (database ? databaseInspectorWidth : shellInspectorWidth) ?? defaultRight
+            let rightPreference = (database ? databaseInspectorWidth : (canResizeRight ? shellInspectorWidth : nil)) ?? defaultRight
             let leftLimits = ShellInspectorGeometry(availableWidth: width, isSplit: layout.isSplit)
-            let leftMaximum = leftLimits.sidebarMaximum(inspector: showsInspector && !stacked ? rightPreference : 0)
-            let restingLeft = min(leftMaximum, max(146, databaseSidebarWidth ?? defaultLeft))
-            let left = database ? min(leftMaximum, max(146, restingLeft + sidebarResizeDrag)) : defaultLeft
+            let restingLeft = leftLimits.clampSidebar(sidebarWidth ?? defaultLeft, stacked: stacked)
+            let left = leftLimits.clampSidebar(restingLeft + sidebarResizeDrag, stacked: stacked)
             let rightLimits = ShellInspectorGeometry(availableWidth: width - (sidebarOpen ? left : 0), isSplit: layout.isSplit)
             let restingRight = rightLimits.clamp(rightPreference)
-            let drawerWidth = canResizeRight ? rightLimits.width(from: restingRight, draggingBy: inspectorDrag) : defaultRight
+            let drawerWidth = canResizeRight ? rightLimits.width(from: restingRight, draggingBy: inspectorDrag) : restingRight
             VStack(spacing: 0) {
                 titlebar(left: left, compact: stacked, hostSize: geometry.size)
                 rule
                 HStack(spacing: 0) {
                     drawer(width: left, open: sidebarOpen, alignment: .trailing) {
-                        sidebar.frame(width: left - (database && sidebarOpen ? ShellInspectorGeometry.divider : 1))
-                        if database && sidebarOpen {
+                        sidebar.frame(width: left - (sidebarOpen ? ShellInspectorGeometry.divider : 1))
+                        if sidebarOpen {
                             WorkbenchPaneDivider(label: "连接列表分隔线", width: left, growsRight: true, drag: $sidebarResizeDrag,
                                                  fill: surface, hair: hair, accent: accent, resize: { delta in
-                                databaseSidebarWidth = min(leftMaximum, max(146, restingLeft + delta))
-                            }, reset: { databaseSidebarWidth = nil })
+                                sidebarWidth = leftLimits.clampSidebar(restingLeft + delta, stacked: stacked)
+                            }, reset: { sidebarWidth = nil })
                         } else { separator }
                     }
                     if stacked {
@@ -2704,17 +2703,20 @@ struct ShellInspectorGeometry {
     let availableWidth: CGFloat
     let isSplit: Bool
 
+    private static let inspectorMinimum: CGFloat = 232
     private var workAreaReserve: CGFloat { isSplit ? 360 : 290 }
 
     func clamp(_ width: CGFloat) -> CGFloat {
-        let minimum: CGFloat = 232
+        let minimum = Self.inspectorMinimum
         return min(max(minimum, width), max(minimum, min(650, availableWidth - workAreaReserve)))
     }
 
-    func sidebarMaximum(inspector: CGFloat) -> CGFloat {
-        // Reserve the other pane first, but leave a physical divider even in a narrow window.
-        let right = inspector == 0 ? 0 : min(inspector, max(232, availableWidth - workAreaReserve - 146))
-        return min(560, max(146, availableWidth - workAreaReserve - right))
+    func clampSidebar(_ width: CGFloat, stacked: Bool) -> CGFloat {
+        let minimum: CGFloat = 146
+        // Reserve space for a side-by-side inspector even on tabs that don't show one.
+        let inspectorReserve = stacked ? 0 : Self.inspectorMinimum
+        let maximum = max(minimum, min(560, availableWidth - workAreaReserve - inspectorReserve))
+        return min(maximum, max(minimum, width))
     }
 
     func width(from current: CGFloat, draggingBy translation: CGFloat) -> CGFloat {

@@ -804,7 +804,6 @@ struct RDPWorkbench: View {
     var detached = false
     @State private var password = ""
     @State private var rememberPassword = true
-    @FocusState private var passwordFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -940,17 +939,17 @@ struct RDPWorkbench: View {
                 certificateConfirmation(fingerprint, previous: profile.fingerprint)
             } else if session.phase.inProgress {
                 ProgressView().controlSize(.small)
-                Button("取消") { session.cancelConnection() }
+                WorkbenchAction("取消", shortcut: .cancelAction) { session.cancelConnection() }
             } else {
-                SecureField(session.hasSavedPassword ? "已保存密码，留空沿用" : "Windows 密码", text: $password)
-                    .focused($passwordFocused).onSubmit(connect).frame(maxWidth: 280)
-                    .accessibilityLabel("Windows 密码")
+                WorkbenchField(label: "Windows 密码", text: $password,
+                               placeholder: session.hasSavedPassword ? "已保存密码，留空沿用" : "Windows 密码",
+                               secure: true, autofocus: true, onSubmit: connect)
+                    .frame(maxWidth: 280)
                 if !password.isEmpty || !session.hasSavedPassword {
                     Toggle("登录成功后在本机加密保存密码", isOn: $rememberPassword)
                         .toggleStyle(.checkbox).font(.caption)
                 }
-                Button(session.phase == .ready ? "连接" : "重新连接", action: connect)
-                    .buttonStyle(.borderedProminent)
+                WorkbenchAction(session.phase == .ready ? "连接" : "重新连接", primary: true, action: connect)
                     .disabled((password.isEmpty && !session.hasSavedPassword) || session.isRetiring)
                 if session.phase == .certificate {
                     Text(profile.trustMode == .strictCA
@@ -965,7 +964,6 @@ struct RDPWorkbench: View {
         }
         .padding(20).frame(maxWidth: 480)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { if !session.phase.inProgress { passwordFocused = true } }
     }
 
     private func certificateConfirmation(_ fingerprint: String, previous: String?) -> some View {
@@ -979,9 +977,10 @@ struct RDPWorkbench: View {
             Text("核对一致后再信任。确认前不会发送 Windows 帐号或密码。")
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             HStack {
-                Button("取消连接") { session.cancelConnection() }
-                Button(session.isSavingTrust ? "正在保存…" : "已核对，信任并连接") { session.trustCertificate() }
-                    .buttonStyle(.borderedProminent).disabled(session.isSavingTrust)
+                WorkbenchAction("取消连接", shortcut: .cancelAction) { session.cancelConnection() }
+                WorkbenchAction(session.isSavingTrust ? "正在保存…" : "已核对，信任并连接", primary: true) {
+                    session.trustCertificate()
+                }.disabled(session.isSavingTrust)
             }
         }
     }

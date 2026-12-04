@@ -180,6 +180,18 @@ struct JDBCWorkspace: View {
     }
 }
 
+struct DatabaseSidebarSections: PreferenceKey {
+    struct Section {
+        let connection: String
+        let database: String
+        let title: String
+        let bounds: Anchor<CGRect>
+    }
+
+    static var defaultValue: [Section] { [] }
+    static func reduce(value: inout [Section], nextValue: () -> [Section]) { value += nextValue() }
+}
+
 struct DatabaseConnectionBranches: View {
     @ObservedObject var session: DatabaseSessionModel
     let showWorkspace: () -> Void
@@ -191,12 +203,17 @@ struct DatabaseConnectionBranches: View {
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 1) {
             ForEach(session.databases, id: \.self) { name in
-                databaseRow(name)
-                if session.expandedDatabases.contains(name), let branch = session.branches[name] {
-                    folder(name, branch: branch, views: false)
-                    folder(name, branch: branch, views: true)
-                    if branch.limited { hint("只显示部分对象", depth: 2) }
-                }
+                if session.expandedDatabases.contains(name), let branch = session.branches[name], let profile = session.profile {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        databaseRow(name)
+                        folder(name, branch: branch, views: false)
+                        folder(name, branch: branch, views: true)
+                        if branch.limited { hint("只显示部分对象", depth: 2) }
+                    }
+                    .anchorPreference(key: DatabaseSidebarSections.self, value: .bounds) {
+                        [.init(connection: profile.name, database: name, title: session.databaseLabel(name), bounds: $0)]
+                    }
+                } else { databaseRow(name) }
             }
             if session.databases.isEmpty { hint("没有可打开的库", depth: 1) }
             if session.databasesLimited { hint("只显示部分数据库", depth: 1) }
@@ -266,7 +283,7 @@ struct DatabaseConnectionBranches: View {
             })
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { open() }
-            .help("双击打开 \(title)")
+            .help(item.comment.isEmpty ? title : "\(title)\n\(item.comment)")
             .workbenchContextMenu(title) {
                 [WorkbenchPopupItem("打开数据", icon: "tablecells", action: open),
                  WorkbenchPopupItem("查看列结构", icon: "list.bullet", action: inspect)]

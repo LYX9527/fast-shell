@@ -2,7 +2,7 @@
   <img src="docs/assets/fastshell-hero.svg" alt="FastShell：面向终端、远程连接、数据和 API 的 macOS 工作台" width="100%">
 </p>
 
-<p align="center"><strong>在终端处理主机，在同一个工作台检查数据、消息和接口。</strong></p>
+<p align="center"><strong>一个不止Shell的Shell工具</strong></p>
 <p align="center">
   <a href="https://github.com/LYX9527/fast-shell/releases/latest"><strong>下载 FastShell</strong></a>
   · <a href="#功能">功能</a>

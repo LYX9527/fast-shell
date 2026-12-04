@@ -65,9 +65,12 @@ enum SessionTabCloseScope { case all, left, right, others }
 
 enum WorkbenchContent: Hashable {
     case terminal, database, drivers, rdp
-    case service(UUID)
+    case service(UUID), api(UUID)
 
     static let standardAuxiliaryOrder: [Self] = [.database, .rdp, .drivers]
+    var isDocument: Bool {
+        switch self { case .service, .api: true; default: false }
+    }
 }
 
 struct SessionLayout {
@@ -102,7 +105,7 @@ struct SessionLayout {
     fileprivate mutating func selectContent(_ page: WorkbenchContent, in pane: SessionPane) {
         if page == .terminal { selectShell(in: pane); return }
         if let previous = auxiliaryPanes[page] { auxiliaryHistory[previous]?.removeAll { $0 == page } }
-        else if case .service = page { serviceOrder.append(page) }
+        else if page.isDocument { serviceOrder.append(page) }
         auxiliaryPanes[page] = pane
         auxiliaryHistory[pane, default: []].append(page)
         focused = pane
@@ -110,7 +113,7 @@ struct SessionLayout {
 
     fileprivate mutating func removeContent(_ page: WorkbenchContent) {
         guard let pane = auxiliaryPanes.removeValue(forKey: page) else { return }
-        if case .service = page { serviceOrder.removeAll { $0 == page } }
+        if page.isDocument { serviceOrder.removeAll { $0 == page } }
         auxiliaryHistory[pane]?.removeAll { $0 == page }
     }
 

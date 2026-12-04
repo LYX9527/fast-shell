@@ -442,6 +442,8 @@ struct WorkbenchView: View {
                     let current = serviceProfiles.first { $0.id == id } ?? tab.profile
                     contentTab(page, pane: pane, title: current.name, icon: current.icon).id(page)
                 }
+            case let .api(id):
+                if let tab = content.apiTabs.tabs[id] { contentTab(page, pane: pane, title: tab.request.name, symbol: "bolt.horizontal.circle").id(page) }
             case .drivers:
                 contentTab(page, pane: pane, title: "驱动管理", symbol: "shippingbox").id(page)
             case .terminal: EmptyView()
@@ -568,6 +570,11 @@ struct WorkbenchView: View {
         showContent(.service(current.id))
     }
 
+    private func openAPI(_ request: APIRequest = APIRequest()) {
+        if content.apiTabs.open(request) { showContent(.api(request.id)) }
+        else { toasts.show(.init(text: "每个窗口最多打开 8 个 API 标签，请先关闭一个。", icon: "exclamationmark.circle")) }
+    }
+
     private func closeContent(_ page: WorkbenchContent) {
         switch page {
         case .terminal: return
@@ -576,6 +583,7 @@ struct WorkbenchView: View {
             databaseSession.close()
         case .rdp: rdp.close()
         case let .service(id): content.services.close(id)
+        case let .api(id): content.apiTabs.close(id)
         case .drivers: break
         }
         model.removeContent(page, in: windowID)
@@ -746,7 +754,12 @@ struct WorkbenchView: View {
             HStack(spacing: 3) {
                 Text("连接").font(.system(size: 12, weight: .semibold))
                 Spacer()
-                iconButton("plus", "新建连接", size: 24) { draft = ProfileDraft() }.disabled(!profileReady || busy)
+                WorkbenchMenuButton(label: "新建", items: {
+                    [WorkbenchPopupItem("新建连接", icon: "server.rack", enabled: profileReady && !busy) { draft = ProfileDraft() },
+                     WorkbenchPopupItem("新建 API 请求", icon: "bolt.horizontal.circle") { openAPI() }]
+                }) {
+                    Image(systemName: "plus").font(.system(size: 13)).frame(width: 24, height: 24)
+                }.buttonStyle(WorkbenchButton(ink: accent))
                 iconButton("folder.badge.plus", "新建分组", size: 24) { groupEdit = .create(parent: nil) }.disabled(!profileReady || busy)
                 iconButton("square.and.arrow.down", "配置导入与导出", size: 24) { migrationOpen = true }.disabled(!profileReady || busy)
                 connectionFilterButton
@@ -1328,6 +1341,13 @@ struct WorkbenchView: View {
                             }, disconnect: {
                                 content.services.disconnect(id)
                             }, showKafkaDrivers: { showDrivers(.messaging) }).id(ObjectIdentifier(tab))
+                        }
+                    }
+                }
+                ForEach(content.apiTabs.tabs.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
+                    if let tab = content.apiTabs.tabs[id] {
+                        paneOverlay(.api(id), left: left, right: right) {
+                            APIWorkbench(session: tab, open: { openAPI($0) })
                         }
                     }
                 }
@@ -1945,6 +1965,9 @@ struct WorkbenchView: View {
                     Text(tab.profile.kind.title).lineLimit(1)
                     Text(verbatim: tab.profile.address).font(.system(size: 10, design: .monospaced)).lineLimit(1)
                 }
+            case let .api(id):
+                Image(systemName: "bolt.horizontal.circle").foregroundStyle(accent).accessibilityHidden(true)
+                Text(content.apiTabs.tabs[id]?.running == true ? "API · 请求进行中" : "API 工作台").lineLimit(1)
             case .drivers: Text(databases.installing.map { "正在处理 \($0)" } ?? "驱动管理").lineLimit(1)
             }
             Spacer(minLength: 4)

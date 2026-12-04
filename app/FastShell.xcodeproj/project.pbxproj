@@ -56,6 +56,15 @@
 		15FAA0000000000000000F19 /* KafkaWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F09; };
 		15FAA0000000000000000F1A /* DockerProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F0A; };
 		15FAA0000000000000000F1B /* DockerInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F0B; };
+		15FAA0000000000000000E50 /* APIModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000E40; };
+		15FAA0000000000000000E51 /* APITransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000E41; };
+		15FAA0000000000000000E52 /* APIInterchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000E42; };
+		15FAA0000000000000000E53 /* APIAssertions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000E43; };
+		15FAA0000000000000000E54 /* APIOAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000E44; };
+		15FAA0000000000000000E55 /* APIStreams.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000E45; };
+		15FAA0000000000000000E56 /* APISession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000E46; };
+		15FAA0000000000000000E57 /* APIWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000E47; };
+		15FAA0000000000000000E58 /* APILibraryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000E48; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -111,6 +120,15 @@
 		15FAA0000000000000000F09 /* KafkaWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaWorkbench.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000F0A /* DockerProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockerProtocol.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000F0B /* DockerInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockerInspector.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000E40 /* APIModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIModels.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000E41 /* APITransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APITransport.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000E42 /* APIInterchange.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIInterchange.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000E43 /* APIAssertions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIAssertions.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000E44 /* APIOAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIOAuth.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000E45 /* APIStreams.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIStreams.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000E46 /* APISession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APISession.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000E47 /* APIWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIWorkbench.swift; sourceTree = "<group>"; };
+		15FAA0000000000000000E48 /* APILibraryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APILibraryViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -142,6 +160,7 @@
 				15FAA00000000000000000E1, 15FAA00000000000000000E2, 15FAA00000000000000000E3, 15FAA00000000000000000E5, 15FAA00000000000000000E6, 15FAA00000000000000000E7, 15FAA00000000000000000E8, 15FAA00000000000000000E9,
 				15FAA0000000000000000F00, 15FAA0000000000000000F01, 15FAA0000000000000000F02, 15FAA0000000000000000F03, 15FAA0000000000000000F04, 15FAA0000000000000000F05, 15FAA0000000000000000F06, 15FAA0000000000000000F07,
 				15FAA0000000000000000F08, 15FAA0000000000000000F09, 15FAA0000000000000000F0A, 15FAA0000000000000000F0B,
+				15FAA0000000000000000E40, 15FAA0000000000000000E41, 15FAA0000000000000000E42, 15FAA0000000000000000E43, 15FAA0000000000000000E44, 15FAA0000000000000000E45, 15FAA0000000000000000E46, 15FAA0000000000000000E47, 15FAA0000000000000000E48,
 			);
 			path = FastShell;
 			sourceTree = "<group>";
@@ -261,6 +280,7 @@
 				15FAA00000000000000000D1, 15FAA00000000000000000D2, 15FAA00000000000000000D3, 15FAA00000000000000000D4, 15FAA00000000000000000D5, 15FAA00000000000000000D6, 15FAA00000000000000000D7, 15FAA00000000000000000D8,
 				15FAA0000000000000000F10, 15FAA0000000000000000F11, 15FAA0000000000000000F12, 15FAA0000000000000000F13, 15FAA0000000000000000F14, 15FAA0000000000000000F15, 15FAA0000000000000000F16, 15FAA0000000000000000F17,
 				15FAA0000000000000000F18, 15FAA0000000000000000F19, 15FAA0000000000000000F1A, 15FAA0000000000000000F1B,
+				15FAA0000000000000000E50, 15FAA0000000000000000E51, 15FAA0000000000000000E52, 15FAA0000000000000000E53, 15FAA0000000000000000E54, 15FAA0000000000000000E55, 15FAA0000000000000000E56, 15FAA0000000000000000E57, 15FAA0000000000000000E58,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -288,8 +308,8 @@
 				INFOPLIST_FILE = FastShell/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 18;
-				MARKETING_VERSION = 0.5.1;
+				CURRENT_PROJECT_VERSION = 22;
+				MARKETING_VERSION = 0.6.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
@@ -311,8 +331,8 @@
 				INFOPLIST_FILE = FastShell/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 18;
-				MARKETING_VERSION = 0.5.1;
+				CURRENT_PROJECT_VERSION = 22;
+				MARKETING_VERSION = 0.6.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);

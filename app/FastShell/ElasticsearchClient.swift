@@ -1,4 +1,5 @@
 import Foundation
+import WorkbenchCore
 
 /// Native Swift client for Elasticsearch 8+ REST & native `knn` vector search API,
 /// supporting self-hosted clusters (Basic auth / custom CA / self-signed TLS) and Elastic Cloud (ApiKey).
@@ -78,7 +79,7 @@ actor ElasticsearchClient: VectorDBClient {
         let (json, _) = try await jsonRequest(method: "GET", path: "/\(encoded)")
         guard let root = json.objectValue,
               let indexObj = (root[name] ?? root.values.first)?.objectValue else {
-            throw VectorDBError("无法解析 Elasticsearch 索引「\(name)」的元数据。")
+            throw VectorDBError(WorkbenchLocalization.string("无法解析 Elasticsearch 索引「\(name)」的元数据。"))
         }
 
         var fields: [VectorFieldSchema] = [
@@ -90,7 +91,7 @@ actor ElasticsearchClient: VectorDBClient {
                 isVector: false,
                 dimension: nil,
                 maxLength: nil,
-                description: "Elasticsearch Document _id"
+                description: WorkbenchLocalization.string("Elasticsearch Document _id")
             ),
         ]
         var indexes: [VectorIndexInfo] = []
@@ -110,7 +111,7 @@ actor ElasticsearchClient: VectorDBClient {
         let healthStatus = healthJSON?.objectValue?["status"]?.stringValue ?? "READY"
 
         let descParts = [
-            aliases.isEmpty ? nil : "别名：\(aliases.joined(separator: ", "))",
+            aliases.isEmpty ? nil : WorkbenchLocalization.string("别名：\(aliases.joined(separator: ", "))"),
         ].compactMap { $0 }
 
         return VectorCollectionDetail(
@@ -133,15 +134,15 @@ actor ElasticsearchClient: VectorDBClient {
 
     func createCollection(_ request: VectorCreateCollectionRequest) async throws {
         let name = request.collectionName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { throw VectorDBError("请输入索引名称。") }
+        guard !name.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("请输入索引名称。")) }
         guard Self.isValidIndexName(name) else {
-            throw VectorDBError("Elasticsearch 索引名称必须为小写字母、数字、连字符或下划线，不能包含大写字母或空格（例如 documents）。")
+            throw VectorDBError(WorkbenchLocalization.string("Elasticsearch 索引名称必须为小写字母、数字、连字符或下划线，不能包含大写字母或空格（例如 documents）。"))
         }
         guard (1...4_096).contains(request.dimension) else {
-            throw VectorDBError("Elasticsearch dense_vector 维度必须在 1 到 4096 之间。")
+            throw VectorDBError(WorkbenchLocalization.string("Elasticsearch dense_vector 维度必须在 1 到 4096 之间。"))
         }
         let vecField = request.vectorFieldName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !vecField.isEmpty else { throw VectorDBError("请填写向量字段名（例如 embedding）。") }
+        guard !vecField.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("请填写向量字段名（例如 embedding）。")) }
 
         let encoded = try Self.encodePathSegment(name)
         let body: [String: VectorJSONValue] = [
@@ -162,7 +163,7 @@ actor ElasticsearchClient: VectorDBClient {
     }
 
     func dropCollection(_ name: String, in database: String) async throws {
-        guard Self.isValidIndexName(name) else { throw VectorDBError("只能删除单个有效的 Elasticsearch 索引。") }
+        guard Self.isValidIndexName(name) else { throw VectorDBError(WorkbenchLocalization.string("只能删除单个有效的 Elasticsearch 索引。")) }
         let encoded = try Self.encodePathSegment(name)
         _ = try await jsonRequest(method: "DELETE", path: "/\(encoded)")
     }
@@ -195,11 +196,11 @@ actor ElasticsearchClient: VectorDBClient {
     func searchVectors(in database: String, request: VectorSearchRequest,
                        detail: VectorCollectionDetail?) async throws -> VectorQueryResult {
         let collection = request.collection.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !collection.isEmpty else { throw VectorDBError("请选择要检索的索引。") }
+        guard !collection.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("请选择要检索的索引。")) }
         let targetField = request.vectorField.isEmpty
             ? (detail?.vectorFields.first?.name ?? "")
             : request.vectorField
-        guard !targetField.isEmpty else { throw VectorDBError("请选择目标 dense_vector 字段。") }
+        guard !targetField.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("请选择目标 dense_vector 字段。")) }
 
         let expectedDim = detail?.fields.first(where: { $0.name == targetField })?.dimension
         let vector = try VectorInputParser.parse(request.vectorText, expectedDimension: expectedDim)
@@ -239,7 +240,7 @@ actor ElasticsearchClient: VectorDBClient {
 
     func insertEntities(collection: String, in database: String,
                         rows: [[String: VectorJSONValue]], detail: VectorCollectionDetail?) async throws -> Int {
-        guard !rows.isEmpty else { throw VectorDBError("没有可写入的文档。") }
+        guard !rows.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("没有可写入的文档。")) }
         let encoded = try Self.encodePathSegment(collection)
 
         var lines: [String] = []
@@ -262,7 +263,7 @@ actor ElasticsearchClient: VectorDBClient {
 
     func deleteEntities(collection: String, in database: String,
                         primaryKeys: [VectorPrimaryKey], detail: VectorCollectionDetail?) async throws -> Int {
-        guard !primaryKeys.isEmpty else { throw VectorDBError("没有可删除的文档 _id。") }
+        guard !primaryKeys.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("没有可删除的文档 _id。")) }
         let encoded = try Self.encodePathSegment(collection)
         let lines = primaryKeys.map { key in
             VectorJSONValue.object(["delete": .object(["_id": .string(key.display)])]).compactJSON()
@@ -284,7 +285,7 @@ actor ElasticsearchClient: VectorDBClient {
             do {
                 data = try JSONSerialization.data(withJSONObject: bodyValue.foundationObject, options: [.sortedKeys])
             } catch {
-                throw VectorDBError("无法编码请求 JSON。")
+                throw VectorDBError(WorkbenchLocalization.string("无法编码请求 JSON。"))
             }
             preview = "\(method) \(path)\n\(bodyValue.prettyJSON())"
         } else {
@@ -303,7 +304,7 @@ actor ElasticsearchClient: VectorDBClient {
     private func sendRaw(method: String, path: String, bodyData: Data?,
                          contentType: String?, preview: String) async throws -> (json: VectorJSONValue, preview: String) {
         guard let url = URL(string: path, relativeTo: profile.baseURL)?.absoluteURL else {
-            throw VectorDBError("无效的 Elasticsearch 请求地址。")
+            throw VectorDBError(WorkbenchLocalization.string("无效的 Elasticsearch 请求地址。"))
         }
 
         var req = URLRequest(url: url)
@@ -327,7 +328,7 @@ actor ElasticsearchClient: VectorDBClient {
             if error.code == .cancelled { throw CancellationError() }
             throw VectorDBError(Self.describeURLError(error))
         } catch {
-            throw VectorDBError("请求 Elasticsearch 失败：\(error.localizedDescription)")
+            throw VectorDBError(WorkbenchLocalization.string("请求 Elasticsearch 失败：\(error.localizedDescription)"))
         }
 
         let parsed: VectorJSONValue? = {
@@ -337,16 +338,16 @@ actor ElasticsearchClient: VectorDBClient {
 
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             if let reason = Self.extractErrorReason(parsed) {
-                throw VectorDBError("Elasticsearch HTTP \(http.statusCode)：\(reason)")
+                throw VectorDBError(WorkbenchLocalization.string("Elasticsearch HTTP \(http.statusCode)：\(reason)"))
             }
             let snippet = String(data: responseData.prefix(240), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let suffix = snippet.isEmpty ? "" : "（\(snippet)）"
-            throw VectorDBError("Elasticsearch 返回 HTTP \(http.statusCode)\(suffix)。请确认地址、端口（默认 9200）和认证信息。")
+            let suffix = snippet.isEmpty ? "" : WorkbenchLocalization.string("（\(snippet)）")
+            throw VectorDBError(WorkbenchLocalization.string("Elasticsearch 返回 HTTP \(http.statusCode)\(suffix)。请确认地址、端口（默认 9200）和认证信息。"))
         }
 
         guard let parsed else {
             if responseData.isEmpty { return (.null, preview) }
-            throw VectorDBError("Elasticsearch 响应不是有效的 JSON。")
+            throw VectorDBError(WorkbenchLocalization.string("Elasticsearch 响应不是有效的 JSON。"))
         }
         return (parsed, preview)
     }
@@ -380,7 +381,7 @@ actor ElasticsearchClient: VectorDBClient {
                     isVector: true,
                     dimension: dims,
                     maxLength: nil,
-                    description: "similarity: \(similarity)"
+                    description: WorkbenchLocalization.string("similarity: \(similarity)")
                 ))
                 indexes.append(VectorIndexInfo(
                     indexName: "knn_\(fullName)",
@@ -421,13 +422,13 @@ actor ElasticsearchClient: VectorDBClient {
         guard !trimmed.isEmpty else { return nil }
         if trimmed.hasPrefix("{") {
             guard let data = trimmed.data(using: .utf8) else {
-                throw VectorDBError("Elasticsearch Query DSL 必须是有效的 UTF-8 JSON。")
+                throw VectorDBError(WorkbenchLocalization.string("Elasticsearch Query DSL 必须是有效的 UTF-8 JSON。"))
             }
             let parsed: Any
             do { parsed = try JSONSerialization.jsonObject(with: data) }
-            catch { throw VectorDBError("Elasticsearch Query DSL JSON 格式错误：\(error.localizedDescription)") }
+            catch { throw VectorDBError(WorkbenchLocalization.string("Elasticsearch Query DSL JSON 格式错误：\(error.localizedDescription)")) }
             guard let dict = parsed as? [String: Any] else {
-                throw VectorDBError("Elasticsearch Query DSL 必须是 JSON 对象，例如 {\"term\":{\"city\":\"London\"}}。")
+                throw VectorDBError(WorkbenchLocalization.string("Elasticsearch Query DSL 必须是 JSON 对象，例如 {\"term\":{\"city\":\"London\"}}。"))
             }
             return VectorJSONValue(foundation: dict)
         }
@@ -487,17 +488,17 @@ actor ElasticsearchClient: VectorDBClient {
             }
         }
 
-        let gridRows: [[JDBCCell]] = entityRows.map { row in
+        let gridRows: [[TabularCell]] = entityRows.map { row in
             orderedColumns.map { col in
-                guard let value = row.fields[col] else { return JDBCCell(kind: .null, value: "") }
+                guard let value = row.fields[col] else { return TabularCell(kind: .null, value: "") }
                 if col == "score", let s = value.doubleValue {
-                    return JDBCCell(kind: .number, value: String(format: "%.6f", s))
+                    return TabularCell(kind: .number, value: String(format: "%.6f", s))
                 }
                 return value.toGridCell()
             }
         }
 
-        let gridResult = JDBCResult(
+        let gridResult = TabularResult(
             columns: orderedColumns,
             rows: gridRows,
             truncated: entityRows.count >= requestedLimit,
@@ -521,7 +522,7 @@ actor ElasticsearchClient: VectorDBClient {
             guard let actionDict = item.objectValue?.values.first?.objectValue,
                   let err = actionDict["error"] else { continue }
             let reason = err.objectValue?["reason"]?.stringValue ?? err.displayText()
-            throw VectorDBError("Elasticsearch 批量操作失败：\(reason)")
+            throw VectorDBError(WorkbenchLocalization.string("Elasticsearch 批量操作失败：\(reason)"))
         }
     }
 
@@ -550,7 +551,7 @@ actor ElasticsearchClient: VectorDBClient {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/?#")
         guard let encoded = raw.addingPercentEncoding(withAllowedCharacters: allowed), !encoded.isEmpty else {
-            throw VectorDBError("索引名称包含无效字符。")
+            throw VectorDBError(WorkbenchLocalization.string("索引名称包含无效字符。"))
         }
         return encoded
     }
@@ -565,16 +566,16 @@ actor ElasticsearchClient: VectorDBClient {
     private static func describeURLError(_ error: URLError) -> String {
         switch error.code {
         case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
-            return "无法连接到 Elasticsearch 服务器，请检查主机地址、端口（默认 9200）和网络状态。"
+            return WorkbenchLocalization.string("无法连接到 Elasticsearch 服务器，请检查主机地址、端口（默认 9200）和网络状态。")
         case .timedOut:
-            return "连接或查询超时，请检查 Elasticsearch 响应或缩小返回条数。"
+            return WorkbenchLocalization.string("连接或查询超时，请检查 Elasticsearch 响应或缩小返回条数。")
         case .serverCertificateUntrusted, .serverCertificateHasBadDate,
              .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .secureConnectionFailed:
-            return "TLS 证书校验失败。如使用自签名证书，请在高级设置中导入 CA 证书或切换为忽略证书校验。"
+            return WorkbenchLocalization.string("TLS 证书校验失败。如使用自签名证书，请在高级设置中导入 CA 证书或切换为忽略证书校验。")
         case .cancelled:
-            return "操作已取消。"
+            return WorkbenchLocalization.string("操作已取消。")
         default:
-            return "网络错误：\(error.localizedDescription)"
+            return WorkbenchLocalization.string("网络错误：\(error.localizedDescription)")
         }
     }
 }

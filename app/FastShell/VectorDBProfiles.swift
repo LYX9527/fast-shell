@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import WorkbenchConnectors
 
 struct VectorDBError: LocalizedError, Sendable {
     let errorDescription: String?
@@ -94,7 +95,7 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         }
     }
 
-    var connectionHint: String {
+    var connectionHint: LocalizedStringResource {
         switch self {
         case .milvus: "通过 Milvus RESTful v2 接口直连，无需额外驱动；保存仅更新本机配置。"
         case .qdrant: "通过 Qdrant REST API 直连（支持自建与 Qdrant Cloud），无需额外驱动；保存仅更新本机配置。"
@@ -104,7 +105,7 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         }
     }
 
-    var usernamePlaceholder: String {
+    var usernamePlaceholder: LocalizedStringResource {
         switch self {
         case .pgvector: "PostgreSQL 用户名（默认 postgres）"
         case .elasticsearch: "选填（Basic 认证填如 elastic；使用 API Key 或免密可留空）"
@@ -112,7 +113,7 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         }
     }
 
-    var secretLabel: String {
+    var secretLabel: LocalizedStringResource {
         switch self {
         case .milvus: "密码 / Token"
         case .qdrant, .weaviate: "API Key"
@@ -121,7 +122,7 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         }
     }
 
-    var secretPlaceholder: String {
+    var secretPlaceholder: LocalizedStringResource {
         switch self {
         case .milvus: "选填（密码、API Key 或 user:pass）"
         case .qdrant: "选填（Qdrant api-key，本地免密实例可留空）"
@@ -131,7 +132,7 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         }
     }
 
-    var filterPlaceholder: String {
+    var filterPlaceholder: LocalizedStringResource {
         switch self {
         case .milvus: "Milvus Filter 表达式，例如 id > 0 或 category == \"news\"（留空查询全部）"
         case .qdrant: "Qdrant Filter JSON，例如 {\"must\":[{\"key\":\"city\",\"match\":{\"value\":\"London\"}}]}（留空查询全部）"
@@ -141,7 +142,7 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         }
     }
 
-    var metricChoices: [(String, String)] {
+    var metricChoices: [(String, LocalizedStringResource)] {
         switch self {
         case .milvus:
             [("COSINE", "COSINE（余弦相似度）"), ("L2", "L2（欧氏距离）"), ("IP", "IP（内积）")]
@@ -170,18 +171,18 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
 
         var title: String {
             switch self {
-            case .http: "HTTP（明文）"
-            case .https: "HTTPS（验证证书）"
-            case .httpsInsecure: "HTTPS（忽略证书校验）"
+            case .http: WorkbenchLocalization.string("HTTP（明文）")
+            case .https: WorkbenchLocalization.string("HTTPS（验证证书）")
+            case .httpsInsecure: WorkbenchLocalization.string("HTTPS（忽略证书校验）")
             }
         }
 
         func title(for engine: VectorDBEngine) -> String {
             guard !engine.isHTTP else { return title }
             return switch self {
-            case .http: "明文 TCP（不加密）"
-            case .https: "TLS / SSL（验证证书）"
-            case .httpsInsecure: "TLS / SSL（忽略证书校验）"
+            case .http: WorkbenchLocalization.string("明文 TCP（不加密）")
+            case .https: WorkbenchLocalization.string("TLS / SSL（验证证书）")
+            case .httpsInsecure: WorkbenchLocalization.string("TLS / SSL（忽略证书校验）")
             }
         }
 
@@ -293,11 +294,11 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
                          host: String, port: String, database: String, username: String,
                          groupID: UUID? = nil, trustedCA: Data? = nil,
                          icon: ServerIconPreset = .layers) throws -> Self {
-        func field(_ value: String, limit: Int, allowEmpty: Bool = false, message: String) throws -> String {
+        func field(_ value: String, limit: Int, allowEmpty: Bool = false, message: LocalizedStringResource) throws -> String {
             let text = value.trimmingCharacters(in: .whitespaces)
             guard (allowEmpty || !text.isEmpty), text.utf8.count <= limit,
                   !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-                throw VectorDBError(message)
+                throw VectorDBError(WorkbenchLocalization.string(message))
             }
             return text
         }
@@ -305,12 +306,12 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
         let title = try field(name, limit: 160, message: "请输入有效的连接名称（最多 160 字节）。")
         let trimmedHost = host.trimmingCharacters(in: .whitespaces)
         guard let normalized = ProfileDraft.normalizedHost(trimmedHost) else {
-            throw VectorDBError("请输入有效的 DNS 名称、IPv4 或 IPv6 地址（不带协议或端口）。")
+            throw VectorDBError(WorkbenchLocalization.string("请输入有效的 DNS 名称、IPv4 或 IPv6 地址（不带协议或端口）。"))
         }
         let trimmedPort = port.trimmingCharacters(in: .whitespaces)
         guard !trimmedPort.isEmpty, trimmedPort.utf8.allSatisfy({ (48...57).contains($0) }),
               let number = UInt16(trimmedPort), number > 0 else {
-            throw VectorDBError("端口必须是 1 到 65535 的整数。")
+            throw VectorDBError(WorkbenchLocalization.string("端口必须是 1 到 65535 的整数。"))
         }
         let dbName = engine.supportsDatabases
             ? try field(database, limit: 256, allowEmpty: true, message: "数据库名称无效（最多 256 字节）。")
@@ -325,15 +326,15 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
             user = ""
         }
         guard !user.contains(":") else {
-            throw VectorDBError("用户名不能包含冒号（如需直接输入 user:password Token，请将用户名留空并在凭据栏填写）。")
+            throw VectorDBError(WorkbenchLocalization.string("用户名不能包含冒号（如需直接输入 user:password Token，请将用户名留空并在凭据栏填写）。"))
         }
         guard scheme == .https || trustedCA == nil else {
-            throw VectorDBError("自定义 CA 仅在 HTTPS（验证证书）模式下可用。")
+            throw VectorDBError(WorkbenchLocalization.string("自定义 CA 仅在 HTTPS（验证证书）模式下可用。"))
         }
         let validatedCA: Data?
         if let trustedCA {
             do { validatedCA = try JDBCCertificate.validate(trustedCA) }
-            catch { throw VectorDBError(error.localizedDescription) }
+            catch let error as JDBCError { throw VectorDBError(error.workbenchDescription()) }
         } else {
             validatedCA = nil
         }
@@ -397,15 +398,15 @@ actor VectorDBProfiles {
         guard let bytes = try read(location, cap: maximum) else { return [] }
         let catalog: Catalog
         do { catalog = try JSONDecoder().decode(Catalog.self, from: bytes) }
-        catch { throw VectorDBError("无法读取向量数据库连接目录。") }
-        guard catalog.version == 1 else { throw VectorDBError("不支持此版本的向量数据库连接目录。") }
+        catch { throw VectorDBError(WorkbenchLocalization.string("无法读取向量数据库连接目录。")) }
+        guard catalog.version == 1 else { throw VectorDBError(WorkbenchLocalization.string("不支持此版本的向量数据库连接目录。")) }
         let records = catalog.records
         guard records.count <= maxConnections, Set(records.map { $0.profile.id }).count == records.count else {
-            throw VectorDBError("向量数据库连接目录无效。")
+            throw VectorDBError(WorkbenchLocalization.string("向量数据库连接目录无效。"))
         }
         return try records.map { record in
             if let sealed = record.sealed, !(29...4124).contains(sealed.count) {
-                throw VectorDBError("向量数据库凭据格式无效。")
+                throw VectorDBError(WorkbenchLocalization.string("向量数据库凭据格式无效。"))
             }
             return Record(profile: try record.profile.validated(), sealed: record.sealed)
         }
@@ -414,13 +415,13 @@ actor VectorDBProfiles {
     private func read(_ url: URL, cap: Int) throws -> Data? {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 && errno == ENOENT { return nil }
-        guard fd >= 0 else { throw VectorDBError("无法读取本机向量数据库连接目录。") }
+        guard fd >= 0 else { throw VectorDBError(WorkbenchLocalization.string("无法读取本机向量数据库连接目录。")) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
               (0...Int64(cap)).contains(info.st_size) else {
-            throw VectorDBError("向量数据库连接目录无效或超过大小限制。")
+            throw VectorDBError(WorkbenchLocalization.string("向量数据库连接目录无效或超过大小限制。"))
         }
         var bytes = Data()
         while bytes.count <= cap {
@@ -429,14 +430,14 @@ actor VectorDBProfiles {
             }
             bytes.append(chunk)
         }
-        throw VectorDBError("向量数据库连接目录超过大小限制。")
+        throw VectorDBError(WorkbenchLocalization.string("向量数据库连接目录超过大小限制。"))
     }
 
     func moveConnection(_ id: UUID, to groupID: UUID?) throws -> [VectorDBProfile] {
         try locked { location in
             var records = try records(at: location)
             guard let index = records.firstIndex(where: { $0.profile.id == id }) else {
-                throw VectorDBError("此向量数据库连接已不存在。")
+                throw VectorDBError(WorkbenchLocalization.string("此向量数据库连接已不存在。"))
             }
             if records[index].profile.groupID == groupID { return records.map(\.profile) }
             records[index].profile = records[index].profile.grouped(in: groupID)
@@ -503,12 +504,12 @@ actor VectorDBProfiles {
             guard secret.utf8.elementsEqual(bytes) else { throw keyFailure }
             return secret
         } catch {
-            throw VectorDBError("无法校验本机保存的向量库凭据。请重新输入并保存。")
+            throw VectorDBError(WorkbenchLocalization.string("无法校验本机保存的向量库凭据。请重新输入并保存。"))
         }
     }
 
     private var keyFailure: VectorDBError {
-        VectorDBError("向量库凭据的本机密钥不可用。请检查数据目录，或手动输入凭据连接。")
+        VectorDBError(WorkbenchLocalization.string("向量库凭据的本机密钥不可用。请检查数据目录，或手动输入凭据连接。"))
     }
 
     private func readKey(beside location: URL) throws -> SymmetricKey? {
@@ -528,7 +529,7 @@ actor VectorDBProfiles {
         defer { bytes.resetBytes(in: 0..<bytes.count) }
         guard (1...4096).contains(bytes.count), !bytes.contains(0),
               let encrypted = try AES.GCM.seal(bytes, using: key, authenticating: profile.credentialScope).combined else {
-            throw VectorDBError("凭据无效或超过 4096 字节。")
+            throw VectorDBError(WorkbenchLocalization.string("凭据无效或超过 4096 字节。"))
         }
         return encrypted
     }
@@ -536,19 +537,19 @@ actor VectorDBProfiles {
     private func persist(_ records: [Record], to location: URL) throws -> [VectorDBProfile] {
         let bytes = try JSONEncoder().encode(Catalog(version: 1, records: records))
         guard records.count <= maxConnections, bytes.count <= maximum else {
-            throw VectorDBError("向量数据库连接目录已满。")
+            throw VectorDBError(WorkbenchLocalization.string("向量数据库连接目录已满。"))
         }
         let scratch = try JDBCScratch(parent: location.deletingLastPathComponent(), prefix: ".vectordb-catalog")
         let staged = scratch.url.appendingPathComponent("catalog.json")
         try bytes.write(to: staged)
         guard chmod(staged.path, 0o600) == 0 else {
-            throw VectorDBError("无法限制向量数据库连接目录的权限。")
+            throw VectorDBError(WorkbenchLocalization.string("无法限制向量数据库连接目录的权限。"))
         }
         let handle = try FileHandle(forWritingTo: staged)
         defer { try? handle.close() }
         try handle.synchronize()
         guard rename(staged.path, location.path) == 0 else {
-            throw VectorDBError("无法保存本机向量数据库连接目录。")
+            throw VectorDBError(WorkbenchLocalization.string("无法保存本机向量数据库连接目录。"))
         }
         return records.map(\.profile)
     }
@@ -560,12 +561,12 @@ actor VectorDBProfiles {
                                                 attributes: [.posixPermissions: 0o700])
         let fd = open(location.appendingPathExtension("lock").path,
                       O_RDWR | O_CREAT | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
-        guard fd >= 0 else { throw VectorDBError("无法锁定向量数据库连接目录。") }
+        guard fd >= 0 else { throw VectorDBError(WorkbenchLocalization.string("无法锁定向量数据库连接目录。")) }
         defer { _ = Darwin.close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_uid == geteuid(),
               flock(fd, LOCK_EX) == 0 else {
-            throw VectorDBError("无法锁定向量数据库连接目录。")
+            throw VectorDBError(WorkbenchLocalization.string("无法锁定向量数据库连接目录。"))
         }
         return try work(location)
     }

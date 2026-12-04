@@ -1,488 +1,5 @@
 import Foundation
-import Security
-
-/// Strictly `Sendable` JSON value representation for Swift 6 concurrency safety.
-enum VectorJSONValue: Equatable, Sendable {
-    case null
-    case bool(Bool)
-    case int(Int64)
-    case uint(UInt64)
-    case double(Double)
-    case string(String)
-    case array([VectorJSONValue])
-    case object([String: VectorJSONValue])
-
-    init(foundation: Any) {
-        switch foundation {
-        case is NSNull:
-            self = .null
-        case let number as NSNumber:
-            if CFGetTypeID(number) == CFBooleanGetTypeID() {
-                self = .bool(number.boolValue)
-            } else if let signed = Int64(number.stringValue) {
-                self = .int(signed)
-            } else if let unsigned = UInt64(number.stringValue) {
-                self = .uint(unsigned)
-            } else {
-                self = .double(number.doubleValue)
-            }
-        case let text as String:
-            self = .string(text)
-        case let list as [Any]:
-            self = .array(list.map(Self.init(foundation:)))
-        case let dict as [String: Any]:
-            self = .object(dict.mapValues(Self.init(foundation:)))
-        default:
-            self = .string(String(describing: foundation))
-        }
-    }
-
-    var foundationObject: Any {
-        switch self {
-        case .null: NSNull()
-        case let .bool(v): v
-        case let .int(v): v
-        case let .uint(v): v
-        case let .double(v): v
-        case let .string(v): v
-        case let .array(items): items.map(\.foundationObject)
-        case let .object(dict): dict.mapValues(\.foundationObject)
-        }
-    }
-
-    var stringValue: String? {
-        if case let .string(v) = self { return v }
-        return nil
-    }
-
-    var int64Value: Int64? {
-        switch self {
-        case let .int(v): return v
-        case let .uint(v): return Int64(exactly: v)
-        case let .double(v): return Int64(exactly: v)
-        case let .string(s): return Int64(s)
-        default: return nil
-        }
-    }
-
-    var doubleValue: Double? {
-        switch self {
-        case let .double(v): return v
-        case let .int(v): return Double(v)
-        case let .uint(v): return Double(v)
-        case let .string(s): return Double(s)
-        default: return nil
-        }
-    }
-
-    var boolValue: Bool? {
-        switch self {
-        case let .bool(v): return v
-        case let .string(s):
-            if s.lowercased() == "true" { return true }
-            if s.lowercased() == "false" { return false }
-            return nil
-        default: return nil
-        }
-    }
-
-    var arrayValue: [VectorJSONValue]? {
-        if case let .array(v) = self { return v }
-        return nil
-    }
-
-    var objectValue: [String: VectorJSONValue]? {
-        if case let .object(v) = self { return v }
-        return nil
-    }
-
-    func prettyJSON() -> String {
-        guard JSONSerialization.isValidJSONObject(foundationObject),
-              let data = try? JSONSerialization.data(withJSONObject: foundationObject, options: [.prettyPrinted, .sortedKeys]),
-              let text = String(data: data, encoding: .utf8) else {
-            return arrayValue != nil || objectValue != nil ? "null" : displayText()
-        }
-        return text
-    }
-
-    func compactJSON() -> String {
-        guard JSONSerialization.isValidJSONObject(foundationObject),
-              let data = try? JSONSerialization.data(withJSONObject: foundationObject, options: [.sortedKeys]),
-              let text = String(data: data, encoding: .utf8) else {
-            return arrayValue != nil || objectValue != nil ? "null" : displayText()
-        }
-        return text
-    }
-
-    func displayText() -> String {
-        switch self {
-        case .null: return "NULL"
-        case let .bool(v): return v ? "true" : "false"
-        case let .int(v): return String(v)
-        case let .uint(v): return String(v)
-        case let .double(v): return String(v)
-        case let .string(v): return v
-        case let .array(items):
-            if items.count > 16, items.allSatisfy({ $0.isNumeric }) {
-                let head = items.prefix(4).map { $0.shortNumber }.joined(separator: ", ")
-                return "[\(head), …] (\(items.count)D)"
-            }
-            return compactJSON()
-        case .object:
-            return compactJSON()
-        }
-    }
-
-    private var isNumeric: Bool {
-        switch self {
-        case .int, .uint, .double: true
-        default: false
-        }
-    }
-
-    private var shortNumber: String {
-        switch self {
-        case let .int(v): String(v)
-        case let .uint(v): String(v)
-        case let .double(v): String(format: "%.4g", v)
-        default: displayText()
-        }
-    }
-
-    func toGridCell() -> JDBCCell {
-        switch self {
-        case .null:
-            return JDBCCell(kind: .null, value: "")
-        case let .int(v):
-            return JDBCCell(kind: .number, value: String(v))
-        case let .uint(v):
-            return JDBCCell(kind: .number, value: String(v))
-        case let .double(v):
-            return JDBCCell(kind: .number, value: String(v))
-        case let .bool(v):
-            return JDBCCell(kind: .text, value: v ? "true" : "false")
-        case let .string(v):
-            return JDBCCell(kind: .text, value: v)
-        case .array, .object:
-            let text = displayText()
-            if text.utf8.count > JDBCGridLimits.cellBytes {
-                return JDBCCell(kind: .oversized, value: String(text.prefix(2048)))
-            }
-            return JDBCCell(kind: .text, value: text)
-        }
-    }
-}
-
-enum VectorPrimaryKey: Equatable, Hashable, Sendable {
-    case int64(Int64)
-    case uint64(UInt64)
-    case string(String)
-
-    var display: String {
-        switch self {
-        case let .int64(v): String(v)
-        case let .uint64(v): String(v)
-        case let .string(v): v
-        }
-    }
-
-    /// Formats a Milvus filter literal for safe primary-key equality / `in` expressions.
-    var milvusLiteral: String {
-        switch self {
-        case let .int64(v):
-            return String(v)
-        case let .uint64(v):
-            return String(v)
-        case let .string(v):
-            let escaped = v
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"")
-            return "\"\(escaped)\""
-        }
-    }
-}
-
-struct VectorFieldSchema: Identifiable, Hashable, Sendable {
-    var id: String { name }
-    let name: String
-    let dataType: String
-    let isPrimary: Bool
-    let autoID: Bool
-    let isVector: Bool
-    let dimension: Int?
-    let maxLength: Int?
-    let description: String
-}
-
-struct VectorIndexInfo: Identifiable, Hashable, Sendable {
-    var id: String { "\(fieldName):\(indexName)" }
-    let indexName: String
-    let fieldName: String
-    let indexType: String
-    let metricType: String
-    let params: [String: String]
-}
-
-struct VectorCollectionDetail: Equatable, Sendable {
-    let database: String
-    let name: String
-    let description: String
-    let loadState: String
-    let rowCount: Int64?
-    let shardsNum: Int?
-    let enableDynamicField: Bool
-    let fields: [VectorFieldSchema]
-    let indexes: [VectorIndexInfo]
-    let partitions: [String]
-    let rawJSON: String
-
-    var primaryKeyField: VectorFieldSchema? {
-        let keys = fields.filter(\.isPrimary)
-        return keys.count == 1 ? keys.first : nil
-    }
-    var vectorFields: [VectorFieldSchema] { fields.filter(\.isVector) }
-    var scalarFields: [VectorFieldSchema] { fields.filter { !$0.isVector } }
-    var isLoaded: Bool {
-        let lower = loadState.lowercased()
-        return lower == "loaded" || lower == "loadstateloaded" || lower == "green" || lower == "yellow" || lower == "ready"
-    }
-
-    var loadStateLabel: String {
-        let lower = loadState.lowercased()
-        if lower == "loaded" || lower == "loadstateloaded" { return "已加载" }
-        if lower == "loading" || lower == "loadstateloading" { return "加载中" }
-        if lower == "notload" || lower == "loadstatenotload" || lower == "unloaded" { return "未加载" }
-        if lower == "green" { return "正常 (green)" }
-        if lower == "yellow" { return "优化中 (yellow)" }
-        if lower == "grey" { return "等待中 (grey)" }
-        if lower == "red" { return "异常 (red)" }
-        if lower == "ready" { return "就绪" }
-        return loadState.isEmpty ? "未知" : loadState
-    }
-
-    func metricType(for vectorField: String) -> String? {
-        indexes.first(where: { $0.fieldName == vectorField })?.metricType
-    }
-}
-
-struct VectorEntityRow: Identifiable, Sendable {
-    let id: String
-    let primaryKeyValue: VectorPrimaryKey?
-    let distance: Double?
-    let fields: [String: VectorJSONValue]
-    let rawJSON: String
-}
-
-struct VectorQueryResult: Sendable {
-    let id = UUID()
-    let columns: [String]
-    let rows: [VectorEntityRow]
-    let gridResult: JDBCResult
-    let hasMore: Bool
-    let nextCursor: VectorPrimaryKey?
-    let latencyMs: Int
-    let requestPreview: String
-
-    init(columns: [String], rows: [VectorEntityRow], gridResult: JDBCResult, hasMore: Bool,
-         nextCursor: VectorPrimaryKey? = nil, latencyMs: Int, requestPreview: String) {
-        self.columns = columns
-        self.rows = rows
-        self.gridResult = gridResult
-        self.hasMore = hasMore
-        self.nextCursor = nextCursor
-        self.latencyMs = latencyMs
-        self.requestPreview = requestPreview
-    }
-}
-
-struct VectorBrowseRequest: Equatable, Sendable {
-    var filter: String = ""
-    var limit: Int = 50
-    var offset: Int = 0
-    /// Cursor-based pagination token used by engines like Qdrant (`next_page_offset`).
-    var cursor: VectorPrimaryKey? = nil
-    var includeVectors: Bool = false
-}
-
-struct VectorSearchRequest: Equatable, Sendable {
-    var collection: String = ""
-    var vectorField: String = ""
-    var vectorText: String = ""
-    var filter: String = ""
-    var limit: Int = 10
-    var offset: Int = 0
-    var includeVectors: Bool = false
-}
-
-struct VectorCreateCollectionRequest: Equatable, Sendable {
-    var database: String
-    var collectionName: String
-    var dimension: Int
-    var metricType: String
-    var primaryFieldName: String
-    var vectorFieldName: String
-    var idType: String
-    var autoID: Bool
-    var enableDynamicField: Bool
-}
-
-enum VectorInputParser {
-    /// Parses a vector from JSON array (`[0.1, -0.2, 0.3]`) or comma/whitespace-separated numbers.
-    static func parse(_ input: String, expectedDimension: Int? = nil) throws -> [Double] {
-        var trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw VectorDBError("请输入查询向量，例如 [0.1, -0.2, 0.3]。")
-        }
-        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
-            trimmed = String(trimmed.dropFirst().dropLast())
-        }
-        let separators = CharacterSet(charactersIn: ",; \t\r\n")
-        let tokens = trimmed.components(separatedBy: separators).filter { !$0.isEmpty }
-        guard !tokens.isEmpty else {
-            throw VectorDBError("查询向量不能为空。")
-        }
-        guard tokens.count <= 65_536 else {
-            throw VectorDBError("向量维度超过上限（65536）。")
-        }
-        var values: [Double] = []
-        values.reserveCapacity(tokens.count)
-        for (index, token) in tokens.enumerated() {
-            guard let number = Double(token), number.isFinite else {
-                throw VectorDBError("第 \(index + 1) 个向量分量无效：「\(token)」。请填写有限浮点数。")
-            }
-            values.append(number)
-        }
-        if let expectedDimension, expectedDimension > 0, values.count != expectedDimension {
-            throw VectorDBError("向量维度不匹配：当前输入 \(values.count) 维，目标字段要求 \(expectedDimension) 维。")
-        }
-        return values
-    }
-
-    static func countDimensions(_ input: String) -> Int? {
-        try? parse(input, expectedDimension: nil).count
-    }
-
-    /// Generates a unit-normalized random float vector for quick ANN search testing.
-    static func randomVector(dimension: Int) -> String {
-        let dim = max(1, min(dimension, 32_768))
-        var raw = (0..<dim).map { _ in Double.random(in: -1.0...1.0) }
-        let norm = sqrt(raw.reduce(0) { $0 + $1 * $1 })
-        if norm > 0 { raw = raw.map { $0 / norm } }
-        let formatted = raw.map { String(format: "%.5f", $0) }.joined(separator: ", ")
-        return "[\(formatted)]"
-    }
-
-    /// Parses user JSON input for inserting one object or an array of objects.
-    static func parseInsertJSON(_ input: String) throws -> [[String: VectorJSONValue]] {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else {
-            throw VectorDBError("请输入有效的 JSON 对象或 JSON 对象数组。")
-        }
-        let parsed: Any
-        do { parsed = try JSONSerialization.jsonObject(with: data) }
-        catch { throw VectorDBError("JSON 格式错误：\(error.localizedDescription)") }
-        if let single = parsed as? [String: Any] {
-            return [single.mapValues(VectorJSONValue.init(foundation:))]
-        }
-        if let list = parsed as? [[String: Any]], !list.isEmpty {
-            return list.map { $0.mapValues(VectorJSONValue.init(foundation:)) }
-        }
-        throw VectorDBError("插入数据必须是非空的 JSON 对象 `{...}` 或对象数组 `[{...}]`。")
-    }
-}
-
-protocol VectorDBClient: Sendable {
-    func testConnection() async throws
-    func listDatabases() async throws -> [String]
-    func listCollections(in database: String) async throws -> [String]
-    func describeCollection(_ name: String, in database: String) async throws -> VectorCollectionDetail
-    func loadCollection(_ name: String, in database: String) async throws
-    func releaseCollection(_ name: String, in database: String) async throws
-    func createCollection(_ request: VectorCreateCollectionRequest) async throws
-    func dropCollection(_ name: String, in database: String) async throws
-    func queryEntities(collection: String, in database: String, request: VectorBrowseRequest,
-                       detail: VectorCollectionDetail?) async throws -> VectorQueryResult
-    func searchVectors(in database: String, request: VectorSearchRequest,
-                       detail: VectorCollectionDetail?) async throws -> VectorQueryResult
-    func insertEntities(collection: String, in database: String,
-                        rows: [[String: VectorJSONValue]], detail: VectorCollectionDetail?) async throws -> Int
-    func deleteEntities(collection: String, in database: String,
-                        primaryKeys: [VectorPrimaryKey], detail: VectorCollectionDetail?) async throws -> Int
-    func close() async
-}
-
-/// Custom URLSession delegate enforcing per-profile HTTPS CA pinning or opt-in insecure TLS.
-enum VectorDBHTTP {
-    static func receive(_ session: URLSession, request: URLRequest) async throws -> (Data, URLResponse) {
-        let (stream, response) = try await session.bytes(for: request)
-        let limit = 16 * 1024 * 1024
-        func tooLarge() -> VectorDBError { .init("响应数据超过 16 MiB 上限，请减少返回条数或关闭「向量列」。") }
-        if response.expectedContentLength > Int64(limit) {
-            stream.task.cancel()
-            throw tooLarge()
-        }
-        var data = Data()
-        if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
-        for try await byte in stream {
-            if data.count == limit {
-                stream.task.cancel()
-                throw tooLarge()
-            }
-            data.append(byte)
-        }
-        return (data, response)
-    }
-}
-
-final class VectorDBTLSDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let scheme: VectorDBProfile.Scheme
-    private let trustedCA: Data?
-
-    init(scheme: VectorDBProfile.Scheme, trustedCA: Data?) {
-        self.scheme = scheme
-        self.trustedCA = trustedCA
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        // Never replay auth headers or database writes to a different endpoint/path.
-        completionHandler(nil)
-    }
-
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
-        switch scheme {
-        case .http:
-            completionHandler(.performDefaultHandling, nil)
-        case .httpsInsecure:
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        case .https:
-            guard let trustedCA else {
-                completionHandler(.performDefaultHandling, nil)
-                return
-            }
-            guard let cert = SecCertificateCreateWithData(nil, trustedCA as CFData) else {
-                completionHandler(.cancelAuthenticationChallenge, nil)
-                return
-            }
-            let policy = SecPolicyCreateSSL(true, challenge.protectionSpace.host as CFString)
-            SecTrustSetPolicies(trust, policy)
-            SecTrustSetAnchorCertificates(trust, [cert] as CFArray)
-            SecTrustSetAnchorCertificatesOnly(trust, true)
-            var error: CFError?
-            if SecTrustEvaluateWithError(trust, &error) {
-                completionHandler(.useCredential, URLCredential(trust: trust))
-            } else {
-                completionHandler(.cancelAuthenticationChallenge, nil)
-            }
-        }
-    }
-}
+import WorkbenchCore
 
 /// Native Swift client for Milvus RESTful API v2 (`/v2/vectordb/...`), compatible with
 /// self-hosted Milvus 2.4+ and Zilliz Cloud.
@@ -501,19 +18,7 @@ actor MilvusClient: VectorDBClient {
             self.authToken = nil
         }
 
-        let config = configuration ?? {
-            let ephemeral = URLSessionConfiguration.ephemeral
-            ephemeral.httpShouldSetCookies = false
-            ephemeral.httpCookieStorage = nil
-            ephemeral.urlCredentialStorage = nil
-            ephemeral.requestCachePolicy = .reloadIgnoringLocalCacheData
-            ephemeral.timeoutIntervalForRequest = 30
-            ephemeral.timeoutIntervalForResource = 90
-            ephemeral.tlsMinimumSupportedProtocolVersion = .TLSv12
-            return ephemeral
-        }()
-        let delegate = VectorDBTLSDelegate(scheme: profile.scheme, trustedCA: profile.trustedCA)
-        self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        self.session = VectorDBHTTP.makeSession(profile: profile, configuration: configuration)
     }
 
     func close() async {
@@ -562,7 +67,7 @@ actor MilvusClient: VectorDBClient {
         let base = dbBody(database, extra: ["collectionName": .string(name)])
         let (described, _) = try await post("/v2/vectordb/collections/describe", body: base)
         guard let object = described.objectValue else {
-            throw VectorDBError("无法解析 Collection「\(name)」的元数据。")
+            throw VectorDBError(WorkbenchLocalization.string("无法解析 Collection「\(name)」的元数据。"))
         }
 
         // Fetch stats, load state, and partitions opportunistically; failures shouldn't block schema inspection.
@@ -617,14 +122,14 @@ actor MilvusClient: VectorDBClient {
 
     func createCollection(_ request: VectorCreateCollectionRequest) async throws {
         let name = request.collectionName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { throw VectorDBError("请输入 Collection 名称。") }
+        guard !name.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("请输入 Collection 名称。")) }
         guard (1...32_768).contains(request.dimension) else {
-            throw VectorDBError("向量维度必须在 1 到 32768 之间。")
+            throw VectorDBError(WorkbenchLocalization.string("向量维度必须在 1 到 32768 之间。"))
         }
         let primary = request.primaryFieldName.trimmingCharacters(in: .whitespacesAndNewlines)
         let vector = request.vectorFieldName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !primary.isEmpty, !vector.isEmpty else {
-            throw VectorDBError("请填写主键字段名和向量字段名。")
+            throw VectorDBError(WorkbenchLocalization.string("请填写主键字段名和向量字段名。"))
         }
 
         var params: [String: VectorJSONValue] = [
@@ -693,11 +198,11 @@ actor MilvusClient: VectorDBClient {
     func searchVectors(in database: String, request: VectorSearchRequest,
                        detail: VectorCollectionDetail?) async throws -> VectorQueryResult {
         let collection = request.collection.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !collection.isEmpty else { throw VectorDBError("请选择要检索的 Collection。") }
+        guard !collection.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("请选择要检索的 Collection。")) }
         let targetField = request.vectorField.isEmpty
             ? (detail?.vectorFields.first?.name ?? "")
             : request.vectorField
-        guard !targetField.isEmpty else { throw VectorDBError("请选择目标向量字段。") }
+        guard !targetField.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("请选择目标向量字段。")) }
 
         let expectedDim = detail?.fields.first(where: { $0.name == targetField })?.dimension
         let vector = try VectorInputParser.parse(request.vectorText, expectedDimension: expectedDim)
@@ -739,7 +244,7 @@ actor MilvusClient: VectorDBClient {
 
     func insertEntities(collection: String, in database: String,
                         rows: [[String: VectorJSONValue]], detail: VectorCollectionDetail? = nil) async throws -> Int {
-        guard !rows.isEmpty else { throw VectorDBError("没有可插入的记录。") }
+        guard !rows.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("没有可插入的记录。")) }
         let body = dbBody(database, extra: [
             "collectionName": .string(collection),
             "data": .array(rows.map(VectorJSONValue.object)),
@@ -754,10 +259,10 @@ actor MilvusClient: VectorDBClient {
     func deleteEntities(collection: String, in database: String,
                         primaryKeys: [VectorPrimaryKey], detail: VectorCollectionDetail?) async throws -> Int {
         guard let pkName = detail?.primaryKeyField?.name else {
-            throw VectorDBError("无法识别主键字段，未能执行删除。")
+            throw VectorDBError(WorkbenchLocalization.string("无法识别主键字段，未能执行删除。"))
         }
         guard !primaryKeys.isEmpty else {
-            throw VectorDBError("没有可删除的主键值。")
+            throw VectorDBError(WorkbenchLocalization.string("没有可删除的主键值。"))
         }
         let literals = primaryKeys.map(\.milvusLiteral).joined(separator: ", ")
         return try await deleteEntities(collection: collection, in: database, filter: "\(pkName) in [\(literals)]")
@@ -765,7 +270,7 @@ actor MilvusClient: VectorDBClient {
 
     func deleteEntities(collection: String, in database: String, filter: String) async throws -> Int {
         let expr = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !expr.isEmpty else { throw VectorDBError("删除操作必须指定过滤条件。") }
+        guard !expr.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("删除操作必须指定过滤条件。")) }
         let body = dbBody(database, extra: [
             "collectionName": .string(collection),
             "filter": .string(expr),
@@ -787,14 +292,14 @@ actor MilvusClient: VectorDBClient {
 
     private func post(_ path: String, body: [String: VectorJSONValue]) async throws -> (data: VectorJSONValue, preview: String) {
         guard let url = URL(string: path, relativeTo: profile.baseURL)?.absoluteURL else {
-            throw VectorDBError("无效的 Milvus 请求地址。")
+            throw VectorDBError(WorkbenchLocalization.string("无效的 Milvus 请求地址。"))
         }
         let bodyValue = VectorJSONValue.object(body)
         let payloadData: Data
         do {
             payloadData = try JSONSerialization.data(withJSONObject: bodyValue.foundationObject, options: [.sortedKeys])
         } catch {
-            throw VectorDBError("无法编码请求 JSON。")
+            throw VectorDBError(WorkbenchLocalization.string("无法编码请求 JSON。"))
         }
 
         var request = URLRequest(url: url)
@@ -820,37 +325,37 @@ actor MilvusClient: VectorDBClient {
             if error.code == .cancelled { throw CancellationError() }
             throw VectorDBError(Self.describeURLError(error))
         } catch {
-            throw VectorDBError("请求 Milvus 失败：\(error.localizedDescription)")
+            throw VectorDBError(WorkbenchLocalization.string("请求 Milvus 失败：\(error.localizedDescription)"))
         }
 
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             if let parsed = try? JSONSerialization.jsonObject(with: responseData) as? [String: Any],
                let msg = parsed["message"] as? String, !msg.isEmpty {
-                throw VectorDBError("Milvus HTTP \(http.statusCode)：\(msg)")
+                throw VectorDBError(WorkbenchLocalization.string("Milvus HTTP \(http.statusCode)：\(msg)"))
             }
             let snippet = String(data: responseData.prefix(240), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let suffix = snippet.isEmpty ? "" : "（\(snippet)）"
-            throw VectorDBError("Milvus 返回 HTTP \(http.statusCode)\(suffix)。请确认地址与 Milvus RESTful v2 端口（默认 19530）。")
+            let suffix = snippet.isEmpty ? "" : WorkbenchLocalization.string("（\(snippet)）")
+            throw VectorDBError(WorkbenchLocalization.string("Milvus 返回 HTTP \(http.statusCode)\(suffix)。请确认地址与 Milvus RESTful v2 端口（默认 19530）。"))
         }
 
         let rawJSON: Any
         do {
             rawJSON = try JSONSerialization.jsonObject(with: responseData)
         } catch {
-            throw VectorDBError("Milvus 响应不是有效的 JSON（请确认连接的是 Milvus 2.4+ REST v2 接口）。")
+            throw VectorDBError(WorkbenchLocalization.string("Milvus 响应不是有效的 JSON（请确认连接的是 Milvus 2.4+ REST v2 接口）。"))
         }
 
         let envelope = VectorJSONValue(foundation: rawJSON)
         guard let obj = envelope.objectValue else {
-            throw VectorDBError("Milvus 响应格式异常。")
+            throw VectorDBError(WorkbenchLocalization.string("Milvus 响应格式异常。"))
         }
 
         guard let code = obj["code"]?.int64Value else {
-            throw VectorDBError("响应缺少 Milvus 状态码，请检查 REST v2 接口地址。")
+            throw VectorDBError(WorkbenchLocalization.string("响应缺少 Milvus 状态码，请检查 REST v2 接口地址。"))
         }
         if code != 0 && code != 200 {
-            let msg = obj["message"]?.stringValue ?? "错误码 \(code)"
-            throw VectorDBError("Milvus 错误（code \(code)）：\(msg)")
+            let msg = obj["message"]?.stringValue ?? WorkbenchLocalization.string("错误码 \(code)")
+            throw VectorDBError(WorkbenchLocalization.string("Milvus 错误（code \(code)）：\(msg)"))
         }
 
         return (obj["data"] ?? .null, preview)
@@ -1006,19 +511,19 @@ actor MilvusClient: VectorDBClient {
             }
         }
 
-        let gridRows: [[JDBCCell]] = entityRows.map { row in
+        let gridRows: [[TabularCell]] = entityRows.map { row in
             orderedColumns.map { col in
                 if let value = row.fields[col] {
                     if col == "distance", let d = value.doubleValue {
-                        return JDBCCell(kind: .number, value: String(format: "%.6f", d))
+                        return TabularCell(kind: .number, value: String(format: "%.6f", d))
                     }
                     return value.toGridCell()
                 }
-                return JDBCCell(kind: .null, value: "")
+                return TabularCell(kind: .null, value: "")
             }
         }
 
-        let gridResult = JDBCResult(
+        let gridResult = TabularResult(
             columns: orderedColumns,
             rows: gridRows,
             truncated: entityRows.count >= requestedLimit,
@@ -1045,16 +550,33 @@ actor MilvusClient: VectorDBClient {
     private static func describeURLError(_ error: URLError) -> String {
         switch error.code {
         case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
-            return "无法连接到 Milvus 服务器，请检查主机地址、端口和网络状态。"
+            return WorkbenchLocalization.string("无法连接到 Milvus 服务器，请检查主机地址、端口和网络状态。")
         case .timedOut:
-            return "连接或查询超时，请检查服务器响应或缩小返回条数。"
+            return WorkbenchLocalization.string("连接或查询超时，请检查服务器响应或缩小返回条数。")
         case .serverCertificateUntrusted, .serverCertificateHasBadDate,
              .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .secureConnectionFailed:
-            return "TLS 证书校验失败。如使用自签名证书，请在高级设置中导入 CA 证书或切换为忽略证书校验。"
+            return WorkbenchLocalization.string("TLS 证书校验失败。如使用自签名证书，请在高级设置中导入 CA 证书或切换为忽略证书校验。")
         case .cancelled:
-            return "操作已取消。"
+            return WorkbenchLocalization.string("操作已取消。")
         default:
-            return "网络错误：\(error.localizedDescription)"
+            return WorkbenchLocalization.string("网络错误：\(error.localizedDescription)")
+        }
+    }
+}
+
+extension VectorPrimaryKey {
+    /// Formats a Milvus filter literal for safe primary-key equality / `in` expressions.
+    var milvusLiteral: String {
+        switch self {
+        case let .int64(v):
+            return String(v)
+        case let .uint64(v):
+            return String(v)
+        case let .string(v):
+            let escaped = v
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            return "\"\(escaped)\""
         }
     }
 }

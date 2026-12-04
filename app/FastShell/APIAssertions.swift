@@ -1,12 +1,13 @@
 import CoreFoundation
 import Foundation
 import SwiftUI
+import WorkbenchConnectors
 
 struct APIAssertion: Codable, Equatable, Sendable {
     enum Kind: String, CaseIterable, Codable, Sendable {
         case statusEquals, headerEquals, headerContains, jsonEquals, jsonExists, elapsedAtMost
 
-        fileprivate var title: String {
+        fileprivate var title: LocalizedStringResource {
             switch self {
             case .statusEquals: "状态码等于"
             case .headerEquals: "响应头等于"
@@ -34,7 +35,7 @@ struct APIExtraction: Codable, Equatable, Sendable {
 }
 
 struct APIVerdict: Equatable, Sendable {
-    let label: String
+    let label: LocalizedStringResource
     let passed: Bool
 }
 
@@ -57,7 +58,7 @@ enum APIAssertions {
         }
         let json = rules.contains(where: { $0.kind.isJSON }) ? parseJSON(body) : nil
         return rules.enumerated().map { index, rule in
-            let label = "\(index + 1). \(rule.kind.title)"
+            let label: LocalizedStringResource = "\(index + 1). \(rule.kind.title)"
             guard rule.kind == .jsonExists || rule.expected.utf8.count <= maximumExpectedBytes else {
                 return .init(label: label, passed: false)
             }
@@ -85,21 +86,20 @@ enum APIAssertions {
     /// Missing paths, non-scalars and duplicate destinations fail the whole extraction.
     static func extract(_ rules: [APIExtraction], body: Data) throws -> [String: String] {
         guard !rules.isEmpty else { return [:] }
-        guard rules.count <= maximumRules else { throw APIProblem("提取规则不能超过 \(maximumRules) 条") }
-        guard body.count <= maximumJSONBytes else { throw APIProblem("响应正文过大，无法提取 JSON 变量") }
-        guard let json = parseJSON(body) else { throw APIProblem("响应正文不是有效的 JSON，无法提取变量") }
+        guard rules.count <= maximumRules else { throw APIProblem(localized: "提取规则不能超过 \(maximumRules) 条") }
+        guard body.count <= maximumJSONBytes else { throw APIProblem(localized: "响应正文过大，无法提取 JSON 变量") }
+        guard let json = parseJSON(body) else { throw APIProblem(localized: "响应正文不是有效的 JSON，无法提取变量") }
         var result: [String: String] = [:]
         for (index, rule) in rules.enumerated() {
-            let label = "提取规则 \(index + 1)"
             guard isVariableName(rule.variable) else {
-                throw APIProblem("\(label)：变量名无效")
+                throw APIProblem(localized: "提取规则 \(index + 1)：变量名无效")
             }
-            guard result[rule.variable] == nil else { throw APIProblem("\(label)：变量名重复") }
+            guard result[rule.variable] == nil else { throw APIProblem(localized: "提取规则 \(index + 1)：变量名重复") }
             guard let value = resolve(rule.path, in: json) else {
-                throw APIProblem("\(label)：JSON 路径无效或不存在")
+                throw APIProblem(localized: "提取规则 \(index + 1)：JSON 路径无效或不存在")
             }
-            guard let text = scalarText(value) else { throw APIProblem("\(label)：JSON 路径必须指向标量") }
-            guard text.utf8.count <= maximumValueBytes else { throw APIProblem("\(label)：提取的值过长") }
+            guard let text = scalarText(value) else { throw APIProblem(localized: "提取规则 \(index + 1)：JSON 路径必须指向标量") }
+            guard text.utf8.count <= maximumValueBytes else { throw APIProblem(localized: "提取规则 \(index + 1)：提取的值过长") }
             result[rule.variable] = text
         }
         return result
@@ -203,6 +203,7 @@ enum APIAssertions {
 }
 
 struct APIRulesEditor: View {
+    @APIViewLocalization private var localized
     @Binding var assertions: [APIAssertion]
     @Binding var extractions: [APIExtraction]
 
@@ -225,7 +226,7 @@ struct APIRulesEditor: View {
         }
     }
 
-    private func sectionHeader(_ title: String, count: Int, add: @escaping @MainActor () -> Void) -> some View {
+    private func sectionHeader(_ title: LocalizedStringResource, count: Int, add: @escaping @MainActor () -> Void) -> some View {
         HStack(spacing: 6) {
             Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(PanelPalette.ink)
                 .accessibilityAddTraits(.isHeader)
@@ -271,28 +272,28 @@ struct APIRulesEditor: View {
     }
 
     private func kindPicker(_ kind: Binding<APIAssertion.Kind>) -> some View {
-        WorkbenchDropdown("断言类型", selection: kind, choices: APIAssertion.Kind.allCases.map { ($0, $0.title) })
+        WorkbenchDropdown(localized("断言类型"), selection: kind, choices: APIAssertion.Kind.allCases.map { ($0, localized($0.title)) })
     }
 
     @ViewBuilder
     private func assertionFields(_ rule: Binding<APIAssertion>, kind: APIAssertion.Kind) -> some View {
         if kind.isHeader {
-            WorkbenchField(label: "响应头名称", text: rule.subject, placeholder: "Content-Type").frame(minWidth: 90)
+            WorkbenchField(label: localized("响应头名称"), text: rule.subject, placeholder: "Content-Type").frame(minWidth: 90)
         } else if kind.isJSON {
-            WorkbenchField(label: "JSON 路径", text: rule.subject, placeholder: "users.0.id").frame(minWidth: 90)
+            WorkbenchField(label: localized("JSON 路径"), text: rule.subject, placeholder: "users.0.id").frame(minWidth: 90)
         }
         switch kind {
         case .statusEquals:
-            WorkbenchField(label: "预期状态码", text: rule.expected, placeholder: "200").frame(minWidth: 70)
+            WorkbenchField(label: localized("预期状态码"), text: rule.expected, placeholder: "200").frame(minWidth: 70)
         case .elapsedAtMost:
             HStack(spacing: 5) {
-                WorkbenchField(label: "耗时上限 (ms)", text: rule.expected, placeholder: "1000").frame(minWidth: 70)
+                WorkbenchField(label: localized("耗时上限 (ms)"), text: rule.expected, placeholder: "1000").frame(minWidth: 70)
                 Text("ms").font(.system(size: 11)).foregroundStyle(PanelPalette.muted).accessibilityHidden(true)
             }
         case .headerEquals, .headerContains:
-            WorkbenchField(label: "预期响应头值", text: rule.expected, placeholder: "application/json").frame(minWidth: 100)
+            WorkbenchField(label: localized("预期响应头值"), text: rule.expected, placeholder: "application/json").frame(minWidth: 100)
         case .jsonEquals:
-            WorkbenchField(label: "预期 JSON 值", text: rule.expected, placeholder: "预期值").frame(minWidth: 80)
+            WorkbenchField(label: localized("预期 JSON 值"), text: rule.expected, placeholder: localized("预期值")).frame(minWidth: 80)
                 .help("数字、布尔值、null 等按 JSON 类型比较。用双引号指定字符串，例如 \"true\"。")
         case .jsonExists: EmptyView()
         }
@@ -300,16 +301,16 @@ struct APIRulesEditor: View {
 
     private func extractionRow(_ rule: Binding<APIExtraction>, remove: @escaping @MainActor () -> Void) -> some View {
         HStack(spacing: 6) {
-            WorkbenchField(label: "JSON 路径", text: rule.path, placeholder: "users.0.id")
+            WorkbenchField(label: localized("JSON 路径"), text: rule.path, placeholder: "users.0.id")
             Image(systemName: "arrow.right").font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
                 .accessibilityHidden(true)
-            WorkbenchField(label: "变量名", text: rule.variable, placeholder: "userId")
+            WorkbenchField(label: localized("变量名"), text: rule.variable, placeholder: "userId")
                 .help("JSON 字符串、数字、布尔值和 null 可以提取为文本。")
             removeAction("删除提取规则", remove: remove)
         }
     }
 
-    private func removeAction(_ label: String, remove: @escaping @MainActor () -> Void) -> some View {
-        WorkbenchAction("删除", compact: true, action: remove).accessibilityLabel(label)
+    private func removeAction(_ label: LocalizedStringResource, remove: @escaping @MainActor () -> Void) -> some View {
+        WorkbenchAction("删除", compact: true, action: remove).accessibilityLabel(Text(label))
     }
 }

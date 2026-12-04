@@ -51,9 +51,10 @@ final class SFTPDragStore {
     func clear() { pending = nil }
 }
 
-struct SFTPDraggedFile: Sendable {
+struct SFTPLocalTransferSource: Sendable {
     let url: URL
     let name: String
+    let kind: TransferRequest.Kind
     let size: UInt64?
 }
 
@@ -84,27 +85,27 @@ enum SFTPFileDrop {
         return parsed
     }
 
-    /// Metadata checks are off the main thread; the queue rechecks the file open
-    /// without following symlinks even if the source changed after the drop.
-    static func regularFiles(_ urls: [URL]) throws -> [SFTPDraggedFile] {
+    /// Advisory metadata for picker/drop admission. The queue opens and rechecks each source.
+    static func transferSources(_ urls: [URL]) throws -> [SFTPLocalTransferSource] {
         var seen = Set<[UInt8]>()
-        var files: [SFTPDraggedFile] = []
+        var sources: [SFTPLocalTransferSource] = []
         for url in urls {
             let name = url.lastPathComponent
-            guard url.isFileURL, SFTPPathSafety.isSafeName(name) else {
-                throw TransferIssue("只支持拖放本机普通文件。")
-            }
+            guard url.isFileURL, SFTPPathSafety.isSafeName(name) else { throw TransferIssue(WorkbenchLocalization.string("本机条目的名称或路径无效。")) }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey, .fileSizeKey]),
-                  values.isRegularFile == true, values.isSymbolicLink != true, values.isAliasFile != true else {
-                throw TransferIssue("只能拖入普通文件，不支持文件夹、链接或替身。")
+            let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .isAliasFileKey, .fileSizeKey]
+            guard let values = try? url.resourceValues(forKeys: keys), values.isSymbolicLink == false, values.isAliasFile != true,
+                  values.isRegularFile == true || values.isDirectory == true else {
+                throw TransferIssue(WorkbenchLocalization.string("只能上传普通文件或文件夹，不支持链接或替身。"))
             }
             if seen.insert(Array(url.path.utf8)).inserted {
-                files.append(SFTPDraggedFile(url: url, name: name, size: values.fileSize.flatMap { UInt64(exactly: $0) }))
+                let kind: TransferRequest.Kind = values.isDirectory == true ? .directory : .file
+                sources.append(SFTPLocalTransferSource(url: url, name: name, kind: kind,
+                                                       size: kind == .file ? values.fileSize.flatMap { UInt64(exactly: $0) } : nil))
             }
         }
-        return files
+        return sources
     }
 
     @MainActor

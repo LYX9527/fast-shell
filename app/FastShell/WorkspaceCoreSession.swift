@@ -1,0 +1,388 @@
+import AppKit
+import Combine
+import FastShellCore
+import Foundation
+
+extension WorkspaceModel {
+    private func ensureBridge() -> CoreBridge? {
+        guard controlsEnabled else { return nil }
+        if bridge == nil {
+            bridge = CoreBridge(receive: { [weak self] in self?.receive($0) },
+                                didStop: { [weak self] in self?.didStop($0) },
+                                released: { [weak self] in self?.reopenReleasedSessions($0) })
+        }
+        return bridge
+    }
+
+    private enum TabDestination {
+        case left, right(UUID)
+
+        init(_ layout: SessionLayout) {
+            if layout.focused == .right, let id = layout.rightPaneID { self = .right(id) }
+            else { self = .left }
+        }
+    }
+
+    func openLocal(in window: UUID = WorkspaceModel.primaryWindowID) { openLocal(in: window, replacing: nil, title: nil) }
+
+    func openLocal(in window: UUID, replacing: UInt64?, title: String?) {
+        guard controlsEnabled, let layout = windows[window] else { return }
+        guard let bridge = ensureBridge() else { windowNotices[window] = WorkbenchLocalization.string("无法启动终端核心。"); return }
+        let shell = TerminalSettingsStore.shared.current.shellPath
+        do {
+            let connector = try WorkbenchConnectorCatalog.require(LocalTerminalConnector.self)
+            let session = try connector.connect((bridge, .initial, shell), credential: ())
+            sequence += 1
+            let defaultTitle = sequence == 1 ? WorkbenchLocalization.string("本地 Shell")
+                : WorkbenchLocalization.string("本地 Shell \(sequence)")
+            addTab(session, title: title ?? defaultTitle, in: window, destination: TabDestination(layout), replacing: replacing)
+        } catch {
+            switch (error as? TerminalAdmissionError)?.status {
+            case FS_LIMIT: windowNotices[window] = WorkbenchLocalization.string("会话已达上限，关闭一个标签后重试。")
+            case FS_INVALID where shell != nil:
+                windowNotices[window] = WorkbenchLocalization.string("所选 Shell 不可用。请在设置中选择其他 Shell 或使用系统默认。")
+            default: windowNotices[window] = WorkbenchLocalization.string("无法新建本地终端，请重试。")
+            }
+        }
+    }
+
+    func openSSH(_ saved: ConnectionProfile, in window: UUID = WorkspaceModel.primaryWindowID) {
+        guard let layout = windows[window] else { return }
+        openSSH(saved, in: window, destination: TabDestination(layout))
+    }
+
+    func reopenSavedSSH(_ id: UUID, in window: UUID) {
+        guard controlsEnabled, sshAvailable, let layout = windows[window] else { return }
+        let destination = TabDestination(layout)
+        Task {
+            do {
+                guard let route = try await store.savedConnectionPlan(id: id), let profile = route.last else {
+                    guard windows[window] != nil else { return }
+                    windowNotices[window] = WorkbenchLocalization.string("保存的连接已不存在。请选择其他连接。")
+                    catalogDidChange()
+                    return
+                }
+                openRoute(route, title: profile.name, in: window, destination: destination, skipSavedPasswordHop: nil)
+            } catch {
+                if windows[window] != nil {
+                    windowNotices[window] = (error as? ProfileValidation)?.message ?? WorkbenchLocalization.string("无法读取保存的连接或跳板路线。")
+                }
+            }
+        }
+    }
+
+    func retryWithPassword(_ id: UInt64) {
+        guard let tab = tabs.first(where: { $0.id == id }), tab.phase == .savedPasswordRejected,
+              let profile = tab.profile else { return }
+        openSSH(profile, in: tab.windowID, replacing: id, skipSavedPasswordHop: tab.hop, fixedRoute: tab.route)
+    }
+
+    private func openSSH(_ saved: ConnectionProfile, in window: UUID, destination: TabDestination? = nil,
+                         replacing: UInt64? = nil, skipSavedPasswordHop: Int? = nil, fixedRoute: [ConnectionProfile]? = nil) {
+        guard controlsEnabled else { return }
+        guard sshAvailable else { windowNotices[window] = WorkbenchLocalization.string("当前构建未启用 SSH，连接配置未变更。"); return }
+        guard let profile = try? ProfileDraft(saved).validated() else {
+            windowNotices[window] = WorkbenchLocalization.string("此配置的主机、端口或用户名无效。")
+            return
+        }
+        Task {
+            do {
+                let route: [ConnectionProfile]
+                if let fixedRoute { route = fixedRoute }
+                else { route = try await store.connectionPlan(for: profile) }
+                if let replacing, !tabs.contains(where: { $0.id == replacing && $0.phase == .savedPasswordRejected }) { return }
+                openRoute(route, title: profile.name, in: window, destination: destination, replacing: replacing,
+                          skipSavedPasswordHop: skipSavedPasswordHop)
+            } catch {
+                guard windows[window] != nil else { return }
+                windowNotices[window] = (error as? ProfileValidation)?.message ?? WorkbenchLocalization.string("无法读取跳板配置，未发起连接。")
+            }
+        }
+    }
+
+    func openRestoredRoute(_ route: [ConnectionProfile], title: String, in window: UUID, replacing: UInt64) {
+        openRoute(route, title: title, in: window, replacing: replacing, skipSavedPasswordHop: nil)
+    }
+
+    private func openRoute(_ route: [ConnectionProfile], title: String, in window: UUID, destination: TabDestination? = nil,
+                           replacing: UInt64? = nil, skipSavedPasswordHop: Int?) {
+        guard controlsEnabled, windows[window] != nil else { return }
+        guard let bridge = ensureBridge() else { windowNotices[window] = WorkbenchLocalization.string("无法启动终端核心。"); return }
+        do {
+            let connector = try WorkbenchConnectorCatalog.require(SSHTerminalConnector.self)
+            let session = try connector.connect((bridge, route, .initial), credential: ())
+            addTab(session, title: title, in: window, destination: destination, route: route, replacing: replacing,
+                   skipSavedPasswordHop: skipSavedPasswordHop)
+        } catch {
+            windowNotices[window] = (error as? TerminalAdmissionError)?.status == FS_LIMIT
+                ? WorkbenchLocalization.string("会话已达上限，关闭一个标签后重试。") : WorkbenchLocalization.string("无法开始 SSH 连接。")
+        }
+    }
+
+    private func addTab(_ terminal: TerminalConnectorSession, title: String, in window: UUID, destination: TabDestination?, route: [ConnectionProfile] = [],
+                        replacing: UInt64? = nil, skipSavedPasswordHop: Int? = nil) {
+        guard var layout = windows[window] else { terminal.close(); return }
+        let id = terminal.id
+        let profile = route.last
+        let surface = TerminalSurface(remoteAddress: profile?.address)
+        surface.onInput = { [weak self] in self?.send($0, to: id) }
+        surface.onSize = { [weak terminal] size in terminal?.resize(size) }
+        surface.onDirectory = { [weak self] in self?.objectWillChange.send() }
+        surface.view.onNotice = { [weak self] message in self?.noticeFor(id, message) }
+        var tab = SessionTab(id: id, windowID: window, title: title, surface: surface, profile: profile,
+                             phase: profile == nil ? .starting : .connecting, route: route, skipSavedPasswordHop: skipSavedPasswordHop)
+        let previousSelection = layout.selectedID
+        let isNewWorkspace: Bool
+        if let replacing {
+            guard let pane = layout.pane(containing: replacing),
+                  let slot = layout[tabsIn: pane].firstIndex(of: replacing),
+                  let index = tabs.firstIndex(where: { $0.id == replacing && $0.windowID == window }) else {
+                terminal.close()
+                return
+            }
+            let previous = tabs[index]
+            isNewWorkspace = previous.restoredEntry != nil
+            if let entry = previous.restoredEntry {
+                if entry.routeStamp == SavedWorkspace.routeStamp(route) { tab.lastRemoteDirectory = entry.remoteDirectory }
+            } else {
+                tab.lastRemoteDirectory = previous.lastRemoteDirectory
+                tab.previousTerminal = previous.shellOpened ? previous.surface : previous.previousTerminal
+                if let preserved = tab.previousTerminal {
+                    preserved.view.acceptsShellInput = false
+                    preserved.view.onReconnectFromInput = nil
+                    preserved.onInput = nil
+                    preserved.onSize = nil
+                }
+            }
+            layout[tabsIn: pane][slot] = id
+            if layout[pane] == replacing { layout[pane] = id }
+            tabs[index] = tab
+        } else {
+            isNewWorkspace = true
+            let pane: SessionPane
+            let selectInPane: Bool
+            switch destination {
+            case let .right(rightPaneID) where rightPaneID == layout.rightPaneID:
+                pane = .right
+                selectInPane = true
+            case .right:
+                // This launch targeted a right pane that no longer exists. Keep it available without stealing focus.
+                pane = .left
+                selectInPane = layout.left == nil
+            case .left, nil:
+                pane = .left
+                selectInPane = true
+            }
+            layout[tabsIn: pane].append(id)
+            if selectInPane { layout[pane] = id }
+            tabs.append(tab)
+        }
+        terminalSessions[id] = terminal
+        windows[window] = layout
+        if isNewWorkspace { rememberWorkspace(profile.map { .ssh($0.id) } ?? .local) }
+        if layout.selectedID != previousSelection { updateNotice(in: window, for: layout.selectedID) }
+    }
+
+    func reconnect(_ id: UInt64) {
+        guard controlsEnabled, let tab = tabs.first(where: { $0.id == id }),
+              tab.profile != nil, tab.phase != .closing, !reconnecting.contains(id) else { return }
+        if tab.phase.canStop {
+            reconnecting.insert(id)
+            stop(id)
+        } else if releasingLostSessions.contains(id) {
+            // The last event is visible but the core still owns the slot until its batch is released.
+            reconnecting.insert(id)
+        } else {
+            openRoute(tab.route, title: tab.title, in: tab.windowID, replacing: id,
+                      skipSavedPasswordHop: tab.phase == .savedPasswordRejected ? tab.hop : nil)
+        }
+    }
+
+    private func reconnectFromInput(_ id: UInt64) {
+        guard controlsEnabled, let tab = tabs.first(where: { $0.id == id }), tab.canReconnectFromInput,
+              let layout = windows[tab.windowID], layout.left == id || layout.right == id else { return }
+        // Reconnect the slot only: neither the triggering key nor pending input from the old shell is replayed.
+        reconnect(id)
+    }
+
+    private func reopenReleasedSessions(_ sessions: [UInt64]) {
+        for id in sessions {
+            releasingLostSessions.remove(id)
+            if reconnecting.remove(id) != nil { reconnect(id) }
+        }
+    }
+
+    func stop(_ id: UInt64) {
+        guard controlsEnabled, let index = tabs.firstIndex(where: { $0.id == id }),
+              tabs[index].phase.canStop else { return }
+        terminalSessions[id]?.close()
+        end(index, phase: .closing)
+    }
+
+    func beginShutdown(_ completion: @escaping () -> Void) -> Bool {
+        guard let bridge else { return false }
+        if afterShutdown != nil { return true }
+        controlsEnabled = false
+        afterShutdown = completion
+        pendingPasswords.removeAll()
+        for index in tabs.indices {
+            clearTools(tabs[index].id)
+            tabs[index].challenge = nil
+            tabs[index].surface.view.acceptsShellInput = false
+            tabs[index].surface.view.onReconnectFromInput = nil
+        }
+        for terminal in terminalSessions.values { terminal.markEnded() }
+        terminalSessions.removeAll()
+        bridge.shutdown()
+        return true
+    }
+
+    private func send(_ bytes: [UInt8], to id: UInt64) {
+        guard controlsEnabled, !bytes.isEmpty, let terminal = terminalSessions[id],
+              tabs.first(where: { $0.id == id })?.phase.allowsInput == true else { return }
+        if let existing = pending[id] {
+            guard existing.count + bytes.count <= inputLimit else {
+                noticeFor(id, WorkbenchLocalization.string("输入积压：额外输入未发送。"))
+                return
+            }
+            pending[id] = existing + bytes
+            return
+        }
+        guard bytes.count <= inputLimit else { noticeFor(id, WorkbenchLocalization.string("输入过长，未发送。")); return }
+        switch (try? terminal.performOperation(.init(bytes: bytes))) ?? FS_CLOSED {
+        case FS_OK: noticeFor(id, nil)
+        case FS_WOULD_BLOCK:
+            pending[id] = bytes
+            noticeFor(id, WorkbenchLocalization.string("终端暂不可写，已暂存这段输入。"))
+        default: noticeFor(id, WorkbenchLocalization.string("终端不再接收输入，本次输入未发送。"))
+        }
+    }
+
+    private func retry(_ id: UInt64) {
+        guard let terminal = terminalSessions[id], let bytes = pending[id], controlsEnabled else { return }
+        let result = (try? terminal.performOperation(.init(bytes: bytes))) ?? FS_CLOSED
+        guard result != FS_WOULD_BLOCK else { return }
+        pending.removeValue(forKey: id)
+        noticeFor(id, result == FS_OK ? nil : WorkbenchLocalization.string("未发送的输入已丢弃。"))
+    }
+
+    private func receive(_ events: [CoreEvent]) {
+        guard controlsEnabled else { return }
+        for event in events {
+            guard let index = tabs.firstIndex(where: { $0.id == event.session }) else { continue }
+            let surface = tabs[index].surface
+            if case .blocked = tabs[index].phase { continue }
+            if case .privateKeyFailed = tabs[index].phase { continue }
+            if tabs[index].phase == .closing && event.kind != FS_EVENT_CANCELLED
+                && event.kind != FS_EVENT_EXITED && event.kind != FS_EVENT_FAILED { continue }
+            switch event.kind {
+            case FS_EVENT_STARTED:
+                let required: LocalPhase = tabs[index].profile == nil ? .starting : .authenticating
+                let tab = tabs[index]
+                guard tab.phase == required, tab.challenge == nil,
+                      tab.profile == nil || (tab.submittedHop == tab.route.indices.last && tab.hopKeys.count == tab.route.count) else {
+                    block(index, WorkbenchLocalization.string("会话未完成准备，连接已阻止。"))
+                    continue
+                }
+                terminalSessions[event.session]?.markStarted()
+                tabs[index].phase = .active
+                tabs[index].shellOpened = true
+                surface.view.acceptsShellInput = true
+                persistSuccessfulPassword(for: event.session)
+            case FS_EVENT_SSH_CHALLENGE: receiveChallenge(event, index: index)
+            case FS_EVENT_SSH_TOOL_RESULT: finishTool(event)
+            case FS_EVENT_SSH_TOOL_PROGRESS: reportToolProgress(event)
+            case FS_EVENT_OUTPUT:
+                if tabs[index].shellOpened { surface.feed(event.bytes) }
+            case FS_EVENT_INPUT_READY: retry(event.session)
+            case FS_EVENT_EXITED: end(index, phase: .exited(event.value, event.signal))
+            case FS_EVENT_CANCELLED: end(index, phase: .cancelled)
+            case FS_EVENT_FAILED:
+                let tab = tabs[index]
+                let savedPasswordRejected = event.value == FS_FAILURE_SSH_AUTH_REJECTED
+                    && tab.phase == .authenticating && tab.usedSavedPassword
+                if tab.phase == .authenticating, tab.submittedHop == tab.hop,
+                   tab.route.indices.contains(tab.hop), tab.route[tab.hop].authentication == .key,
+                   let reason = self.privateKeyFailure(event.value) {
+                    end(index, phase: .privateKeyFailed(reason))
+                } else {
+                    end(index, phase: savedPasswordRejected ? .savedPasswordRejected : .failed(event.value))
+                }
+            default: break
+            }
+        }
+    }
+
+    private func privateKeyFailure(_ status: Int32) -> String? {
+        switch status {
+        case FS_FAILURE_SSH_AUTH_REJECTED: WorkbenchLocalization.string("服务器未接受此私钥对应的公钥，请核对用户名和服务器授权。")
+        case FS_FAILURE_SSH_KEY_INVALID, FS_FAILURE_SSH_KEY_UNSUPPORTED: WorkbenchLocalization.string("私钥格式无效或不受支持，请重新选择文件。")
+        case FS_FAILURE_SSH_KEY_PASSPHRASE_REQUIRED, FS_FAILURE_SSH_KEY_DECRYPT_FAILED: WorkbenchLocalization.string("无法解锁私钥，请重新选择文件并核对口令。")
+        default: nil
+        }
+    }
+
+    private func diagnose(_ tab: SessionTab, ending phase: LocalPhase) -> SSHFailureDetails? {
+        guard !tab.route.isEmpty else { return nil }
+        var hop = tab.hop
+        let stage: String
+        switch phase {
+        case .blocked, .failed(FS_FAILURE_SSH_HOST_CHANGED), .failed(FS_FAILURE_SSH_HOST_REJECTED): stage = WorkbenchLocalization.string("核对主机")
+        case .privateKeyFailed, .savedPasswordRejected, .failed(FS_FAILURE_SSH_AUTH_REJECTED),
+             .failed(FS_FAILURE_SSH_AGENT_UNAVAILABLE): stage = WorkbenchLocalization.string("身份认证")
+        case .failed(FS_FAILURE_SSH_SHELL_REJECTED): stage = WorkbenchLocalization.string("打开远端终端")
+        case .failed(FS_FAILURE_SSH_CONNECT), .failed(FS_FAILURE_SSH_ALGORITHM):
+            stage = WorkbenchLocalization.string("建立 SSH 通道")
+            if let submitted = tab.submittedHop, tab.route.indices.contains(submitted + 1) { hop = submitted + 1 }
+        case .failed(FS_FAILURE_SSH_PROMPT_EXPIRED):
+            switch tab.phase {
+            case .awaitingPassword, .awaitingKeyboard, .awaitingAgent, .authenticating: stage = WorkbenchLocalization.string("等待认证")
+            default: stage = WorkbenchLocalization.string("等待确认")
+            }
+        case .failed:
+            if tab.shellOpened || phase == .failed(FS_FAILURE_SSH_LOST) {
+                return SSHFailureDetails(hop: WorkbenchLocalization.string("连接链路（具体跳点未知）"),
+                                         stage: tab.shellOpened ? WorkbenchLocalization.string("已连接会话")
+                                             : WorkbenchLocalization.string("准备会话"), reason: phase.caption)
+            }
+            stage = WorkbenchLocalization.string("准备会话")
+        default: return nil
+        }
+        guard tab.route.indices.contains(hop) else { return nil }
+        let label = hop == tab.route.count - 1 ? WorkbenchLocalization.string("最终主机") : WorkbenchLocalization.string("跳板 \(hop + 1)")
+        return SSHFailureDetails(hop: "\(label) · \(tab.route[hop].name)", stage: stage, reason: phase.caption)
+    }
+
+    func end(_ index: Int, phase: LocalPhase) {
+        let tab = tabs[index]
+        let id = tab.id
+        terminalSessions.removeValue(forKey: id)?.markEnded()
+        let reconnectOnInput = tab.phase == .active && tab.profile != nil && phase == .failed(FS_FAILURE_SSH_LOST)
+        if reconnectOnInput { releasingLostSessions.insert(id) }
+        tabs[index].failure = diagnose(tab, ending: phase)
+        tabs[index].canReconnectFromInput = reconnectOnInput
+        tab.surface.view.acceptsShellInput = false
+        if reconnectOnInput {
+            tab.surface.view.onReconnectFromInput = { [weak self] in self?.reconnectFromInput(id) }
+        } else {
+            tab.surface.view.onReconnectFromInput = nil
+        }
+        tabs[index].challenge = nil
+        tabs[index].phase = phase
+        clearTools(id)
+        pendingPasswords.removeValue(forKey: id)
+        if pending.removeValue(forKey: id) != nil { noticeFor(id, WorkbenchLocalization.string("会话结束，未发送的输入已丢弃。")) }
+    }
+
+    private func didStop(_ status: Int32) {
+        bridge = nil
+        if let done = afterShutdown {
+            afterShutdown = nil
+            done()
+        } else {
+            controlsEnabled = false
+            for i in tabs.indices where tabs[i].phase.canStop { end(i, phase: .failed(FS_FAILURE_INTERNAL)) }
+            engineNotice = WorkbenchLocalization.string("终端核心已停止（\(status)）。请重新打开 FastShell。")
+        }
+    }
+}

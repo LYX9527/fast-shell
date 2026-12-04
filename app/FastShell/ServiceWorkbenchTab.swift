@@ -64,7 +64,7 @@ final class ServiceWorkbenchTab {
                 }
             } catch {
                 guard !Task.isCancelled, let self else { return }
-                credentialFailure = "无法读取此连接的配置或密码。请检查已保存的连接后重试。"
+                credentialFailure = WorkbenchLocalization.string("无法读取此连接的配置或密码。请检查已保存的连接后重试。")
             }
         }
     }
@@ -136,6 +136,12 @@ final class ServiceWorkbenchTabs {
 }
 
 struct ServiceWorkbenchPage: View {
+    @Environment(\.locale) private var locale
+
+    private func localized(_ resource: LocalizedStringResource) -> String {
+        WorkbenchLocalization.string(resource, locale: locale)
+    }
+
     @EnvironmentObject private var drivers: DatabaseWorkbenchModel
     let tab: ServiceWorkbenchTab
     let savedProfile: ServiceProfile?

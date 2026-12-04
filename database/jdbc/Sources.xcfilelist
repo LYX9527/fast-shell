@@ -1,0 +1,17 @@
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Catalog.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/CatalogDialect.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/ConnectionFactory.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Engine.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Grid.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/MutationRules.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Mutations.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/MySqlDialect.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/PostgresDialect.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Protocol.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Rows.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Session.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Snapshots.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/SqliteDialect.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/TableShape.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Values.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Worker.java

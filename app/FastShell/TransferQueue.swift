@@ -6,7 +6,7 @@ import Observation
 struct TransferRequest {
     enum Direction: Hashable, CaseIterable {
         case download, upload
-        var title: String { self == .download ? "下载" : "上传" }
+        var title: LocalizedStringResource { self == .download ? "下载" : "上传" }
         var symbol: String { self == .download ? "arrow.down.to.line" : "arrow.up.to.line" }
     }
 
@@ -17,9 +17,21 @@ struct TransferRequest {
     let name: String
     let remotePath: String
     let remoteDirectory: String
-    // A chosen directory for downloads, a chosen regular file for uploads.
+    // A chosen destination directory for downloads, a selected source for uploads.
     let localURL: URL
     let sizeHint: UInt64?
+    var kind: Kind = .file
+    // The queue gives each single-file download a private, in-memory checkpoint.
+    var downloadCheckpoint: SFTPDownload.Checkpoint? = nil
+    var resumesDownload = false
+
+    enum Kind: Sendable { case file, directory }
+
+    var hasSafeRemotePath: Bool {
+        SFTPPathSafety.isSafeName(name) && SFTPPathSafety.isSafeAbsolutePath(remoteDirectory) &&
+            SFTPPathSafety.isSafeAbsolutePath(remotePath) &&
+            remotePath.utf8.elementsEqual(RemoteDirectory.child(name, in: remoteDirectory).utf8)
+    }
 }
 
 struct TransferJob: Identifiable {
@@ -98,13 +110,13 @@ final class TransferQueue {
 
     func enqueue(_ requests: [TransferRequest], settled: @escaping Settlement) throws {
         guard !requests.isEmpty, requests.allSatisfy({ isConnected($0.session) }) else {
-            throw TransferIssue("SSH 会话未连接，无法加入传输。")
+            throw TransferIssue(WorkbenchLocalization.string("SSH 会话未连接，无法加入传输。"))
         }
         guard requests.count <= limit - pendingCount else {
-            throw TransferIssue("最多保留 \(limit) 个未结束的任务，请分批加入。")
+            throw TransferIssue(WorkbenchLocalization.string("最多保留 \(limit) 个未结束的任务，请分批加入。"))
         }
         for request in requests {
-            let job = TransferJob(request: request)
+            let job = TransferJob(request: fresh(request))
             jobs.append(job)
             settlements[job.id] = settled
         }
@@ -139,10 +151,14 @@ final class TransferQueue {
     }
 
     func endSession(_ session: UInt64) {
+        for job in jobs where job.request.session == session && job.state.terminal {
+            job.request.downloadCheckpoint?.discard()
+        }
         let affected = jobs.filter { $0.request.session == session && !$0.state.terminal }
         for job in affected {
             if job.state == .queued {
-                finish(job.id, state: .failed("SSH 会话已结束，未开始传输。"))
+                job.request.downloadCheckpoint?.discard()
+                finish(job.id, state: .failed(WorkbenchLocalization.string("SSH 会话已结束，未开始传输。")))
             } else if let index = jobs.firstIndex(where: { $0.id == job.id }) {
                 jobs[index].sessionEnded = true
                 running[job.id]?.cancel()
@@ -152,32 +168,59 @@ final class TransferQueue {
     }
 
     func canRetry(_ job: TransferJob) -> Bool {
-        guard job.state.terminal, job.state != .completed else { return false }
+        // A partially transferred directory is not resumable and its new root is never merged.
+        guard job.request.kind == .file, job.state.terminal, job.state != .completed else { return false }
         return isConnected(job.request.session)
     }
 
+    func canResume(_ job: TransferJob) -> Bool {
+        canRetry(job) && job.request.downloadCheckpoint?.canResume == true
+    }
+
     // Retry only on the original authenticated session. Never follow a replaced tab.
-    func retry(_ id: UUID) throws {
-        guard let index = jobs.firstIndex(where: { $0.id == id }), canRetry(jobs[index]) else {
-            throw TransferIssue("原 SSH 会话已结束，请重新选择文件传输。")
+    func retry(_ id: UUID) throws { try requeue(id, resume: false) }
+    func resume(_ id: UUID) throws { try requeue(id, resume: true) }
+
+    private func requeue(_ id: UUID, resume: Bool) throws {
+        if jobs.first(where: { $0.id == id })?.request.kind == .directory {
+            throw TransferIssue(WorkbenchLocalization.string("文件夹任务不支持重试。请检查已传输的内容后重新选择位置。"))
         }
-        guard pendingCount < limit else { throw TransferIssue("队列已满，请稍后重试。") }
-        let job = jobs.remove(at: index)
-        jobs.append(TransferJob(request: job.request))
+        guard let index = jobs.firstIndex(where: { $0.id == id }), canRetry(jobs[index]) else {
+            throw TransferIssue(WorkbenchLocalization.string("原 SSH 会话已结束，请重新选择文件传输。"))
+        }
+        guard !resume || canResume(jobs[index]) else { throw TransferIssue(WorkbenchLocalization.string("没有可续传的下载数据，请从头重试。")) }
+        guard pendingCount < limit else { throw TransferIssue(WorkbenchLocalization.string("队列已满，请稍后重试。")) }
+        var request = jobs.remove(at: index).request
+        if resume { request.resumesDownload = true }
+        else {
+            request.downloadCheckpoint?.discard()
+            request = fresh(request)
+        }
+        jobs.append(TransferJob(request: request))
         let newID = jobs[jobs.count - 1].id
         settlements[newID] = settlements.removeValue(forKey: id)
         pendingCount += 1
         pump()
     }
 
+    private func fresh(_ incoming: TransferRequest) -> TransferRequest {
+        var request = incoming
+        request.resumesDownload = false
+        request.downloadCheckpoint = request.direction == .download && request.kind == .file ? SFTPDownload.Checkpoint() : nil
+        return request
+    }
+
     func remove(_ id: UUID) {
         guard let index = jobs.firstIndex(where: { $0.id == id && $0.state.terminal }) else { return }
-        jobs.remove(at: index)
+        jobs.remove(at: index).request.downloadCheckpoint?.discard()
         settlements.removeValue(forKey: id)
     }
 
     func clearHistory() {
-        for job in jobs where job.state.terminal { settlements.removeValue(forKey: job.id) }
+        for job in jobs where job.state.terminal {
+            job.request.downloadCheckpoint?.discard()
+            settlements.removeValue(forKey: job.id)
+        }
         jobs.removeAll { $0.state.terminal }
     }
 
@@ -186,13 +229,21 @@ final class TransferQueue {
         for job in history.prefix(max(0, history.count - limit)) { remove(job.id) }
     }
 
+    private func pruneCheckpoints() {
+        // Each checkpoint owns two descriptors until resumed or discarded.
+        let retained = jobs.filter { $0.request.downloadCheckpoint?.canResume == true }
+        for job in retained.lazy.filter({ $0.state.terminal }).prefix(max(0, retained.count - 16)) {
+            job.request.downloadCheckpoint?.discard()
+        }
+    }
+
     private func pump() {
         guard !paused else { return }
         while running.count < 3,
               let index = jobs.firstIndex(where: { $0.state == .queued && !activeSessions.contains($0.request.session) }) {
             let job = jobs[index]
             guard isConnected(job.request.session) else {
-                finish(job.id, state: .failed("SSH 会话已结束，未开始传输。"))
+                finish(job.id, state: .failed(WorkbenchLocalization.string("SSH 会话已结束，未开始传输。")))
                 continue
             }
             jobs[index].state = .running
@@ -211,7 +262,7 @@ final class TransferQueue {
             let current = jobs.first { $0.id == job.id }
             let state: TransferJob.State
             if current?.state == .cancelling { state = .cancelled }
-            else if current?.sessionEnded == true { state = .failed("SSH 会话已结束，传输中断。") }
+            else if current?.sessionEnded == true { state = .failed(WorkbenchLocalization.string("SSH 会话已结束，传输中断。")) }
             else if job.request.direction == .upload, error is SFTPDownload.Collision { state = .skipped }
             else if error is CancellationError { state = .cancelled }
             else { state = .failed(error.localizedDescription) }
@@ -231,7 +282,11 @@ final class TransferQueue {
         pendingCount -= 1
         jobs[index].state = state
         jobs[index].savedDownloadURL = savedDownloadURL
+        if state == .completed || jobs[index].sessionEnded || !isConnected(jobs[index].request.session) {
+            jobs[index].request.downloadCheckpoint?.discard()
+        }
         if let started = jobs[index].started { jobs[index].elapsed = started.duration(to: .now) }
+        pruneCheckpoints()
         let job = jobs[index]
         let settled = settlements[id]
         if state == .completed || job.sessionEnded { settlements.removeValue(forKey: id) }
@@ -246,23 +301,6 @@ struct TransferIssue: LocalizedError {
     var errorDescription: String? { message }
 }
 
-enum SFTPPathSafety {
-    static func isSafeName(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." &&
-            !name.utf8.contains(47) && !name.utf8.contains(92) && isSafeText(name)
-    }
-
-    static func isSafeText(_ text: String) -> Bool {
-        text.utf8.count <= 4096 && !text.unicodeScalars.contains { c in
-            if c.properties.generalCategory == .control { return true }
-            switch c.value {
-            case 0x061c, 0x200e...0x200f, 0x2028...0x202e, 0x2066...0x2069: return true
-            default: return false
-            }
-        }
-    }
-}
-
 /// Stage on the destination filesystem, exposing only finished downloads. Publication
 /// is exclusive unless the user explicitly approves replacing a regular file.
 enum SFTPDownload {
@@ -273,9 +311,10 @@ enum SFTPDownload {
     struct Conflict {
         let destination: URL
         let canOverwrite: Bool
+        var isDirectory = false
     }
 
-    private struct Entry: Equatable {
+    fileprivate struct Entry: Equatable {
         let info: stat
         var isRegular: Bool { info.st_mode & S_IFMT == S_IFREG }
 
@@ -290,20 +329,98 @@ enum SFTPDownload {
 
     private enum Policy { case exclusive, overwrite(Entry), keepBoth }
 
+    @MainActor final class Checkpoint {
+        var sourceIdentity: String?
+        fileprivate var stage: Stage?
+        private(set) var canResume = false
+
+        func retainIfUseful() {
+            if sourceIdentity != nil, let stage, stage.current()?.info.st_size ?? 0 > 0 {
+                canResume = true
+            } else { discard() }
+        }
+
+        func discard() {
+            canResume = false
+            sourceIdentity = nil
+            stage = nil
+        }
+    }
+
+    fileprivate final class Stage {
+        let directory: Int32
+        let fd: Int32
+        let name: String
+        var published = false
+        private let folder: URL
+        private let scoped: Bool
+
+        init(in directory: Int32, folder: URL) throws {
+            let parent = Darwin.fcntl(directory, F_DUPFD_CLOEXEC, 0)
+            guard parent >= 0 else { throw TransferIssue(WorkbenchLocalization.string("无法打开所选本机文件夹。")) }
+            let name = ".fastshell-\(UUID().uuidString).part"
+            let file = Darwin.openat(parent, name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+            guard file >= 0 else {
+                _ = Darwin.close(parent)
+                throw TransferIssue(WorkbenchLocalization.string("无法在所选目录创建临时文件。请检查本机权限和可用空间。"))
+            }
+            self.directory = parent
+            self.fd = file
+            self.name = name
+            self.folder = folder
+            scoped = folder.startAccessingSecurityScopedResource()
+        }
+
+        func current(in parent: Int32? = nil) -> Entry? {
+            if let parent {
+                var expected = stat()
+                var actual = stat()
+                guard Darwin.fstat(directory, &expected) == 0, Darwin.fstat(parent, &actual) == 0,
+                      expected.st_dev == actual.st_dev, expected.st_ino == actual.st_ino else { return nil }
+            }
+            var opened = stat()
+            var linked = stat()
+            guard Darwin.fstat(fd, &opened) == 0, (opened.st_mode & S_IFMT) == S_IFREG,
+                  opened.st_mode & 0o077 == 0, opened.st_nlink == 1,
+                  Darwin.fstatat(parent ?? directory, name, &linked, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
+            let entry = Entry(info: opened)
+            return entry == Entry(info: linked) ? entry : nil
+        }
+
+        deinit {
+            if !published, current() != nil { _ = Darwin.unlinkat(directory, name, 0) }
+            _ = Darwin.close(fd)
+            _ = Darwin.close(directory)
+            if scoped { folder.stopAccessingSecurityScopedResource() }
+        }
+    }
+
     @discardableResult @MainActor
     static func save(named name: String, to folder: URL,
                      onConflict: (Conflict) async throws -> Decision = { _ in throw Collision() },
+                     checkpoint: Checkpoint? = nil, resume: Bool = false,
                      receive: (Int32) async throws -> Void) async throws -> URL {
-        guard folder.isFileURL, SFTPPathSafety.isSafeName(name) else { throw TransferIssue("请选择有效的本机保存位置。") }
+        guard folder.isFileURL, SFTPPathSafety.isSafeName(name) else { throw TransferIssue(WorkbenchLocalization.string("请选择有效的本机保存位置。")) }
         try Task.checkCancellation()
-        let destination = folder.appendingPathComponent(name, isDirectory: false)
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         let directory = folder.withUnsafeFileSystemRepresentation { path in
             path.map { Darwin.open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) } ?? -1
         }
-        guard directory >= 0 else { throw TransferIssue("无法打开所选本机文件夹。") }
+        guard directory >= 0 else { throw TransferIssue(WorkbenchLocalization.string("无法打开所选本机文件夹。")) }
         defer { _ = Darwin.close(directory) }
+        return try await save(named: name, in: directory, shownIn: folder, onConflict: onConflict,
+                              checkpoint: checkpoint, resume: resume, receive: receive)
+    }
+
+    @discardableResult @MainActor
+    static func save(named name: String, in directory: Int32, shownIn folder: URL,
+                     onConflict: (Conflict) async throws -> Decision,
+                     checkpoint: Checkpoint? = nil, resume: Bool = false,
+                     receive: (Int32) async throws -> Void) async throws -> URL {
+        guard SFTPPathSafety.isSafeName(name) else { throw TransferIssue(WorkbenchLocalization.string("文件名不能安全地用于保存。")) }
+        try Task.checkCancellation()
+        let destination = folder.appendingPathComponent(name, isDirectory: false)
 
         func resolve(_ entry: Entry) async throws -> Policy {
             let choice = try await onConflict(Conflict(destination: destination, canOverwrite: entry.isRegular))
@@ -312,27 +429,37 @@ enum SFTPDownload {
             case .cancel: throw CancellationError()
             case .keepBoth: return .keepBoth
             case .overwrite:
-                guard entry.isRegular else { throw TransferIssue("只能覆盖普通文件，不会替换文件夹或链接。") }
+                guard entry.isRegular else { throw TransferIssue(WorkbenchLocalization.string("只能覆盖普通文件，不会替换文件夹或链接。")) }
                 return .overwrite(entry)
             }
         }
 
         var policy: Policy = .exclusive
         if let existing = try entry(in: directory, named: name) { policy = try await resolve(existing) }
-        let staging = ".fastshell-\(UUID().uuidString).part"
-        let fd = Darwin.openat(directory, staging, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
-        guard fd >= 0 else { throw TransferIssue("无法在所选目录创建临时文件。请检查本机权限和可用空间。") }
-        var published = false
-        defer {
-            _ = Darwin.close(fd)
-            if !published { _ = Darwin.unlinkat(directory, staging, 0) }
+        let stage: Stage
+        if resume {
+            guard let checkpoint, checkpoint.canResume, let retained = checkpoint.stage,
+                  let retainedInfo = retained.current(in: directory), retainedInfo.info.st_size > 0 else {
+                throw TransferIssue(WorkbenchLocalization.string("本机临时文件已变化或不再可用，请从头重试。"))
+            }
+            stage = retained
+        } else {
+            stage = try Stage(in: directory, folder: folder)
+            checkpoint?.stage = stage
         }
-        try await receive(fd)
+        try await receive(stage.fd)
+        guard let received = stage.current(in: directory) else {
+            throw TransferIssue(WorkbenchLocalization.string("本机临时文件已变化，未保存下载。"))
+        }
+        func checkStaging() throws {
+            guard stage.current(in: directory) == received else { throw TransferIssue(WorkbenchLocalization.string("本机临时文件已变化，未保存下载。")) }
+        }
         while true {
             try Task.checkCancellation()
+            try checkStaging()
             switch policy {
             case .exclusive:
-                if try publishExclusively(directory, staging, name) { published = true; return destination }
+                if try publishExclusively(directory, stage.name, name) { stage.published = true; return destination }
                 if let existing = try entry(in: directory, named: name) { policy = try await resolve(existing) }
             case let .overwrite(confirmed):
                 // Recheck without following links, after receiving the bytes and all prompts.
@@ -341,14 +468,14 @@ enum SFTPDownload {
                 guard current == confirmed else { policy = try await resolve(current); continue }
                 // macOS has no compare-and-replace rename by inode. Do not suspend between
                 // checking the entry and atomically replacing the explicitly confirmed path.
-                guard Darwin.renameat(directory, staging, directory, name) == 0 else {
-                    throw TransferIssue("无法覆盖所选本机文件；原文件未被替换。")
+                guard Darwin.renameat(directory, stage.name, directory, name) == 0 else {
+                    throw TransferIssue(WorkbenchLocalization.string("无法覆盖所选本机文件；原文件未被替换。"))
                 }
-                published = true
+                stage.published = true
                 return destination
             case .keepBoth:
-                let candidate = try await publishCopy(directory, staging, name)
-                published = true
+                let candidate = try await publishCopy(directory, stage.name, name, checkStaging: checkStaging)
+                stage.published = true
                 return folder.appendingPathComponent(candidate, isDirectory: false)
             }
         }
@@ -358,27 +485,29 @@ enum SFTPDownload {
         var info = stat()
         if Darwin.fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 { return Entry(info: info) }
         if errno == ENOENT { return nil }
-        throw TransferIssue("无法检查本机目标。")
+        throw TransferIssue(WorkbenchLocalization.string("无法检查本机目标。"))
     }
 
     private static func publishExclusively(_ directory: Int32, _ staging: String, _ name: String) throws -> Bool {
         if Darwin.renameatx_np(directory, staging, directory, name, UInt32(RENAME_EXCL)) == 0 { return true }
         if errno == EEXIST { return false }
-        throw TransferIssue("无法在此位置以不覆盖的方式保存文件。请选择其他位置。")
+        throw TransferIssue(WorkbenchLocalization.string("无法在此位置以不覆盖的方式保存文件。请选择其他位置。"))
     }
 
     @MainActor
-    private static func publishCopy(_ directory: Int32, _ staging: String, _ name: String) async throws -> String {
+    private static func publishCopy(_ directory: Int32, _ staging: String, _ name: String,
+                                    checkStaging: () throws -> Void) async throws -> String {
         let dot = name.lastIndex(of: ".").flatMap { $0 != name.startIndex && name.index(after: $0) != name.endIndex ? $0 : nil }
         let stem = dot.map { name[..<$0] } ?? name[...]
         let suffix = dot.map { name[$0...] } ?? ""
         for number in 1..<Int.max {
             if number.isMultiple(of: 128) { await Task.yield() }
             try Task.checkCancellation()
+            try checkStaging()
             let candidate = "\(stem) (\(number))\(suffix)"
             if try publishExclusively(directory, staging, candidate) { return candidate }
         }
-        throw TransferIssue("无法为下载文件找到可用的名称。")
+        throw TransferIssue(WorkbenchLocalization.string("无法为下载文件找到可用的名称。"))
     }
 }
 
@@ -392,7 +521,7 @@ final class DownloadConflictPresenter {
         let parent: NSWindow
         while true {
             try Task.checkCancellation()
-            guard var host = window() else { throw TransferIssue("无法显示同名确认；未覆盖目标文件。") }
+            guard var host = window() else { throw TransferIssue(WorkbenchLocalization.string("无法显示同名确认；未覆盖目标文件。")) }
             while let child = host.attachedSheet { host = child }
             // A just-dismissed folder picker can still be attached for an animation frame.
             if active == nil, !(host is NSSavePanel) { parent = host; break }
@@ -401,14 +530,16 @@ final class DownloadConflictPresenter {
         let id = UUID()
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "本机已有同名条目"
-        let detail = conflict.canOverwrite ? "覆盖会替换现有文件。保留两份会用新名称保存下载。" : "目标不是普通文件，不能覆盖。请选择保留两份或取消。"
-        alert.informativeText = "\(conflict.destination.path)\n\n\(detail)"
-        let keepBoth = alert.addButton(withTitle: "保留两份")
+        alert.messageText = WorkbenchLocalization.string("本机已有同名条目")
+        let detail: LocalizedStringResource = if conflict.isDirectory { "下载的文件夹不会合并或覆盖现有条目。请选择保留两份或取消。" }
+            else if conflict.canOverwrite { "覆盖会替换现有文件。保留两份会用新名称保存下载。" }
+            else { "目标不是普通文件，不能覆盖。请选择保留两份或取消。" }
+        alert.informativeText = "\(conflict.destination.path)\n\n\(WorkbenchLocalization.string(detail))"
+        let keepBoth = alert.addButton(withTitle: WorkbenchLocalization.string("保留两份"))
         keepBoth.keyEquivalent = ""
-        let cancel = alert.addButton(withTitle: "取消")
+        let cancel = alert.addButton(withTitle: WorkbenchLocalization.string("取消"))
         cancel.keyEquivalent = "\u{1b}"
-        let overwrite = alert.addButton(withTitle: "覆盖")
+        let overwrite = alert.addButton(withTitle: WorkbenchLocalization.string("覆盖"))
         overwrite.keyEquivalent = ""
         overwrite.hasDestructiveAction = true
         overwrite.isEnabled = conflict.canOverwrite
@@ -439,17 +570,17 @@ final class DownloadConflictPresenter {
 enum SFTPUpload {
     @MainActor
     static func read(_ source: URL, send: (Int32) async throws -> Void) async throws {
-        guard source.isFileURL else { throw TransferIssue("请选择本机普通文件。") }
+        guard source.isFileURL else { throw TransferIssue(WorkbenchLocalization.string("请选择本机普通文件。")) }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let fd = source.withUnsafeFileSystemRepresentation { path in
             path.map { Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) } ?? -1
         }
-        guard fd >= 0 else { throw TransferIssue("无法打开本机文件。请选择可读取的普通文件，不要选择链接。") }
+        guard fd >= 0 else { throw TransferIssue(WorkbenchLocalization.string("无法打开本机文件。请选择可读取的普通文件，不要选择链接。")) }
         defer { _ = Darwin.close(fd) }
         var info = stat()
         guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
-            throw TransferIssue("只支持上传普通文件，不支持链接、文件夹或设备。")
+            throw TransferIssue(WorkbenchLocalization.string("只支持上传普通文件，不支持链接、文件夹或设备。"))
         }
         try await send(fd)
     }

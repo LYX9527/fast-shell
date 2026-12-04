@@ -62,22 +62,22 @@ struct RDPProfile: Identifiable, Equatable, Sendable {
     }
 
     func validated() throws -> RDPProfile {
-        let name = try Self.field(name, limit: 160, message: "请输入连接名称（最多 160 字节）。")
-        let hostError = "请输入不带端口的 DNS 名称、IPv4 或 IPv6 地址。"
+        let name = try Self.field(name, limit: 160, message: WorkbenchLocalization.string("请输入连接名称（最多 160 字节）。"))
+        let hostError = WorkbenchLocalization.string("请输入不带端口的 DNS 名称、IPv4 或 IPv6 地址。")
         let host = try Self.field(host, limit: 1024, message: hostError)
         guard let host = ProfileDraft.normalizedHost(host) else { throw ProfileValidation(message: hostError) }
-        guard port > 0 else { throw ProfileValidation(message: "端口必须在 1 到 65535 之间。") }
+        guard port > 0 else { throw ProfileValidation(message: WorkbenchLocalization.string("端口必须在 1 到 65535 之间。")) }
 
-        let accountError = "请输入有效的 Windows 用户名（最多 255 字节）。"
-        let domainError = "请输入不含空白、斜杠或 @ 的域名（最多 255 字节）。"
+        let accountError = WorkbenchLocalization.string("请输入有效的 Windows 用户名（最多 255 字节）。")
+        let domainError = WorkbenchLocalization.string("请输入不含空白、斜杠或 @ 的域名（最多 255 字节）。")
         var user = try Self.field(user, limit: 511, message: accountError)
         var domain = try Self.field(domain, limit: 255, allowEmpty: true, message: domainError)
         let qualified = user.split(separator: "\\", omittingEmptySubsequences: false)
         if qualified.count > 1 {
             guard qualified.count == 2, !qualified[0].isEmpty, !qualified[1].isEmpty else {
-                throw ProfileValidation(message: "请使用“域\\用户名”格式，或分别填写用户名和域。")
+                throw ProfileValidation(message: WorkbenchLocalization.string("请使用“域\\用户名”格式，或分别填写用户名和域。"))
             }
-            guard domain.isEmpty else { throw ProfileValidation(message: "用户名已包含域，请将域字段留空。") }
+            guard domain.isEmpty else { throw ProfileValidation(message: WorkbenchLocalization.string("用户名已包含域，请将域字段留空。")) }
             domain = try Self.field(String(qualified[0]), limit: 255, message: domainError)
             user = String(qualified[1])
         }
@@ -90,13 +90,13 @@ struct RDPProfile: Identifiable, Equatable, Sendable {
             let parts = user.split(separator: "@", omittingEmptySubsequences: false)
             guard domain.isEmpty, parts.count == 2, parts.allSatisfy({ !$0.isEmpty }),
                   !user.contains(where: \.isWhitespace) else {
-                throw ProfileValidation(message: "请使用“用户名@域”格式，并将域字段留空。")
+                throw ProfileValidation(message: WorkbenchLocalization.string("请使用“用户名@域”格式，并将域字段留空。"))
             }
         }
 
         guard fingerprint.map(Self.validFingerprint) != false,
               trustMode == .fingerprint ? caPEM == nil : fingerprint == nil else {
-            throw ProfileValidation(message: "服务器证书信任配置无效。")
+            throw ProfileValidation(message: WorkbenchLocalization.string("服务器证书信任配置无效。"))
         }
         return try RDPProfile(id: id, name: name, host: host, port: port, user: user, domain: domain,
                               groupID: groupID, caPEM: caPEM.map(RDPPrivateCA.validatePEM),
@@ -122,13 +122,13 @@ enum RDPPrivateCA {
     private static let maxDERBytes = 16 * 1024
     private static let start = "-----BEGIN CERTIFICATE-----"
     private static let end = "-----END CERTIFICATE-----"
-    private static let invalid = ProfileValidation(message: "请选择单张 PEM 或 DER 格式的 X.509 CA 证书（最多 32 KiB），不要选择私钥或服务器证书。")
+    private static var invalid: ProfileValidation { ProfileValidation(message: WorkbenchLocalization.string("请选择单张 PEM 或 DER 格式的 X.509 CA 证书（最多 32 KiB），不要选择私钥或服务器证书。")) }
 
     static func read(_ url: URL) throws -> String {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw ProfileValidation(message: "无法读取证书文件。请选择本地证书文件。") }
+        guard fd >= 0 else { throw ProfileValidation(message: WorkbenchLocalization.string("无法读取证书文件。请选择本地证书文件。")) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? file.close() }
         var info = stat()

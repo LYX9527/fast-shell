@@ -1,0 +1,10 @@
+$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/Admin.java
+$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/Connection.java
+$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/Consumer.java
+$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/Deadline.java
+$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/KafkaArguments.java
+$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/KafkaDriver.java
+$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/Producer.java
+$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/Protocol.java
+$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/SchemaRegistry.java
+$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/Worker.java

@@ -1,19 +1,14 @@
 import Foundation
 import Observation
 import Security
-
-struct APIProblem: LocalizedError, Sendable {
-    let text: String
-    init(_ text: String) { self.text = text }
-    var errorDescription: String? { text }
-}
+import WorkbenchConnectors
 
 enum APIJSONFormatting {
     /// Validate first, then change only whitespace outside strings. Key order, escaping and number precision are preserved.
     static func pretty(_ source: String) throws -> String {
-        guard source.utf8.count <= 512 * 1024 else { throw APIProblem("格式化仅支持 512 KiB 内的正文。") }
+        guard source.utf8.count <= 512 * 1024 else { throw APIProblem(localized: "格式化仅支持 512 KiB 内的正文。") }
         guard (try? JSONSerialization.jsonObject(with: Data(source.utf8), options: .fragmentsAllowed)) != nil else {
-            throw APIProblem("当前正文不是有效的 JSON，未修改原文。")
+            throw APIProblem(localized: "当前正文不是有效的 JSON，未修改原文。")
         }
         var output: [UInt8] = []
         var depth = 0
@@ -25,7 +20,7 @@ enum APIJSONFormatting {
             output.append(contentsOf: repeatElement(32, count: depth * 2))
         }
         for byte in source.utf8 {
-            guard output.count <= 2 * 1024 * 1024, depth <= 128 else { throw APIProblem("格式化后的内容超出大小或层级限制。") }
+            guard output.count <= 2 * 1024 * 1024, depth <= 128 else { throw APIProblem(localized: "格式化后的内容超出大小或层级限制。") }
             if quoted {
                 output.append(byte)
                 if escaped { escaped = false }
@@ -76,7 +71,9 @@ struct APIJSONFoldDocument {
         let endLine: Int
         let count: Int
         let isArray: Bool
-        var summary: String { "\(count) \(isArray ? "个元素" : "个字段")" }
+        func summary(locale: Locale) -> String {
+            WorkbenchLocalization.string(isArray ? "\(count) 个元素" : "\(count) 个字段", locale: locale)
+        }
     }
 
     struct Projection {
@@ -130,7 +127,7 @@ struct APIJSONFoldDocument {
         self.blocks = blocks
     }
 
-    func project(_ folded: Set<Int>) -> Projection {
+    func project(_ folded: Set<Int>, locale: Locale = .current) -> Projection {
         guard !folded.isEmpty else { return Projection(text: source, sourceLines: nil) }
         var text = ""
         var sourceLines: [Int] = []
@@ -143,7 +140,7 @@ struct APIJSONFoldDocument {
                 let ending = lines[block.endLine].drop(while: \.isWhitespace)
                 text.append("…")
                 text.append(contentsOf: ending)
-                text.append("   \(block.summary)")
+                text.append("   \(block.summary(locale: locale))")
                 line = block.endLine + 1
             } else { line += 1 }
         }
@@ -165,7 +162,7 @@ struct APIField: Codable, Identifiable, Equatable, Sendable {
 
 enum APIAuthKind: String, CaseIterable, Codable, Sendable {
     case none, basic, bearer, apiKey, inherit
-    var title: String {
+    var title: LocalizedStringResource {
         switch self { case .none: "无认证"; case .basic: "Basic"; case .bearer: "Bearer"; case .apiKey: "API Key"; case .inherit: "继承集合" }
     }
 }
@@ -179,14 +176,14 @@ struct APIAuth: Codable, Equatable, Sendable {
 
 enum APIBodyKind: String, CaseIterable, Codable, Sendable {
     case none, json, text, form, multipart, graphQL
-    var title: String {
+    var title: LocalizedStringResource {
         switch self { case .none: "无正文"; case .json: "JSON"; case .text: "文本"; case .form: "表单"; case .multipart: "Multipart"; case .graphQL: "GraphQL" }
     }
 }
 
 struct APIRequest: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
-    var name = "未命名请求"
+    var name = WorkbenchLocalization.string("未命名请求")
     var method = "GET"
     var url = ""
     var query: [APIField] = []
@@ -207,7 +204,7 @@ struct APIRequest: Codable, Identifiable, Equatable, Sendable {
         var result = self
         let variables = try? JSONSerialization.jsonObject(with: Data(graphQLVariables.utf8))
         guard let variables = variables as? [String: Any], !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw APIProblem("请输入 GraphQL 查询和有效的 JSON 变量对象。")
+            throw APIProblem(localized: "请输入 GraphQL 查询和有效的 JSON 变量对象。")
         }
         result.method = "POST"
         result.bodyKind = .json
@@ -253,7 +250,7 @@ struct APICollection: Codable, Identifiable, Equatable, Sendable {
             name = changed.name
             auth = changed.auth
             for folder in changed.folders where !folders.contains(where: { $0.id == folder.id }) {
-                guard depth < 12 else { throw APIProblem("文件夹最多支持 12 层。") }
+                guard depth < 12 else { throw APIProblem(localized: "文件夹最多支持 12 层。") }
                 folders.append(folder)
             }
             return true
@@ -278,7 +275,7 @@ struct APIEnvironment: Codable, Identifiable, Equatable, Sendable {
     func resolved() throws -> [String: String] {
         var result: [String: String] = [:]
         for variable in variables where variable.enabled && !variable.key.isEmpty {
-            guard result[variable.key] == nil else { throw APIProblem("当前环境有重名变量，请删除重复项。") }
+            guard result[variable.key] == nil else { throw APIProblem(localized: "当前环境有重名变量，请删除重复项。") }
             if variable.secret {
                 result[variable.key] = try APISecrets.read(variable.id)
             } else { result[variable.key] = variable.value }
@@ -294,6 +291,16 @@ struct APIHistoryEntry: Codable, Identifiable, Sendable {
     let method: String
     let label: String
     let status: Int
+
+    // Translate only the generated placeholders at display time. The archived route stays unchanged.
+    func displayLabel(locale: Locale) -> String {
+        switch label {
+        case "变量地址请求": WorkbenchLocalization.string("变量地址请求", locale: locale)
+        case "HTTP 请求": WorkbenchLocalization.string("HTTP 请求", locale: locale)
+        default: label
+        }
+    }
+
     init(request: APIRequest, status: Int) {
         requestID = request.id
         method = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].contains(request.method) ? request.method : "HTTP"
@@ -310,8 +317,12 @@ struct APIHistoryEntry: Codable, Identifiable, Sendable {
 
 private struct APIArchive: Codable {
     var version = 1
-    var collections: [APICollection] = [.init(name: "我的请求")]
-    var environments: [APIEnvironment] = [.init(name: "开发"), .init(name: "测试"), .init(name: "生产")]
+    var collections: [APICollection] = [.init(name: WorkbenchLocalization.string("我的请求"))]
+    var environments: [APIEnvironment] = [
+        .init(name: WorkbenchLocalization.string("开发")),
+        .init(name: WorkbenchLocalization.string("测试")),
+        .init(name: WorkbenchLocalization.string("生产")),
+    ]
     var history: [APIHistoryEntry] = []
 }
 
@@ -320,7 +331,7 @@ final class APILibrary {
     static let shared = APILibrary()
     private var archive = APIArchive()
     private let location: URL?
-    private(set) var failure: String?
+    private(set) var failure: LocalizedStringResource?
     var collections: [APICollection] { archive.collections }
     var environments: [APIEnvironment] { archive.environments }
     var history: [APIHistoryEntry] { archive.history }
@@ -332,9 +343,9 @@ final class APILibrary {
         guard let file = self.location, FileManager.default.fileExists(atPath: file.path) else { return }
         do {
             let data = try FileHandle(forReadingFrom: file).read(upToCount: Self.maxBytes + 1) ?? Data()
-            guard data.count <= Self.maxBytes else { throw APIProblem("请求集合超过大小限制。") }
+            guard data.count <= Self.maxBytes else { throw APIProblem(localized: "请求集合超过大小限制。") }
             let archive = try JSONDecoder().decode(APIArchive.self, from: data)
-            guard archive.version == 1 else { throw APIProblem("此请求目录版本不受支持。") }
+            guard archive.version == 1 else { throw APIProblem(localized: "此请求目录版本不受支持。") }
             self.archive = archive
         } catch { failure = "无法读取本地 API 目录，已禁止覆盖原文件。" }
     }
@@ -352,9 +363,9 @@ final class APILibrary {
             for index in next.collections.indices {
                 if next.collections[index].store(safe, moveTo: id) { try persist(next); return }
             }
-            if id != nil { throw APIProblem("所选集合或文件夹已不存在。") }
+            if id != nil { throw APIProblem(localized: "所选集合或文件夹已不存在。") }
         }
-        if next.collections.isEmpty { next.collections = [.init(name: "我的请求")] }
+        if next.collections.isEmpty { next.collections = [.init(name: WorkbenchLocalization.string("我的请求"))] }
         next.collections[0].requests.append(safe)
         try persist(next)
     }
@@ -384,7 +395,7 @@ final class APILibrary {
         for index in next.collections.indices {
             if try next.collections[index].replaceDetails(safe) { try persist(next); return }
         }
-        throw APIProblem("集合已不存在。")
+        throw APIProblem(localized: "集合已不存在。")
     }
     func record(_ request: APIRequest, status: Int) throws {
         var next = archive
@@ -405,21 +416,21 @@ final class APILibrary {
     private static func persistable(_ request: APIRequest) throws -> APIRequest {
         var result = request
         if let parts = URLComponents(string: result.url), parts.user != nil || parts.password != nil {
-            throw APIProblem("URL 内不能保存用户名或密码，请改用认证设置。")
+            throw APIProblem(localized: "URL 内不能保存用户名或密码，请改用认证设置。")
         }
         for field in result.headers + result.query + result.form where Self.sensitive(field.key) {
             guard Self.isSecretReference(field.value) else {
-                throw APIProblem("认证信息、Cookie 或令牌请用钥匙串环境变量，不能以明文保存。")
+                throw APIProblem(localized: "认证信息、Cookie 或令牌请用钥匙串环境变量，不能以明文保存。")
             }
         }
         if let items = URLComponents(string: result.url)?.queryItems,
            items.contains(where: { Self.sensitive($0.name) && !Self.isSecretReference($0.value ?? "") }) {
-            throw APIProblem("请把 URL 中的敏感参数移到「参数」并使用钥匙串环境变量。")
+            throw APIProblem(localized: "请把 URL 中的敏感参数移到「参数」并使用钥匙串环境变量。")
         }
         if result.bodyKind == .json || result.bodyKind == .graphQL {
             let raw = result.bodyKind == .graphQL ? result.graphQLVariables : result.body
             if let json = try? JSONSerialization.jsonObject(with: Data(raw.utf8), options: [.fragmentsAllowed]),
-               Self.containsLiteralSecret(json) { throw APIProblem("JSON 中的凭据请用钥匙串环境变量，不要以明文保存。") }
+               Self.containsLiteralSecret(json) { throw APIProblem(localized: "JSON 中的凭据请用钥匙串环境变量，不要以明文保存。") }
         }
         for index in result.form.indices where result.form[index].filePath != nil {
             result.form[index].filePath = nil
@@ -449,10 +460,10 @@ final class APILibrary {
             || key.hasSuffix("token") || key.hasSuffix("apikey") || key.hasSuffix("secret")
     }
     private func persist(_ next: APIArchive) throws {
-        guard failure == nil, let location else { throw APIProblem("无法写入本地 API 目录。") }
-        guard next.collections.count <= 100, next.environments.count <= 50 else { throw APIProblem("已达到本地集合或环境数量上限。") }
+        guard failure == nil, let location else { throw APIProblem(localized: "无法写入本地 API 目录。") }
+        guard next.collections.count <= 100, next.environments.count <= 50 else { throw APIProblem(localized: "已达到本地集合或环境数量上限。") }
         let bytes = try JSONEncoder().encode(next)
-        guard bytes.count <= Self.maxBytes else { throw APIProblem("本地 API 目录已达到 12 MiB 上限，请清理不用的请求。") }
+        guard bytes.count <= Self.maxBytes else { throw APIProblem(localized: "本地 API 目录已达到 12 MiB 上限，请清理不用的请求。") }
         let folder = location.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try bytes.write(to: location, options: .atomic)
@@ -474,23 +485,23 @@ enum APISecrets {
         let status = SecItemCopyMatching(query as CFDictionary, &value)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let bytes = value as? Data, let text = String(data: bytes, encoding: .utf8) else {
-            throw APIProblem("无法读取钥匙串中的 API 凭据。")
+            throw APIProblem(localized: "无法读取钥匙串中的 API 凭据。")
         }
         return text
     }
     static func put(_ value: String, at id: UUID) throws {
         let data = Data(value.utf8)
-        guard !data.isEmpty, data.count <= 32_768 else { throw APIProblem("凭据为空或超出长度限制。") }
+        guard !data.isEmpty, data.count <= 32_768 else { throw APIProblem(localized: "凭据为空或超出长度限制。") }
         let query = attributes(id)
         let change = [kSecValueData as String: data]
         var status = SecItemUpdate(query as CFDictionary, change as CFDictionary)
         if status == errSecItemNotFound {
             status = SecItemAdd(query.merging(change) { old, _ in old } as CFDictionary, nil)
         }
-        guard status == errSecSuccess else { throw APIProblem("无法保存 API 凭据到钥匙串。") }
+        guard status == errSecSuccess else { throw APIProblem(localized: "无法保存 API 凭据到钥匙串。") }
     }
     static func remove(_ id: UUID) throws {
         let status = SecItemDelete(attributes(id) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw APIProblem("无法删除钥匙串中的 API 凭据。") }
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw APIProblem(localized: "无法删除钥匙串中的 API 凭据。") }
     }
 }

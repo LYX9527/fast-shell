@@ -1,9 +1,11 @@
 import AppKit
 import Security
 import SwiftUI
+import WorkbenchConnectors
 
 @MainActor
 struct APILibrarySidebar: View {
+    @APIViewLocalization private var localized
     let library: APILibrary
     let activeID: UUID
     let open: (APIRequest) -> Void
@@ -27,17 +29,17 @@ struct APILibrarySidebar: View {
                     WorkbenchAction("清空", compact: true) { clearingHistory = true }.disabled(library.history.isEmpty)
                 }
             }
-            WorkbenchField(label: "搜索 API", text: $query, placeholder: history ? "搜索方法或地址" : "搜索请求", icon: "magnifyingglass")
+            WorkbenchField(label: localized("搜索 API"), text: $query, placeholder: localized(history ? "搜索方法或地址" : "搜索请求"), icon: "magnifyingglass")
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     if let failure = library.failure { Text(failure).foregroundStyle(PanelPalette.warning) }
                     if history {
-                        let entries = library.history.filter { matches($0.method + " " + $0.label) }
+                        let entries = library.history.filter { matches($0.method + " " + $0.displayLabel(locale: localized.locale)) }
                         ForEach(entries) { entry in
                             Button { if let request = library.request(entry.requestID)?.0 { open(request) } } label: {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: "\(entry.method)  \(entry.label)").lineLimit(1).truncationMode(.middle)
-                                    Text("\(entry.status) · \(entry.date.formatted(date: .omitted, time: .shortened))").foregroundStyle(PanelPalette.muted)
+                                    Text(verbatim: "\(entry.method)  \(entry.displayLabel(locale: localized.locale))").lineLimit(1).truncationMode(.middle)
+                                    Text("\(entry.status) · \(entry.date.formatted(.dateTime.hour().minute().locale(localized.locale)))").foregroundStyle(PanelPalette.muted)
                                 }.frame(maxWidth: .infinity, alignment: .leading).padding(5).contentShape(Rectangle())
                             }.buttonStyle(.plain).disabled(library.request(entry.requestID) == nil)
                         }
@@ -71,10 +73,10 @@ struct APILibrarySidebar: View {
                     Label(collection.name, systemImage: collapsed.contains(collection.id) ? "chevron.right" : "chevron.down")
                         .lineLimit(1).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                WorkbenchMenuButton(label: "集合操作", items: {
-                    [WorkbenchPopupItem("名称、文件夹与认证…", icon: "pencil") { edit = collection },
-                     WorkbenchPopupItem("运行集合…", icon: "play") { run(collection) },
-                     WorkbenchPopupItem("导出脱敏 Postman 集合…", icon: "square.and.arrow.up") { export(collection) }]
+                WorkbenchMenuButton(label: localized("集合操作"), items: {
+                    [WorkbenchPopupItem(localized("名称、文件夹与认证…"), icon: "pencil") { edit = collection },
+                     WorkbenchPopupItem(localized("运行集合…"), icon: "play") { run(collection) },
+                     WorkbenchPopupItem(localized("导出脱敏 Postman 集合…"), icon: "square.and.arrow.up") { export(collection) }]
                 }) { Image(systemName: "ellipsis").frame(width: 19, height: 21) }.buttonStyle(.plain)
             }
             if !collapsed.contains(collection.id) || !query.isEmpty {
@@ -89,8 +91,8 @@ struct APILibrarySidebar: View {
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityAddTraits(activeID == request.id ? .isSelected : [])
                         .workbenchContextMenu(request.name) {
-                            [WorkbenchPopupItem("打开请求", icon: "arrow.up.right.square") { open(request) },
-                             WorkbenchPopupItem("删除已保存请求…", icon: "trash", destructive: true) { pendingRemove = request }]
+                            [WorkbenchPopupItem(localized("打开请求"), icon: "arrow.up.right.square") { open(request) },
+                             WorkbenchPopupItem(localized("删除已保存请求…"), icon: "trash", destructive: true) { pendingRemove = request }]
                         }
                 }
                 if depth < 12 { ForEach(collection.folders) { folder in collectionRows(folder, depth: depth + 1) } }
@@ -98,12 +100,12 @@ struct APILibrarySidebar: View {
         }.padding(.leading, depth > 0 ? 7 : 2))
     }
     private func matches(_ value: String) -> Bool { query.isEmpty || value.localizedStandardContains(query) }
-    private func attempt(_ action: () throws -> Void) { do { try action() } catch { failure = APISession.message(error) } }
+    private func attempt(_ action: () throws -> Void) { do { try action() } catch { failure = APISession.message(error, locale: localized.locale) } }
 }
 
 struct APISheetFrame<Body: View, Actions: View>: View {
-    let title: String
-    let note: String
+    let title: LocalizedStringResource
+    let note: LocalizedStringResource
     var width: CGFloat = 530
     @ViewBuilder var content: Body
     @ViewBuilder var actions: Actions
@@ -120,6 +122,7 @@ struct APISheetFrame<Body: View, Actions: View>: View {
 
 @MainActor
 struct APIPasteSheet: View {
+    @APIViewLocalization private var localized
     struct Import {
         let collection: APICollection
         let isCollection: Bool
@@ -143,7 +146,7 @@ struct APIPasteSheet: View {
                             HStack { Text(request.method).foregroundStyle(PanelPalette.accent); Text(verbatim: request.url).lineLimit(1).truncationMode(.middle) }
                         }
                         ForEach(preview.warnings) { warning in
-                            Label("\(warning.path)：\(warning.message)", systemImage: "exclamationmark.circle").foregroundStyle(PanelPalette.warning)
+                            Label("\(warning.path)：\(localized(warning.message))", systemImage: "exclamationmark.circle").foregroundStyle(PanelPalette.warning)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 163)
@@ -157,12 +160,12 @@ struct APIPasteSheet: View {
                 WorkbenchAction("重新粘贴") { self.preview = nil; failure = nil; text = "" }
                 WorkbenchAction(isCollection ? "导入集合" : "打开请求", primary: true) {
                     do { try accept(.init(collection: preview.collection, isCollection: isCollection)); dismiss() }
-                    catch { failure = APISession.message(error) }
+                    catch { failure = APISession.message(error, locale: localized.locale) }
                 }
             } else {
                 WorkbenchAction("解析输入", action: parse).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 WorkbenchAction("从剪贴板解析", primary: true) {
-                    guard let value = NSPasteboard.general.string(forType: .string) else { failure = "剪贴板中没有文本。"; return }
+                    guard let value = NSPasteboard.general.string(forType: .string) else { failure = localized("剪贴板中没有文本。"); return }
                     text = value; parse()
                 }
             }
@@ -171,18 +174,19 @@ struct APIPasteSheet: View {
     private func parse() {
         do {
             let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard text.utf8.count <= 512 * 1024 else { throw APIProblem("只支持 512 KiB 内的导入文本。") }
+            guard text.utf8.count <= 512 * 1024 else { throw APIProblem(localized: "只支持 512 KiB 内的导入文本。") }
             isCollection = value.hasPrefix("{")
             if isCollection { preview = try APIInterchange.importPostman(Data(value.utf8)) }
             else if value.lowercased().hasPrefix("curl") { preview = try APIInterchange.importCurl(value) }
             else { preview = try APIInterchange.importPowerShell(value) }
             failure = nil; text = ""
-        } catch { failure = APISession.message(error) }
+        } catch { failure = APISession.message(error, locale: localized.locale) }
     }
 }
 
 @MainActor
 struct APISaveSheet: View {
+    @APIViewLocalization private var localized
     let library: APILibrary
     let request: APIRequest
     let saved: (String, UUID?) -> Void
@@ -201,13 +205,13 @@ struct APISaveSheet: View {
     var body: some View {
         APISheetFrame(title: "保存请求", note: "保存到此 Mac。凭据留在钥匙串，选中的上传文件不会随请求保存。", width: 440) {
             Text("请求名称").foregroundStyle(PanelPalette.muted)
-            WorkbenchField(label: "请求名称", text: $name, placeholder: "未命名请求", autofocus: true)
+            WorkbenchField(label: localized("请求名称"), text: $name, placeholder: localized("未命名请求"), autofocus: true)
             Text("保存位置").foregroundStyle(PanelPalette.muted)
-            WorkbenchDropdown("保存到集合", selection: $destination,
-                              choices: [(nil, "原位置或默认集合")] + library.collections.flatMap { folders($0) })
+            WorkbenchDropdown(localized("保存到集合"), selection: $destination,
+                              choices: [(nil, localized("原位置或默认集合"))] + library.collections.flatMap { folders($0) })
             Text("请求环境").foregroundStyle(PanelPalette.muted)
-            WorkbenchDropdown("请求环境", selection: $environmentID,
-                              choices: [(nil, "无环境")] + library.environments.map { (Optional($0.id), $0.name) })
+            WorkbenchDropdown(localized("请求环境"), selection: $environmentID,
+                              choices: [(nil, localized("无环境"))] + library.environments.map { (Optional($0.id), $0.name) })
             if let failure { Text(failure).foregroundStyle(PanelPalette.error) }
         } actions: {
             WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() }
@@ -215,12 +219,12 @@ struct APISaveSheet: View {
                 do {
                     var result = request
                     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    result.name = trimmed.isEmpty ? "未命名请求" : String(trimmed.prefix(128))
+                    result.name = trimmed.isEmpty ? localized("未命名请求") : String(trimmed.prefix(128))
                     result.environmentID = environmentID
                     try library.save(result, collection: destination)
                     saved(result.name, environmentID)
                     dismiss()
-                } catch { failure = APISession.message(error) }
+                } catch { failure = APISession.message(error, locale: localized.locale) }
             }
         }
     }
@@ -232,6 +236,7 @@ struct APISaveSheet: View {
 
 @MainActor
 struct APICollectionSheet: View {
+    @APIViewLocalization private var localized
     let library: APILibrary
     @State var value: APICollection
     @State private var folder = ""
@@ -242,13 +247,13 @@ struct APICollectionSheet: View {
 
     var body: some View {
         APISheetFrame(title: isExisting ? "集合与文件夹" : "新建 API 集合", note: "请求选择继承时，使用所在集合或文件夹的默认认证。", width: 455) {
-            WorkbenchField(label: "集合名称", text: $value.name, placeholder: "例如 订单服务")
-            WorkbenchField(label: "添加子文件夹", text: $folder, placeholder: "可选，例如 订单查询")
-            WorkbenchDropdown("默认认证", selection: $value.auth.kind, choices: APIAuthKind.allCases.map { ($0, $0.title) })
-            if value.auth.kind == .basic { WorkbenchField(label: "用户名", text: $value.auth.username, placeholder: "Basic 用户名") }
+            WorkbenchField(label: localized("集合名称"), text: $value.name, placeholder: localized("例如 订单服务"))
+            WorkbenchField(label: localized("添加子文件夹"), text: $folder, placeholder: localized("可选，例如 订单查询"))
+            WorkbenchDropdown(localized("默认认证"), selection: $value.auth.kind, choices: APIAuthKind.allCases.map { ($0, localized($0.title)) })
+            if value.auth.kind == .basic { WorkbenchField(label: localized("用户名"), text: $value.auth.username, placeholder: localized("Basic 用户名")) }
             if value.auth.kind == .apiKey {
-                WorkbenchField(label: "API Key 名称", text: $value.auth.key, placeholder: "如 X-API-Key")
-                WorkbenchDropdown("API Key 位置", selection: $value.auth.inQuery, choices: [(false, "请求头"), (true, "查询参数")])
+                WorkbenchField(label: localized("API Key 名称"), text: $value.auth.key, placeholder: localized("如 X-API-Key"))
+                WorkbenchDropdown(localized("API Key 位置"), selection: $value.auth.inQuery, choices: [(false, localized("请求头")), (true, localized("查询参数"))])
             }
             if [.basic, .bearer, .apiKey].contains(value.auth.kind) { WorkbenchAction("管理凭据…") { credentials = true } }
             if let failure { Text(failure).foregroundStyle(PanelPalette.error) }
@@ -262,7 +267,7 @@ struct APICollectionSheet: View {
                     if isExisting { try library.saveCollectionDetails(value) }
                     else { try library.importCollection(value) }
                     dismiss()
-                } catch { failure = APISession.message(error) }
+                } catch { failure = APISession.message(error, locale: localized.locale) }
             }.disabled(value.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }.sheet(isPresented: $credentials) { APICredentialSheet(secretID: $value.auth.secretID) }
     }
@@ -270,6 +275,7 @@ struct APICollectionSheet: View {
 
 @MainActor
 struct APICredentialSheet: View {
+    @APIViewLocalization private var localized
     @Binding var secretID: UUID?
     @State private var value = ""
     @State private var failure: String?
@@ -277,23 +283,23 @@ struct APICredentialSheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         APISheetFrame(title: "API 凭据", note: "保存在此 Mac 的系统钥匙串；不随集合或请求历史导出。", width: 430) {
-            WorkbenchField(label: "凭据值", text: $value, placeholder: "输入新凭据", secure: true, autofocus: true)
+            WorkbenchField(label: localized("凭据值"), text: $value, placeholder: localized("输入新凭据"), secure: true, autofocus: true)
             if let failure { Text(failure).foregroundStyle(PanelPalette.error) }
             if copied { Text("已复制到剪贴板。").foregroundStyle(PanelPalette.good) }
         } actions: {
             if let secretID {
                 WorkbenchAction("复制已保存凭据", compact: true) {
                     do {
-                        guard let secret = try APISecrets.read(secretID) else { throw APIProblem("此凭据不在钥匙串中。") }
+                        guard let secret = try APISecrets.read(secretID) else { throw APIProblem(localized: "此凭据不在钥匙串中。") }
                         NSPasteboard.general.clearContents(); copied = NSPasteboard.general.setString(secret, forType: .string)
-                    } catch { failure = APISession.message(error) }
+                    } catch { failure = APISession.message(error, locale: localized.locale) }
                 }
             }
             WorkbenchAction("关闭", shortcut: .cancelAction) { dismiss() }
             WorkbenchAction("保存", primary: true) {
                 do {
                     let id = secretID ?? UUID(); try APISecrets.put(value, at: id); secretID = id; value = ""; dismiss()
-                } catch { failure = APISession.message(error) }
+                } catch { failure = APISession.message(error, locale: localized.locale) }
             }.disabled(value.isEmpty)
         }
     }
@@ -301,6 +307,7 @@ struct APICredentialSheet: View {
 
 @MainActor
 struct APIEnvironmentSheet: View {
+    @APIViewLocalization private var localized
     let library: APILibrary
     @Binding var active: UUID?
     @State private var selected: UUID?
@@ -310,18 +317,18 @@ struct APIEnvironmentSheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         APISheetFrame(title: "API 环境", note: "用 {{变量}} 引用值。勾选密钥后，值只写入钥匙串；留空保留已有密钥。", width: 545) {
-            WorkbenchDropdown("编辑环境", selection: $selected,
-                              choices: [(nil, "新建环境")] + library.environments.map { (Optional($0.id), $0.name) })
-            WorkbenchField(label: "环境名称", text: $draft.name, placeholder: "例如 本机")
+            WorkbenchDropdown(localized("编辑环境"), selection: $selected,
+                              choices: [(nil, localized("新建环境"))] + library.environments.map { (Optional($0.id), $0.name) })
+            WorkbenchField(label: localized("环境名称"), text: $draft.name, placeholder: localized("例如 本机"))
             ScrollView {
                 VStack(spacing: 5) {
                     ForEach($draft.variables) { $item in
                         HStack(spacing: 5) {
                             Toggle("启用", isOn: $item.enabled).labelsHidden().toggleStyle(.checkbox)
-                            WorkbenchField(label: "变量名", text: $item.key, placeholder: "base_url")
+                            WorkbenchField(label: localized("变量名"), text: $item.key, placeholder: "base_url")
                             if item.secret {
-                                WorkbenchField(label: "密钥值", text: Binding(get: { pendingSecrets[item.id] ?? "" }, set: { pendingSecrets[item.id] = $0 }), placeholder: "留空不更换", secure: true)
-                            } else { WorkbenchField(label: "变量值", text: $item.value, placeholder: "变量值") }
+                                WorkbenchField(label: localized("密钥值"), text: Binding(get: { pendingSecrets[item.id] ?? "" }, set: { pendingSecrets[item.id] = $0 }), placeholder: localized("留空不更换"), secure: true)
+                            } else { WorkbenchField(label: localized("变量值"), text: $item.value, placeholder: localized("变量值")) }
                             Toggle("密钥", isOn: $item.secret).toggleStyle(.checkbox)
                                 .onChange(of: item.secret) { _, enabling in if enabling { pendingSecrets[item.id] = item.value }; item.value = "" }
                             Button { draft.variables.removeAll { $0.id == item.id } } label: { Image(systemName: "xmark.circle") }
@@ -338,14 +345,14 @@ struct APIEnvironmentSheet: View {
                 do {
                     let names = draft.variables.filter { $0.enabled && !$0.key.isEmpty }.map(\.key)
                     guard Set(names).count == names.count, names.allSatisfy({ $0.range(of: #"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"#, options: .regularExpression) != nil }) else {
-                        throw APIProblem("请填写不重复的变量名（字母或下划线开头，最多 64 字符）。")
+                        throw APIProblem(localized: "请填写不重复的变量名（字母或下划线开头，最多 64 字符）。")
                     }
                     draft.name = String(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
                     for item in draft.variables where item.secret {
                         if let value = pendingSecrets[item.id], !value.isEmpty { try APISecrets.put(value, at: item.id) }
                     }
                     try library.saveEnvironment(draft); active = draft.id; dismiss()
-                } catch { failure = APISession.message(error) }
+                } catch { failure = APISession.message(error, locale: localized.locale) }
             }.disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }.onAppear { selected = active; reload(selected) }.onChange(of: selected) { _, id in reload(id) }
     }
@@ -353,10 +360,11 @@ struct APIEnvironmentSheet: View {
 }
 
 struct APIVerdictList: View {
+    @APIViewLocalization private var localized
     let verdicts: [APIVerdict]
     var body: some View {
         ForEach(Array(verdicts.enumerated()), id: \.offset) { _, verdict in
-            Label("\(verdict.passed ? "通过" : "失败") · \(verdict.label)",
+            Label("\(verdict.passed ? localized("通过") : localized("失败")) · \(localized(verdict.label))",
                   systemImage: verdict.passed ? "checkmark.circle" : "xmark.circle")
                 .foregroundStyle(verdict.passed ? PanelPalette.good : PanelPalette.error)
         }
@@ -365,6 +373,7 @@ struct APIVerdictList: View {
 
 @MainActor
 struct APIRunSheet: View {
+    @APIViewLocalization private var localized
     let session: APISession
     @Environment(\.dismiss) private var dismiss
     var body: some View {
@@ -391,6 +400,7 @@ struct APIRunSheet: View {
 
 @MainActor
 struct APICertificateSheet: View {
+    @APIViewLocalization private var localized
     private struct Identity: Identifiable {
         let id = UUID()
         let name: String
@@ -404,7 +414,7 @@ struct APICertificateSheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         APISheetFrame(title: "客户端证书", note: "选择已通过「钥匙串访问」导入的证书及私钥。仅为此标签当前 HTTPS 来源提供证书，切换环境或主机后需重新选择。", width: 485) {
-            WorkbenchDropdown("证书", selection: $selected, choices: [(nil, "选择证书")] + list.map { (Optional($0.id), $0.name) })
+            WorkbenchDropdown(localized("证书"), selection: $selected, choices: [(nil, localized("选择证书"))] + list.map { (Optional($0.id), $0.name) })
             if let failure { Text(failure).foregroundStyle(PanelPalette.error) }
             if list.isEmpty { Text("没有读取到包含私钥的证书。") .foregroundStyle(PanelPalette.muted) }
         } actions: {
@@ -413,7 +423,7 @@ struct APICertificateSheet: View {
             WorkbenchAction("使用证书", primary: true) {
                 guard let identity = list.first(where: { $0.id == selected }) else { return }
                 do { try session.setIdentity(APITransport.ClientIdentity(identity.value), in: library); dismiss() }
-                catch { failure = APISession.message(error) }
+                catch { failure = APISession.message(error, locale: localized.locale) }
             }.disabled(selected == nil)
         }.onAppear(perform: load)
     }
@@ -421,11 +431,11 @@ struct APICertificateSheet: View {
         var result: CFTypeRef?
         let query: [String: Any] = [kSecClass as String: kSecClassIdentity, kSecMatchLimit as String: kSecMatchLimitAll, kSecReturnRef as String: true]
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess || status == errSecItemNotFound else { failure = "无法读取钥匙串证书。"; return }
+        guard status == errSecSuccess || status == errSecItemNotFound else { failure = localized("无法读取钥匙串证书。"); return }
         list = (result as? [SecIdentity] ?? []).prefix(100).compactMap { identity in
             var certificate: SecCertificate?
             guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess, let certificate else { return nil }
-            return Identity(name: (SecCertificateCopySubjectSummary(certificate) as String?) ?? "客户端证书", value: identity)
+            return Identity(name: (SecCertificateCopySubjectSummary(certificate) as String?) ?? localized("客户端证书"), value: identity)
         }
     }
 }

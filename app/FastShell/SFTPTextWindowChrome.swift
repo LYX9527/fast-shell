@@ -29,6 +29,7 @@ struct SFTPTextWindowChrome<Content: View>: View {
     }
 
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.locale) private var locale
     private let windowReference: WindowReference
     private let fileName: String
     private let content: Content
@@ -50,6 +51,9 @@ struct SFTPTextWindowChrome<Content: View>: View {
         }
         .background(PanelPalette.surface)
         .ignoresSafeArea(.container, edges: .top)
+        .onChange(of: locale, initial: true) {
+            windowReference.window?.title = WorkbenchLocalization.string("远端文本编辑 — \(fileName)", locale: locale)
+        }
     }
 
     private var titleStrip: some View {

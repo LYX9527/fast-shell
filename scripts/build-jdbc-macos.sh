@@ -16,5 +16,5 @@ fi
 mkdir -p "$(dirname "$1")" "$2"
 scratch="$(mktemp -d "$2/jdbc-worker.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
-"$jdk/bin/javac" --release 21 -encoding UTF-8 -Xlint:all -Werror -d "$scratch" "$root/database/jdbc/src/main/java/fastshell/jdbc/Worker.java"
+"$jdk/bin/javac" --release 21 -encoding UTF-8 -Xlint:all -Werror -d "$scratch" "$root/database/jdbc/src/main/java/fastshell/jdbc/"*.java
 "$jdk/bin/jar" --create --file "$1" -C "$scratch" .

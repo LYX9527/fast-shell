@@ -1,6 +1,8 @@
 import SwiftUI
+import WorkbenchConnectors
 
 struct DatabaseTableBrowser: View {
+    @Environment(\.locale) private var locale
     @ObservedObject var session: DatabaseSessionModel
     let document: DatabaseDocument
     let table: DatabaseTableDocument
@@ -92,18 +94,18 @@ struct DatabaseTableBrowser: View {
         let count = page.result.rows.count
         let rows = selectedPage == page.result.id ? selectedRows : []
         let canDelete = idle && !rulesOpen && page.canDelete(rows: rows)
-        let selectionNote = !rows.isEmpty && !page.canDelete(rows: rows)
+        let selectionNote: LocalizedStringResource = !rows.isEmpty && !page.canDelete(rows: rows)
             ? "部分所选行无法核对原值，不能删除" : "删除所选行…"
         return HStack(spacing: 7) {
             DatabaseIconButton("plus", "新增一行") { session.beginInsert(document.id) }
                 .disabled(!idle || rulesOpen || page.insertColumns.isEmpty)
             DatabaseIconButton("minus", "删除所选行…") { session.beginDelete(document.id, rows: rows) }
-                .disabled(!canDelete).help(selectionNote)
+                .disabled(!canDelete).help(Text(selectionNote))
             Text(count == 0 ? "0 行" : "第 \(table.request.offset + 1)–\(table.request.offset + count) 行")
                 .font(.system(size: 11, design: .monospaced))
             Spacer(minLength: 2)
             Text("每页").fixedSize()
-            WorkbenchDropdown("每页行数", selection: Binding(get: { table.request.size }, set: { size in
+            WorkbenchDropdown(WorkbenchLocalization.string("每页行数", locale: locale), selection: Binding(get: { table.request.size }, set: { size in
                 var next = table.request
                 next.size = size
                 session.applyRules(next, document: document.id)
@@ -132,8 +134,8 @@ struct DatabaseTableBrowser: View {
                     rowActions(draft, confirm: "确认删除 \(rows.count) 行", review: "查看删除语句", destructive: true)
                 }
                 if draft.statement != nil {
-                    let numbers = rows.prefix(8).map { String(table.request.offset + $0 + 1) }.joined(separator: "、")
-                    Text("当前页中的行号：\(numbers)\(rows.count > 8 ? " 等" : "")。任一行发生变化，整批不提交。")
+                    let numbers = rows.prefix(8).map { String(table.request.offset + $0 + 1) }.joined(separator: WorkbenchLocalization.string("、", locale: locale))
+                    Text("当前页中的行号：\(numbers)\(rows.count > 8 ? WorkbenchLocalization.string(" 等", locale: locale) : "")。任一行发生变化，整批不提交。")
                         .foregroundStyle(PanelPalette.muted).lineLimit(2)
                 }
             }
@@ -150,7 +152,7 @@ struct DatabaseTableBrowser: View {
         .onExitCommand { session.cancelRows() }
     }
 
-    @ViewBuilder private func rowActions(_ draft: DatabaseRowDraft, confirm: String, review: String, destructive: Bool = false) -> some View {
+    @ViewBuilder private func rowActions(_ draft: DatabaseRowDraft, confirm: LocalizedStringResource, review: LocalizedStringResource, destructive: Bool = false) -> some View {
         if draft.needsRefresh {
             WorkbenchAction("放弃操作并刷新", primary: true, compact: true) { session.cancelRows(refresh: true) }
                 .disabled(session.operation != nil)
@@ -193,17 +195,17 @@ struct DatabaseTableBrowser: View {
             ? (options.contains(.omittable) ? [.databaseDefault] : []) + [.value] + (options.contains(.nullable) ? [.null] : [])
             : [.databaseDefault]
         return VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: options.contains(.omittable) ? name : "\(name) · 必填")
+            Text(verbatim: options.contains(.omittable) ? name : WorkbenchLocalization.string("\(name) · 必填", locale: locale))
                 .lineLimit(1).help(name).foregroundStyle(PanelPalette.ink)
             if modes.count > 1 {
-                WorkbenchDropdown("\(name) 输入方式", selection: Binding(get: { field.mode }, set: {
+                WorkbenchDropdown(WorkbenchLocalization.string("\(name) 输入方式", locale: locale), selection: Binding(get: { field.mode }, set: {
                     session.updateInsertField(draft.id, column: index, mode: $0)
                 }), choices: modes.map { ($0, $0.title) })
             }
             if field.mode == .value {
-                WorkbenchField(label: "新增值 \(name)", text: Binding(get: { field.value }, set: {
+                WorkbenchField(label: WorkbenchLocalization.string("新增值 \(name)", locale: locale), text: Binding(get: { field.value }, set: {
                     session.updateInsertField(draft.id, column: index, value: $0)
-                }), placeholder: "输入值")
+                }), placeholder: WorkbenchLocalization.string("输入值", locale: locale))
             } else if modes.count == 1 {
                 Text("由数据库填充").foregroundStyle(PanelPalette.muted)
             }
@@ -236,6 +238,7 @@ struct DatabaseTableBrowser: View {
 }
 
 private struct DatabaseRulesEditor: View {
+    @Environment(\.locale) private var locale
     @Binding var rules: JDBCTableRequest
     let columns: [String]
     let apply: @MainActor @Sendable () -> Void
@@ -248,7 +251,7 @@ private struct DatabaseRulesEditor: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 5) {
                         label("筛选条件")
-                        WorkbenchDropdown("条件组合", selection: $rules.matchAny, choices: [(false, "满足全部"), (true, "满足任一")])
+                        WorkbenchDropdown(WorkbenchLocalization.string("条件组合", locale: locale), selection: $rules.matchAny, choices: [(false, WorkbenchLocalization.string("满足全部", locale: locale)), (true, WorkbenchLocalization.string("满足任一", locale: locale))])
                             .frame(width: 108)
                         WorkbenchAction("添加条件", compact: true) { rules.filters.append(JDBCFilter()) }.disabled(rules.filters.count >= 16)
                         Spacer(minLength: 2)
@@ -287,12 +290,12 @@ private struct DatabaseRulesEditor: View {
     private func filterRow(_ filter: Binding<JDBCFilter>) -> some View {
         let item = filter.wrappedValue
         return HStack(spacing: 5) {
-            WorkbenchDropdown("筛选字段", selection: filter.column, choices: choices).frame(idealWidth: 128, maxWidth: 180)
-            WorkbenchDropdown("运算符", selection: filter.operation, choices: JDBCFilterOperator.allCases.map { ($0, $0.title) })
+            WorkbenchDropdown(WorkbenchLocalization.string("筛选字段", locale: locale), selection: filter.column, choices: choices).frame(idealWidth: 128, maxWidth: 180)
+            WorkbenchDropdown(WorkbenchLocalization.string("运算符", locale: locale), selection: filter.operation, choices: JDBCFilterOperator.allCases.map { ($0, $0.title) })
                 .frame(width: 90)
             if item.operation.takesValue {
-                WorkbenchField(label: "筛选值", text: filter.value, placeholder: item.operation == .between ? "下限" : "值")
-                if item.operation == .between { WorkbenchField(label: "上限", text: filter.upperValue, placeholder: "上限") }
+                WorkbenchField(label: WorkbenchLocalization.string("筛选值", locale: locale), text: filter.value, placeholder: item.operation == .between ? WorkbenchLocalization.string("下限", locale: locale) : WorkbenchLocalization.string("值", locale: locale))
+                if item.operation == .between { WorkbenchField(label: WorkbenchLocalization.string("上限", locale: locale), text: filter.upperValue, placeholder: WorkbenchLocalization.string("上限", locale: locale)) }
             } else { Spacer(minLength: 2) }
             DatabaseIconButton("minus.circle", "移除条件") { rules.filters.removeAll { $0.id == item.id } }
         }
@@ -302,14 +305,14 @@ private struct DatabaseRulesEditor: View {
         let item = sort.wrappedValue
         let occupied = Set(rules.sorts.filter { $0.id != item.id }.map(\.column))
         return HStack(spacing: 5) {
-            WorkbenchDropdown("排序字段", selection: sort.column, choices: choices.filter { !occupied.contains($0.0) })
+            WorkbenchDropdown(WorkbenchLocalization.string("排序字段", locale: locale), selection: sort.column, choices: choices.filter { !occupied.contains($0.0) })
                 .frame(idealWidth: 128, maxWidth: 180)
-            WorkbenchDropdown("排序方向", selection: sort.ascending, choices: [(true, "升序"), (false, "降序")]).frame(width: 90)
+            WorkbenchDropdown(WorkbenchLocalization.string("排序方向", locale: locale), selection: sort.ascending, choices: [(true, WorkbenchLocalization.string("升序", locale: locale)), (false, WorkbenchLocalization.string("降序", locale: locale))]).frame(width: 90)
             Spacer(minLength: 2)
             DatabaseIconButton("minus.circle", "移除排序") { rules.sorts.removeAll { $0.id == item.id } }
         }
     }
 
-    private func label(_ text: String) -> some View { Text(text).fontWeight(.semibold).fixedSize() }
-    private func note(_ text: String) -> some View { Text(text).foregroundStyle(PanelPalette.muted).padding(.vertical, 3) }
+    private func label(_ text: LocalizedStringResource) -> some View { Text(text).fontWeight(.semibold).fixedSize() }
+    private func note(_ text: LocalizedStringResource) -> some View { Text(text).foregroundStyle(PanelPalette.muted).padding(.vertical, 3) }
 }

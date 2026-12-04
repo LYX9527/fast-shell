@@ -5,16 +5,16 @@ import SQLite3
 enum ServiceKind: String, CaseIterable, Codable, Sendable {
     case redis, mqtt, kafka
 
-    var title: String { switch self { case .redis: "Redis"; case .mqtt: "MQTT"; case .kafka: "Kafka" } }
+    var title: String { switch self { case .redis: WorkbenchLocalization.string("Redis"); case .mqtt: WorkbenchLocalization.string("MQTT"); case .kafka: WorkbenchLocalization.string("Kafka") } }
     var symbol: String {
         switch self { case .redis: "memorychip"; case .mqtt: "antenna.radiowaves.left.and.right"; case .kafka: "point.3.connected.trianglepath.dotted" }
     }
     var icon: ServerIconPreset { switch self { case .redis: .layers; case .mqtt: .satelliteDish; case .kafka: .workflow } }
     var caption: String {
         switch self {
-        case .redis: "浏览键、编辑数据和查看服务器信息"
-        case .mqtt: "连接 Broker，发布、订阅和检查消息"
-        case .kafka: "查看 Broker、主题、分区消息和消费组"
+        case .redis: WorkbenchLocalization.string("浏览键、编辑数据和查看服务器信息")
+        case .mqtt: WorkbenchLocalization.string("连接 Broker，发布、订阅和检查消息")
+        case .kafka: WorkbenchLocalization.string("查看 Broker、主题、分区消息和消费组")
         }
     }
     var transports: [ServiceTransport] { self == .mqtt ? ServiceTransport.allCases : [.tcp, .tls] }
@@ -36,10 +36,10 @@ enum ServiceTransport: String, CaseIterable, Codable, Sendable {
 
     var title: String {
         switch self {
-        case .tcp: "TCP"
-        case .tls: "TLS"
-        case .ws: "WebSocket (WS)"
-        case .wss: "WebSocket (WSS)"
+        case .tcp: WorkbenchLocalization.string("TCP")
+        case .tls: WorkbenchLocalization.string("TLS")
+        case .ws: WorkbenchLocalization.string("WebSocket (WS)")
+        case .wss: WorkbenchLocalization.string("WebSocket (WSS)")
         }
     }
 
@@ -75,7 +75,7 @@ enum KafkaSecurity: String, CaseIterable, Codable, Sendable {
 
     var encrypted: Bool { self == .tls || self == .saslTLS }
     var sasl: Bool { self == .saslPlaintext || self == .saslTLS }
-    var title: String {
+    var title: LocalizedStringResource {
         switch self {
         case .plaintext: "PLAINTEXT（无加密）"
         case .tls: "SSL / TLS"
@@ -172,21 +172,21 @@ struct ServiceProfile: Identifiable, Equatable, Codable, Sendable {
         var result = self
         result.name = name.trimmingCharacters(in: .whitespaces)
         guard !result.name.isEmpty, Self.text(result.name, max: 160) else {
-            throw ProfileValidation(message: "请输入有效的连接名称（最多 160 字节）。")
+            throw ProfileValidation(message: WorkbenchLocalization.string("请输入有效的连接名称（最多 160 字节）。"))
         }
         guard let hostname = ProfileDraft.normalizedHost(host.trimmingCharacters(in: .whitespaces)), port > 0 else {
-            throw ProfileValidation(message: "请输入 DNS 名称或 IP 地址，端口为 1 到 65535。")
+            throw ProfileValidation(message: WorkbenchLocalization.string("请输入 DNS 名称或 IP 地址，端口为 1 到 65535。"))
         }
         result.host = hostname
         guard Self.text(user, max: 1024), kind.transports.contains(transport) else {
-            throw ProfileValidation(message: "用户名或传输配置无效。")
+            throw ProfileValidation(message: WorkbenchLocalization.string("用户名或传输配置无效。"))
         }
         if transport.webSocket {
             let path = webSocketPath
             guard path.hasPrefix("/"), !path.hasPrefix("//"), path.utf8.count <= 2048,
                   path.utf8.allSatisfy({ (33...126).contains($0) && $0 != 35 && $0 != 63 && $0 != 92 }),
                   Self.webSocketURL(host: hostname, port: port, transport: transport, path: path) != nil else {
-                throw ProfileValidation(message: "请输入以 / 开头的 WebSocket 路径，不包含查询参数、片段、反斜杠或空格。")
+                throw ProfileValidation(message: WorkbenchLocalization.string("请输入以 / 开头的 WebSocket 路径，不包含查询参数、片段、反斜杠或空格。"))
             }
         } else { result.webSocketPath = "/mqtt" }
         if kind == .kafka {
@@ -195,7 +195,7 @@ struct ServiceProfile: Identifiable, Equatable, Codable, Sendable {
             result.transport = options.security.encrypted ? .tls : .tcp
             if options.security.sasl {
                 guard !user.trimmingCharacters(in: .whitespaces).isEmpty else {
-                    throw ProfileValidation(message: "请输入 Kafka SASL 用户名。")
+                    throw ProfileValidation(message: WorkbenchLocalization.string("请输入 Kafka SASL 用户名。"))
                 }
             } else {
                 result.user = ""
@@ -203,23 +203,23 @@ struct ServiceProfile: Identifiable, Equatable, Codable, Sendable {
             }
             guard options.additionalBootstrap.count <= 15,
                   options.additionalBootstrap.allSatisfy({ $0.utf8.count <= 300 }) else {
-                throw ProfileValidation(message: "最多可配置 16 个 Kafka Bootstrap 地址。")
+                throw ProfileValidation(message: WorkbenchLocalization.string("最多可配置 16 个 Kafka Bootstrap 地址。"))
             }
             var endpoints = Set([result.endpoint])
             options.additionalBootstrap = try options.additionalBootstrap.compactMap { item in
                 guard let endpoint = KafkaOptions.normalizedBootstrap(item) else {
-                    throw ProfileValidation(message: "备用 Bootstrap 请使用 host:port 或 [IPv6]:port。")
+                    throw ProfileValidation(message: WorkbenchLocalization.string("备用 Bootstrap 请使用 host:port 或 [IPv6]:port。"))
                 }
                 return endpoints.insert(endpoint).inserted ? endpoint : nil
             }
             if options.security != .tls { options.clientPKCS12 = nil }
             if let path = options.clientPKCS12,
                !path.hasPrefix("/") || path.utf8.count > 4096 || !Self.text(path, max: 4096) {
-                throw ProfileValidation(message: "请选择本机的 PKCS#12 客户端证书文件。")
+                throw ProfileValidation(message: WorkbenchLocalization.string("请选择本机的 PKCS#12 客户端证书文件。"))
             }
             if let registry = options.schemaRegistry {
                 guard let safe = KafkaOptions.registryURL(registry) else {
-                    throw ProfileValidation(message: "Schema Registry 必须使用 HTTPS（本机回环可用 HTTP），不含账号、密码、查询或片段。")
+                    throw ProfileValidation(message: WorkbenchLocalization.string("Schema Registry 必须使用 HTTPS（本机回环可用 HTTP），不含账号、密码、查询或片段。"))
                 }
                 options.schemaRegistry = safe
             }
@@ -231,16 +231,16 @@ struct ServiceProfile: Identifiable, Equatable, Codable, Sendable {
             guard !mqttClientID.isEmpty, Self.text(mqttClientID, max: mqttVersion == .v31 ? 23 : 1024),
                   mqttVersion != .v31 || mqttClientID.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }),
                   (5...600).contains(mqttKeepAlive) else {
-                throw ProfileValidation(message: "MQTT 客户端 ID 无效，或保活时间不在 5 到 600 秒之间。")
+                throw ProfileValidation(message: WorkbenchLocalization.string("MQTT 客户端 ID 无效，或保活时间不在 5 到 600 秒之间。"))
             }
             if mqttVersion == .v31 && !mqttCleanStart {
-                throw ProfileValidation(message: "MQTT 3.1 必须启用清理会话。")
+                throw ProfileValidation(message: WorkbenchLocalization.string("MQTT 3.1 必须启用清理会话。"))
             }
             if mqttVersion != .v5 { result.mqttSessionExpiry = 0 }
             if let will = mqttWill {
                 guard !will.topic.isEmpty, Self.text(will.topic, max: 4096), !will.topic.contains("#"), !will.topic.contains("+"),
                       will.payload.count <= 32 * 1024, will.qos <= 2 else {
-                    throw ProfileValidation(message: "遗嘱需使用不含通配符的主题，有效 QoS，且负载不超过 32 KiB。")
+                    throw ProfileValidation(message: WorkbenchLocalization.string("遗嘱需使用不含通配符的主题，有效 QoS，且负载不超过 32 KiB。"))
                 }
             }
         }
@@ -298,7 +298,7 @@ extension ProfileStore {
                 try ensureServiceTable(on: database)
                 let stored = try readServices(on: database, id: profile.id).first
                 guard stored == original, stored == nil || stored?.kind == profile.kind else {
-                    throw ProfileValidation(message: "连接已在另一个窗口修改或移除。请重新打开编辑对话框。")
+                    throw ProfileValidation(message: WorkbenchLocalization.string("连接已在另一个窗口修改或移除。请重新打开编辑对话框。"))
                 }
                 let sealed: Data?
                 switch change {
@@ -309,18 +309,18 @@ extension ProfileStore {
                     var bytes = Data(secret.utf8)
                     defer { bytes.resetBytes(in: 0..<bytes.count) }
                     guard (1...4096).contains(bytes.count), !bytes.contains(0) else {
-                        throw ProfileValidation(message: "密码必须为 1 到 4096 字节，不含空字符。")
+                        throw ProfileValidation(message: WorkbenchLocalization.string("密码必须为 1 到 4096 字节，不含空字符。"))
                     }
                     if profile.kind == .mqtt && profile.user.isEmpty {
-                        throw ProfileValidation(message: "请同时为 MQTT 密码填写用户名。")
+                        throw ProfileValidation(message: WorkbenchLocalization.string("请同时为 MQTT 密码填写用户名。"))
                     }
                     if profile.kind == .kafka {
                         let options = profile.kafka ?? KafkaOptions()
                         guard options.security.sasl || options.clientPKCS12 != nil else {
-                            throw ProfileValidation(message: "当前 Kafka 认证方式不使用密码。")
+                            throw ProfileValidation(message: WorkbenchLocalization.string("当前 Kafka 认证方式不使用密码。"))
                         }
                         if options.security.sasl && secret.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
-                            throw ProfileValidation(message: "Kafka SASL 密码不能包含控制字符。")
+                            throw ProfileValidation(message: WorkbenchLocalization.string("Kafka SASL 密码不能包含控制字符。"))
                         }
                     }
                     let path = url.appendingPathExtension("services")
@@ -387,7 +387,7 @@ extension ProfileStore {
             try transaction(on: database) {
                 guard try hasServiceTable(on: database) else { return [] }
                 guard try readServices(on: database, id: profile.id).first == profile else {
-                    throw ProfileValidation(message: "连接已改变。请刷新后重试。")
+                    throw ProfileValidation(message: WorkbenchLocalization.string("连接已改变。请刷新后重试。"))
                 }
                 try statement("DELETE FROM service_profiles WHERE id = ?1", on: database) { row in
                     try bind(profile.id.uuidString, at: 1, on: row)
@@ -413,7 +413,7 @@ extension ProfileStore {
     func setMQTTSubscription(_ filter: String, qos: UInt8?, for profile: ServiceProfile) throws -> [MQTTSubscription] {
         let bytes = Data(filter.utf8)
         guard (1...Int(UInt16.max)).contains(bytes.count), !bytes.contains(0), qos.map({ $0 <= 2 }) ?? true else {
-            throw ProfileValidation(message: "无效的 MQTT 订阅筛选器或 QoS。")
+            throw ProfileValidation(message: WorkbenchLocalization.string("无效的 MQTT 订阅筛选器或 QoS。"))
         }
         return try withDatabase { database, _ in
             try transaction(on: database) {
@@ -434,7 +434,7 @@ extension ProfileStore {
                             throw StoreError.database
                         }
                         guard sqlite3_changes(database) == 1 else {
-                            throw ProfileValidation(message: "已保存的订阅达到本地上限（\(MQTTSubscription.limit) 条）。")
+                            throw ProfileValidation(message: WorkbenchLocalization.string("已保存的订阅达到本地上限（\(MQTTSubscription.limit) 条）。"))
                         }
                     }
                 } else {
@@ -455,7 +455,7 @@ extension ProfileStore {
         guard profile.kind == .mqtt, try hasServiceTable(on: database),
               let saved = try readServices(on: database, id: profile.id).first, saved.kind == .mqtt,
               saved.mqttSubscriptionBinding == profile.mqttSubscriptionBinding else {
-            throw ProfileValidation(message: "已保存的 MQTT 连接已修改或移除。请刷新连接后重试。")
+            throw ProfileValidation(message: WorkbenchLocalization.string("已保存的 MQTT 连接已修改或移除。请刷新连接后重试。"))
         }
     }
 

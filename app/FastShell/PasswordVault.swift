@@ -42,18 +42,18 @@ struct PrivateKeyCredential: Sendable {
     static func readFile(_ url: URL, passphrase: String) throws -> Self {
         let secret = Data(passphrase.utf8)
         guard secret.count <= maximumPassphraseBytes else {
-            throw ProfileValidation(message: "私钥口令不能超过 4096 字节。")
+            throw ProfileValidation(message: WorkbenchLocalization.string("私钥口令不能超过 4096 字节。"))
         }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw ProfileValidation(message: "无法读取私钥。请选择本机的普通文件。") }
+        guard fd >= 0 else { throw ProfileValidation(message: WorkbenchLocalization.string("无法读取私钥。请选择本机的普通文件。")) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
               (1...Int64(maximumBytes)).contains(info.st_size),
               let bytes = try? file.read(upToCount: maximumBytes + 1), bytes.count == Int(info.st_size) else {
-            throw ProfileValidation(message: "请选择可读取的私钥文件（不超过 64 KiB，不支持符号链接）。")
+            throw ProfileValidation(message: WorkbenchLocalization.string("请选择可读取的私钥文件（不超过 64 KiB，不支持符号链接）。"))
         }
         return Self(key: bytes, passphrase: secret)
     }
@@ -73,7 +73,7 @@ extension ProfileStore {
                 if profile.authentication == .key {
                     let via = try Array(connectionPlan(for: profile, on: database).dropLast())
                     guard try configuredRecord(for: profile, via: via, on: database) != nil else {
-                        throw ProfileValidation(message: "请为此连接选择私钥文件。")
+                        throw ProfileValidation(message: WorkbenchLocalization.string("请为此连接选择私钥文件。"))
                     }
                 }
                 return

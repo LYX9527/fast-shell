@@ -10,7 +10,12 @@ enum SFTPTextCodec: Sendable {
     case utf32LE(bom: Bool), utf32BE(bom: Bool)
     case gb18030, big5, shiftJIS, windows1252
 
-    var label: String { name + (bomBytes.isEmpty ? "" : " (BOM)") }
+    func label(locale: Locale? = nil) -> String {
+        guard !bomBytes.isEmpty else { return name }
+        let resource: LocalizedStringResource = "\(name) (BOM)"
+        if let locale { return WorkbenchLocalization.string(resource, locale: locale) }
+        return WorkbenchLocalization.string(resource)
+    }
 
     /// Only the first 64 KiB are probed. A positive result is provisional until `decode`
     /// validates the entire file. ASCII and overlapping Unicode/legacy byte sequences cannot
@@ -97,7 +102,7 @@ enum SFTPTextCodec: Sendable {
             if let inverse {
                 // Reject legacy aliases that would silently change bytes on an unedited save.
                 try Self.requireRoundTrip(inverse, result.output, original: bytes.prefix(result.consumed),
-                                          failure: .notExact(label))
+                                          failure: .notExact(self))
             }
             try Task.checkCancellation()
             if !result.output.isEmpty { try destination.write(contentsOf: result.output) }
@@ -123,12 +128,12 @@ enum SFTPTextCodec: Sendable {
             try Self.validateText(result.output, atStart: &atStart)
             let output: Data
             if let encoder {
-                output = try encoder.convert(result.output, complete: true, failure: .notExact(label)).output
+                output = try encoder.convert(result.output, complete: true, failure: .notExact(self)).output
             } else {
                 output = result.output
             }
             if let inverse {
-                try Self.requireRoundTrip(inverse, output, original: result.output, failure: .notExact(label))
+                try Self.requireRoundTrip(inverse, output, original: result.output, failure: .notExact(self))
             }
             try Task.checkCancellation()
             if !output.isEmpty { try destination.write(contentsOf: output) }
@@ -178,7 +183,7 @@ enum SFTPTextCodec: Sendable {
         try Self.validateText(result.output, atStart: &atStart)
         if let inverse = try inverseIfLegacy(from: Self.utf8Name, to: name) {
             try Self.requireRoundTrip(inverse, result.output, original: sample.prefix(result.consumed),
-                                      failure: .notExact(label))
+                                      failure: .notExact(self))
         }
         return result.output
     }
@@ -408,16 +413,18 @@ enum SFTPTextCodec: Sendable {
 
 enum SFTPTextCodecError: LocalizedError {
     case binary, unknown, bomMismatch, leadingBOM
-    case invalid(String), notExact(String), unavailable(String)
+    case invalid(String), notExact(SFTPTextCodec), unavailable(String)
 
-    var errorDescription: String? {
+    var errorDescription: String? { WorkbenchLocalization.string(localizedResource) }
+
+    var localizedResource: LocalizedStringResource {
         switch self {
         case .binary: "文件包含二进制标记或不允许的控制字符，无法作为文本打开。"
         case .unknown: "无法识别文件的文本编码。"
         case .bomMismatch: "文件的字节顺序标记（BOM）与检测结果不符。"
         case .leadingBOM: "文本内容不能以 U+FEFF 开头，否则会被识别为字节顺序标记（BOM）。"
         case .invalid(let name): "文件包含无效或不完整的 \(name) 编码序列。"
-        case .notExact(let name): "文本无法在 \(name) 与 UTF-8 之间无损转换。"
+        case .notExact(let codec): "文本无法在 \(codec.label()) 与 UTF-8 之间无损转换。"
         case .unavailable(let pair): "系统不支持此文本编码转换：\(pair)。"
         }
     }

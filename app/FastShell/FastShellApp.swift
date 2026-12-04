@@ -230,6 +230,7 @@ extension WorkspaceModel {
 
 private struct WorkbenchCommands: Commands {
     @ObservedObject var workspace: WorkspaceModel
+    @ObservedObject var settings: TerminalSettingsStore
     @FocusedValue(\.workbenchWindow) private var windowID
     @Environment(\.openWindow) private var openWindow
 
@@ -239,50 +240,62 @@ private struct WorkbenchCommands: Commands {
         workspace.focusWorkbenchPane(in: windowID)
     }
 
+    private func label(_ resource: LocalizedStringResource) -> String {
+        WorkbenchLocalization.string(resource, language: settings.current.language)
+    }
+
+    private func shortcut(_ binding: WorkbenchBinding) -> KeyboardShortcut? {
+        settings.current.shortcut(for: binding)?.keyboardShortcut
+    }
+
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
-            Button("关于 FastShell", action: FastShellBrand.showAbout)
+            Button(label("关于 FastShell"), action: FastShellBrand.showAbout)
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button(label("设置…")) { TerminalSettingsWindow.show(settings) }
+                .keyboardShortcut(",", modifiers: .command)
         }
         CommandGroup(replacing: .newItem) {
-            Button("新建窗口") { openWindow(id: FastShellApp.workbenchScene, value: UUID()) }
-                .keyboardShortcut("n", modifiers: .command)
+            Button(label("新建窗口")) { openWindow(id: FastShellApp.workbenchScene, value: UUID()) }
+                .keyboardShortcut(shortcut(.newWindow))
                 .disabled(!workspace.controlsEnabled)
-            Button("新建本地终端") {
+            Button(label("新建本地终端")) {
                 if let windowID {
                     workspace.showContent(.terminal, in: windowID)
                     workspace.focusWorkbenchPane(in: windowID)
                     workspace.openLocal(in: windowID)
                 }
             }
-            .keyboardShortcut("t", modifiers: .command)
+            .keyboardShortcut(shortcut(.newLocalTerminal))
             .disabled(windowID == nil || !workspace.controlsEnabled)
         }
-        CommandMenu("会话") {
+        CommandMenu(label("会话")) {
             let layout = windowID.map { workspace.layout(in: $0) }
             let selected = windowID.flatMap { workspace.selected(in: $0) }
             let tabCount = layout?.tabCount ?? 0
-            Button("在当前终端查找") {
+            Button(label("在当前终端查找")) {
                 if let windowID { workspace.selected(in: windowID)?.surface.showFind() }
             }
-            .keyboardShortcut("f", modifiers: .command)
+            .keyboardShortcut(shortcut(.findInTerminal))
             .disabled(layout?.selectedContent != .terminal || selected?.shellOpened != true)
-            Button(layout?.isSplit == true ? "合并左右窗格" : "左右分屏") {
+            Button(label(layout?.isSplit == true ? "合并左右窗格" : "左右分屏")) {
                 if let windowID {
                     workspace.toggleSplit(in: windowID)
                     workspace.focusTerminal(in: windowID)
                 }
             }
-            .keyboardShortcut("\\", modifiers: .command)
+            .keyboardShortcut(shortcut(.toggleSplit))
             .disabled(windowID == nil || !workspace.controlsEnabled)
-            Button("聚焦左侧窗格") { focus(.left) }
-                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+            Button(label("聚焦左侧窗格")) { focus(.left) }
+                .keyboardShortcut(shortcut(.focusLeft))
                 .disabled(layout?.isSplit != true || !workspace.controlsEnabled)
-            Button("聚焦右侧窗格") { focus(.right) }
-                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+            Button(label("聚焦右侧窗格")) { focus(.right) }
+                .keyboardShortcut(shortcut(.focusRight))
                 .disabled(layout?.isSplit != true || !workspace.controlsEnabled)
             Divider()
             ForEach(1...9, id: \.self) { number in
-                Button("切换到第 \(number) 个标签") {
+                Button(label("切换到第 \(number) 个标签")) {
                     if let windowID {
                         workspace.select(number: number, in: windowID)
                         workspace.focusWorkbenchPane(in: windowID)
@@ -303,17 +316,31 @@ struct FastShellApp: App {
     @StateObject private var workspace = WorkspaceModel(preferences: .standard)
     @StateObject private var databases = DatabaseWorkbenchModel()
     @StateObject private var vectorDBs = VectorDBWorkbenchModel()
+    @ObservedObject private var settings = TerminalSettingsStore.shared
 
     var body: some Scene {
         WindowGroup("FastShell", id: Self.workbenchScene, for: UUID.self) { $windowID in
             WorkbenchRoot(workspace: workspace, delegate: delegate, windowID: windowID)
                 .environmentObject(databases)
                 .environmentObject(vectorDBs)
+                .workbenchLocale(settings)
         } defaultValue: {
             UUID()
         }
         .defaultSize(width: 1_200, height: 750)
         .windowStyle(.hiddenTitleBar)
-        .commands { WorkbenchCommands(workspace: workspace) }
+        .commands { WorkbenchCommands(workspace: workspace, settings: settings) }
+    }
+}
+
+@MainActor
+private enum TerminalSettingsWindow {
+    private static let window = WorkbenchPanelWindow()
+
+    static func show(_ store: TerminalSettingsStore) {
+        window.show(title: "FastShell 设置", icon: "slider.horizontal.3", size: NSSize(width: 860, height: 483),
+                    minimum: NSSize(width: 630, height: 441), settings: store) {
+            TerminalSettingsView(store: store)
+        }
     }
 }

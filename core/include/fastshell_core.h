@@ -51,6 +51,8 @@ typedef struct {
 
 #define FS_SSH_MAX_PRIVATE_KEY_BYTES 65536
 #define FS_SSH_MAX_KEY_PASSPHRASE_BYTES 4096
+#define FS_SSH_MAX_AUTH_PAYLOAD_BYTES 8192
+#define FS_SSH_MAX_AGENT_PATH_BYTES 4096
 
 #define FS_EVENT_STARTED 1
 #define FS_EVENT_OUTPUT 2
@@ -64,6 +66,8 @@ typedef struct {
 #define FS_SSH_HOST_KEY 1
 #define FS_SSH_PASSWORD 2
 #define FS_SSH_PRIVATE_KEY 3
+#define FS_SSH_KEYBOARD_INTERACTIVE 4
+#define FS_SSH_AGENT 5
 
 #define FS_FAILURE_START 1
 #define FS_FAILURE_READ 2
@@ -84,19 +88,24 @@ typedef struct {
 #define FS_FAILURE_SSH_KEY_UNSUPPORTED 17
 #define FS_FAILURE_SSH_KEY_PASSPHRASE_REQUIRED 18
 #define FS_FAILURE_SSH_KEY_DECRYPT_FAILED 19
+#define FS_FAILURE_SSH_AGENT_UNAVAILABLE 20
 
 uint32_t fs_abi_version(void);
 int32_t fs_engine_create(uint32_t expected_version, FS_Engine **out);
 int32_t fs_open_local(FS_Engine *engine, FS_Size size, uint64_t *session);
+/* Like fs_open_local, but uses an executable absolute path listed in /etc/shells.
+   UTF-8 bytes are copied; arguments and shell expressions are not accepted. */
+int32_t fs_open_local_with_shell(FS_Engine *engine, FS_Size size, const uint8_t *shell,
+                                 size_t shell_len, uint64_t *session);
 /* Nonzero for an SSH-enabled test build. Host/user are copied UTF-8, not NUL-terminated.
    Success queues an attempt; STARTED is sent only after authentication and Shell acceptance. */
 int32_t fs_ssh_available(void);
 int32_t fs_open_ssh(FS_Engine *engine, FS_Size size, const uint8_t *host, size_t host_len,
                     uint16_t port, const uint8_t *user, size_t user_len, uint64_t *session);
 /* One to four UTF-8 lines: canonical host, decimal port, username, and optional
-   literal 'key', tab-separated. Without 'key' the hop uses password authentication;
-   'key' selects private-key authentication with no password fallback. No secrets in
-   these lines. The order is first jump through final host; no trailing newline. */
+   literal 'key', 'interactive', or 'agent', tab-separated. When omitted the hop
+   uses password authentication. No authentication fallback or secrets in these
+   lines. The order is first jump through final host; no trailing newline. */
 int32_t fs_open_ssh_route(FS_Engine *engine, FS_Size size, const uint8_t *route, size_t length, uint64_t *session);
 #define FS_SSH_DOCKER_PROBE 12
 #define FS_SSH_DOCKER_LIST 13
@@ -165,6 +174,20 @@ int32_t fs_forward_status(FS_Engine *engine, uint64_t session, int32_t id, FS_Fo
 int32_t fs_ssh_approve_host(FS_Engine *engine, uint64_t session, int32_t challenge);
 int32_t fs_ssh_password(FS_Engine *engine, uint64_t session, int32_t challenge,
                         const uint8_t *bytes, size_t length);
+/* Reply to one KEYBOARD_INTERACTIVE round. The event payload starts with a
+   one-byte prompt count (0–16), then name and instructions (each u16 big-endian
+   length + UTF-8), then each prompt (byte 0/1 for echo + length-prefixed UTF-8).
+   Reply with one length-prefixed UTF-8 string per prompt, in order (4096 bytes
+   max each, including support for empty answers). For zero prompts pass NULL/0.
+   Event and reply payloads are each bounded by FS_SSH_MAX_AUTH_PAYLOAD_BYTES.
+   Answers are never included in events. A subsequent round has a new ID. */
+int32_t fs_ssh_keyboard_response(FS_Engine *engine, uint64_t session, int32_t challenge,
+                                 const uint8_t *bytes, size_t length);
+/* Reply to an AGENT challenge with no event payload. NULL/0 chooses the process
+   SSH_AUTH_SOCK. Otherwise pass an explicitly approved absolute local socket
+   path (UTF-8); no path is exported and there is no agent forwarding. */
+int32_t fs_ssh_agent(FS_Engine *engine, uint64_t session, int32_t challenge,
+                     const uint8_t *path, size_t length);
 /* Reply to a PRIVATE_KEY challenge after approving that hop's host key. FS_OK means
    the bytes were copied and the challenge consumed; validation/auth result is async.
    Key length is 1–FS_SSH_MAX_PRIVATE_KEY_BYTES. Passphrase is optional (NULL/0 when
@@ -174,8 +197,9 @@ int32_t fs_ssh_private_key(FS_Engine *engine, uint64_t session, int32_t challeng
                            const uint8_t *key, size_t length,
                            const uint8_t *passphrase, size_t passphrase_length);
 /* Same input bounds and supported types as authentication. Synchronously checks an
-   OpenSSH private-key file (Ed25519 or ECDSA P-256/P-384/P-521; bcrypt-encrypted keys
-   with 1–128 rounds supported). No network or engine needed; call off the UI thread.
+   OpenSSH private-key file (Ed25519, ECDSA P-256/P-384/P-521, or RSA; encrypted keys
+   with 1–128 bcrypt rounds supported). RSA authentication uses SHA-2 only.
+   No network or engine needed; call off the UI thread.
    Returns FS_OK, FS_INVALID for invalid pointer/length arguments, FS_UNAVAILABLE
    without SSH support, or FS_KEY_* for key errors. */
 int32_t fs_ssh_validate_private_key(const uint8_t *key, size_t length,

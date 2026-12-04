@@ -1,6 +1,7 @@
 import CommonCrypto
 import Darwin
 import Foundation
+import WorkbenchConnectors
 
 /// Previews one user-selected export. No connections, files, or credentials are opened during parsing.
 enum NavicatConfigImport {
@@ -53,13 +54,13 @@ enum NavicatConfigImport {
 
         var errorDescription: String? {
             switch self {
-            case .tooLarge: "Navicat 配置不能超过 2 MiB。"
-            case .invalidEncoding: "Navicat 配置必须是 UTF-8 或带 BOM 的 UTF-16 XML。"
-            case .unsafeXML: "Navicat 配置不能包含 DTD 或实体声明。"
-            case .invalidXML: "Navicat 配置不是有效的 XML。"
-            case .tooManyEntries: "Navicat 配置不能包含超过 400 个连接。"
-            case .tooDeep: "Navicat 配置的 XML 嵌套过深。"
-            case .invalidPassword: "无法解密此 Navicat 密码；格式不受支持或数据已损坏。"
+            case .tooLarge: WorkbenchLocalization.string("Navicat 配置不能超过 2 MiB。")
+            case .invalidEncoding: WorkbenchLocalization.string("Navicat 配置必须是 UTF-8 或带 BOM 的 UTF-16 XML。")
+            case .unsafeXML: WorkbenchLocalization.string("Navicat 配置不能包含 DTD 或实体声明。")
+            case .invalidXML: WorkbenchLocalization.string("Navicat 配置不是有效的 XML。")
+            case .tooManyEntries: WorkbenchLocalization.string("Navicat 配置不能包含超过 400 个连接。")
+            case .tooDeep: WorkbenchLocalization.string("Navicat 配置的 XML 嵌套过深。")
+            case .invalidPassword: WorkbenchLocalization.string("无法解密此 Navicat 密码；格式不受支持或数据已损坏。")
             }
         }
     }
@@ -216,11 +217,14 @@ enum NavicatConfigImport {
                 return text
             }
             let title = label(fields["connectionname"], max: 160)
-            let name = title ?? "连接 \(id + 1)"
-            let kind = label(fields["conntype"], max: 64) ?? "未知类型"
-            func skip(_ warning: String) -> Entry { Entry(id: id, name: name, kind: kind, warning: warning) }
+            let name = title ?? WorkbenchLocalization.string("连接 \(id + 1)")
+            let rawKind = label(fields["conntype"], max: 64)
+            let kind = rawKind ?? WorkbenchLocalization.string("未知类型")
+            func skip(_ warning: LocalizedStringResource) -> Entry {
+                Entry(id: id, name: name, kind: kind, warning: WorkbenchLocalization.string(warning))
+            }
             let engine: JDBCEngine
-            switch kind.lowercased() {
+            switch rawKind?.lowercased() {
             case "postgresql", "postgres", "pgsql": engine = .postgres
             case "mysql": engine = .mysql
             case "mariadb": engine = .mariadb
@@ -260,7 +264,7 @@ enum NavicatConfigImport {
             }
             let password = isSQLite ? .none : Password(fields)
             let warning: String?
-            if case .invalid = password { warning = "密码格式不受支持；仍可导入连接而不导入密码。" }
+            if case .invalid = password { warning = WorkbenchLocalization.string("密码格式不受支持；仍可导入连接而不导入密码。") }
             else { warning = nil }
             return Entry(id: id, name: name, kind: kind, profile: profile, warning: warning, password: password)
         }

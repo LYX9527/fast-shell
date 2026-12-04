@@ -138,7 +138,8 @@ impl Engine {
             || tool.path.chars().chain(tool.other.chars()).any(char::is_control)
             || (docker_tool && docker::command(&tool).is_none())
             || (!docker_tool && matches!(tool.operation, 0 | 8) && !tool.path.is_empty())
-            || (!docker_tool && tool.operation != 9 && matches!(tool.operation, 3 | 7 | 11) == tool.other.is_empty())
+            || (!docker_tool && !matches!(tool.operation, 4 | 5 | 9)
+                && matches!(tool.operation, 3 | 7 | 11) == tool.other.is_empty())
             || (tool.operation == 9 && !tool.path.is_empty() && !tool.other.is_empty())
             || (matches!(tool.operation, 2..=7 | 10 | 11) && tool.path.is_empty()) {
             return Err(Problem::Invalid);

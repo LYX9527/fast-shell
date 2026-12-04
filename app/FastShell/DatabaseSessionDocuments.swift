@@ -1,0 +1,125 @@
+import Foundation
+import WorkbenchConnectors
+import WorkbenchCore
+
+struct DatabaseTreeBranch {
+    let items: [JDBCObject]
+    let limited: Bool
+}
+
+struct DatabaseTableDocument {
+    let object: JDBCRelationIdentity
+    var page: JDBCTablePage?
+    var request = JDBCTableRequest()
+    var previousOffsets: [Int] = []
+}
+
+struct DatabaseQueryDocument {
+    let number: Int
+    var sql = ""
+    var executedSQL: String?
+    var result: TabularResult?
+}
+
+struct DatabaseDocument: Identifiable {
+    enum Content {
+        case table(DatabaseTableDocument)
+        case query(DatabaseQueryDocument)
+    }
+
+    let id = UUID()
+    let database: String
+    var content: Content
+
+    var title: String { displayTitle(locale: nil) }
+
+    func displayTitle(locale: Locale?) -> String {
+        switch content {
+        case let .table(table): return table.object.name
+        case let .query(query):
+            let title: LocalizedStringResource = "查询 \(query.number)"
+            return locale.map { WorkbenchLocalization.string(title, locale: $0) } ?? WorkbenchLocalization.string(title)
+        }
+    }
+
+    var icon: String {
+        switch content {
+        case let .table(table): table.object.type.contains("VIEW") ? "eye" : "tablecells"
+        case .query: "chevron.left.forwardslash.chevron.right"
+        }
+    }
+}
+
+struct DatabaseEditDraft: Identifiable, Equatable {
+    let id = UUID()
+    let document: UUID
+    let snapshot: UInt32
+    let row: Int
+    let column: Int
+    let field: String
+    let original: String?
+    var value: String
+    var isNull: Bool
+    var needsRefresh = false
+    let canWrite: Bool
+    var replacement: String? { isNull ? nil : value }
+    // Swift String equality treats canonically equivalent Unicode as equal; a database value may not.
+    var hasChanges: Bool {
+        switch (original, replacement) {
+        case (nil, nil): false
+        case let (old?, new?): !old.utf8.elementsEqual(new.utf8)
+        default: true
+        }
+    }
+}
+
+enum DatabaseInsertMode: String, Hashable {
+    case databaseDefault, value, null
+
+    var title: String {
+        switch self {
+        case .databaseDefault: WorkbenchLocalization.string("默认值")
+        case .value: WorkbenchLocalization.string("输入值")
+        case .null: WorkbenchLocalization.string("NULL")
+        }
+    }
+}
+
+struct DatabaseInsertField {
+    var mode: DatabaseInsertMode
+    var value = ""
+}
+
+struct DatabaseRowDraft: Identifiable {
+    enum Action {
+        case insert([DatabaseInsertField])
+        case delete(snapshot: UInt32, rows: [Int])
+    }
+
+    let id = UUID()
+    let document: UUID
+    var action: Action
+    var statement: String?
+    var needsRefresh = false
+}
+
+
+extension JDBCFilterOperator {
+    var title: String {
+        switch self {
+        case .equal: WorkbenchLocalization.string("等于")
+        case .notEqual: WorkbenchLocalization.string("不等于")
+        case .less: WorkbenchLocalization.string("小于")
+        case .lessOrEqual: WorkbenchLocalization.string("小于等于")
+        case .greater: WorkbenchLocalization.string("大于")
+        case .greaterOrEqual: WorkbenchLocalization.string("大于等于")
+        case .contains: WorkbenchLocalization.string("包含")
+        case .startsWith: WorkbenchLocalization.string("开头是")
+        case .endsWith: WorkbenchLocalization.string("结尾是")
+        case .isNull: WorkbenchLocalization.string("为 NULL")
+        case .isNotNull: WorkbenchLocalization.string("不为 NULL")
+        case .between: WorkbenchLocalization.string("介于")
+        case .doesNotContain: WorkbenchLocalization.string("不包含")
+        }
+    }
+}

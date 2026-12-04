@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare the locked path dependency inside a new scratch directory supplied by the caller.
+# Prepare the checksum-pinned russh source override in a new caller-owned scratch directory.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 scratch="${1:?supply a fresh scratch directory}"
@@ -12,6 +12,10 @@ for cached in "${CARGO_HOME:-$HOME/.cargo}"/registry/cache/*/russh-"$version".cr
   if [[ -f "$cached" ]]; then cp "$cached" "$archive"; break; fi
 done
 if [[ ! -f "$archive" ]]; then
+  if [[ "${CARGO_NET_OFFLINE:-false}" == true ]]; then
+    printf 'error: russh %s is not in the Cargo cache (CARGO_NET_OFFLINE=true).\n' "$version" >&2
+    exit 1
+  fi
   curl --fail --silent --show-error --location --proto '=https' \
     "https://static.crates.io/crates/russh/russh-$version.crate" -o "$archive"
 fi

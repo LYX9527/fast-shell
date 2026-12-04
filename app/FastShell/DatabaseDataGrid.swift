@@ -1,5 +1,8 @@
 import AppKit
 import SwiftUI
+import WorkbenchConnectors
+import WorkbenchCore
+import WorkbenchUI
 
 extension EnvironmentValues {
     @Entry var databaseGridClipboard: @MainActor () -> NSPasteboard = { .general }
@@ -20,7 +23,8 @@ struct DatabaseGridEdit {
 
 /// The caller owns the SQL and edit lifecycle; a grid selection only addresses this result snapshot.
 struct DatabaseDataGrid: View {
-    let result: JDBCResult
+    @Environment(\.locale) private var locale
+    let result: TabularResult
     var rowOffset = 0
     var sortColumn: Int? = nil
     var ascending = true
@@ -39,15 +43,14 @@ struct DatabaseDataGrid: View {
     @FocusState private var hasKeyboardFocus: Bool
     @Binding var resizedWidths: [Int: CGFloat]
     @State private var selection: Selection?
-    @State private var activeResizer: Int?
     @State private var localDraft: LocalDraft?
-    @State private var localValues: [Address: JDBCCell] = [:]
+    @State private var localValues: [Address: TabularCell] = [:]
     @State private var localNotice: String?
 
     private struct LocalDraft {
         let id = UUID()
         let address: Address
-        let original: JDBCCell
+        let original: TabularCell
         var value: String
         var isNull: Bool
     }
@@ -172,12 +175,12 @@ struct DatabaseDataGrid: View {
         guard let draft = localDraft, draft.id == id else { return }
         if inlineEdit?.canLeaveWithoutChanges == true { localDraft = nil; return }
         guard draft.isNull || draft.value.utf8.count <= JDBCGridLimits.cellBytes else {
-            localNotice = "新值超过 4 MiB，未保存。"
+            localNotice = WorkbenchLocalization.string("新值超过 4 MiB，未保存。", locale: locale)
             return
         }
         localValues[draft.address] = .init(kind: draft.isNull ? .null : .text, value: draft.isNull ? "" : draft.value)
         localDraft = nil
-        localNotice = "已修改当前查询结果，未写入数据库。"
+        localNotice = WorkbenchLocalization.string("已修改当前查询结果，未写入数据库。", locale: locale)
     }
 
     private func columnWidths() -> [CGFloat] {
@@ -227,7 +230,7 @@ struct DatabaseDataGrid: View {
                     } else { label.foregroundStyle(sorted ? PanelPalette.accent : PanelPalette.ink) }
                 }
                 .background(selected ? PanelPalette.selected : .clear)
-                .overlay(alignment: .trailing) { resizeHandle(column, name: name, width: widths[column]) }
+                .overlay(alignment: .trailing) { divider }
                 .help(name)
                 .accessibilityLabel(Text(verbatim: name))
                 .accessibilityValue(sorted ? (ascending ? Text("升序") : Text("降序")) : Text(""))
@@ -240,36 +243,32 @@ struct DatabaseDataGrid: View {
             Rectangle().fill(PanelPalette.track).frame(height: 1)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
+        .overlay(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) {
+                ForEach(widths.indices, id: \.self) { column in
+                    let edge = edges[column + 1]
+                    let hit = DatabaseColumnResizeTarget.hitWidth
+                    // Shift the last target inward, but leave a clickable area between adjacent grips.
+                    let start = max(min(edge - hit / 2, width - hit), edges[column] + hit / 2 + 8)
+                    DatabaseColumnResizeTarget(name: result.columns[column], width: widths[column],
+                                               boundary: edge - start, hitWidth: min(hit, width - start),
+                                               height: headerHeight) { newWidth in
+                        if widths[column] != newWidth { resizedWidths[column] = newWidth }
+                    }
+                    .offset(x: start)
+                }
+            }
+            .frame(width: width, height: headerHeight, alignment: .topLeading)
+        }
         .workbenchContextMenu(at: { point in
-            guard let point, let column = column(at: point.x, edges: edges) else { return ("行号", []) }
-            var actions = [WorkbenchPopupItem("复制列名", icon: "doc.on.doc") { copyText(result.columns[column]) }]
+            guard let point, let column = column(at: point.x, edges: edges) else { return (WorkbenchLocalization.string("行号", locale: locale), []) }
+            var actions = [WorkbenchPopupItem(WorkbenchLocalization.string("复制列名", locale: locale), icon: "doc.on.doc") { copyText(result.columns[column]) }]
             if let onSort {
-                actions.append(WorkbenchPopupItem("按此列排序", icon: "arrow.up.arrow.down") { onSort(column) })
+                actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("按此列排序", locale: locale), icon: "arrow.up.arrow.down") { onSort(column) })
             }
             return (result.columns[column], actions)
         })
         .zIndex(1)
-    }
-
-    private func resizeHandle(_ column: Int, name: String, width: CGFloat) -> some View {
-        ZStack(alignment: .trailing) {
-            Rectangle().fill(activeResizer == column ? PanelPalette.accent : PanelPalette.track)
-                .frame(width: activeResizer == column ? 2 : 1)
-                .allowsHitTesting(false).accessibilityHidden(true)
-            DatabaseColumnResizer(width: width, resize: { resizedWidths[column] = $0 },
-                                  setDragging: { activeResizer = $0 ? column : nil })
-                .frame(width: 9, height: headerHeight)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("调整 \(name) 列宽")
-                .accessibilityValue("\(Int(width)) 点")
-                .accessibilityAdjustableAction { direction in
-                    switch direction {
-                    case .increment: resizedWidths[column] = DatabaseColumnResizer.clamp(width + 24)
-                    case .decrement: resizedWidths[column] = DatabaseColumnResizer.clamp(width - 24)
-                    @unknown default: break
-                    }
-                }
-        }
     }
 
     private func dataRow(_ row: Int, rail: CGFloat, widths: [CGFloat], edges: [CGFloat], width: CGFloat) -> some View {
@@ -320,11 +319,11 @@ struct DatabaseDataGrid: View {
             }
         }
         .workbenchContextMenu(at: { point in
-            let rowTitle = "第 \(rowNumber) 行"
-            var rowActions = [WorkbenchPopupItem("复制整行", icon: "list.bullet") { copyRow(row) }]
+            let rowTitle = WorkbenchLocalization.string("第 \(rowNumber) 行", locale: locale)
+            var rowActions = [WorkbenchPopupItem(WorkbenchLocalization.string("复制整行", locale: locale), icon: "list.bullet") { copyRow(row) }]
             if let onDeleteRows {
                 let rows = selection?.rows.contains(row) == true ? selection.map { Array($0.rows) } ?? [row] : [row]
-                rowActions.append(WorkbenchPopupItem("删除所选 \(rows.count) 行…", icon: "trash",
+                rowActions.append(WorkbenchPopupItem(WorkbenchLocalization.string("删除所选 \(rows.count) 行…", locale: locale), icon: "trash",
                                                      enabled: canDeleteRows?(rows) == true, separator: true) { onDeleteRows(rows) })
             }
             guard let point, let column = column(at: point.x, edges: edges) else { return (rowTitle, rowActions) }
@@ -334,7 +333,7 @@ struct DatabaseDataGrid: View {
         })
     }
 
-    @ViewBuilder private func dataCell(_ cell: JDBCCell, at address: Address, width: CGFloat) -> some View {
+    @ViewBuilder private func dataCell(_ cell: TabularCell, at address: Address, width: CGFloat) -> some View {
         if let edit = inlineEdit, edit.row == address.row, edit.column == address.column {
             editCell(edit, column: result.columns[address.column], width: width)
         } else {
@@ -371,7 +370,7 @@ struct DatabaseDataGrid: View {
     private func editCell(_ edit: DatabaseGridEdit, column: String, width: CGFloat) -> some View {
         let sample = edit.value.wrappedValue.utf8.prefix(100)
         let multiline = sample.count == 100 || sample.contains(10) || sample.contains(13)
-        return DatabaseCellTextEditor(value: edit.value, editable: !edit.busy, label: "编辑 \(column)",
+        return DatabaseCellTextEditor(value: edit.value, editable: !edit.busy, label: WorkbenchLocalization.string("编辑 \(column)", locale: locale),
                                       clipboard: clipboard, save: edit.save, cancel: edit.cancel)
             .id(edit.id)
             .frame(width: width, height: multiline ? 144 : rowHeight)
@@ -386,23 +385,23 @@ struct DatabaseDataGrid: View {
             .help("Enter 保存，Shift+Enter 换行，Esc 取消")
     }
 
-    private func cellActions(_ cell: JDBCCell, at address: Address) -> [WorkbenchPopupItem] {
+    private func cellActions(_ cell: TabularCell, at address: Address) -> [WorkbenchPopupItem] {
         var actions: [WorkbenchPopupItem] = []
         if cell.kind != .oversized {
-            actions.append(WorkbenchPopupItem("复制单元格", icon: "doc.on.doc") { copyText(displayText(cell)) })
+            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制单元格", locale: locale), icon: "doc.on.doc") { copyText(displayText(cell)) })
         }
         if let selection, !selection.isSingle, selection.contains(address) {
-            actions.append(WorkbenchPopupItem("复制选中区域", icon: "selection.pin.in.out", shortcutHint: "⌘C") { copy(selection) })
+            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制选中区域", locale: locale), icon: "selection.pin.in.out", shortcutHint: "⌘C") { copy(selection) })
         }
         if let edit = inlineEdit, edit.row == address.row, edit.column == address.column {
             actions = [
-                WorkbenchPopupItem("保存编辑", icon: "checkmark", enabled: !edit.busy, shortcutHint: "↩", action: edit.save),
-                WorkbenchPopupItem("复制编辑值", icon: "doc.on.doc") { copyText(edit.isNull ? "NULL" : edit.value.wrappedValue) },
-                WorkbenchPopupItem(edit.isNull ? "输入值" : "设为 NULL", icon: "pencil", enabled: !edit.busy, action: edit.toggleNull),
-                WorkbenchPopupItem("取消编辑", icon: "xmark", enabled: !edit.busy, action: edit.cancel)
+                WorkbenchPopupItem(WorkbenchLocalization.string("保存编辑", locale: locale), icon: "checkmark", enabled: !edit.busy, shortcutHint: "↩", action: edit.save),
+                WorkbenchPopupItem(WorkbenchLocalization.string("复制编辑值", locale: locale), icon: "doc.on.doc") { copyText(edit.isNull ? "NULL" : edit.value.wrappedValue) },
+                WorkbenchPopupItem(edit.isNull ? WorkbenchLocalization.string("输入值", locale: locale) : WorkbenchLocalization.string("设为 NULL", locale: locale), icon: "pencil", enabled: !edit.busy, action: edit.toggleNull),
+                WorkbenchPopupItem(WorkbenchLocalization.string("取消编辑", locale: locale), icon: "xmark", enabled: !edit.busy, action: edit.cancel)
             ]
         } else if isEditable(address) {
-            actions.insert(WorkbenchPopupItem("编辑单元格", icon: "pencil") { activateCell(address) }, at: 0)
+            actions.insert(WorkbenchPopupItem(WorkbenchLocalization.string("编辑单元格", locale: locale), icon: "pencil") { activateCell(address) }, at: 0)
         }
         return actions
     }
@@ -412,7 +411,7 @@ struct DatabaseDataGrid: View {
             .allowsHitTesting(false).accessibilityHidden(true)
     }
 
-    private func emptyMessage(_ message: String, width: CGFloat) -> some View {
+    private func emptyMessage(_ message: LocalizedStringResource, width: CGFloat) -> some View {
         Text(message).font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
             .padding(12).frame(width: width, alignment: .leading)
     }
@@ -422,7 +421,7 @@ struct DatabaseDataGrid: View {
         return edges.dropFirst().firstIndex(where: { x < $0 }).map { $0 - 1 }
     }
 
-    private func cell(at address: Address) -> JDBCCell? {
+    private func cell(at address: Address) -> TabularCell? {
         guard (0..<rowCount).contains(address.row), result.columns.indices.contains(address.column),
               result.rows[address.row].indices.contains(address.column) else { return nil }
         return localValues[address] ?? result.rows[address.row][address.column]
@@ -447,7 +446,7 @@ struct DatabaseDataGrid: View {
             localDraft = LocalDraft(address: address, original: cell,
                                     value: cell.kind == .null || cell.kind == .oversized ? "" : displayText(cell),
                                     isNull: cell.kind == .null)
-            localNotice = cell.kind == .oversized ? "原值超过读取上限，未载入编辑格。" : nil
+            localNotice = cell.kind == .oversized ? WorkbenchLocalization.string("原值超过读取上限，未载入编辑格。", locale: locale) : nil
         }
         return true
     }
@@ -471,10 +470,10 @@ struct DatabaseDataGrid: View {
         return .handled
     }
 
-    private func cellPreview(_ cell: JDBCCell, width: CGFloat) -> String {
+    private func cellPreview(_ cell: TabularCell, width: CGFloat) -> String {
         switch cell.kind {
         case .null: return "NULL"
-        case .oversized: return "值超过 4 MiB"
+        case .oversized: return WorkbenchLocalization.string("值超过 4 MiB", locale: locale)
         default:
             // Only a display preview; the backing cell remains untouched for editing and copying.
             let scalars = cell.value.unicodeScalars
@@ -483,7 +482,7 @@ struct DatabaseDataGrid: View {
         }
     }
 
-    private func displayText(_ cell: JDBCCell) -> String {
+    private func displayText(_ cell: TabularCell) -> String {
         switch cell.kind {
         case .null: "NULL"
         case .blob: "0x" + cell.value
@@ -517,7 +516,7 @@ struct DatabaseDataGrid: View {
         guard selection.rows.allSatisfy({ row in
             selection.columns.allSatisfy { column in cell(at: Address(row: row, column: column))?.kind != .oversized }
         }) else {
-            toast?.show(.init(text: "选区含超过读取上限的值，未复制", icon: "exclamationmark.circle"))
+            toast?.show(.init(text: WorkbenchLocalization.string("选区含超过读取上限的值，未复制", locale: locale), icon: "exclamationmark.circle"))
             return
         }
         if selection.isSingle, !entireRow {
@@ -535,15 +534,18 @@ struct DatabaseDataGrid: View {
         copyText(lines.joined(separator: "\n"), message: entireRow ? "已复制整行" : "已复制选中区域")
     }
 
-    private func copyText(_ text: String, message: String = "已复制到剪贴板") {
-        copyDatabaseValue(text, to: clipboard(), toast: toast, message: message)
+    private func copyText(_ text: String, message: LocalizedStringResource = "已复制到剪贴板") {
+        copyDatabaseValue(text, to: clipboard(), toast: toast,
+                          message: WorkbenchLocalization.string(message, locale: locale))
     }
 }
 
 @MainActor private func copyDatabaseValue(_ value: String, to board: NSPasteboard, toast: WorkbenchToastCenter?,
-                                          message: String = "已复制到剪贴板") {
+                                          message: String? = nil) {
     board.clearContents()
-    if board.setString(value, forType: .string) { toast?.show(.copied(message)) }
+    if board.setString(value, forType: .string), let toast {
+        toast.show(message.map { .copied($0) } ?? .copied())
+    }
 }
 
 /// A native editor occupies the selected cell and receives the full, unformatted value.
@@ -663,9 +665,45 @@ private struct DatabaseCellTextEditor: NSViewRepresentable {
     }
 }
 
+private struct DatabaseColumnResizeTarget: View {
+    static let hitWidth: CGFloat = 24
+    let name: String
+    let width: CGFloat
+    let boundary: CGFloat
+    let hitWidth: CGFloat
+    let height: CGFloat
+    let resize: (CGFloat) -> Void
+    @State private var hovered = false
+    @State private var dragging = false
+
+    var body: some View {
+        DatabaseColumnResizer(width: width, resize: resize, setHovered: { hovered = $0 }, setDragging: { dragging = $0 })
+            .frame(width: hitWidth, height: height)
+            .overlay(alignment: .leading) {
+                if hovered || dragging {
+                    Capsule().fill(PanelPalette.accent)
+                        .frame(width: 2, height: dragging ? height : 15)
+                        .offset(x: boundary - 2)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("调整 \(name) 列宽")
+            .accessibilityValue("\(Int(width)) 点")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: resize(DatabaseColumnResizer.clamp(width + 24))
+                case .decrement: resize(DatabaseColumnResizer.clamp(width - 24))
+                @unknown default: break
+                }
+            }
+    }
+}
+
 private struct DatabaseColumnResizer: NSViewRepresentable {
     let width: CGFloat
     let resize: (CGFloat) -> Void
+    let setHovered: (Bool) -> Void
     let setDragging: (Bool) -> Void
 
     static func clamp(_ width: CGFloat) -> CGFloat { min(16_384, max(36, width.rounded())) }
@@ -675,16 +713,31 @@ private struct DatabaseColumnResizer: NSViewRepresentable {
     func updateNSView(_ view: Handle, context: Context) {
         view.width = width
         view.resize = resize
+        view.setHovered = setHovered
         view.setDragging = setDragging
     }
 
     final class Handle: NSView {
         var width: CGFloat = 0
         var resize: ((CGFloat) -> Void)?
+        var setHovered: ((Bool) -> Void)?
         var setDragging: ((Bool) -> Void)?
         private var dragStart: (x: CGFloat, width: CGFloat)?
+        private var hoverArea: NSTrackingArea?
 
         override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let hoverArea { removeTrackingArea(hoverArea) }
+            let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            hoverArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) { setHovered?(true) }
+        override func mouseExited(with event: NSEvent) { setHovered?(false) }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
             guard let event = NSApp.currentEvent, event.type == .leftMouseDown,

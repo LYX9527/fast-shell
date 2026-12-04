@@ -13,19 +13,7 @@ actor WeaviateClient: VectorDBClient {
         self.profile = profile
         self.apiKey = secret.isEmpty ? nil : secret
 
-        let config = configuration ?? {
-            let ephemeral = URLSessionConfiguration.ephemeral
-            ephemeral.httpShouldSetCookies = false
-            ephemeral.httpCookieStorage = nil
-            ephemeral.urlCredentialStorage = nil
-            ephemeral.requestCachePolicy = .reloadIgnoringLocalCacheData
-            ephemeral.timeoutIntervalForRequest = 30
-            ephemeral.timeoutIntervalForResource = 90
-            ephemeral.tlsMinimumSupportedProtocolVersion = .TLSv12
-            return ephemeral
-        }()
-        let delegate = VectorDBTLSDelegate(scheme: profile.scheme, trustedCA: profile.trustedCA)
-        self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        self.session = VectorDBHTTP.makeSession(profile: profile, configuration: configuration)
     }
 
     func close() async {
@@ -44,7 +32,7 @@ actor WeaviateClient: VectorDBClient {
     func listCollections(in database: String) async throws -> [String] {
         let (json, _) = try await restRequest(method: "GET", path: "/v1/schema")
         guard let classes = json.objectValue?["classes"]?.arrayValue else {
-            throw VectorDBError("响应缺少 Weaviate Schema，请检查 REST 接口地址。")
+            throw VectorDBError(WorkbenchLocalization.string("响应缺少 Weaviate Schema，请检查 REST 接口地址。"))
         }
         let names = classes.compactMap { $0.objectValue?["class"]?.stringValue }
         return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -54,7 +42,7 @@ actor WeaviateClient: VectorDBClient {
         let encoded = try Self.encodePathSegment(name)
         let (json, _) = try await restRequest(method: "GET", path: "/v1/schema/\(encoded)")
         guard let obj = json.objectValue else {
-            throw VectorDBError("无法解析 Weaviate Collection「\(name)」的 Schema。")
+            throw VectorDBError(WorkbenchLocalization.string("无法解析 Weaviate Collection「\(name)」的 Schema。"))
         }
 
         var fields: [VectorFieldSchema] = [
@@ -66,7 +54,7 @@ actor WeaviateClient: VectorDBClient {
                 isVector: false,
                 dimension: nil,
                 maxLength: nil,
-                description: "Weaviate Object UUID"
+                description: WorkbenchLocalization.string("Weaviate Object UUID")
             ),
         ]
         var indexes: [VectorIndexInfo] = []
@@ -79,8 +67,8 @@ actor WeaviateClient: VectorDBClient {
                 let idxCfg = cfg?["vectorIndexConfig"]?.objectValue
                 let distance = idxCfg?["distance"]?.stringValue ?? "cosine"
                 let vectorizerDesc: String = {
-                    if let v = cfg?["vectorizer"]?.objectValue?.keys.sorted().first { return "vectorizer: \(v)" }
-                    return "命名向量"
+                    if let v = cfg?["vectorizer"]?.objectValue?.keys.sorted().first { return WorkbenchLocalization.string("vectorizer: \(v)") }
+                    return WorkbenchLocalization.string("命名向量")
                 }()
                 fields.append(VectorFieldSchema(
                     name: vecName,
@@ -114,7 +102,7 @@ actor WeaviateClient: VectorDBClient {
                 isVector: true,
                 dimension: nil,
                 maxLength: nil,
-                description: "vectorizer: \(vectorizer)"
+                description: WorkbenchLocalization.string("vectorizer: \(vectorizer)")
             ))
             indexes.append(VectorIndexInfo(
                 indexName: idxType,
@@ -177,9 +165,9 @@ actor WeaviateClient: VectorDBClient {
 
     func createCollection(_ request: VectorCreateCollectionRequest) async throws {
         let name = request.collectionName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { throw VectorDBError("请输入 Collection 名称。") }
+        guard !name.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("请输入 Collection 名称。")) }
         guard Self.isValidGraphQLIdentifier(name), name.first?.isUppercase == true else {
-            throw VectorDBError("Weaviate Collection 名称必须以大写英文字母开头，且仅包含字母、数字和下划线（例如 Article）。")
+            throw VectorDBError(WorkbenchLocalization.string("Weaviate Collection 名称必须以大写英文字母开头，且仅包含字母、数字和下划线（例如 Article）。"))
         }
 
         let vecField = request.vectorFieldName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -201,7 +189,7 @@ actor WeaviateClient: VectorDBClient {
             ])
         } else {
             guard Self.isValidGraphQLIdentifier(vecField) else {
-                throw VectorDBError("命名向量字段名只能包含字母、数字和下划线。")
+                throw VectorDBError(WorkbenchLocalization.string("命名向量字段名只能包含字母、数字和下划线。"))
             }
             body["vectorConfig"] = .object([
                 vecField: .object([
@@ -237,11 +225,13 @@ actor WeaviateClient: VectorDBClient {
             let (json, preview) = try await restRequest(method: "GET", path: path)
             let latencyMs = Self.elapsedMs(since: start)
             let objects = json.objectValue?["objects"]?.arrayValue ?? []
-            return Self.buildRESTResult(objects: objects, detail: detail, includeVectors: request.includeVectors,
-                                        requestedLimit: limit, latencyMs: latencyMs, preview: preview)
+            return WeaviateResultMapping.buildRESTResult(
+                objects: objects, detail: detail, includeVectors: request.includeVectors,
+                requestedLimit: limit, latencyMs: latencyMs, preview: preview
+            )
         } else {
             guard Self.isValidGraphQLIdentifier(collection) else {
-                throw VectorDBError("Collection 名称不符合 GraphQL 标识符规范。")
+                throw VectorDBError(WorkbenchLocalization.string("Collection 名称不符合 GraphQL 标识符规范。"))
             }
             let whereClause = try Self.buildGraphQLWhere(filter)
             let selection = Self.graphQLSelection(detail: detail, includeDistance: false, includeVectors: request.includeVectors)
@@ -258,18 +248,19 @@ actor WeaviateClient: VectorDBClient {
             let (data, preview) = try await graphQLRequest(query)
             let latencyMs = Self.elapsedMs(since: start)
             let items = data.objectValue?["Get"]?.objectValue?[collection]?.arrayValue ?? []
-            return Self.buildGraphQLResult(items: items, detail: detail, includeDistance: false,
-                                           includeVectors: request.includeVectors, requestedLimit: limit,
-                                           latencyMs: latencyMs, preview: preview)
+            return WeaviateResultMapping.buildGraphQLResult(
+                items: items, detail: detail, includeDistance: false, includeVectors: request.includeVectors,
+                requestedLimit: limit, latencyMs: latencyMs, preview: preview
+            )
         }
     }
 
     func searchVectors(in database: String, request: VectorSearchRequest,
                        detail: VectorCollectionDetail?) async throws -> VectorQueryResult {
         let collection = request.collection.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !collection.isEmpty else { throw VectorDBError("请选择要检索的 Collection。") }
+        guard !collection.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("请选择要检索的 Collection。")) }
         guard Self.isValidGraphQLIdentifier(collection) else {
-            throw VectorDBError("Collection 名称不符合 GraphQL 标识符规范。")
+            throw VectorDBError(WorkbenchLocalization.string("Collection 名称不符合 GraphQL 标识符规范。"))
         }
 
         let targetField = request.vectorField.isEmpty
@@ -313,14 +304,15 @@ actor WeaviateClient: VectorDBClient {
         let (data, preview) = try await graphQLRequest(query)
         let latencyMs = Self.elapsedMs(since: start)
         let items = data.objectValue?["Get"]?.objectValue?[collection]?.arrayValue ?? []
-        return Self.buildGraphQLResult(items: items, detail: detail, includeDistance: true,
-                                       includeVectors: request.includeVectors, requestedLimit: limit,
-                                       latencyMs: latencyMs, preview: preview)
+        return WeaviateResultMapping.buildGraphQLResult(
+            items: items, detail: detail, includeDistance: true, includeVectors: request.includeVectors,
+            requestedLimit: limit, latencyMs: latencyMs, preview: preview
+        )
     }
 
     func insertEntities(collection: String, in database: String,
                         rows: [[String: VectorJSONValue]], detail: VectorCollectionDetail?) async throws -> Int {
-        guard !rows.isEmpty else { throw VectorDBError("没有可插入的对象。") }
+        guard !rows.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("没有可插入的对象。")) }
 
         let namedSingleVector: String? = {
             guard let detail, detail.vectorFields.count == 1,
@@ -363,7 +355,7 @@ actor WeaviateClient: VectorDBClient {
             for item in items {
                 if let errors = item.objectValue?["result"]?.objectValue?["errors"]?.objectValue?["error"]?.arrayValue,
                    let firstMsg = errors.first?.objectValue?["message"]?.stringValue, !firstMsg.isEmpty {
-                    throw VectorDBError("Weaviate 写入失败：\(firstMsg)")
+                    throw VectorDBError(WorkbenchLocalization.string("Weaviate 写入失败：\(firstMsg)"))
                 }
             }
             return items.count
@@ -373,7 +365,7 @@ actor WeaviateClient: VectorDBClient {
 
     func deleteEntities(collection: String, in database: String,
                         primaryKeys: [VectorPrimaryKey], detail: VectorCollectionDetail?) async throws -> Int {
-        guard !primaryKeys.isEmpty else { throw VectorDBError("没有可删除的对象 UUID。") }
+        guard !primaryKeys.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("没有可删除的对象 UUID。")) }
         let encodedClass = try Self.encodePathSegment(collection)
         var deleted = 0
         for key in primaryKeys {
@@ -400,7 +392,7 @@ actor WeaviateClient: VectorDBClient {
         ])
         if let errors = json.objectValue?["errors"]?.arrayValue, !errors.isEmpty {
             let messages = errors.compactMap { $0.objectValue?["message"]?.stringValue }.joined(separator: "; ")
-            throw VectorDBError("Weaviate GraphQL 错误：\(messages.isEmpty ? "查询失败" : messages)")
+            throw VectorDBError(WorkbenchLocalization.string("Weaviate GraphQL 错误：\(messages.isEmpty ? WorkbenchLocalization.string("查询失败") : messages)"))
         }
         return (json.objectValue?["data"] ?? .null, "POST /v1/graphql\n\(query)")
     }
@@ -408,7 +400,7 @@ actor WeaviateClient: VectorDBClient {
     private func restRequest(method: String, path: String,
                              body: [String: VectorJSONValue]? = nil) async throws -> (json: VectorJSONValue, preview: String) {
         guard let url = URL(string: path, relativeTo: profile.baseURL)?.absoluteURL else {
-            throw VectorDBError("无效的 Weaviate 请求地址。")
+            throw VectorDBError(WorkbenchLocalization.string("无效的 Weaviate 请求地址。"))
         }
 
         var req = URLRequest(url: url)
@@ -424,7 +416,7 @@ actor WeaviateClient: VectorDBClient {
             do {
                 req.httpBody = try JSONSerialization.data(withJSONObject: bodyValue.foundationObject, options: [.sortedKeys])
             } catch {
-                throw VectorDBError("无法编码请求 JSON。")
+                throw VectorDBError(WorkbenchLocalization.string("无法编码请求 JSON。"))
             }
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             preview = "\(method) \(path)\n\(bodyValue.prettyJSON())"
@@ -444,7 +436,7 @@ actor WeaviateClient: VectorDBClient {
             if error.code == .cancelled { throw CancellationError() }
             throw VectorDBError(Self.describeURLError(error))
         } catch {
-            throw VectorDBError("请求 Weaviate 失败：\(error.localizedDescription)")
+            throw VectorDBError(WorkbenchLocalization.string("请求 Weaviate 失败：\(error.localizedDescription)"))
         }
 
         if let http = response as? HTTPURLResponse {
@@ -454,11 +446,11 @@ actor WeaviateClient: VectorDBClient {
             if !(200...299).contains(http.statusCode) {
                 if let parsed = try? JSONSerialization.jsonObject(with: responseData),
                    let msg = Self.extractErrorMessage(VectorJSONValue(foundation: parsed)) {
-                    throw VectorDBError("Weaviate HTTP \(http.statusCode)：\(msg)")
+                    throw VectorDBError(WorkbenchLocalization.string("Weaviate HTTP \(http.statusCode)：\(msg)"))
                 }
                 let snippet = String(data: responseData.prefix(240), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let suffix = snippet.isEmpty ? "" : "（\(snippet)）"
-                throw VectorDBError("Weaviate 返回 HTTP \(http.statusCode)\(suffix)。请确认地址、端口（默认 8080）和 API Key。")
+                let suffix = snippet.isEmpty ? "" : WorkbenchLocalization.string("（\(snippet)）")
+                throw VectorDBError(WorkbenchLocalization.string("Weaviate 返回 HTTP \(http.statusCode)\(suffix)。请确认地址、端口（默认 8080）和 API Key。"))
             }
         }
 
@@ -466,7 +458,7 @@ actor WeaviateClient: VectorDBClient {
 
         let raw: Any
         do { raw = try JSONSerialization.jsonObject(with: responseData) }
-        catch { throw VectorDBError("Weaviate 响应不是有效的 JSON（请确认连接的是 Weaviate HTTP/REST 端口）。") }
+        catch { throw VectorDBError(WorkbenchLocalization.string("Weaviate 响应不是有效的 JSON（请确认连接的是 Weaviate HTTP/REST 端口）。")) }
         return (VectorJSONValue(foundation: raw), preview)
     }
 
@@ -515,7 +507,7 @@ actor WeaviateClient: VectorDBClient {
     static func buildGraphQLWhere(_ input: String) throws -> String {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("{") && trimmed.hasSuffix("}") else {
-            throw VectorDBError("Weaviate Where 过滤条件必须是 JSON 对象，例如 {\"path\":[\"city\"],\"operator\":\"Equal\",\"valueText\":\"London\"}。")
+            throw VectorDBError(WorkbenchLocalization.string("Weaviate Where 过滤条件必须是 JSON 对象，例如 {\"path\":[\"city\"],\"operator\":\"Equal\",\"valueText\":\"London\"}。"))
         }
         if let data = trimmed.data(using: .utf8),
            let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -523,7 +515,7 @@ actor WeaviateClient: VectorDBClient {
         }
         // Fallback: allow valid GraphQL-style object literal (e.g. unquoted keys / enums) if it has no newlines/control chars.
         guard !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" }) else {
-            throw VectorDBError("Weaviate Where 过滤条件包含无效控制字符。")
+            throw VectorDBError(WorkbenchLocalization.string("Weaviate Where 过滤条件包含无效控制字符。"))
         }
         return trimmed
     }
@@ -552,7 +544,7 @@ actor WeaviateClient: VectorDBClient {
             var entries: [String] = []
             for key in dict.keys.sorted() {
                 guard isValidGraphQLIdentifier(key) else {
-                    throw VectorDBError("Where 过滤条件包含无效字段名：「\(key)」。")
+                    throw VectorDBError(WorkbenchLocalization.string("Where 过滤条件包含无效字段名：「\(key)」。"))
                 }
                 if let val = dict[key] {
                     let renderedVal = try formatGraphQLInputObject(val, keyName: key)
@@ -593,188 +585,11 @@ actor WeaviateClient: VectorDBClient {
         return parts.joined(separator: " ")
     }
 
-    private static func buildRESTResult(objects: [VectorJSONValue], detail: VectorCollectionDetail?,
-                                        includeVectors: Bool, requestedLimit: Int,
-                                        latencyMs: Int, preview: String) -> VectorQueryResult {
-        var orderedColumns: [String] = ["id"]
-        var seen: Set<String> = ["id"]
-        if let detail {
-            for field in detail.scalarFields where !field.isPrimary {
-                if seen.insert(field.name).inserted { orderedColumns.append(field.name) }
-            }
-        }
-
-        var entityRows: [VectorEntityRow] = []
-        entityRows.reserveCapacity(objects.count)
-        var extraCols: [String] = []
-        var hasVector = false
-
-        for (idx, item) in objects.enumerated() {
-            guard let obj = item.objectValue else { continue }
-            var flat: [String: VectorJSONValue] = [:]
-            let idStr = obj["id"]?.stringValue
-            if let idStr { flat["id"] = .string(idStr) }
-
-            if let props = obj["properties"]?.objectValue {
-                for key in props.keys.sorted() {
-                    if let v = props[key] {
-                        let col = key == "id" ? "properties.id" : key
-                        flat[col] = v
-                        if seen.insert(col).inserted { extraCols.append(col) }
-                    }
-                }
-            }
-            if includeVectors {
-                if let vectors = obj["vectors"], vectors != .null {
-                    flat["vectors"] = vectors
-                    hasVector = true
-                } else if let vector = obj["vector"], vector != .null {
-                    flat["vector"] = vector
-                    hasVector = true
-                }
-            }
-
-            let pk = idStr.map(VectorPrimaryKey.string)
-            entityRows.append(VectorEntityRow(
-                id: pk.map { "\($0.display)#\(idx)" } ?? "row-\(idx)",
-                primaryKeyValue: pk,
-                distance: nil,
-                fields: flat,
-                rawJSON: item.prettyJSON()
-            ))
-        }
-
-        orderedColumns.append(contentsOf: extraCols)
-        if hasVector {
-            if entityRows.contains(where: { $0.fields["vectors"] != nil }) && seen.insert("vectors").inserted {
-                orderedColumns.append("vectors")
-            } else if entityRows.contains(where: { $0.fields["vector"] != nil }) && seen.insert("vector").inserted {
-                orderedColumns.append("vector")
-            }
-        }
-        if !entityRows.isEmpty {
-            orderedColumns = orderedColumns.filter { col in
-                entityRows.contains(where: { $0.fields[col] != nil })
-            }
-        }
-
-        return makeQueryResult(columns: orderedColumns, rows: entityRows, requestedLimit: requestedLimit,
-                               latencyMs: latencyMs, preview: preview)
-    }
-
-    private static func buildGraphQLResult(items: [VectorJSONValue], detail: VectorCollectionDetail?,
-                                           includeDistance: Bool, includeVectors: Bool,
-                                           requestedLimit: Int, latencyMs: Int, preview: String) -> VectorQueryResult {
-        var orderedColumns: [String] = ["id"]
-        var seen: Set<String> = ["id"]
-        if includeDistance {
-            orderedColumns.append("distance")
-            seen.insert("distance")
-        }
-        if let detail {
-            for field in detail.scalarFields where !field.isPrimary {
-                if seen.insert(field.name).inserted { orderedColumns.append(field.name) }
-            }
-        }
-
-        var entityRows: [VectorEntityRow] = []
-        entityRows.reserveCapacity(items.count)
-        var extraCols: [String] = []
-        var hasVector = false
-
-        for (idx, item) in items.enumerated() {
-            guard let obj = item.objectValue else { continue }
-            var flat: [String: VectorJSONValue] = [:]
-            let additional = obj["_additional"]?.objectValue
-            let idStr = additional?["id"]?.stringValue
-            if let idStr { flat["id"] = .string(idStr) }
-
-            let dist = additional?["distance"]?.doubleValue
-            if includeDistance, let distVal = additional?["distance"] {
-                flat["distance"] = distVal
-            }
-            if includeDistance, let certVal = additional?["certainty"], certVal != .null {
-                flat["certainty"] = certVal
-                if seen.insert("certainty").inserted { extraCols.append("certainty") }
-            }
-
-            for key in obj.keys.sorted() where key != "_additional" {
-                if let v = obj[key] {
-                    flat[key] = v
-                    if seen.insert(key).inserted { extraCols.append(key) }
-                }
-            }
-            if includeVectors {
-                if let vectors = additional?["vectors"], vectors != .null {
-                    flat["vectors"] = vectors
-                    hasVector = true
-                } else if let vector = additional?["vector"], vector != .null {
-                    flat["vector"] = vector
-                    hasVector = true
-                }
-            }
-
-            let pk = idStr.map(VectorPrimaryKey.string)
-            entityRows.append(VectorEntityRow(
-                id: pk.map { "\($0.display)#\(idx)" } ?? "row-\(idx)",
-                primaryKeyValue: pk,
-                distance: dist,
-                fields: flat,
-                rawJSON: item.prettyJSON()
-            ))
-        }
-
-        orderedColumns.append(contentsOf: extraCols)
-        if hasVector {
-            if entityRows.contains(where: { $0.fields["vectors"] != nil }) && seen.insert("vectors").inserted {
-                orderedColumns.append("vectors")
-            } else if entityRows.contains(where: { $0.fields["vector"] != nil }) && seen.insert("vector").inserted {
-                orderedColumns.append("vector")
-            }
-        }
-        if !entityRows.isEmpty {
-            orderedColumns = orderedColumns.filter { col in
-                entityRows.contains(where: { $0.fields[col] != nil })
-            }
-        }
-
-        return makeQueryResult(columns: orderedColumns, rows: entityRows, requestedLimit: requestedLimit,
-                               latencyMs: latencyMs, preview: preview)
-    }
-
-    private static func makeQueryResult(columns: [String], rows: [VectorEntityRow],
-                                        requestedLimit: Int, latencyMs: Int, preview: String) -> VectorQueryResult {
-        let gridRows: [[JDBCCell]] = rows.map { row in
-            columns.map { col in
-                guard let value = row.fields[col] else { return JDBCCell(kind: .null, value: "") }
-                if (col == "distance" || col == "certainty"), let d = value.doubleValue {
-                    return JDBCCell(kind: .number, value: String(format: "%.6f", d))
-                }
-                return value.toGridCell()
-            }
-        }
-        let gridResult = JDBCResult(
-            columns: columns,
-            rows: gridRows,
-            truncated: rows.count >= requestedLimit,
-            updates: -1
-        )
-        return VectorQueryResult(
-            columns: columns,
-            rows: rows,
-            gridResult: gridResult,
-            hasMore: rows.count >= requestedLimit,
-            nextCursor: nil,
-            latencyMs: latencyMs,
-            requestPreview: preview
-        )
-    }
-
     private static func encodePathSegment(_ raw: String) throws -> String {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/?#")
         guard let encoded = raw.addingPercentEncoding(withAllowedCharacters: allowed), !encoded.isEmpty else {
-            throw VectorDBError("路径参数包含无效字符。")
+            throw VectorDBError(WorkbenchLocalization.string("路径参数包含无效字符。"))
         }
         return encoded
     }
@@ -783,7 +598,7 @@ actor WeaviateClient: VectorDBClient {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&=+#")
         guard let encoded = raw.addingPercentEncoding(withAllowedCharacters: allowed), !encoded.isEmpty else {
-            throw VectorDBError("查询参数包含无效字符。")
+            throw VectorDBError(WorkbenchLocalization.string("查询参数包含无效字符。"))
         }
         return encoded
     }
@@ -798,16 +613,16 @@ actor WeaviateClient: VectorDBClient {
     private static func describeURLError(_ error: URLError) -> String {
         switch error.code {
         case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
-            return "无法连接到 Weaviate 服务器，请检查主机地址、端口（默认 8080）和网络状态。"
+            return WorkbenchLocalization.string("无法连接到 Weaviate 服务器，请检查主机地址、端口（默认 8080）和网络状态。")
         case .timedOut:
-            return "连接或查询超时，请检查 Weaviate 服务响应或缩小返回条数。"
+            return WorkbenchLocalization.string("连接或查询超时，请检查 Weaviate 服务响应或缩小返回条数。")
         case .serverCertificateUntrusted, .serverCertificateHasBadDate,
              .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .secureConnectionFailed:
-            return "TLS 证书校验失败。如使用自签名证书，请在高级设置中导入 CA 证书或切换为忽略证书校验。"
+            return WorkbenchLocalization.string("TLS 证书校验失败。如使用自签名证书，请在高级设置中导入 CA 证书或切换为忽略证书校验。")
         case .cancelled:
-            return "操作已取消。"
+            return WorkbenchLocalization.string("操作已取消。")
         default:
-            return "网络错误：\(error.localizedDescription)"
+            return WorkbenchLocalization.string("网络错误：\(error.localizedDescription)")
         }
     }
 }

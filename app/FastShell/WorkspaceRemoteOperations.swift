@@ -1,0 +1,243 @@
+import AppKit
+import Combine
+import FastShellCore
+import Foundation
+
+extension WorkspaceModel {
+    @discardableResult
+    func startForward(_ session: UInt64, ipv6: Bool, localPort: UInt16, remotePort: UInt16,
+                      label: String? = nil) throws -> LiveForward {
+        guard let bridge, hasRemoteSession(session) else { throw ToolFailure(message: WorkbenchLocalization.string("请先连接 SSH。")) }
+        guard remotePort > 0 else { throw ToolFailure(message: WorkbenchLocalization.string("请输入 1–65535 之间的远端端口。")) }
+        guard forwardSequence < .max else { throw ToolFailure(message: WorkbenchLocalization.string("本次运行的转发编号已用完。")) }
+        forwardSequence += 1
+        let id = forwardSequence
+        let result = bridge.startForward(session, id: id, ipv6: ipv6, localPort: localPort,
+                                         host: ForwardPreset.sessionHost, remotePort: remotePort)
+        switch result.status {
+        case FS_OK:
+            let rule = LiveForward(id: id, label: label, ipv6: ipv6, localPort: result.port, remotePort: remotePort)
+            liveForwards[session, default: []].append(rule)
+            return rule
+        case FS_BUSY: throw ToolFailure(message: WorkbenchLocalization.string("这个本机端口已被占用，请换一个端口或留空自动分配。"))
+        case FS_LIMIT: throw ToolFailure(message: WorkbenchLocalization.string("转发规则已达上限，请先停止一条规则。"))
+        case FS_INVALID: throw ToolFailure(message: WorkbenchLocalization.string("远端端口无效。"))
+        case FS_UNAVAILABLE, FS_CLOSED, FS_NOT_FOUND: throw ToolFailure(message: WorkbenchLocalization.string("当前 SSH 会话无法提供端口转发。"))
+        default: throw ToolFailure(message: WorkbenchLocalization.string("无法监听本机回环地址，请检查本机网络设置。"))
+        }
+    }
+
+    func stopForward(_ session: UInt64, _ id: Int32) throws {
+        guard let bridge, hasRemoteSession(session) else { return }
+        let result = bridge.stopForward(session, id: id)
+        guard result == FS_OK || result == FS_NOT_FOUND else { throw ToolFailure(message: WorkbenchLocalization.string("无法停止这条转发。")) }
+        refreshForwards(session)
+    }
+
+    func refreshForwards(_ session: UInt64) {
+        guard let bridge, hasRemoteSession(session), let rules = liveForwards[session] else { return }
+        let refreshed: [LiveForward] = rules.compactMap { rule in
+            let result = bridge.forwardStatus(session, id: rule.id)
+            if result.status == FS_NOT_FOUND { return nil }
+            guard result.status == FS_OK else { return rule }
+            var updated = rule
+            updated.stopping = result.info.stopping != 0
+            updated.connections = result.info.connections
+            updated.lastError = result.info.last_error
+            return updated
+        }
+        if refreshed != rules { liveForwards[session] = refreshed }
+    }
+
+    func hasRemoteSession(_ session: UInt64) -> Bool {
+        controlsEnabled && tabs.contains { $0.id == session && $0.profile != nil && $0.phase == .active }
+    }
+
+    func metricsEnabled(for session: UInt64) -> Bool {
+        hasRemoteSession(session) && !pausedMetrics.contains(session)
+    }
+
+    func setMetrics(_ enabled: Bool, for session: UInt64) {
+        guard hasRemoteSession(session) else { return }
+        if enabled { pausedMetrics.remove(session) } else { pausedMetrics.insert(session) }
+    }
+
+    struct ToolFailure: LocalizedError {
+        let message: String
+        var admissionStatus: Int32? = nil
+        var resultStatus: Int32? = nil
+        var targetExists = false
+        var errorDescription: String? { message }
+    }
+
+    func sshTool(_ session: UInt64, operation: Int32, path: String = "", other: String = "", fd: Int32 = -1,
+                 progress: (@MainActor (SSHTransferProgress) -> Void)? = nil) async throws -> [UInt8] {
+        try Task.checkCancellation()
+        guard controlsEnabled, let bridge, tabs.contains(where: { $0.id == session && $0.profile != nil && $0.phase == .active }),
+              toolSequence < .max else { throw ToolFailure(message: WorkbenchLocalization.string("SSH 会话未连接。")) }
+        toolSequence += 1
+        let id = toolSequence
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { reply in
+                let result = bridge.sshTool(session, id: id, operation: operation, path: path, other: other, fd: fd)
+                if result == FS_OK { tools[id] = PendingTool(session: session, reply: reply, progress: progress) }
+                else {
+                    let message: LocalizedStringResource = result == FS_BUSY || result == FS_LIMIT
+                        ? "请求过于频繁或已有任务，请稍后重试。" : "无法启动 SSH 辅助请求。"
+                    reply.resume(throwing: ToolFailure(message: WorkbenchLocalization.string(message), admissionStatus: result))
+                }
+            }
+        } onCancel: { [weak self] in
+            Task { @MainActor in self?.bridge?.cancelSSHTool(session, id: id) }
+        }
+    }
+
+    func sftpDirectoryService(for session: UInt64, queued: Bool = false) -> SFTPDirectoryService {
+        SFTPDirectoryService(readBytes: { request in
+            func read(path: String = "", other: String = "") async throws -> [UInt8] {
+                let operation: @MainActor @Sendable () async throws -> [UInt8] = {
+                    try await self.sshTool(session, operation: 9, path: path, other: other)
+                }
+                return try await (queued ? self.waitForFileLane(operation) : operation())
+            }
+            switch request {
+            case let .directory(path): return try await read(path: path)
+            case let .continuation(cursor): return try await read(other: cursor)
+            }
+        }, applyMutation: { request, progress in
+            switch request {
+            case let .createDirectory(path):
+                if queued {
+                    do { _ = try await self.waitForFileLane { try await self.sshTool(session, operation: 2, path: path) } }
+                    catch let error as ToolFailure where error.targetExists { throw SFTPDownload.Collision() }
+                } else { _ = try await self.sshTool(session, operation: 2, path: path) }
+            case let .rename(source, destination): _ = try await self.sshTool(session, operation: 3, path: source, other: destination)
+            case let .copy(source, destination): _ = try await self.sshTool(session, operation: 7, path: source, other: destination, progress: progress)
+            case let .remove(path): _ = try await self.sshTool(session, operation: 6, path: path)
+            }
+        })
+    }
+
+    func openSFTPConnector(for session: UInt64, queued: Bool = false) throws -> SFTPConnectorSession {
+        try WorkbenchConnectorCatalog.require(SFTPConnector.self).connect((self, session, queued), credential: ())
+    }
+
+    func runTransfer(_ request: TransferRequest, report: @escaping TransferQueue.Report) async throws -> URL? {
+        guard request.hasSafeRemotePath else { throw TransferIssue(WorkbenchLocalization.string("文件名或路径不能安全地用于传输。")) }
+        let connector = try openSFTPConnector(for: request.session, queued: true)
+        defer { connector.close() }
+        let conflict: SFTPDirectoryTransfer.ConflictResolver = { [self] conflict in
+            if let resolveDownloadConflict { return try await resolveDownloadConflict(conflict) }
+            return try await downloadConflicts.resolve(conflict) {
+                guard let window = tabs.first(where: { $0.id == request.session })?.windowID else { return nil }
+                return transferWindows.object(forKey: window as NSUUID)
+            }
+        }
+        let copy: SFTPDirectoryTransfer.CopyFile = { [self] path, fd, report in
+            let command: SFTPConnectorSession.FileCommand = request.direction == .download
+                ? .download(.stream) : .upload(pipelined: request.kind == .file)
+            do {
+                try await connector.performOperation(.init(command, path: path, descriptor: fd, progress: report))
+            } catch let error as ToolFailure where request.direction == .upload && error.targetExists {
+                throw SFTPDownload.Collision()
+            }
+            if request.direction == .download, !hasRemoteSession(request.session) { throw CancellationError() }
+        }
+        switch (request.direction, request.kind) {
+        case (.download, .file):
+            return try await downloadFile(request, connector: connector, onConflict: conflict, report: report)
+        case (.upload, .file):
+            try await SFTPUpload.read(request.localURL) { fd in try await copy(request.remotePath, fd, report) }
+            return nil
+        case (.download, .directory):
+            return try await SFTPDirectoryTransfer.download(request, service: connector.directoryAccess,
+                                                            onConflict: conflict, copy: copy, report: report)
+        case (.upload, .directory):
+            try await SFTPDirectoryTransfer.upload(request, service: connector.directoryAccess, copy: copy, report: report)
+            return nil
+        }
+    }
+
+    private func downloadFile(_ request: TransferRequest, connector: SFTPConnectorSession,
+                              onConflict: SFTPDirectoryTransfer.ConflictResolver,
+                              report: @escaping TransferQueue.Report) async throws -> URL {
+        let checkpoint = request.downloadCheckpoint
+        do {
+            let saved = try await SFTPDownload.save(named: request.name, to: request.localURL, onConflict: onConflict,
+                                                    checkpoint: checkpoint, resume: request.resumesDownload) { fd in
+                let mode: SFTPConnectorSession.Download
+                if request.resumesDownload {
+                    guard let identity = checkpoint?.sourceIdentity else {
+                        throw TransferIssue(WorkbenchLocalization.string("没有可验证的续传来源，请从头重试。"))
+                    }
+                    mode = .resume(identity)
+                } else if let checkpoint {
+                    let receipt = try await connector.performOperation(.init(.download(.snapshot), path: request.remotePath, descriptor: fd))
+                    guard case let .snapshot(identity) = receipt else { throw TransferIssue(WorkbenchLocalization.string("服务器返回了无效的下载标识。")) }
+                    checkpoint.sourceIdentity = identity
+                    mode = identity.map(SFTPConnectorSession.Download.checked) ?? .fresh
+                } else {
+                    mode = .stream
+                }
+                try await connector.performOperation(.init(.download(mode), path: request.remotePath, descriptor: fd, progress: report))
+                guard hasRemoteSession(request.session) else { throw CancellationError() }
+            }
+            checkpoint?.discard()
+            return saved
+        } catch {
+            let status = (error as? ToolFailure)?.resultStatus
+            if hasRemoteSession(request.session), error is CancellationError || status == 1 || status == 2 || status == 7 {
+                checkpoint?.retainIfUseful()
+            } else {
+                checkpoint?.discard()
+            }
+            throw error
+        }
+    }
+
+    func waitForFileLane(_ operation: @MainActor () async throws -> [UInt8]) async throws -> [UInt8] {
+        let deadline = ContinuousClock.now + .seconds(45)
+        while true {
+            do { return try await operation() }
+            catch let error as ToolFailure where error.admissionStatus == FS_BUSY || error.admissionStatus == FS_LIMIT {
+                // Rejected admission did not move bytes or mutate any path.
+                guard ContinuousClock.now < deadline else { throw TransferIssue(WorkbenchLocalization.string("文件通道仍在使用，请稍后重试。")) }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
+    func attachTransferWindow(_ window: NSWindow, id: UUID) {
+        transferWindows.setObject(window, forKey: id as NSUUID)
+    }
+
+    func finishTool(_ event: CoreEvent) {
+        guard let entry = tools[event.value], entry.session == event.session else { return }
+        tools.removeValue(forKey: event.value)
+        let messages: [Int32: LocalizedStringResource] = [1: "该服务器未提供此功能。", 2: "请求超时，远端操作结果可能需要刷新确认。",
+            3: "服务器拒绝请求或权限不足。", 4: "目标已存在，未覆盖。", 5: "服务器响应无效或超出大小上限。",
+            6: "远端路径不存在。", 7: "无法读取或写入本地文件。", 8: "此操作在当前服务器上不可安全执行。",
+            10: "远端文件在编辑期间已发生变化，未覆盖。请重新打开远端文件并合并修改。",
+            11: "源文件已变化或无法验证，未保存传输。请检查源文件后从头重试。"]
+        if event.signal == 0 { entry.reply.resume(returning: event.bytes) }
+        else if event.signal == 9 { entry.reply.resume(throwing: CancellationError()) }
+        else {
+            entry.reply.resume(throwing: ToolFailure(message: WorkbenchLocalization.string(messages[event.signal] ?? "SSH 辅助请求失败。"),
+                                                     resultStatus: event.signal, targetExists: event.signal == 4))
+        }
+    }
+
+    func reportToolProgress(_ event: CoreEvent) {
+        guard let entry = tools[event.value], entry.session == event.session, let progress = event.transferProgress else { return }
+        entry.progress?(progress)
+    }
+
+    func clearTools(_ session: UInt64) {
+        transfers.endSession(session)
+        pausedMetrics.remove(session)
+        liveForwards.removeValue(forKey: session)
+        for id in tools.keys.filter({ tools[$0]?.session == session }) {
+            tools.removeValue(forKey: id)?.reply.resume(throwing: ToolFailure(message: WorkbenchLocalization.string("SSH 会话已关闭。")))
+        }
+    }
+}

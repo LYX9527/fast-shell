@@ -2,22 +2,6 @@ import Dispatch
 import FastShellCore
 import Foundation
 
-struct SSHTransferProgress: Equatable, Sendable {
-    let copied: UInt64
-    let total: UInt64?
-
-    fileprivate init?(payload: [UInt8], totalKnown: Bool) {
-        guard payload.count == 16 else { return nil }
-        func decode(_ range: Range<Int>) -> UInt64 {
-            payload[range].reduce(0) { ($0 << 8) | UInt64($1) }
-        }
-        copied = decode(0..<8)
-        let size = decode(8..<16)
-        guard totalKnown ? copied <= size : size == 0 else { return nil }
-        total = totalKnown ? size : nil
-    }
-}
-
 struct CoreEvent: Sendable {
     let session: UInt64
     let kind: Int32
@@ -36,13 +20,15 @@ struct CoreEvent: Sendable {
             bytes = Array(UnsafeBufferPointer(start: data, count: item.length))
         case FS_EVENT_SSH_CHALLENGE:
             guard item.value > 0, (0...3).contains(item.hop) else { return nil }
-            if item.signal == FS_SSH_HOST_KEY {
-                guard let data = item.bytes, item.length > 0, item.length <= min(1024, remainingBytes) else { return nil }
+            switch item.signal {
+            case FS_SSH_HOST_KEY, FS_SSH_KEYBOARD_INTERACTIVE:
+                let limit = item.signal == FS_SSH_HOST_KEY ? 1024 : Int(FS_SSH_MAX_AUTH_PAYLOAD_BYTES)
+                guard let data = item.bytes, item.length > 0, item.length <= min(limit, remainingBytes) else { return nil }
                 bytes = Array(UnsafeBufferPointer(start: data, count: item.length))
-            } else {
-                guard item.signal == FS_SSH_PASSWORD || item.signal == FS_SSH_PRIVATE_KEY,
-                      item.bytes == nil, item.length == 0 else { return nil }
+            case FS_SSH_PASSWORD, FS_SSH_PRIVATE_KEY, FS_SSH_AGENT:
+                guard item.bytes == nil, item.length == 0 else { return nil }
                 bytes = []
+            default: return nil
             }
         case FS_EVENT_SSH_TOOL_RESULT:
             guard item.value > 0, (0...11).contains(item.signal), item.length <= min(8192, remainingBytes),
@@ -186,9 +172,16 @@ final class CoreBridge {
 
     deinit { handle.stop() }
 
-    func open(_ size: TerminalSize) -> (status: Int32, session: UInt64) {
+    func open(_ size: TerminalSize, shell: String? = nil) -> (status: Int32, session: UInt64) {
         var id: UInt64 = 0
-        let status = handle.call { fs_open_local($0, size.native, &id) }
+        let status: Int32
+        if let shell {
+            status = Array(shell.utf8).withUnsafeBufferPointer { path in
+                handle.call { fs_open_local_with_shell($0, size.native, path.baseAddress, path.count, &id) }
+            }
+        } else {
+            status = handle.call { fs_open_local($0, size.native, &id) }
+        }
         return (status, id)
     }
 
@@ -205,10 +198,16 @@ final class CoreBridge {
         return (status, id)
     }
 
-    func openSSH(route: [(host: String, port: UInt16, user: String, privateKey: Bool)], size: TerminalSize) -> (status: Int32, session: UInt64) {
+    func openSSH(route: [ConnectionProfile], size: TerminalSize) -> (status: Int32, session: UInt64) {
         var id: UInt64 = 0
         let wire = route.map { hop in
-            "\(hop.host)\t\(hop.port)\t\(hop.user)" + (hop.privateKey ? "\tkey" : "")
+            let endpoint = "\(hop.host)\t\(hop.port)\t\(hop.user)"
+            switch hop.authentication {
+            case .password: return endpoint
+            case .key: return endpoint + "\tkey"
+            case .interactive: return endpoint + "\tinteractive"
+            case .agent: return endpoint + "\tagent"
+            }
         }.joined(separator: "\n")
         let status = Array(wire.utf8).withUnsafeBufferPointer { data in
             handle.call { fs_open_ssh_route($0, size.native, data.baseAddress, data.count, &id) }
@@ -258,6 +257,27 @@ final class CoreBridge {
         }
     }
 
+    func submitKeyboardResponses(_ responses: [String], session: UInt64, challenge: Int32) -> Int32 {
+        var wire: [UInt8] = []
+        defer { _ = wire.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) } }
+        for response in responses {
+            let length = response.utf8.count
+            guard length <= 4096, wire.count + 2 + length <= Int(FS_SSH_MAX_AUTH_PAYLOAD_BYTES) else { return FS_INVALID }
+            wire.append(UInt8(length >> 8))
+            wire.append(UInt8(truncatingIfNeeded: length))
+            wire.append(contentsOf: response.utf8)
+        }
+        return wire.withUnsafeBufferPointer { data in
+            handle.call { fs_ssh_keyboard_response($0, session, challenge, data.baseAddress, data.count) }
+        }
+    }
+
+    func submitAgentSocket(_ path: String?, session: UInt64, challenge: Int32) -> Int32 {
+        Array((path ?? "").utf8).withUnsafeBufferPointer { data in
+            handle.call { fs_ssh_agent($0, session, challenge, data.baseAddress, data.count) }
+        }
+    }
+
     nonisolated static func validatePrivateKey(_ key: Data, passphrase: Data) throws {
         let status = withKeyBytes(key, passphrase) { fs_ssh_validate_private_key($0, $1, $2, $3) }
         guard status == FS_OK else { throw KeyValidationError(status) }
@@ -268,11 +288,11 @@ final class CoreBridge {
         init(_ status: Int32) { self.status = status }
         var errorDescription: String? {
             switch status {
-            case FS_KEY_PASSPHRASE_REQUIRED: "此私钥已加密，请输入私钥口令。"
-            case FS_KEY_DECRYPT_FAILED: "无法解锁私钥，请核对口令和文件。"
-            case FS_KEY_UNSUPPORTED: "不支持此私钥。请选择 OpenSSH 格式的 Ed25519 或 ECDSA 私钥。"
-            case FS_UNAVAILABLE: "此构建未启用 SSH，无法验证私钥。"
-            default: "不是有效的私钥。请选择私钥文件，而不是 .pub 公钥。"
+            case FS_KEY_PASSPHRASE_REQUIRED: WorkbenchLocalization.string("此私钥已加密，请输入私钥口令。")
+            case FS_KEY_DECRYPT_FAILED: WorkbenchLocalization.string("无法解锁私钥，请核对口令和文件。")
+            case FS_KEY_UNSUPPORTED: WorkbenchLocalization.string("不支持此私钥。请选择 OpenSSH 格式的 Ed25519、ECDSA 或 RSA 私钥。")
+            case FS_UNAVAILABLE: WorkbenchLocalization.string("此构建未启用 SSH，无法验证私钥。")
+            default: WorkbenchLocalization.string("不是有效的私钥。请选择私钥文件，而不是 .pub 公钥。")
             }
         }
     }

@@ -19,6 +19,8 @@ pub const MAX_SESSIONS: usize = 16;
 pub const MAX_WRITE: usize = 128 * 1024;
 pub const MAX_PRIVATE_KEY: usize = 64 * 1024;
 pub const MAX_KEY_PASSPHRASE: usize = 4096;
+pub const MAX_SSH_AUTH_PAYLOAD: usize = 8192;
+pub const MAX_SSH_AGENT_PATH: usize = 4096;
 pub const MIN_BATCH: usize = 8 * 1024;
 pub const MAX_BATCH: usize = 64 * 1024;
 const READ_CHUNK: usize = MIN_BATCH;
@@ -37,6 +39,8 @@ fn valid_key_input(key: &[u8], passphrase: &[u8]) -> bool {
 pub enum SshAuth {
     Password,
     PrivateKey,
+    KeyboardInteractive,
+    Agent,
 }
 
 pub struct SshEndpoint {
@@ -117,6 +121,7 @@ pub enum Failure {
     SshHostChanged,
     SshAlgorithm,
     SshKey(SshKeyError),
+    SshAgentUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,6 +129,8 @@ pub enum SshPrompt {
     HostKey,
     Password,
     PrivateKey,
+    KeyboardInteractive,
+    Agent,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -372,6 +379,13 @@ impl Engine {
         self.open_with(size, pty::login_shell)
     }
 
+    pub fn open_local_with_shell(&self, size: Size, shell: String) -> Result<SessionId, Problem> {
+        if !pty::allowed_shell(&shell) {
+            return Err(Problem::Invalid);
+        }
+        self.open_with(size, move || pty::login_shell_with(Some(shell.into())))
+    }
+
     #[cfg(not(feature = "ssh"))]
     pub fn open_ssh(
         &self,
@@ -443,6 +457,26 @@ impl Engine {
         _challenge: i32,
         _key: &[u8],
         _passphrase: &[u8],
+    ) -> Result<(), Problem> {
+        Err(Problem::Unavailable)
+    }
+
+    #[cfg(not(feature = "ssh"))]
+    pub fn ssh_keyboard_response(
+        &self,
+        _session: SessionId,
+        _challenge: i32,
+        _responses: &[u8],
+    ) -> Result<(), Problem> {
+        Err(Problem::Unavailable)
+    }
+
+    #[cfg(not(feature = "ssh"))]
+    pub fn ssh_agent(
+        &self,
+        _session: SessionId,
+        _challenge: i32,
+        _path: String,
     ) -> Result<(), Problem> {
         Err(Problem::Unavailable)
     }

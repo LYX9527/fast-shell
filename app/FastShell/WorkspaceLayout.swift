@@ -1,6 +1,9 @@
 import Foundation
 
-enum SessionPane { case left, right }
+/// Named slots in visual reading order; the first two are also the legacy single/split slots.
+enum SessionPane: String, CaseIterable, Codable, Sendable {
+    case left, right, bottomLeft, bottomRight
+}
 enum SessionTabCloseScope { case all, left, right, others }
 
 enum WorkbenchContent: Hashable {
@@ -14,15 +17,35 @@ enum WorkbenchContent: Hashable {
 }
 
 struct SessionLayout {
-    var left: UInt64?
-    var right: UInt64?
     var focused = SessionPane.left
-    var rightPaneID: UUID?
-    var isSplit: Bool { rightPaneID != nil }
+    // An async launch targets the current incarnation of its slot, not a later pane in the same position.
+    private var paneIDs: [SessionPane: UUID] = [.left: UUID()]
+    var activePanes: [SessionPane] { SessionPane.allCases.filter { paneIDs[$0] != nil } }
+    var isSplit: Bool { paneIDs[.right] != nil }
+    var isGrid: Bool { paneIDs[.bottomLeft] != nil }
     var selectedID: UInt64? { self[focused] }
     var selectedContent: WorkbenchContent { content(in: focused) }
     var hasAuxiliaryTabs: Bool { !auxiliaryPanes.isEmpty }
     var tabCount: Int { tabIDs.count + auxiliaryPanes.count }
+
+    func paneID(for pane: SessionPane) -> UUID? { paneIDs[pane] }
+
+    mutating func enableSplit() {
+        if !isSplit { paneIDs[.right] = UUID() }
+    }
+
+    mutating func enableGrid() {
+        guard !isGrid else { return }
+        enableSplit()
+        paneIDs[.bottomLeft] = UUID()
+        paneIDs[.bottomRight] = UUID()
+    }
+
+    mutating func collapseGrid() {
+        guard isGrid else { return }
+        merge(.bottomLeft, into: .left)
+        merge(.bottomRight, into: .right)
+    }
 
     func auxiliaryTabs(in pane: SessionPane) -> [WorkbenchContent] {
         (WorkbenchContent.standardAuxiliaryOrder + serviceOrder).filter { auxiliaryPanes[$0] == pane }
@@ -57,40 +80,63 @@ struct SessionLayout {
         auxiliaryHistory[pane]?.removeAll { $0 == page }
     }
 
-    private var leftTabs: [UInt64] = []
-    private var rightTabs: [UInt64] = []
-    var tabIDs: [UInt64] { leftTabs + rightTabs }
+    private var selection: [SessionPane: UInt64] = [:]
+    private var shells: [SessionPane: [UInt64]] = [:]
+    var tabIDs: [UInt64] { activePanes.flatMap { self[tabsIn: $0] } }
 
     subscript(pane: SessionPane) -> UInt64? {
-        get { pane == .left ? left : right }
-        set { if pane == .left { left = newValue } else { right = newValue } }
+        get { selection[pane] }
+        set { selection[pane] = newValue }
     }
 
     subscript(tabsIn pane: SessionPane) -> [UInt64] {
-        get { pane == .left ? leftTabs : rightTabs }
-        set { if pane == .left { leftTabs = newValue } else { rightTabs = newValue } }
+        get { shells[pane, default: []] }
+        set { shells[pane] = newValue.isEmpty ? nil : newValue }
     }
 
     func pane(showing id: UInt64) -> SessionPane? {
-        if left == id { return .left }
-        return isSplit && right == id ? .right : nil
+        activePanes.first { self[$0] == id }
     }
 
     func pane(containing id: UInt64) -> SessionPane? {
-        if leftTabs.contains(id) { return .left }
-        return rightTabs.contains(id) ? .right : nil
+        activePanes.first { self[tabsIn: $0].contains(id) }
+    }
+
+    func hasTabs(in pane: SessionPane) -> Bool {
+        !self[tabsIn: pane].isEmpty || auxiliaryPanes.values.contains(pane)
+    }
+
+    /// Close only a vacated right pane in the legacy split; the grid has four intentional slots.
+    mutating func collapseVacatedRightPane() {
+        guard isSplit, !isGrid, !hasTabs(in: .right) else { return }
+        // Preserve the active workbench or terminal on the surviving side.
+        focused = .left
+        collapseSplit()
     }
 
     mutating func collapseSplit() {
-        let history = auxiliaryHistory[focused] ?? []
-        auxiliaryHistory = [.left: history]
-        for page in Array(auxiliaryPanes.keys) { auxiliaryPanes[page] = .left }
-        left = selectedID ?? left ?? right
-        self[tabsIn: .left] = tabIDs
-        self[tabsIn: .right] = []
-        right = nil
-        rightPaneID = nil
-        focused = .left
+        let remainingTabs = tabIDs
+        let preferredSelection = selectedID ?? activePanes.compactMap { selection[$0] }.first
+        let history = auxiliaryHistory[focused]
+        for pane in activePanes.dropFirst() { merge(pane, into: .left) }
+        // Keep visual reading order and the page visible before collapsing, even if it was an empty pane.
+        self[tabsIn: .left] = remainingTabs
+        self[.left] = preferredSelection
+        auxiliaryHistory[.left] = history
+    }
+
+    private mutating func merge(_ source: SessionPane, into destination: SessionPane) {
+        let preferSource = focused == source || !hasTabs(in: destination)
+        let allShells = self[tabsIn: destination] + self[tabsIn: source]
+        self[tabsIn: destination] = allShells
+        self[destination] = preferSource ? (self[source] ?? self[destination]) : (self[destination] ?? self[source])
+        self[tabsIn: source] = []
+        self[source] = nil
+        if preferSource { auxiliaryHistory[destination] = auxiliaryHistory[source] }
+        auxiliaryHistory[source] = nil
+        for page in auxiliaryTabs(in: source) { auxiliaryPanes[page] = destination }
+        paneIDs[source] = nil
+        if focused == source { focused = destination }
     }
 
     mutating func removeTabs(_ ids: Set<UInt64>, from pane: SessionPane) {

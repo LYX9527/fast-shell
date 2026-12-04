@@ -185,6 +185,24 @@ final class CoreBridge {
         return (status, id)
     }
 
+    func openExternal(_ launch: ExternalTerminalLaunch, size: TerminalSize) -> (status: Int32, session: UInt64) {
+        let request: (kind: Int32, target: String, user: String, number: UInt32) = switch launch.endpoint {
+        case let .telnet(host, port): (FS_EXTERNAL_TELNET, host, "", UInt32(port))
+        case let .serial(device, baud): (FS_EXTERNAL_SERIAL, device, "", baud)
+        case let .mosh(host, user): (FS_EXTERNAL_MOSH, host, user, 0)
+        }
+        var id: UInt64 = 0
+        let status = Array(launch.executable.utf8).withUnsafeBufferPointer { executable in
+            Array(request.target.utf8).withUnsafeBufferPointer { target in
+                Array(request.user.utf8).withUnsafeBufferPointer { user in
+                    handle.call { fs_open_external($0, size.native, request.kind, executable.baseAddress, executable.count,
+                                                   target.baseAddress, target.count, user.baseAddress, user.count, request.number, &id) }
+                }
+            }
+        }
+        return (status, id)
+    }
+
     static var sshAvailable: Bool { fs_ssh_available() != 0 }
 
     func openSSH(host: String, port: UInt16, user: String, size: TerminalSize) -> (status: Int32, session: UInt64) {

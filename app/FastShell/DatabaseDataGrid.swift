@@ -46,6 +46,12 @@ struct DatabaseDataGrid: View {
     @State private var localDraft: LocalDraft?
     @State private var localValues: [Address: TabularCell] = [:]
     @State private var localNotice: String?
+    @State private var measuredWidths: ColumnWidthSample?
+
+    private struct ColumnWidthSample {
+        let resultID: UUID
+        let widths: [CGFloat]
+    }
 
     private struct LocalDraft {
         let id = UUID()
@@ -74,8 +80,10 @@ struct DatabaseDataGrid: View {
     private var rowCount: Int { min(result.rows.count, 500) }
 
     var body: some View {
+        // Comparing a draft to its original value can scan up to the full cell limit.
+        let edit = inlineEdit
         VStack(spacing: 0) {
-            grid
+            grid(edit: edit)
             if let localNotice {
                 Text(localNotice).font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(7)
@@ -91,17 +99,21 @@ struct DatabaseDataGrid: View {
             localNotice = nil
             onSelectionChange?([])
         }
+        .onChange(of: result.id, initial: true) {
+            measuredWidths = ColumnWidthSample(resultID: result.id, widths: sampleColumnWidths())
+        }
         .onChange(of: result.columns) { resizedWidths = [:] }
         .onChange(of: selection) { _, new in onSelectionChange?(new.map { Array($0.rows) } ?? []) }
-        .onChange(of: inlineEdit?.id) { old, new in
+        .onChange(of: edit?.id) { old, new in
             if old != nil && new == nil && selection != nil { hasKeyboardFocus = true }
         }
     }
 
-    private var grid: some View {
-        GeometryReader { geometry in
+    private func grid(edit: DatabaseGridEdit?) -> some View {
+        let defaults = measuredWidths.flatMap { $0.resultID == result.id ? $0.widths : nil } ?? sampleColumnWidths()
+        let widths = defaults.indices.map { resizedWidths[$0] ?? defaults[$0] }
+        return GeometryReader { geometry in
             let rail = max(32, CGFloat(String(rowOffset + rowCount).count) * 7 + 14)
-            let widths = columnWidths()
             let edges = widths.reduce(into: [rail]) { $0.append($0[$0.count - 1] + $1) }
             let width = max(geometry.size.width, edges.last ?? rail)
             ScrollViewReader { scroll in
@@ -113,7 +125,7 @@ struct DatabaseDataGrid: View {
                             Section {
                                 if rowCount == 0 { emptyMessage("没有数据行", width: width) }
                                 ForEach(0..<rowCount, id: \.self) { row in
-                                    dataRow(row, rail: rail, widths: widths, edges: edges, width: width)
+                                    dataRow(row, rail: rail, widths: widths, edges: edges, width: width, edit: edit)
                                 }
                             } header: {
                                 header(rail: rail, widths: widths, edges: edges, width: width)
@@ -183,15 +195,17 @@ struct DatabaseDataGrid: View {
         localNotice = WorkbenchLocalization.string("已修改当前查询结果，未写入数据库。", locale: locale)
     }
 
-    private func columnWidths() -> [CGFloat] {
+    private func sampleColumnWidths() -> [CGFloat] {
         let sample = result.rows.prefix(20)
+        let cap: CGFloat = 264
         return result.columns.enumerated().map { index, name in
-            if let width = resizedWidths[index] { return width }
-            let valueWidth = sample.reduce(0) { width, row in
-                guard row.indices.contains(index) else { return width }
-                return max(width, row[index].value.utf16.prefix(36).count)
+            var width = max(112, CGFloat(name.utf16.prefix(36).count) * 8 + 36)
+            if width >= cap { return cap }
+            for row in sample where row.indices.contains(index) {
+                width = max(width, CGFloat(row[index].value.utf16.prefix(36).count) * 7 + 23)
+                if width >= cap { return cap }
             }
-            return min(264, max(112, CGFloat(name.utf16.prefix(36).count) * 8 + 36, CGFloat(valueWidth) * 7 + 23))
+            return width
         }
     }
 
@@ -271,8 +285,15 @@ struct DatabaseDataGrid: View {
         .zIndex(1)
     }
 
-    private func dataRow(_ row: Int, rail: CGFloat, widths: [CGFloat], edges: [CGFloat], width: CGFloat) -> some View {
+    private func dataRow(_ row: Int, rail: CGFloat, widths: [CGFloat], edges: [CGFloat], width: CGFloat, edit: DatabaseGridEdit?) -> some View {
         let rowNumber = rowOffset + row + 1
+        let cells = result.rows[row]
+        let overrides = localValues
+        let rowSelection = selection.flatMap { $0.rows.contains(row) ? $0 : nil }
+        let selectedColumns = rowSelection?.columns
+        let activeColumn = rowSelection?.end.row == row ? rowSelection?.end.column : nil
+        let rowEdit = edit.flatMap { $0.row == row ? $0 : nil }
+        let editable = selectionEnabled && edit == nil && (onEdit != nil || allowsLocalEdits)
         return HStack(alignment: .top, spacing: 0) {
             Button { selectOrCopyRow(row) } label: {
                 Text(verbatim: String(rowNumber))
@@ -281,14 +302,17 @@ struct DatabaseDataGrid: View {
                     .frame(width: rail, height: rowHeight, alignment: .trailing)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(WorkbenchButton(ink: PanelPalette.muted, fill: selection?.rows.contains(row) == true ? PanelPalette.selected : PanelPalette.surface))
+            .buttonStyle(WorkbenchButton(ink: PanelPalette.muted, fill: rowSelection != nil ? PanelPalette.selected : PanelPalette.surface))
             .overlay(alignment: .trailing) { divider }
             .help("复制第 \(rowNumber) 行；按住 Shift 选择多行")
             .accessibilityLabel("复制第 \(rowNumber) 行")
             ForEach(widths.indices, id: \.self) { column in
-                let address = Address(row: row, column: column)
-                if let cell = cell(at: address) {
-                    dataCell(cell, at: address, width: widths[column]).id(address)
+                if cells.indices.contains(column) {
+                    let address = Address(row: row, column: column)
+                    let cell = overrides[address] ?? cells[column]
+                    dataCell(cell, at: address, width: widths[column], edit: rowEdit,
+                             selected: selectedColumns?.contains(column) == true, active: activeColumn == column,
+                             editable: editable).id(address)
                 } else {
                     Color.clear.frame(width: widths[column], height: rowHeight).accessibilityHidden(true)
                 }
@@ -297,9 +321,9 @@ struct DatabaseDataGrid: View {
         .frame(width: width, alignment: .leading)
         .background(rowNumber.isMultiple(of: 2) ? PanelPalette.surface : PanelPalette.listing)
         .overlay {
-            if selectionEnabled, inlineEdit == nil || inlineEdit?.canLeaveWithoutChanges == true {
-                let excluded = inlineEdit.flatMap { edit in
-                    edit.row == row && widths.indices.contains(edit.column) ? edges[edit.column]..<edges[edit.column + 1] : nil
+            if selectionEnabled, edit == nil || edit?.canLeaveWithoutChanges == true {
+                let excluded = rowEdit.flatMap { edit in
+                    widths.indices.contains(edit.column) ? edges[edit.column]..<edges[edit.column + 1] : nil
                 }
                 DatabaseGridPointer(dataBounds: edges[0]..<(edges.last ?? edges[0]), excluded: excluded) { start, end, clicks, extending in
                     guard let startColumn = column(at: start.x, edges: edges) else { return }
@@ -333,12 +357,11 @@ struct DatabaseDataGrid: View {
         })
     }
 
-    @ViewBuilder private func dataCell(_ cell: TabularCell, at address: Address, width: CGFloat) -> some View {
-        if let edit = inlineEdit, edit.row == address.row, edit.column == address.column {
+    @ViewBuilder private func dataCell(_ cell: TabularCell, at address: Address, width: CGFloat, edit: DatabaseGridEdit?,
+                                       selected: Bool, active: Bool, editable: Bool) -> some View {
+        if let edit, edit.column == address.column {
             editCell(edit, column: result.columns[address.column], width: width)
         } else {
-            let selected = selection?.contains(address) == true
-            let active = selection?.end == address
             let text = cellPreview(cell, width: width)
             let font = Font.system(size: 11, design: .monospaced)
             let isPlaceholder = cell.kind == .null || cell.kind == .oversized
@@ -362,7 +385,7 @@ struct DatabaseDataGrid: View {
                 .accessibilityAction { if inlineEdit == nil { select(address) } }
                 .accessibilityActions {
                     if cell.kind != .oversized { Button("复制单元格") { copyText(displayText(cell)) } }
-                    if isEditable(address) { Button("编辑单元格") { activateCell(address) } }
+                    if editable { Button("编辑单元格") { activateCell(address) } }
                 }
         }
     }
@@ -418,7 +441,14 @@ struct DatabaseDataGrid: View {
 
     private func column(at x: CGFloat, edges: [CGFloat]) -> Int? {
         guard edges.count > 1, edges[0] <= x, x < edges[edges.count - 1] else { return nil }
-        return edges.dropFirst().firstIndex(where: { x < $0 }).map { $0 - 1 }
+        var first = 1
+        var last = edges.count - 1
+        while first < last {
+            let mid = first + (last - first) / 2
+            if x < edges[mid] { last = mid }
+            else { first = mid + 1 }
+        }
+        return first - 1
     }
 
     private func cell(at address: Address) -> TabularCell? {

@@ -5,9 +5,9 @@ import java.util.*;
 import static fastshell.jdbc.Protocol.*;
 
 /** The captured relation identity, column definitions, and validated primary key for the grid. */
-record TableShape(ObjectRef object, String qualified, String quote, String identity, List<Column> columns,
+record TableShape(ObjectRef object, String qualified, String quote, Engine engine, String identity, List<Column> columns,
                   List<Integer> key, boolean editCapable, boolean mutationTable) {
-    String column(int index) { return quote(columns.get(index).name, quote); }
+    String column(int index) { return quote(columns.get(index).name, quote, engine); }
 
     String projection(int index) {
         String column = column(index);
@@ -56,5 +56,12 @@ record TableShape(ObjectRef object, String qualified, String quote, String ident
         };
     }
 
-    static String quote(String value, String quote) { return quote + value.replace(quote, quote + quote) + quote; }
+    static String quote(String value, String quote) {
+        if (quote.equals("[")) return "[" + value.replace("]", "]]") + "]";
+        return quote + value.replace(quote, quote + quote) + quote;
+    }
+
+    static String quote(String value, String quote, Engine engine) {
+        return engine == Engine.CLICKHOUSE ? "`" + value.replace("\\", "\\\\").replace("`", "\\`") + "`" : quote(value, quote);
+    }
 }

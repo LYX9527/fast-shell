@@ -115,18 +115,27 @@ final class WorkspaceModel: ObservableObject {
         }.sorted { $0.uuidString < $1.uuidString }
         return ([focused] + others).filter { windows[$0] != nil }.map { window in
             let layout = layout(in: window)
-            @MainActor func capture(_ pane: SessionPane) -> [SavedWorkspace.Entry] {
-                tabs(in: window, pane: pane).map { tab in
+            @MainActor func capture(_ pane: SessionPane) -> SavedWorkspace.Window.Pane {
+                let ordered = tabs(in: window, pane: pane)
+                let shells = ordered.filter { !$0.isExternalTerminal }
+                let entries = shells.map { tab in
                     tab.restoredEntry ?? SavedWorkspace.Entry(title: tab.title, profileID: tab.profile?.id,
                                                              remoteDirectory: tab.lastRemoteDirectory,
                                                              routeStamp: tab.lastRemoteDirectory == nil ? nil : SavedWorkspace.routeStamp(tab.route))
                 }
+                let preceding = ordered.firstIndex { $0.id == layout[pane] }.map { index in
+                    ordered[..<index].filter { !$0.isExternalTerminal }.count
+                } ?? 0
+                // Keep the selected tab's index after filtering, or fall back to its next/previous neighbor.
+                let selected = shells.indices.last.map { min(preceding, $0) }
+                return SavedWorkspace.Window.Pane(entries: entries, selected: selected)
             }
-            let left = layout[tabsIn: .left], right = layout[tabsIn: .right]
-            return SavedWorkspace.Window(left: capture(.left), right: capture(.right),
-                                         selectedLeft: layout.left.flatMap { left.firstIndex(of: $0) },
-                                         selectedRight: layout.right.flatMap { right.firstIndex(of: $0) },
-                                         split: layout.isSplit, focusRight: layout.focused == .right)
+            let left = capture(.left), right = capture(.right)
+            let grid = layout.isGrid ? SavedWorkspace.Window.Grid(bottomLeft: capture(.bottomLeft), bottomRight: capture(.bottomRight),
+                                                                  focused: layout.focused) : nil
+            return SavedWorkspace.Window(left: left.entries, right: right.entries,
+                                         selectedLeft: left.selected, selectedRight: right.selected,
+                                         split: layout.isSplit, focusRight: layout.focused == .right, grid: grid)
         }
     }
 
@@ -143,8 +152,9 @@ final class WorkspaceModel: ObservableObject {
         shownWindows.insert(window)
         if let saved = workspaceWindows.removeValue(forKey: window) {
             var layout = SessionLayout()
-            if saved.split { layout.rightPaneID = UUID() }
-            layout.focused = saved.focusRight ? .right : .left
+            if saved.grid != nil { layout.enableGrid() }
+            else if saved.split { layout.enableSplit() }
+            layout.focused = saved.focused
             func entries(_ items: [SavedWorkspace.Entry]) -> [UInt64] {
                 items.map { entry in
                     let id = restoredID
@@ -155,11 +165,12 @@ final class WorkspaceModel: ObservableObject {
                     return id
                 }
             }
-            let left = entries(saved.left), right = entries(saved.right)
-            layout[tabsIn: .left] = left
-            layout[tabsIn: .right] = right
-            layout.left = saved.selectedLeft.flatMap { left.indices.contains($0) ? left[$0] : nil }
-            layout.right = saved.selectedRight.flatMap { right.indices.contains($0) ? right[$0] : nil }
+            for pane in layout.activePanes {
+                let state = saved[pane]
+                let ids = entries(state.entries)
+                layout[tabsIn: pane] = ids
+                layout[pane] = state.selected.flatMap { ids.indices.contains($0) ? ids[$0] : nil }
+            }
             windows[window] = layout
         } else if windows[window] == nil { windows[window] = SessionLayout() }
         if let profile = initialConnections.removeValue(forKey: window) { openSSH(profile, in: window) }
@@ -226,16 +237,29 @@ final class WorkspaceModel: ObservableObject {
         if layout.isSplit {
             layout.collapseSplit()
         } else {
-            layout.rightPaneID = UUID()
+            layout.enableSplit()
             let shellFocused = layout.selectedContent == .terminal
-            let alternative = layout[tabsIn: .left].last { $0 != layout.left }
-            if let id = shellFocused ? alternative : (layout.left ?? alternative) {
+            let alternative = layout[tabsIn: .left].last { $0 != layout[.left] }
+            if let id = shellFocused ? alternative : (layout[.left] ?? alternative) {
                 layout.removeTabs([id], from: .left)
                 layout[tabsIn: .right] = [id]
-                layout.right = id
+                layout[.right] = id
             }
             if shellFocused { layout.focused = .right }
         }
+        windows[window] = layout
+        updateNotice(in: window, for: layout.selectedID)
+    }
+
+    func enableGrid(in window: UUID) {
+        guard controlsEnabled, var layout = windows[window], !layout.isGrid else { return }
+        layout.enableGrid()
+        windows[window] = layout
+    }
+
+    func disableGrid(in window: UUID) {
+        guard controlsEnabled, var layout = windows[window], layout.isGrid else { return }
+        layout.collapseGrid()
         windows[window] = layout
         updateNotice(in: window, for: layout.selectedID)
     }
@@ -251,40 +275,44 @@ final class WorkspaceModel: ObservableObject {
         guard controlsEnabled, page != .terminal, var layout = windows[window],
               let source = layout.pane(for: page) else { return }
         if !layout.isSplit {
-            layout.rightPaneID = UUID()
-            if pane == .left, let id = layout.left ?? layout[tabsIn: .left].last {
+            guard pane == .left || pane == .right else { return }
+            layout.enableSplit()
+            if pane == .left, let id = layout[.left] ?? layout[tabsIn: .left].last {
                 layout.removeTabs([id], from: .left)
                 layout[tabsIn: .right] = [id]
-                layout.right = id
+                layout[.right] = id
             }
-        } else if source == pane { return }
+        } else if source == pane || layout.paneID(for: pane) == nil { return }
         layout.selectContent(page, in: pane)
         windows[window] = layout
         updateNotice(in: window, for: layout.selectedID)
     }
 
     func removeContent(_ page: WorkbenchContent, in window: UUID) {
-        guard var layout = windows[window], layout.pane(for: page) != nil else { return }
+        guard var layout = windows[window], let pane = layout.pane(for: page) else { return }
         layout.removeContent(page)
+        if pane == .right { layout.collapseVacatedRightPane() }
         windows[window] = layout
+        updateNotice(in: window, for: layout.selectedID)
     }
 
     func moveTab(_ id: UInt64, to pane: SessionPane, in window: UUID) {
         guard controlsEnabled, var layout = windows[window], let source = layout.pane(containing: id),
               tabs.contains(where: { $0.id == id && $0.windowID == window }) else { return }
         if !layout.isSplit {
-            layout.rightPaneID = UUID()
+            guard pane == .left || pane == .right else { return }
+            layout.enableSplit()
             if pane == .left {
                 // Explicitly splitting to the left should create the second pane even with one tab.
-                let other = layout.left.flatMap { $0 == id ? nil : $0 }
+                let other = layout[.left].flatMap { $0 == id ? nil : $0 }
                     ?? layout[tabsIn: .left].last { $0 != id }
                 if let other {
                     layout.removeTabs([other], from: .left)
                     layout[tabsIn: .right] = [other]
-                    layout.right = other
+                    layout[.right] = other
                 }
             }
-        }
+        } else if layout.paneID(for: pane) == nil { return }
         if source != pane {
             layout.removeTabs([id], from: source)
             layout[tabsIn: pane].append(id)
@@ -297,7 +325,7 @@ final class WorkspaceModel: ObservableObject {
 
     func focus(_ pane: SessionPane, in window: UUID) {
         guard controlsEnabled, var layout = windows[window], layout.focused != pane,
-              pane == .left || layout.isSplit else { return }
+              layout.paneID(for: pane) != nil else { return }
         layout.focused = pane
         windows[window] = layout
         updateNotice(in: window, for: layout.selectedID)
@@ -316,7 +344,7 @@ final class WorkspaceModel: ObservableObject {
         guard number > 0 else { return }
         let layout = layout(in: window)
         var offset = number - 1
-        for pane in [SessionPane.left, .right] {
+        for pane in layout.activePanes {
             let shells = layout[tabsIn: pane]
             if shells.indices.contains(offset) { select(shells[offset]); return }
             offset -= shells.count
@@ -365,22 +393,23 @@ final class WorkspaceModel: ObservableObject {
         tabs.removeAll { closedIDs.contains($0.id) }
         guard var layout = windows[window] else { return }
         let previousSelection = layout.selectedID
-        let hadRightTabs = !layout[tabsIn: .right].isEmpty
-        layout.removeTabs(closedIDs, from: .left)
-        layout.removeTabs(closedIDs, from: .right)
-        let reset = resetEmptyLayout && layout.tabIDs.isEmpty
-        if reset && !layout.hasAuxiliaryTabs {
+        let previousFocus = layout.focused
+        let closedRightShell = layout[tabsIn: .right].contains { closedIDs.contains($0) }
+        for pane in layout.activePanes { layout.removeTabs(closedIDs, from: pane) }
+        let reset = resetEmptyLayout && !layout.isGrid && layout.tabIDs.isEmpty && !layout.hasAuxiliaryTabs
+        if reset {
             layout = SessionLayout()
-        } else if hadRightTabs, layout[tabsIn: .right].isEmpty, !layout.hasAuxiliaryTabs {
-            // Only closing an occupied right pane should undo a split; a new empty split is intentional.
-            layout.collapseSplit()
-        } else if previousSelection != layout.selectedID, layout.selectedID == nil, layout.isSplit,
-                  layout.selectedContent == .terminal {
-            let other: SessionPane = layout.focused == .left ? .right : .left
-            if layout[other] != nil || layout.content(in: other) != .terminal { layout.focused = other }
+        } else {
+            if closedRightShell { layout.collapseVacatedRightPane() }
+            if previousSelection != nil, layout.selectedID == nil, layout.selectedContent == .terminal,
+               let other = layout.activePanes.first(where: { layout[$0] != nil || layout.content(in: $0) != .terminal }) {
+                layout.focused = other
+            }
         }
         windows[window] = layout
-        if reset || previousSelection != layout.selectedID { updateNotice(in: window, for: layout.selectedID) }
+        if reset || previousSelection != layout.selectedID || previousFocus != layout.focused {
+            updateNotice(in: window, for: layout.selectedID)
+        }
     }
 
     func updateNotice(in window: UUID, for session: UInt64?) {

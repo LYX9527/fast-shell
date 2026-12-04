@@ -10,7 +10,8 @@ extension WorkbenchView {
                 .frame(width: left - 1, alignment: .leading)
             separator
             if layout.isSplit {
-                Label("左右分屏", systemImage: "rectangle.split.2x1")
+                Label(layout.isGrid ? localized("网格分屏") : localized("左右分屏"),
+                      systemImage: layout.isGrid ? "rectangle.split.2x2" : "rectangle.split.2x1")
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(muted).lineLimit(1)
                     .padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
             } else { tabStrip(.left) }
@@ -34,9 +35,15 @@ extension WorkbenchView {
                     transfersOpen = true
                 }
                 iconButton("square.stack.3d.up", localized("保存或打开工作区")) { workspacesOpen = true }.disabled(!profileReady || busy)
-                iconButton("rectangle.split.2x1", localized(layout.isSplit ? "合并左右窗格" : "左右分屏"), active: layout.isSplit) {
+                iconButton("rectangle.split.2x1", localized(layout.isGrid ? "合并所有窗格" : (layout.isSplit ? "合并左右窗格" : "左右分屏")),
+                           active: layout.isSplit && !layout.isGrid) {
                     model.toggleSplit(in: windowID)
-                    refreshTerminalFocus()
+                    model.focusWorkbenchPane(in: windowID)
+                }.disabled(!model.controlsEnabled)
+                iconButton("rectangle.split.2x2", localized(layout.isGrid ? "返回左右分屏" : "网格分屏"), active: layout.isGrid) {
+                    if layout.isGrid { model.disableGrid(in: windowID) }
+                    else { model.enableGrid(in: windowID) }
+                    model.focusWorkbenchPane(in: windowID)
                 }.disabled(!model.controlsEnabled)
                 HStack(spacing: 1) {
                     iconButton("sidebar.right", localized("显示或隐藏右栏"), active: showsInspector) { setInspector(!inspectorOpen) }
@@ -131,19 +138,20 @@ extension WorkbenchView {
         let displayed = model.tabs(in: windowID, pane: pane)
         let split = layout.isSplit
         let selectedTab = layout[pane]
+        let title = layout.title(for: pane)
         return HStack(spacing: 0) {
             if split {
                 Button {
                     focusPane(pane)
                     refreshTerminalFocus()
                 } label: {
-                    Text(pane.columnTitle).font(.system(size: 10, weight: .semibold))
+                    Text(verbatim: title).font(.system(size: 10, weight: .semibold))
                         .padding(.horizontal, 6).frame(height: 22)
                 }
                 .buttonStyle(WorkbenchButton(ink: layout.focused == pane ? copper : muted,
                                              fill: layout.focused == pane ? Color(rgb: 0x3d322e) : .clear))
                 .padding(.horizontal, 6)
-                .accessibilityLabel("聚焦\(pane.columnTitle)")
+                .accessibilityLabel("聚焦\(title)")
                 .accessibilityAddTraits(layout.focused == pane ? .isSelected : [])
             }
             ScrollViewReader { proxy in
@@ -165,7 +173,7 @@ extension WorkbenchView {
         .frame(height: split ? Self.paneTabHeight : 42)
         .background(Color(rgb: 0x2b2b2e))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(split ? localized("\(pane.columnTitle)标签栏") : localized("工作台标签"))
+        .accessibilityLabel(split ? localized("\(title)标签栏") : localized("工作台标签"))
     }
 
     private func scrollToSelection(of pane: SessionPane, shell: UInt64?, using proxy: ScrollViewProxy) {
@@ -175,7 +183,7 @@ extension WorkbenchView {
     }
 
     private func newLocalTab(in pane: SessionPane) -> some View {
-        iconButton("plus", layout.isSplit ? localized("在\(pane.columnTitle)新建本地终端") : localized("新建本地终端 (⌘T)"), size: 24) {
+        iconButton("plus", layout.isSplit ? localized("在\(layout.title(for: pane))新建本地终端") : localized("新建本地终端 (⌘T)"), size: 24) {
             focusPane(pane)
             openLocal()
         }.disabled(!model.controlsEnabled)
@@ -198,7 +206,7 @@ extension WorkbenchView {
             .simultaneousGesture(tabDrag(title: tab.title, from: pane) { moveTab(tab.id, to: $0) })
             .help(tab.title)
             .accessibilityAddTraits(visible ? .isSelected : [])
-            .accessibilityValue(layout.isSplit ? "\(pane.columnTitle) · \(tab.phase.caption)" : tab.phase.caption)
+            .accessibilityValue(layout.isSplit ? "\(layout.title(for: pane)) · \(tab.phase.caption)" : tab.phase.caption)
             iconButton("xmark", localized("关闭 \(tab.title)"), size: 22) { model.close(tab.id) }
                 .padding(.trailing, 3).disabled(!model.controlsEnabled)
         }
@@ -213,10 +221,12 @@ extension WorkbenchView {
     }
 
     private func moveActions(from pane: SessionPane, move: @escaping (SessionPane) -> Void) -> [WorkbenchPopupItem] {
-        [SessionPane.left, .right].map { destination in
-            WorkbenchPopupItem(layout.isSplit ? localized("移到\(destination.columnTitle)") : localized("拆分到\(destination.columnTitle)"),
-                               icon: destination == .left ? "rectangle.lefthalf.inset.filled" : "rectangle.righthalf.inset.filled",
-                               enabled: model.controlsEnabled && (!layout.isSplit || pane != destination)) { move(destination) }
+        let destinations: [SessionPane] = layout.isSplit ? layout.activePanes : [.left, .right]
+        return destinations.map { destination in
+            let title = layout.title(for: destination)
+            let icon = layout.isGrid ? "rectangle.split.2x2" : (destination == .left ? "rectangle.lefthalf.inset.filled" : "rectangle.righthalf.inset.filled")
+            return WorkbenchPopupItem(layout.isSplit ? localized("移到\(title)") : localized("拆分到\(title)"),
+                                      icon: icon, enabled: model.controlsEnabled && (!layout.isSplit || pane != destination)) { move(destination) }
         }
     }
 
@@ -262,17 +272,22 @@ extension WorkbenchView {
 
     func tabDestination(at point: CGPoint, from pane: SessionPane) -> SessionPane? {
         guard consoleBounds.contains(point) else { return nil }
-        let x = point.x - consoleBounds.minX
-        if !layout.isSplit { return x < consoleBounds.width / 2 ? .left : .right }
-        let geometry = TerminalSplitGeometry(width: consoleBounds.width, fraction: splitFraction)
-        if x < geometry.left { return pane == .left ? nil : .left }
-        if x >= geometry.left + geometry.divider { return pane == .right ? nil : .right }
-        return nil
+        let local = CGPoint(x: point.x - consoleBounds.minX, y: point.y - consoleBounds.minY)
+        if !layout.isSplit { return local.x < consoleBounds.width / 2 ? .left : .right }
+        let geometry = paneGeometry(for: consoleBounds.size)
+        return layout.activePanes.first { $0 != pane && geometry.frame(for: $0).contains(local) }
     }
 }
 
-extension SessionPane {
-    var columnTitle: String { self == .left ? WorkbenchLocalization.string("左栏") : WorkbenchLocalization.string("右栏") }
+extension SessionLayout {
+    func title(for pane: SessionPane) -> String {
+        switch pane {
+        case .left: WorkbenchLocalization.string(isGrid ? "左上" : "左栏")
+        case .right: WorkbenchLocalization.string(isGrid ? "右上" : "右栏")
+        case .bottomLeft: WorkbenchLocalization.string("左下")
+        case .bottomRight: WorkbenchLocalization.string("右下")
+        }
+    }
 }
 
 private extension SessionTabCloseScope {

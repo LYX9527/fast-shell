@@ -11,12 +11,12 @@ final class WorkbenchContentRouter: ObservableObject {
     @Published private(set) var closeRequest: CloseRequest?
     let services = ServiceWorkbenchTabs()
     let apiTabs = APITabs()
-    private let areas = NSMapTable<NSNumber, NSView>(keyOptions: .strongMemory, valueOptions: .weakMemory)
+    private let areas = NSMapTable<NSString, NSView>(keyOptions: .strongMemory, valueOptions: .weakMemory)
 
     func close(_ page: WorkbenchContent) { closeRequest = CloseRequest(page: page) }
 
     func register(_ view: NSView, in pane: SessionPane) {
-        areas.setObject(view, forKey: NSNumber(value: pane == .left ? 0 : 1))
+        areas.setObject(view, forKey: pane.rawValue as NSString)
     }
 
     func pane(containing responder: NSResponder?, in window: NSWindow) -> SessionPane? {
@@ -25,8 +25,8 @@ final class WorkbenchContentRouter: ObservableObject {
         guard let owner, owner.window === window, !owner.isHiddenOrHasHiddenAncestor else { return nil }
         let rect = owner.convert(owner.bounds, to: nil)
         let center = NSPoint(x: rect.midX, y: rect.midY)
-        return [SessionPane.left, .right].first { pane in
-            guard let area = areas.object(forKey: NSNumber(value: pane == .left ? 0 : 1)),
+        return SessionPane.allCases.first { pane in
+            guard let area = areas.object(forKey: pane.rawValue as NSString),
                   area.window === window, !area.isHiddenOrHasHiddenAncestor else { return false }
             let frame = area.convert(area.bounds, to: nil)
             return frame.width >= rect.width && frame.height >= rect.height && frame.contains(center)
@@ -198,6 +198,16 @@ private struct WorkbenchRoot: View {
 
 private struct WorkbenchWindowFocus: FocusedValueKey { typealias Value = UUID }
 
+enum TerminalToolsAction { case tools, connect(ExternalConnectionKind) }
+private struct TerminalToolsFocus: FocusedValueKey { typealias Value = (TerminalToolsAction) -> Void }
+
+extension FocusedValues {
+    var terminalToolsAction: ((TerminalToolsAction) -> Void)? {
+        get { self[TerminalToolsFocus.self] }
+        set { self[TerminalToolsFocus.self] = newValue }
+    }
+}
+
 private extension FocusedValues {
     var workbenchWindow: UUID? {
         get { self[WorkbenchWindowFocus.self] }
@@ -232,6 +242,7 @@ private struct WorkbenchCommands: Commands {
     @ObservedObject var workspace: WorkspaceModel
     @ObservedObject var settings: TerminalSettingsStore
     @FocusedValue(\.workbenchWindow) private var windowID
+    @FocusedValue(\.terminalToolsAction) private var terminalToolsAction
     @Environment(\.openWindow) private var openWindow
 
     private func focus(_ pane: SessionPane) {
@@ -269,11 +280,24 @@ private struct WorkbenchCommands: Commands {
             }
             .keyboardShortcut(shortcut(.newLocalTerminal))
             .disabled(windowID == nil || !workspace.controlsEnabled)
+            Menu(label("其他协议")) {
+                ForEach(ExternalConnectionKind.allCases) { kind in
+                    Button(kind.title) { terminalToolsAction?(.connect(kind)) }
+                }
+            }.disabled(terminalToolsAction == nil || !workspace.controlsEnabled)
         }
         CommandMenu(label("会话")) {
             let layout = windowID.map { workspace.layout(in: $0) }
             let selected = windowID.flatMap { workspace.selected(in: $0) }
             let tabCount = layout?.tabCount ?? 0
+            Button(label("终端工具…")) { terminalToolsAction?(.tools) }
+                .disabled(terminalToolsAction == nil)
+            Menu(label("命令导航")) {
+                Button(label("跳到上一条命令")) { selected?.surface.jumpToPrompt(previous: true) }
+                Button(label("跳到下一条命令")) { selected?.surface.jumpToPrompt(previous: false) }
+                Button(label("选择当前命令输出")) { selected?.surface.selectCommandOutput() }
+            }.disabled(layout?.selectedContent != .terminal || selected?.shellOpened != true)
+            Divider()
             Button(label("在当前终端查找")) {
                 if let windowID { workspace.selected(in: windowID)?.surface.showFind() }
             }

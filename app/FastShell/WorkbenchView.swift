@@ -84,6 +84,11 @@ struct WorkbenchView: View {
     @State var tabCloseRequest: TabCloseRequest?
     @State var splitFraction: CGFloat = 0.5
     @State var dividerHovered = false
+    @State var rowSplitFraction: CGFloat = 0.5
+    @State var rowDividerHovered = false
+    @State private var terminalToolsOpen = false
+    @State private var terminalToolSession: UInt64?
+    @State private var externalConnection: ExternalConnectionKind?
     @State var consoleBounds = CGRect.zero
     @GestureState var tabPointer: TabPointer?
     @FocusState var focusedProfileID: UUID?
@@ -273,6 +278,7 @@ struct WorkbenchView: View {
             if id == nil { model.removeContent(.rdp, in: windowID) }
         }
         .onChange(of: layout.isSplit) { _, _ in splitFraction = 0.5 }
+        .onChange(of: layout.isGrid) { _, _ in rowSplitFraction = 0.5 }
         .onChange(of: showingConnectedSSH) { _, connected in
             if connected { previewedProfileID = nil }
         }
@@ -284,6 +290,20 @@ struct WorkbenchView: View {
 
     private var windowSheets: some View {
         shell
+        .focusedSceneValue(\.terminalToolsAction, { (action: TerminalToolsAction) in
+            switch action {
+            case .tools:
+                terminalToolSession = activePage == .terminal ? selectedID : nil
+                terminalToolsOpen = true
+            case let .connect(kind): externalConnection = kind
+            }
+        })
+        .sheet(isPresented: $terminalToolsOpen, onDismiss: refreshTerminalFocus) {
+            TerminalOperations(model: model, windowID: windowID, sessionID: terminalToolSession)
+        }
+        .sheet(item: $externalConnection, onDismiss: refreshTerminalFocus) { kind in
+            ExternalConnectionSheet(kind: kind) { try model.openExternalTerminal($0, in: windowID) }
+        }
         .sheet(isPresented: $paletteOpen, onDismiss: paletteDismissed) { palette }
         .sheet(isPresented: $transfersOpen, onDismiss: refreshTerminalFocus) {
             TransferCenter(queue: model.transfers, compact: transferSheetSize.width < 740) { transfersOpen = false }
@@ -432,6 +452,14 @@ struct WorkbenchView: View {
             case .drivers: Text(databases.installing.map { localized("正在处理 \($0)") } ?? localized("驱动管理")).lineLimit(1)
             }
             Spacer(minLength: 4)
+            if let recording = tabs.first(where: { $0.surface.recordingStatus.isRecording }) {
+                Button {
+                    terminalToolSession = recording.id
+                    terminalToolsOpen = true
+                } label: {
+                    Label("终端录制", systemImage: "record.circle").lineLimit(1)
+                }.buttonStyle(.plain).foregroundStyle(PanelPalette.warning)
+            }
             separator.frame(height: 12)
             Text("FastShell").font(.system(size: 10)).foregroundStyle(accent)
         }
@@ -444,7 +472,8 @@ struct WorkbenchView: View {
             let caption = selected.map { $0.profile != nil && $0.phase == .active ? localized("已连接") : $0.phase.caption }
             Text(model.notice(in: windowID) ?? caption ?? localized("无活动会话")).lineLimit(1)
             if let selected {
-                Text("\(selected.profile?.address ?? localized("此 Mac")) / UTF-8").font(.system(size: 10, design: .monospaced)).lineLimit(1)
+                let endpoint = selected.profile?.address ?? (selected.isExternalTerminal ? selected.title : localized("此 Mac"))
+                Text("\(endpoint) / UTF-8").font(.system(size: 10, design: .monospaced)).lineLimit(1)
             }
     }
     func iconButton(_ symbol: String, _ title: String, size: CGFloat = 27, active: Bool = false,

@@ -23,7 +23,7 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
         payload.text(password)
         payload.integer(UInt8(profile.tls.rawValue))
         if let trustedCA = profile.trustedCA {
-            guard profile.engine != .sqlite, profile.tls == .verify, (1...JDBCConnection.maximumCABytes).contains(trustedCA.count) else {
+            guard profile.engine.acceptsCustomCA, profile.tls == .verify, (1...JDBCConnection.maximumCABytes).contains(trustedCA.count) else {
                 throw JDBCError(localizing: "自定义 CA 仅与证书验证模式一起使用。")
             }
             payload.integer(UInt32(trustedCA.count))

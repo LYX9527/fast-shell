@@ -92,25 +92,22 @@ struct TransferCenter: View {
     }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let now = ContinuousClock.now
-            VStack(alignment: .leading, spacing: 0) {
-                heading
-                summary(now).padding(.horizontal, 18).padding(.bottom, 14)
-                statusTabs.padding(.horizontal, 18).padding(.bottom, 8)
-                divider
-                filters.padding(.horizontal, 18).padding(.vertical, 10)
-                if let feedback {
-                    Label(feedback, systemImage: "exclamationmark.circle")
-                        .font(.system(size: 11)).foregroundStyle(PanelPalette.warning)
-                        .padding(.horizontal, 18).padding(.bottom, 8)
-                }
-                listing(now)
-                divider
-                Text("关闭面板不影响传输 · 记录仅保留在本次运行中")
-                    .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-                    .padding(.horizontal, 18).frame(height: 34, alignment: .leading)
+        VStack(alignment: .leading, spacing: 0) {
+            heading
+            summary.padding(.horizontal, 18).padding(.bottom, 14)
+            statusTabs.padding(.horizontal, 18).padding(.bottom, 8)
+            divider
+            filters.padding(.horizontal, 18).padding(.vertical, 10)
+            if let feedback {
+                Label(feedback, systemImage: "exclamationmark.circle")
+                    .font(.system(size: 11)).foregroundStyle(PanelPalette.warning)
+                    .padding(.horizontal, 18).padding(.bottom, 8)
             }
+            listing
+            divider
+            Text("关闭面板不影响传输 · 记录仅保留在本次运行中")
+                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                .padding(.horizontal, 18).frame(height: 34, alignment: .leading)
         }
         .foregroundStyle(PanelPalette.ink).background(PanelPalette.surface)
         .preferredColorScheme(.dark)
@@ -145,11 +142,9 @@ struct TransferCenter: View {
         }.padding(.horizontal, 18).padding(.vertical, 14)
     }
 
-    private func summary(_ now: ContinuousClock.Instant) -> some View {
+    private var summary: some View {
         let running = queue.jobs.filter { TransferSection($0.state) == .running }
-        let waiting = queue.jobs.filter { $0.state == .queued }.count
-        let rates = running.compactMap { $0.rate(at: now) }
-        let rate = rates.isEmpty ? nil : WorkbenchLocalization.string("\(bytes(rates.reduce(0, +)))/s", locale: locale)
+        let waiting = queue.pendingCount - running.count
         let acknowledged = running.reduce(0.0) { $0 + Double($1.progress?.copied ?? 0) }
         let known = !running.isEmpty && running.allSatisfy { $0.progress?.total != nil }
         let total = running.reduce(0.0) { $0 + Double($1.progress?.total ?? 0) }
@@ -162,17 +157,17 @@ struct TransferCenter: View {
                     .font(.system(size: 13, weight: .semibold)).monospacedDigit()
                 Text(amount).font(.system(size: 11)).monospacedDigit().foregroundStyle(PanelPalette.muted)
             }.frame(width: 197, alignment: .leading)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(fraction.map(percent) ?? "—").monospacedDigit()
-                    Spacer(minLength: 0)
-                    Text(rate ?? "—").monospacedDigit()
-                }.font(.system(size: 11, weight: .medium))
-                FileTransferMeter(fraction: fraction).accessibilityHidden(true)
-            }.frame(maxWidth: .infinity)
-                .accessibilityElement(children: .combine).accessibilityLabel("进行中的任务总进度及速率")
-                .accessibilityValue("\(fraction.map(percent) ?? WorkbenchLocalization.string("未知", locale: locale))，\(rate ?? WorkbenchLocalization.string("速率未知", locale: locale))")
-                .help("仅汇总进行中的任务。总量未知时不显示百分比。")
+            // Only the rate ages with time; byte totals and counts are event-driven.
+            // Capture only active jobs here so the clock never regroups or filters history.
+            if running.contains(where: { $0.state == .running && $0.bytesPerSecond != nil }) {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    let now = ContinuousClock.now
+                    let rate = running.reduce(0.0) { $0 + ($1.rate(at: now) ?? 0) }
+                    summaryProgress(fraction: fraction, rate: rate > 0 ? WorkbenchLocalization.string("\(bytes(rate))/s", locale: locale) : nil)
+                }
+            } else {
+                summaryProgress(fraction: fraction, rate: nil)
+            }
             HStack(spacing: 7) {
                 WorkbenchAction(queue.paused ? "继续排队" : "暂停排队", compact: true) { queue.setPaused(!queue.paused) }
                     .help("只暂停启动新任务，不中断正在传输的文件。")
@@ -181,6 +176,20 @@ struct TransferCenter: View {
         }.padding(12)
             .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 7))
             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(PanelPalette.track).allowsHitTesting(false) }
+    }
+
+    private func summaryProgress(fraction: Double?, rate: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(fraction.map(percent) ?? "—").monospacedDigit()
+                Spacer(minLength: 0)
+                Text(rate ?? "—").monospacedDigit()
+            }.font(.system(size: 11, weight: .medium))
+            FileTransferMeter(fraction: fraction).accessibilityHidden(true)
+        }.frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine).accessibilityLabel("进行中的任务总进度及速率")
+            .accessibilityValue("\(fraction.map(percent) ?? WorkbenchLocalization.string("未知", locale: locale))，\(rate ?? WorkbenchLocalization.string("速率未知", locale: locale))")
+            .help("仅汇总进行中的任务。总量未知时不显示百分比。")
     }
 
     private var statusTabs: some View {
@@ -225,7 +234,7 @@ struct TransferCenter: View {
         }
     }
 
-    @ViewBuilder private func listing(_ now: ContinuousClock.Instant) -> some View {
+    @ViewBuilder private var listing: some View {
         let groups = Dictionary(grouping: filtered, by: { TransferSection($0.state) })
         if groups.isEmpty {
             VStack(spacing: 7) {
@@ -244,7 +253,7 @@ struct TransferCenter: View {
                             if !collapsed.contains(phase) {
                                 let ordered = phase == .running || phase == .queued ? jobs : Array(jobs.reversed())
                                 ForEach(ordered.map { TransferListItem(job: $0) }) { item in
-                                    row(item.job, now: now)
+                                    row(item.job)
                                 }
                             }
                         }
@@ -271,14 +280,14 @@ struct TransferCenter: View {
             .accessibilityValue(collapsed.contains(phase) ? "已折叠" : "已展开")
     }
 
-    private func row(_ job: TransferJob, now: ContinuousClock.Instant) -> some View {
+    private func row(_ job: TransferJob) -> some View {
         let request = job.request
         let direction = Label { Text(request.direction.title) } icon: { Image(systemName: request.direction.symbol) }
             .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).frame(width: 51, alignment: .leading)
         return Group {
             if compact {
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 11) { fileIdentity(request); direction; timing(job, now: now) }
+                    HStack(spacing: 11) { fileIdentity(request); direction; timing(job) }
                     HStack(spacing: 11) {
                         details(job).frame(maxWidth: .infinity, alignment: .leading)
                         actions(job)
@@ -289,7 +298,7 @@ struct TransferCenter: View {
                     fileIdentity(request)
                     direction
                     details(job).frame(width: 184, alignment: .leading)
-                    timing(job, now: now)
+                    timing(job)
                     actions(job).frame(width: 145, alignment: .trailing)
                 }
             }
@@ -311,14 +320,21 @@ struct TransferCenter: View {
         }.frame(minWidth: 155, maxWidth: .infinity, alignment: .leading)
     }
 
-    private func timing(_ job: TransferJob, now: ContinuousClock.Instant) -> some View {
+    private func timing(_ job: TransferJob) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let rate = job.rate(at: now) {
-                Text("\(bytes(rate))/s").font(.system(size: 11))
-                if let total = job.progress?.total, let copied = job.progress?.copied, total > copied {
-                    let seconds = Double(total - copied) / rate
-                    if seconds.isFinite, seconds <= 86_400 {
-                        Text("约 \(time(Int(ceil(seconds))))").font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
+            // Only sampled rates expire on wall-clock ticks; history never needs a timer.
+            if job.state == .running, job.bytesPerSecond != nil {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    if let rate = job.rate(at: .now) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(bytes(rate))/s").font(.system(size: 11))
+                            if let total = job.progress?.total, let copied = job.progress?.copied, total > copied {
+                                let seconds = Double(total - copied) / rate
+                                if seconds.isFinite, seconds <= 86_400 {
+                                    Text("约 \(time(Int(ceil(seconds))))").font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
+                                }
+                            }
+                        }
                     }
                 }
             } else if let elapsed = job.elapsed, job.state == .completed {

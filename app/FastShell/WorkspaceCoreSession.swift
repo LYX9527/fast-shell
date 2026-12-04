@@ -14,12 +14,13 @@ extension WorkspaceModel {
         return bridge
     }
 
-    private enum TabDestination {
-        case left, right(UUID)
+    private struct TabDestination {
+        let pane: SessionPane
+        let incarnation: UUID?
 
         init(_ layout: SessionLayout) {
-            if layout.focused == .right, let id = layout.rightPaneID { self = .right(id) }
-            else { self = .left }
+            pane = layout.focused
+            incarnation = layout.paneID(for: pane)
         }
     }
 
@@ -119,18 +120,29 @@ extension WorkspaceModel {
         }
     }
 
+    func openExternalTerminal(_ launch: ExternalTerminalLaunch, in window: UUID) throws {
+        guard controlsEnabled, let layout = windows[window], let bridge = ensureBridge() else {
+            throw TerminalAdmissionError(status: FS_CLOSED)
+        }
+        let opened = bridge.openExternal(launch, size: .initial)
+        guard opened.status == FS_OK else { throw TerminalAdmissionError(status: opened.status) }
+        addTab(TerminalConnectorSession(opened.session, bridge: bridge), title: launch.title, in: window,
+               destination: TabDestination(layout), external: launch)
+    }
+
     private func addTab(_ terminal: TerminalConnectorSession, title: String, in window: UUID, destination: TabDestination?, route: [ConnectionProfile] = [],
-                        replacing: UInt64? = nil, skipSavedPasswordHop: Int? = nil) {
+                        replacing: UInt64? = nil, skipSavedPasswordHop: Int? = nil, external: ExternalTerminalLaunch? = nil) {
         guard var layout = windows[window] else { terminal.close(); return }
         let id = terminal.id
         let profile = route.last
-        let surface = TerminalSurface(remoteAddress: profile?.address)
+        let surface = TerminalSurface(remoteAddress: profile?.address ?? external?.address)
         surface.onInput = { [weak self] in self?.send($0, to: id) }
         surface.onSize = { [weak terminal] size in terminal?.resize(size) }
         surface.onDirectory = { [weak self] in self?.objectWillChange.send() }
         surface.view.onNotice = { [weak self] message in self?.noticeFor(id, message) }
         var tab = SessionTab(id: id, windowID: window, title: title, surface: surface, profile: profile,
                              phase: profile == nil ? .starting : .connecting, route: route, skipSavedPasswordHop: skipSavedPasswordHop)
+        tab.isExternalTerminal = external != nil
         let previousSelection = layout.selectedID
         let isNewWorkspace: Bool
         if let replacing {
@@ -161,15 +173,16 @@ extension WorkspaceModel {
             isNewWorkspace = true
             let pane: SessionPane
             let selectInPane: Bool
-            switch destination {
-            case let .right(rightPaneID) where rightPaneID == layout.rightPaneID:
-                pane = .right
-                selectInPane = true
-            case .right:
-                // This launch targeted a right pane that no longer exists. Keep it available without stealing focus.
-                pane = .left
-                selectInPane = layout.left == nil
-            case .left, nil:
+            if let destination, destination.pane != .left {
+                if let incarnation = destination.incarnation, incarnation == layout.paneID(for: destination.pane) {
+                    pane = destination.pane
+                    selectInPane = true
+                } else {
+                    // Do not steal focus if an asynchronous launch outlived its pane.
+                    pane = .left
+                    selectInPane = layout[.left] == nil
+                }
+            } else {
                 pane = .left
                 selectInPane = true
             }
@@ -179,7 +192,7 @@ extension WorkspaceModel {
         }
         terminalSessions[id] = terminal
         windows[window] = layout
-        if isNewWorkspace { rememberWorkspace(profile.map { .ssh($0.id) } ?? .local) }
+        if isNewWorkspace, external == nil { rememberWorkspace(profile.map { .ssh($0.id) } ?? .local) }
         if layout.selectedID != previousSelection { updateNotice(in: window, for: layout.selectedID) }
     }
 
@@ -200,7 +213,7 @@ extension WorkspaceModel {
 
     private func reconnectFromInput(_ id: UInt64) {
         guard controlsEnabled, let tab = tabs.first(where: { $0.id == id }), tab.canReconnectFromInput,
-              let layout = windows[tab.windowID], layout.left == id || layout.right == id else { return }
+              let layout = windows[tab.windowID], layout.pane(showing: id) != nil else { return }
         // Reconnect the slot only: neither the triggering key nor pending input from the old shell is replayed.
         reconnect(id)
     }
@@ -235,6 +248,21 @@ extension WorkspaceModel {
         terminalSessions.removeAll()
         bridge.shutdown()
         return true
+    }
+
+    /// Single explicit operation against the exact live IDs approved by the user.
+    /// Do not queue: delayed input could land at a different shell prompt.
+    func dispatchTerminalText(_ text: String, to ids: Set<UInt64>, in window: UUID, submit: Bool) -> Int {
+        guard controlsEnabled, TerminalCommandText.accepts(text) else { return 0 }
+        var accepted = 0
+        for tab in tabs where tab.windowID == window && ids.contains(tab.id) {
+            guard tab.phase.allowsInput, tab.shellOpened, !tab.isExternalTerminal, !submit || tab.profile != nil,
+                  pending[tab.id] == nil, let terminal = terminalSessions[tab.id],
+                  let bytes = tab.surface.commandBytes(text, submit: submit),
+                  (try? terminal.performOperation(.init(bytes: bytes))) == FS_OK else { continue }
+            accepted += 1
+        }
+        return accepted
     }
 
     private func send(_ bytes: [UInt8], to id: UInt64) {

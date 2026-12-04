@@ -5,6 +5,9 @@
 	objectVersion = 56;
 	objects = {
 /* Begin PBXBuildFile section */
+		B032825A0000000000000001 /* TerminalOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000101; };
+		B032825A0000000000000002 /* TerminalRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000102; };
+		B032825A0000000000000003 /* ExternalConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000103; };
 		D512DC52000000000000002A /* WorkbenchShortcutRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC52000000000000003A; };
 		D512DC520000000000000029 /* WorkbenchPanelWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000039; };
 		D512DC520000000000000027 /* WorkbenchPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000037; };
@@ -165,6 +168,9 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		B032825A0000000000000101 /* TerminalOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOperations.swift; sourceTree = "<group>"; };
+		B032825A0000000000000102 /* TerminalRecording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalRecording.swift; sourceTree = "<group>"; };
+		B032825A0000000000000103 /* ExternalConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalConnection.swift; sourceTree = "<group>"; };
 		D512DC52000000000000003A /* WorkbenchShortcutRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchShortcutRecorder.swift; sourceTree = "<group>"; };
 		D512DC520000000000000039 /* WorkbenchPanelWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchPanelWindow.swift; sourceTree = "<group>"; };
 		D512DC520000000000000037 /* WorkbenchPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchPreferences.swift; sourceTree = "<group>"; };
@@ -382,6 +388,9 @@
 				D512DC520000000000000038 /* WorkbenchLocalization.swift */,
 				D512DC52000000000000003A /* WorkbenchShortcutRecorder.swift */,
 				D512DC520000000000000039 /* WorkbenchPanelWindow.swift */,
+				B032825A0000000000000101 /* TerminalOperations.swift */,
+				B032825A0000000000000102 /* TerminalRecording.swift */,
+				B032825A0000000000000103 /* ExternalConnection.swift */,
 				D512DC520000000000000036 /* TerminalSettingsView.swift */,
 				D512DC520000000000000035 /* TerminalSettingsStore.swift */,
 				D512DC520000000000000034 /* TerminalSettings.swift */,
@@ -591,6 +600,9 @@
 				D512DC520000000000000028 /* WorkbenchLocalization.swift in Sources */,
 				D512DC52000000000000002A /* WorkbenchShortcutRecorder.swift in Sources */,
 				D512DC520000000000000029 /* WorkbenchPanelWindow.swift in Sources */,
+				B032825A0000000000000001 /* TerminalOperations.swift in Sources */,
+				B032825A0000000000000002 /* TerminalRecording.swift in Sources */,
+				B032825A0000000000000003 /* ExternalConnection.swift in Sources */,
 				D512DC520000000000000026 /* TerminalSettingsView.swift in Sources */,
 				D512DC520000000000000025 /* TerminalSettingsStore.swift in Sources */,
 				D512DC520000000000000024 /* TerminalSettings.swift in Sources */,
@@ -676,8 +688,8 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 27;
-				MARKETING_VERSION = 0.8.2;
+				CURRENT_PROJECT_VERSION = 28;
+				MARKETING_VERSION = 0.8.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
@@ -701,8 +713,8 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 27;
-				MARKETING_VERSION = 0.8.2;
+				CURRENT_PROJECT_VERSION = 28;
+				MARKETING_VERSION = 0.8.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);

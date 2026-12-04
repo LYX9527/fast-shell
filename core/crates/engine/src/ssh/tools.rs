@@ -1,8 +1,8 @@
 use super::{docker, facts, metrics, sftp, Core, Engine, EventKind, Problem, SessionId, Wake};
 use crate::{writable_job, SshTool, MIN_BATCH};
 use russh::{client, Channel, ChannelMsg};
-use std::{future::Future, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, MutexGuard}, time::Duration};
-use tokio::{io::{AsyncRead, AsyncWrite}, sync::Notify, time::{sleep_until, timeout_at, Instant}};
+use std::{future::Future, os::unix::fs::MetadataExt, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, MutexGuard}, time::Duration};
+use tokio::{io::{AsyncRead, AsyncWrite}, sync::{Notify, Semaphore, SemaphorePermit}, time::{sleep_until, timeout_at, Instant}};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -16,25 +16,20 @@ pub(super) const MALFORMED: i32 = 5;
 const CANCELLED: i32 = 9;
 
 #[derive(Clone, Copy)]
-enum Lane { Metrics, Files, Facts, Docker }
+enum Lane { Metrics, Files, Facts, Docker, DownloadA, DownloadB }
 
+const DOWNLOAD_LANES: [Lane; 2] = [Lane::DownloadA, Lane::DownloadB];
+const LANE_COUNT: usize = Lane::DownloadB as usize + 1;
+const TRANSFER_LIMIT: usize = 3;
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
 const DOCKER_TIMEOUT: Duration = Duration::from_secs(25);
 
 impl Lane {
-    fn for_operation(operation: i32) -> Self {
-        match operation {
-            0 => Self::Metrics,
-            8 => Self::Facts,
-            _ if docker::is_operation(operation) => Self::Docker,
-            _ => Self::Files,
-        }
-    }
-
     fn cooldown(self) -> Option<Duration> {
         match self {
             Self::Metrics => Some(Duration::from_secs(5)),
             Self::Facts => Some(Duration::from_secs(60)),
-            Self::Files | Self::Docker => None,
+            Self::Files | Self::Docker | Self::DownloadA | Self::DownloadB => None,
         }
     }
 }
@@ -42,6 +37,7 @@ impl Lane {
 struct Slot {
     id: i32,
     transfer: bool,
+    destination: Option<FileIdentity>,
     pending: Option<SshTool>,
     cancel: Arc<Notify>,
 }
@@ -53,16 +49,30 @@ struct LaneWork {
     retained_page: Option<(i32, Arc<Notify>)>,
 }
 
+type FileIdentity = (u64, u64); // (device, inode), independent of descriptor or name
+
 #[derive(Default)]
 pub(crate) struct Slots {
-    work: Mutex<[LaneWork; 4]>,
-    ready: [Notify; 4],
+    work: Mutex<[LaneWork; LANE_COUNT]>,
+    ready: [Notify; LANE_COUNT],
+    downloads: DownloadChannels,
+}
+
+struct DownloadChannels {
+    permits: Semaphore,
+    serial: AtomicBool,
+}
+
+impl Default for DownloadChannels {
+    fn default() -> Self {
+        Self { permits: Semaphore::new(DOWNLOAD_LANES.len()), serial: AtomicBool::new(false) }
+    }
 }
 
 fn is_transfer(operation: i32) -> bool { matches!(operation, 4 | 5 | 7 | 10 | 11) }
 
 impl Slots {
-    fn lock(&self) -> MutexGuard<'_, [LaneWork; 4]> {
+    fn lock(&self) -> MutexGuard<'_, [LaneWork; LANE_COUNT]> {
         self.work.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -75,18 +85,33 @@ impl Slots {
         }
     }
 
-    fn has_transfer(&self) -> bool {
-        self.lock()[Lane::Files as usize].slot.as_ref().is_some_and(|slot| slot.transfer)
+    fn transfer_count(&self) -> usize {
+        self.lock().iter().filter_map(|lane| lane.slot.as_ref()).filter(|slot| slot.transfer).count()
     }
 
     fn has_docker(&self) -> bool { self.lock()[Lane::Docker as usize].slot.is_some() }
 
-    fn submit(&self, request: SshTool) -> Result<(), Problem> {
-        let lane = Lane::for_operation(request.operation);
+    fn submit(&self, request: SshTool, destination: Option<FileIdentity>) -> Result<(), Problem> {
         let mut work = self.lock();
         if work.iter().filter_map(|lane| lane.slot.as_ref()).any(|slot| slot.id == request.id) {
             return Err(Problem::Invalid);
         }
+        let occupied = |lane: Lane| work[lane as usize].slot.is_some();
+        let lane = match request.operation {
+            0 => Lane::Metrics,
+            8 => Lane::Facts,
+            4 => {
+                // Keep all other Files work serialized with downloads, and never
+                // permit two positional writers to the same local file in a session.
+                if occupied(Lane::Files) || DOWNLOAD_LANES.iter().any(|&lane| {
+                    destination.is_some() && work[lane as usize].slot.as_ref().is_some_and(|slot| slot.destination == destination)
+                }) { return Err(Problem::Busy); }
+                DOWNLOAD_LANES.into_iter().find(|&lane| !occupied(lane)).ok_or(Problem::Busy)?
+            }
+            operation if docker::is_operation(operation) => Lane::Docker,
+            _ if DOWNLOAD_LANES.into_iter().any(occupied) => return Err(Problem::Busy),
+            _ => Lane::Files,
+        };
         let target = &mut work[lane as usize];
         if target.slot.is_some() || lane.cooldown().is_some_and(|cooldown| {
             target.last_submit.is_some_and(|last| last.elapsed() < cooldown)
@@ -94,7 +119,7 @@ impl Slots {
             return Err(Problem::Busy);
         }
         target.slot = Some(Slot {
-            id: request.id, transfer: is_transfer(request.operation), pending: Some(request),
+            id: request.id, transfer: is_transfer(request.operation), destination, pending: Some(request),
             cancel: Arc::new(Notify::new()),
         });
         target.last_submit = Some(Instant::now());
@@ -144,17 +169,25 @@ impl Engine {
             || (matches!(tool.operation, 2..=7 | 10 | 11) && tool.path.is_empty()) {
             return Err(Problem::Invalid);
         }
+        let destination = if tool.operation == 4 {
+            let metadata = tool.file.as_ref().and_then(|file| file.metadata().ok())
+                .filter(|metadata| metadata.is_file()).ok_or(Problem::Invalid)?;
+            Some((metadata.dev(), metadata.ino()))
+        } else { None };
         let mut state = self.core.lock();
         if docker_tool && state.jobs.values().filter(|job| {
             matches!(&job.wake, crate::Wake::Ssh(wake) if !job.retired && !job.closing && wake.tools.has_docker())
         }).count() >= 3 { return Err(Problem::Limit); }
-        if is_transfer(tool.operation) && state.jobs.values().filter(|job| {
-            matches!(&job.wake, crate::Wake::Ssh(wake) if !job.retired && !job.closing && wake.tools.has_transfer())
-        }).count() >= 3 { return Err(Problem::Limit); }
+        // Count retained slots, not sessions. The core lock serializes admission
+        // against result dequeue and removal of finished SSH sessions.
+        if is_transfer(tool.operation) && state.jobs.values().map(|job| match &job.wake {
+            crate::Wake::Ssh(wake) => wake.tools.transfer_count(),
+            _ => 0,
+        }).sum::<usize>() >= TRANSFER_LIMIT { return Err(Problem::Limit); }
         let job = writable_job(&mut state, session)?;
         if !job.accepting_input { return Err(Problem::Closed); }
         let crate::Wake::Ssh(wake) = &job.wake else { return Err(Problem::Unavailable); };
-        wake.tools.submit(tool)
+        wake.tools.submit(tool, destination)
     }
 
     pub fn cancel_ssh_tool(&self, session: SessionId, id: i32) -> Result<(), Problem> {
@@ -171,6 +204,8 @@ pub(super) async fn serve<H: client::Handler>(core: &Core, session: SessionId, w
         run(core, session, &wake.tools, handle, Lane::Files),
         run(core, session, &wake.tools, handle, Lane::Facts),
         run(core, session, &wake.tools, handle, Lane::Docker),
+        run(core, session, &wake.tools, handle, Lane::DownloadA),
+        run(core, session, &wake.tools, handle, Lane::DownloadB),
     );
 }
 
@@ -197,13 +232,18 @@ async fn run<H: client::Handler>(core: &Core, session: SessionId, slots: &Slots,
                 run_page(open_sftp(handle), job, &cancel, &mut cursor, slots).await
             }
             Lane::Files => {
-                let deadline = Instant::now() + if is_transfer(job.operation) { Duration::from_secs(600) } else { PAGE_TIMEOUT };
+                let deadline = Instant::now() + if is_transfer(job.operation) { TRANSFER_TIMEOUT } else { PAGE_TIMEOUT };
                 if job.operation == 1 {
                     close_retained(&mut cursor, slots, deadline).await;
                 }
                 with_idle_cursor(run_files(handle, job, &cancel, deadline, |copied, total| {
                     push_progress(core, session, id, copied, total);
                 }), &mut cursor, slots).await
+            }
+            Lane::DownloadA | Lane::DownloadB => {
+                run_download(handle, &slots.downloads, job, &cancel, |copied, total| {
+                    push_progress(core, session, id, copied, total);
+                }).await
             }
         };
         // Cap each result at the smallest legal batch size. Keep its slot until dequeued.
@@ -421,18 +461,67 @@ async fn run_page<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-async fn open_sftp<H: client::Handler>(handle: &client::Handle<H>) -> Result<russh::ChannelStream<client::Msg>, i32> {
-    let channel = handle.channel_open_session().await.map_err(|_| UNAVAILABLE)?;
+type SftpStream = russh::ChannelStream<client::Msg>;
+
+enum OpenSftpError { Refused, Unavailable }
+
+async fn request_sftp<H: client::Handler>(handle: &client::Handle<H>) -> Result<SftpStream, OpenSftpError> {
+    let channel = handle.channel_open_session().await.map_err(|error| match error {
+        russh::Error::ChannelOpenFailure(_) => OpenSftpError::Refused,
+        _ => OpenSftpError::Unavailable,
+    })?;
     let mut guard = CloseProbeOnDrop(Some(channel));
     let channel = guard.0.as_mut().unwrap();
-    channel.request_subsystem(true, "sftp").await.map_err(|_| UNAVAILABLE)?;
+    channel.request_subsystem(true, "sftp").await.map_err(|_| OpenSftpError::Unavailable)?;
     loop {
         match channel.wait().await {
             Some(ChannelMsg::Success) => return Ok(guard.0.take().unwrap().into_stream()),
             Some(ChannelMsg::WindowAdjusted { .. }) => {},
-            _ => return Err(UNAVAILABLE),
+            Some(ChannelMsg::Failure) => return Err(OpenSftpError::Refused),
+            _ => return Err(OpenSftpError::Unavailable),
         }
     }
+}
+
+async fn open_sftp<H: client::Handler>(handle: &client::Handle<H>) -> Result<SftpStream, i32> {
+    request_sftp(handle).await.map_err(|_| UNAVAILABLE)
+}
+
+impl DownloadChannels {
+    async fn open<S, F: Future<Output = Result<S, OpenSftpError>>>(&self, request: impl Fn() -> F)
+        -> Result<(S, SemaphorePermit<'_>), i32>
+    {
+        if !self.serial.load(Ordering::Relaxed) {
+            let permit = self.permits.acquire().await.expect("download permits never close");
+            if !self.serial.load(Ordering::Relaxed) {
+                let overlapping = self.permits.available_permits() == 0;
+                match request().await {
+                    Ok(stream) => return Ok((stream, permit)),
+                    Err(OpenSftpError::Refused) if overlapping || self.permits.available_permits() == 0 => {
+                        // A server may allow only one data channel. Retry once after both
+                        // permits are free; no SFTP request or local write has happened.
+                        self.serial.store(true, Ordering::Relaxed);
+                    }
+                    Err(_) => return Err(UNAVAILABLE),
+                }
+            }
+        }
+        let permit = self.permits.acquire_many(DOWNLOAD_LANES.len() as u32).await.expect("download permits never close");
+        request().await.map(|stream| (stream, permit)).map_err(|_| UNAVAILABLE)
+    }
+}
+
+async fn run_download<H: client::Handler>(
+    handle: &client::Handle<H>, channels: &DownloadChannels, job: SshTool, cancel: &Notify,
+    report: impl FnMut(u64, Option<u64>) + Send,
+) -> Result<Vec<u8>, i32> {
+    let deadline = Instant::now() + TRANSFER_TIMEOUT;
+    let (stream, _permit) = tokio::select! {
+        biased;
+        _ = cancel.notified() => return Err(CANCELLED),
+        result = timeout_at(deadline, channels.open(|| request_sftp(handle))) => result.map_err(|_| TIMED_OUT)??,
+    };
+    run_sftp(stream, job, cancel, deadline, report).await
 }
 
 async fn run_files<H: client::Handler>(

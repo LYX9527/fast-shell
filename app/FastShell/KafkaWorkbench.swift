@@ -715,6 +715,11 @@ struct KafkaWorkbench: View {
                                     .font(.system(size: 11, design: .monospaced)).lineLimit(2)
                                     .frame(width: headers[column].1, alignment: .leading)
                                     .help(value).textSelection(.enabled)
+                                    .workbenchContextMenu(headers[column].0) {
+                                        [WorkbenchPopupItem(localized("复制单元格"), icon: "doc.on.doc") {
+                                            KafkaSelectablePreview.copyPlainText(value)
+                                        }]
+                                    }
                             }
                         }.padding(7)
                         if index != rows.count - 1 { KafkaWorkbenchChrome.rule }

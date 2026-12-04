@@ -83,8 +83,8 @@ extension Duration {
     fileprivate var secondsDouble: Double { Double(components.seconds) + Double(components.attoseconds) / 1e18 }
 }
 
-/// One queue per application, never per panel. SFTP uses one file lane per SSH
-/// session; matching the core's global cap keeps separate sessions independent.
+/// One queue per application, never per panel. Only distinct single-file
+/// downloads may overlap within a session; the core also caps transfers globally.
 @MainActor @Observable
 final class TransferQueue {
     typealias Report = @MainActor (SSHTransferProgress) -> Void
@@ -98,9 +98,14 @@ final class TransferQueue {
     private(set) var paused = false
     private let isConnected: @MainActor (UInt64) -> Bool
     private let run: Runner
-    @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var running: [UUID: Running] = [:]
     @ObservationIgnored private var settlements: [UUID: Settlement] = [:]
     static let capacity = 512
+
+    private struct Running {
+        let request: TransferRequest
+        let task: Task<Void, Never>
+    }
     private let limit = TransferQueue.capacity
 
     init(isConnected: @escaping @MainActor (UInt64) -> Bool, run: @escaping Runner) {
@@ -145,7 +150,7 @@ final class TransferQueue {
         case .queued: finish(id, state: .cancelled)
         case .running:
             jobs[index].state = .cancelling
-            running[id]?.cancel()
+            running[id]?.task.cancel()
         default: break
         }
     }
@@ -161,7 +166,7 @@ final class TransferQueue {
                 finish(job.id, state: .failed(WorkbenchLocalization.string("SSH 会话已结束，未开始传输。")))
             } else if let index = jobs.firstIndex(where: { $0.id == job.id }) {
                 jobs[index].sessionEnded = true
-                running[job.id]?.cancel()
+                running[job.id]?.task.cancel()
             }
         }
         pump()
@@ -237,10 +242,34 @@ final class TransferQueue {
         }
     }
 
+    private func canStart(_ request: TransferRequest) -> Bool {
+        var sibling: TransferRequest?
+        for entry in running.values where entry.request.session == request.session {
+            guard sibling == nil else { return false }
+            sibling = entry.request
+        }
+        guard let sibling else { return true }
+        guard request.direction == .download, request.kind == .file,
+              sibling.direction == .download, sibling.kind == .file else { return false }
+        // Compare basenames conservatively, even in different folders: folders may be
+        // aliases, and the destination volume may fold case or Unicode representations.
+        return Self.downloadName(request.name) != Self.downloadName(sibling.name)
+    }
+
+    private static func downloadName(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+    }
+
     private func pump() {
         guard !paused else { return }
-        while running.count < 3,
-              let index = jobs.firstIndex(where: { $0.state == .queued && !activeSessions.contains($0.request.session) }) {
+        while running.count < 3 {
+            // An exclusive task or a conflicting destination remains ahead of later
+            // requests on its session, but need not block another connection.
+            var seen: Set<UInt64> = []
+            guard let index = jobs.firstIndex(where: {
+                $0.state == .queued && seen.insert($0.request.session).inserted && canStart($0.request)
+            }) else { return }
             let job = jobs[index]
             guard isConnected(job.request.session) else {
                 finish(job.id, state: .failed(WorkbenchLocalization.string("SSH 会话已结束，未开始传输。")))
@@ -248,8 +277,8 @@ final class TransferQueue {
             }
             jobs[index].state = .running
             jobs[index].started = .now
-            activeSessions.insert(job.request.session)
-            running[job.id] = Task { [weak self] in await self?.execute(job) }
+            if !activeSessions.contains(job.request.session) { activeSessions.insert(job.request.session) }
+            running[job.id] = Running(request: job.request, task: Task { [weak self] in await self?.execute(job) })
         }
     }
 
@@ -278,7 +307,10 @@ final class TransferQueue {
 
     private func finish(_ id: UUID, state: TransferJob.State, savedDownloadURL: URL? = nil) {
         guard let index = jobs.firstIndex(where: { $0.id == id && !$0.state.terminal }) else { return }
-        if running.removeValue(forKey: id) != nil { activeSessions.remove(jobs[index].request.session) }
+        let session = jobs[index].request.session
+        if running.removeValue(forKey: id) != nil, !running.values.contains(where: { $0.request.session == session }) {
+            activeSessions.remove(session)
+        }
         pendingCount -= 1
         jobs[index].state = state
         jobs[index].savedDownloadURL = savedDownloadURL

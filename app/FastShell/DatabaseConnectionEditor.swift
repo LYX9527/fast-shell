@@ -89,7 +89,7 @@ private struct JDBCConnectionEditor: View {
         _group = State(initialValue: groups.contains { $0.id == groupID } ? groupID : nil)
         _icon = State(initialValue: initial?.icon ?? .database)
         _host = State(initialValue: initial?.host ?? "")
-        _port = State(initialValue: initial.flatMap { $0.engine.port == $0.port ? nil : String($0.port) } ?? "")
+        _port = State(initialValue: initial.flatMap { $0.engine.defaultPort(for: $0.tls) == $0.port ? nil : String($0.port) } ?? "")
         _database = State(initialValue: initial?.database ?? "")
         _user = State(initialValue: initial?.user ?? "")
         _tls = State(initialValue: initial?.tls ?? .automatic)
@@ -132,10 +132,10 @@ private struct JDBCConnectionEditor: View {
             case .ca: selectCA(file)
             }
         }
-        .onChange(of: engine) { _, _ in
+        .onChange(of: engine) { _, next in
             database = ""
             port = ""
-            tls = .automatic
+            tls = next.defaultTLS
             trustedCA = nil
             message = nil
         }
@@ -196,8 +196,20 @@ private struct JDBCConnectionEditor: View {
 
     private var networkFields: some View {
         Group {
-            field("主机") { WorkbenchField(label: WorkbenchLocalization.string("主机", locale: locale), text: $host, placeholder: WorkbenchLocalization.string("DNS 名称、IPv4 或 IPv6", locale: locale)) }
-            field("端口") { WorkbenchField(label: WorkbenchLocalization.string("端口", locale: locale), text: $port, placeholder: String(engine.port ?? 0)) }
+            field("主机") { WorkbenchField(label: WorkbenchLocalization.string("主机", locale: locale), text: $host, placeholder: engine.loopbackOnly ? "127.0.0.1 / ::1" : WorkbenchLocalization.string("DNS 名称、IPv4 或 IPv6", locale: locale)) }
+            field("端口") { WorkbenchField(label: WorkbenchLocalization.string("端口", locale: locale), text: $port, placeholder: String(engine.defaultPort(for: tls) ?? 0)) }
+            if engine.requiresLocalDriver {
+                field(targetLabel) {
+                    WorkbenchField(label: WorkbenchLocalization.string(targetLabel, locale: locale), text: $database,
+                                   placeholder: WorkbenchLocalization.string(targetPlaceholder, locale: locale))
+                }
+                if let hint = targetHint {
+                    field(nil) {
+                        Text(hint).font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             field("用户名") { WorkbenchField(label: WorkbenchLocalization.string("用户名", locale: locale), text: $user, placeholder: WorkbenchLocalization.string("数据库用户名", locale: locale)) }
             field("密码") {
                 HStack(spacing: 6) {
@@ -212,7 +224,7 @@ private struct JDBCConnectionEditor: View {
             if !password.isEmpty || !usesSavedPassword {
                 field(nil) { Toggle("加密保存密码", isOn: $remember).toggleStyle(.checkbox) }
             }
-            if let initial, initial.tls != .automatic, tls != .automatic, !advanced {
+            if !engine.requiresLocalDriver, let initial, initial.tls != .automatic, tls != .automatic, !advanced {
                 field(nil) {
                     WorkbenchAction("使用默认连接方式", compact: true, action: useDefaultConnection)
                         .help("沿用当前账号；优先加密，服务器不提供时可能使用明文。")
@@ -224,11 +236,20 @@ private struct JDBCConnectionEditor: View {
     private var advancedFields: some View {
         Group {
             if engine != .sqlite {
-                field("数据库") {
-                    WorkbenchField(label: WorkbenchLocalization.string("数据库（选填）", locale: locale), text: $database, placeholder: WorkbenchLocalization.string("留空列出可访问的数据库", locale: locale))
+                if !engine.requiresLocalDriver {
+                    field("数据库") {
+                        WorkbenchField(label: WorkbenchLocalization.string("数据库（选填）", locale: locale), text: $database, placeholder: WorkbenchLocalization.string("留空列出可访问的数据库", locale: locale))
+                    }
                 }
-                field("连接加密") { WorkbenchDropdown(WorkbenchLocalization.string("连接加密", locale: locale), selection: $tls, choices: tlsChoices.map { ($0, $0.title) }) }
-                if tls == .verify { field("自定义 CA") { caFields } }
+                if !engine.loopbackOnly {
+                    field("连接加密") {
+                        WorkbenchDropdown(WorkbenchLocalization.string("连接加密", locale: locale), selection: $tls,
+                                          choices: engine.connectionTLSModes.map { mode in
+                            (mode, engine.requiresLocalDriver && mode == .local ? WorkbenchLocalization.string("允许非 TLS（仅回环地址）", locale: locale) : mode.title)
+                        })
+                    }
+                }
+                if tls == .verify && engine.acceptsCustomCA { field("自定义 CA") { caFields } }
                 if tls == .automatic || tls == .encryptOnly {
                     field(nil) {
                         Text(tls == .automatic ? "自动模式不校验服务器身份；服务器不提供加密时可能明文连接。公网连接建议验证服务器身份。"
@@ -243,8 +264,30 @@ private struct JDBCConnectionEditor: View {
         }
     }
 
-    private var tlsChoices: [JDBCProfile.TLS] {
-        engine == .mysql ? [.automatic, .verify, .encryptOnly, .local] : [.automatic, .verify, .local]
+    private var targetLabel: LocalizedStringResource {
+        switch engine {
+        case .oracle: "服务名"
+        case .dm: "模式名"
+        default: "数据库"
+        }
+    }
+
+    private var targetHint: LocalizedStringResource? {
+        switch engine {
+        case .dm, .kingbase: "此数据库目前只支持回环地址（127.0.0.1 或 ::1），可配合独立的 SSH 隧道。"
+        case .clickHouse: "使用 ClickHouse 的 HTTP(S) 端口，而非原生 TCP 端口。"
+        case .oracle: "使用 Oracle Thin 服务名，浏览树只显示当前模式。"
+        default: nil
+        }
+    }
+
+    private var targetPlaceholder: LocalizedStringResource {
+        switch engine {
+        case .oracle: "如 FREEPDB1，不支持 SID"
+        case .dm: "要浏览的模式（区分大小写）"
+        case .clickHouse: "如 default"
+        default: "必填数据库名称"
+        }
     }
 
     private func useDefaultConnection() {
@@ -318,7 +361,7 @@ private struct JDBCConnectionEditor: View {
         let title = name.trimmingCharacters(in: .whitespaces).isEmpty ? fallback : name
         let port = port.trimmingCharacters(in: .whitespaces)
         return try JDBCProfile.validate(id: id, name: title.isEmpty ? engine.title : title, engine: engine, host: host,
-                                        port: port.isEmpty ? engine.port.map(String.init) ?? "" : port, database: database,
+                                        port: port.isEmpty ? engine.defaultPort(for: tls).map(String.init) ?? "" : port, database: database,
                                         user: user, tls: tls, groupID: group, trustedCA: tls == .verify ? trustedCA : nil, icon: icon)
     }
 
@@ -378,6 +421,6 @@ private struct JDBCConnectionEditor: View {
                 do { try await work(profile) }
                 catch { message = (error as? JDBCError)?.workbenchDescription(locale: locale) ?? WorkbenchLocalization.string("数据库操作未完成。", locale: locale) }
             }
-        } catch { message = error.localizedDescription }
+        } catch { message = (error as? JDBCError)?.workbenchDescription(locale: locale) ?? error.localizedDescription }
     }
 }

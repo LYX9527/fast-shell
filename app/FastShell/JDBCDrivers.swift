@@ -15,7 +15,9 @@ struct JDBCArtifact: Sendable {
               filename: String(path.split(separator: "/").last!), size: size, digest: digest)
     }
 
-    func valid(at path: URL) -> Bool {
+    func valid(at path: URL) -> Bool { Self.matches(path, size: size, digest: digest) }
+
+    static func matches(_ path: URL, size: Int, digest: String) -> Bool {
         let fd = open(path.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return false }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -35,16 +37,76 @@ struct JDBCArtifact: Sendable {
 }
 
 extension JDBCEngine {
-    var title: String { switch self { case .postgres: "PostgreSQL"; case .mysql: "MySQL"; case .mariadb: "MariaDB"; case .sqlite: "SQLite" } }
-    var symbol: String { switch self { case .postgres: "cylinder.split.1x2"; case .mysql: "cylinder"; case .mariadb: "externaldrive"; case .sqlite: "cylinder.fill" } }
-    var port: UInt16? { switch self { case .postgres: 5432; case .mysql, .mariadb: 3306; case .sqlite: nil } }
-    var version: String { switch self { case .postgres: "42.7.15"; case .mysql: "9.7.0"; case .mariadb: "3.5.8"; case .sqlite: "3.54.1.0" } }
+    var title: String {
+        switch self {
+        case .postgres: "PostgreSQL"
+        case .mysql: "MySQL"
+        case .mariadb: "MariaDB"
+        case .sqlite: "SQLite"
+        case .sqlServer: "SQL Server"
+        case .oracle: "Oracle"
+        case .clickHouse: "ClickHouse"
+        case .dm: "DM"
+        case .kingbase: "KingbaseES"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .postgres: "cylinder.split.1x2"
+        case .mariadb: "externaldrive"
+        case .sqlite: "cylinder.fill"
+        default: "cylinder"
+        }
+    }
+
+    var port: UInt16? {
+        switch self {
+        case .postgres: 5432
+        case .mysql, .mariadb: 3306
+        case .sqlite: nil
+        case .sqlServer: 1433
+        case .oracle: 1521
+        case .clickHouse: 8443
+        case .dm: 5236
+        case .kingbase: 54321
+        }
+    }
+
+    func defaultPort(for tls: JDBCTLS) -> UInt16? {
+        if self == .clickHouse && tls == .local { return 8123 }
+        if self == .oracle && tls == .verify { return 2484 }
+        return port
+    }
+
+    var version: String {
+        switch self {
+        case .postgres: "42.7.15"
+        case .mysql: "9.7.0"
+        case .mariadb: "3.5.8"
+        case .sqlite: "3.54.1.0"
+        default: "local" // Separate location, not a vendor version.
+        }
+    }
+
+    var localDriverDetail: LocalizedStringResource {
+        switch self {
+        case .sqlServer: "导入支持 Java 21 的 Microsoft JDBC 驱动 JAR。"
+        case .oracle: "导入支持 Java 21 的 Oracle Thin JDBC 驱动 JAR（无需钱包）。"
+        case .clickHouse: "导入 ClickHouse JDBC v2 的 all JAR（包含依赖）。"
+        case .dm: "导入支持 Java 21 的达梦 DM8 JDBC 驱动 JAR。"
+        case .kingbase: "导入支持 Java 21 的 KingbaseES JDBC 驱动 JAR。"
+        default: ""
+        }
+    }
+
     var license: String {
         switch self {
         case .postgres: "BSD 2-Clause"
         case .mysql: "GPLv2 + Universal FOSS Exception"
         case .mariadb: "LGPL-2.1-or-later"
         case .sqlite: "Apache-2.0 / SQLite public domain"
+        default: ""
         }
     }
     var artifacts: [JDBCArtifact] {
@@ -71,6 +133,7 @@ extension JDBCEngine {
         case .sqlite:
             return [.maven("org/xerial/sqlite-jdbc/3.54.1.0/sqlite-jdbc-3.54.1.0.jar", size: 12_132_578,
                            digest: "f8dce420a6016278497f4f0560f65602b9db858de141b541cf91a4644ebe4639"), slf4j]
+        default: return []
         }
     }
 }
@@ -80,6 +143,18 @@ actor JDBCDriverStore {
         case missing, ready, invalid
         var title: String { switch self { case .missing: WorkbenchLocalization.string("未安装"); case .ready: WorkbenchLocalization.string("已安装"); case .invalid: WorkbenchLocalization.string("校验失败") } }
     }
+
+    private struct ImportReceipt: Codable {
+        let version: Int
+        let engine: JDBCEngine
+        let size: Int
+        let sha256: String
+    }
+
+    private static let maxJarBytes = 128 * 1024 * 1024
+    private static let importedJar = "driver.jar"
+    private static let importReceipt = "receipt.json"
+    private static let badJar = JDBCError(localizing: "不是此数据库可用的 JDBC 驱动 JAR，或该文件超过 128 MiB、包含外部依赖路径。")
 
     static let runtimeName = "Temurin 21.0.13.1+2"
     private static let runtimeFolder = "jdk-21.0.13.1+2-jre"
@@ -125,9 +200,91 @@ actor JDBCDriverStore {
         } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) { return .missing }
         catch { return .invalid }
         if let engine {
+            if engine.requiresLocalDriver { return verifiedImport(at: directory, engine: engine) ? .ready : .invalid }
             return engine.artifacts.allSatisfy { $0.valid(at: directory.appendingPathComponent($0.filename)) } ? .ready : .invalid
         }
         return Self.verifyRuntime(directory) ? .ready : .invalid
+    }
+
+    private static func verifiedImport(at directory: URL, engine: JDBCEngine) -> Bool {
+        // The JAR manifest may refer to optional sibling dependencies. No additional files are allowed on this classpath.
+        guard let contents = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
+              Set(contents) == [importedJar, importReceipt] else { return false }
+        let fd = open(directory.appendingPathComponent(importReceipt).path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, (1...4096).contains(info.st_size),
+              let bytes = try? handle.read(upToCount: 4097), bytes.count == info.st_size,
+              let receipt = try? JSONDecoder().decode(ImportReceipt.self, from: bytes),
+              receipt.version == 1, receipt.engine == engine, (1...maxJarBytes).contains(receipt.size),
+              receipt.sha256.utf8.count == 64, receipt.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { return false }
+        return JDBCArtifact.matches(directory.appendingPathComponent(importedJar), size: receipt.size, digest: receipt.sha256)
+    }
+
+    func importDriver(_ engine: JDBCEngine, from file: URL) throws {
+        guard engine.requiresLocalDriver else { throw Self.badJar }
+        guard !installing else { throw JDBCError(localizing: "请等待安装完成。") }
+        guard try status(engine) == .missing else { throw JDBCError(localizing: "请先移除现有的本地 JDBC 驱动，再导入。") }
+        guard let java = try verifiedJavaExecutable() else { throw JDBCError(localizing: "导入 JDBC 驱动前，请先安装共享 Java 运行时。") }
+        guard let bridge = Bundle.main.url(forResource: "FastShellJDBC", withExtension: "jar") else {
+            throw JDBCError(localizing: "缺少 FastShell JDBC 工作进程。请重新安装应用。")
+        }
+        guard !bridge.path.contains(":") else { throw JDBCError(localizing: "JDBC 工作进程路径不能包含冒号。") }
+        guard file.isFileURL, file.pathExtension.lowercased() == "jar" else { throw Self.badJar }
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw Self.badJar }
+        let source = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              (1...Int64(Self.maxJarBytes)).contains(info.st_size) else { throw Self.badJar }
+
+        let target = try location(engine)
+        let parent = target.deletingLastPathComponent()
+        let fm = FileManager.default
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let stage = try JDBCScratch(parent: parent, prefix: ".import")
+        let directory = stage.url.appendingPathComponent("driver", isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let jar = directory.appendingPathComponent(Self.importedJar)
+        guard fm.createFile(atPath: jar.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
+        let dest = try FileHandle(forWritingTo: jar)
+        defer { try? dest.close() }
+        var size = 0
+        var hash = SHA256()
+        while let chunk = try source.read(upToCount: 131_072), !chunk.isEmpty {
+            try Task.checkCancellation()
+            size += chunk.count
+            guard size <= info.st_size else { throw Self.badJar }
+            try dest.write(contentsOf: chunk)
+            hash.update(data: chunk)
+        }
+        guard size == info.st_size else { throw Self.badJar }
+        try dest.synchronize()
+
+        let probe = Process()
+        probe.executableURL = java
+        probe.currentDirectoryURL = stage.url
+        probe.arguments = ["-Xmx128m", "-Djava.io.tmpdir=\(stage.url.path)", "-cp", bridge.path,
+                           "fastshell.jdbc.Worker", "--inspect-driver", engine.rawValue, jar.path]
+        probe.environment = ["PATH": "/usr/bin:/bin", "HOME": stage.url.path]
+        probe.standardInput = FileHandle.nullDevice
+        probe.standardOutput = FileHandle.nullDevice
+        probe.standardError = FileHandle.nullDevice
+        try probe.run()
+        probe.waitUntilExit()
+        guard probe.terminationStatus == 0 else { throw Self.badJar }
+
+        let receipt = ImportReceipt(version: 1, engine: engine, size: size,
+                                    sha256: hash.finalize().map { String(format: "%02x", $0) }.joined())
+        let receiptURL = directory.appendingPathComponent(Self.importReceipt)
+        try JSONEncoder().encode(receipt).write(to: receiptURL)
+        guard chmod(receiptURL.path, 0o600) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        try Task.checkCancellation()
+        try fm.moveItem(at: directory, to: target) // Publish both files atomically; never overwrite a driver.
     }
 
     private static func verifyRuntime(_ path: URL) -> Bool {
@@ -148,6 +305,7 @@ actor JDBCDriverStore {
     }
 
     func install(_ engine: JDBCEngine?) async throws {
+        guard engine?.requiresLocalDriver != true else { throw JDBCError(localizing: "此数据库需要导入本地 JDBC 驱动 JAR。") }
         guard !installing else { throw JDBCError(localizing: "已有驱动正在下载。") }
         installing = true
         defer { installing = false }
@@ -201,7 +359,8 @@ actor JDBCDriverStore {
             throw JDBCError(localizing: "缺少 FastShell JDBC 工作进程。请重新安装应用。")
         }
         let directory = try location(engine)
-        let jars = [bridge] + engine.artifacts.map { directory.appendingPathComponent($0.filename) }
+        let filenames = engine.requiresLocalDriver ? [Self.importedJar] : engine.artifacts.map(\.filename)
+        let jars = [bridge] + filenames.map { directory.appendingPathComponent($0) }
         guard jars.allSatisfy({ !$0.path.contains(":") }) else { throw JDBCError(localizing: "JDBC 工作进程路径不能包含冒号。") }
         return JDBCLaunch(java: try location(nil).appendingPathComponent("Contents/Home/bin/java"),
                           classpath: jars.map(\.path).joined(separator: ":"), engine: engine)

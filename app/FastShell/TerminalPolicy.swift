@@ -57,6 +57,12 @@ struct TerminalOutputFilter {
                         if c1Terminator && discardedC2 { dropPayloadSuffix(0xc2) }
                         if directoryPayload.starts(with: [0x37, 0x3b]) {
                             remoteDirectory = directoryOverflow ? nil : Self.decodeDirectory(directoryPayload.dropFirst(2))
+                        } else if !directoryOverflow, Self.isSemanticMarker(directoryPayload) {
+                            // Only bounded, option-free prompt markers reach the renderer. In
+                            // particular, do not permit remote prompt mouse/cursor directives.
+                            output += [0x1b, 0x5d]
+                            output += directoryPayload
+                            output.append(7)
                         }
                     }
                     directoryPayload.removeAll(keepingCapacity: true)
@@ -76,15 +82,28 @@ struct TerminalOutputFilter {
     }
 
     private mutating func captureDirectoryByte(_ byte: UInt8) {
-        // Keep at most one bounded OSC 7. Other remote control strings are never forwarded.
+        // OSC 7 can carry a bounded path. Option-free OSC 133 is much shorter.
         guard !directoryOverflow else { return }
-        switch directoryPayload.count {
-        case 0 where byte != 0x37, 1 where byte != 0x3b:
-            directoryOverflow = true
-        case 0..<4097:
-            directoryPayload.append(byte)
-        default:
-            directoryOverflow = true
+        let count = directoryPayload.count
+        if count == 0 {
+            directoryOverflow = byte != 0x37 && byte != 0x31
+        } else if directoryPayload.first == 0x37 {
+            directoryOverflow = (count == 1 && byte != 0x3b) || count >= 4098
+        } else {
+            let prefix: [UInt8] = [0x31, 0x33, 0x33, 0x3b]
+            directoryOverflow = count >= 12 || (count < prefix.count && byte != prefix[count])
+        }
+        if !directoryOverflow { directoryPayload.append(byte) }
+    }
+
+    private static func isSemanticMarker(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count >= 5, bytes.starts(with: [0x31, 0x33, 0x33, 0x3b]) else { return false }
+        switch bytes[4] {
+        case 0x41, 0x42, 0x43: return bytes.count == 5 // A, B, C
+        case 0x44: // D, optionally followed by a decimal exit status.
+            return bytes.count == 5 || ((7...9).contains(bytes.count) && bytes[5] == 0x3b
+                && bytes[6...].allSatisfy { (0x30...0x39).contains($0) })
+        default: return false
         }
     }
 
@@ -188,6 +207,18 @@ enum TerminalPromptDirectory {
         case 0x30...0x39, 0x41...0x5a, 0x61...0x7a: true
         default: false
         }
+    }
+}
+
+enum TerminalCommandText {
+    static func accepts(_ text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespaces).isEmpty && text.utf8.count <= 4096
+            && text.unicodeScalars.allSatisfy {
+                switch $0.properties.generalCategory {
+                case .control, .privateUse, .lineSeparator, .paragraphSeparator: false
+                default: true
+                }
+            }
     }
 }
 

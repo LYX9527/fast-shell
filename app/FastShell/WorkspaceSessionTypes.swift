@@ -131,6 +131,7 @@ struct SessionTab: Identifiable {
     var lastRemoteDirectory: String?
     var previousTerminal: TerminalSurface?
     var failure: SSHFailureDetails?
+    var isExternalTerminal = false
 }
 
 struct SSHFailureDetails {

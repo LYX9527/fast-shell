@@ -26,7 +26,7 @@ final class ConnectionFactory {
 
     static X509Certificate readCustomCa(Engine engine, DataInputStream in, int tls) throws IOException, Rejected {
         if (in.available() == 0) return null; // Legacy CONNECT has no extension.
-        if (engine == Engine.SQLITE || tls != TLS_VERIFY || in.available() < Integer.BYTES) {
+        if (engine == Engine.SQLITE || engine.importedDriver() || tls != TLS_VERIFY || in.available() < Integer.BYTES) {
             throw new Rejected(ERROR_CUSTOM_CA);
         }
         int length = in.readInt(); // A u32 above Integer.MAX_VALUE is also out of range.
@@ -104,6 +104,7 @@ final class ConnectionFactory {
             }
             boolean local = tls == TLS_LOOPBACK_PLAINTEXT;
             if (local && !Set.of("127.0.0.1", "::1").contains(host)) throw new Rejected(ERROR_INVALID);
+            if (engine.importedDriver()) validateImported(engine, host, database, user, tls, ca);
             properties.setProperty("user", user);
             properties.setProperty("password", password);
             String endpoint = (host.contains(":") ? "[" + host + "]" : host) + ":" + port;
@@ -163,6 +164,44 @@ final class ConnectionFactory {
                     properties.setProperty("connectTimeout", "8000");
                     properties.setProperty("socketTimeout", "20000");
                 }
+                case SQLSERVER -> {
+                    // The Microsoft JDBC URL parser uses semicolon-delimited properties. Keep the database and credentials out of it.
+                    url = "jdbc:sqlserver://" + (host.contains(":") ? "" : endpoint);
+                    if (host.contains(":")) {
+                        properties.setProperty("serverName", host);
+                        properties.setProperty("portNumber", Integer.toString(port));
+                    }
+                    properties.setProperty("databaseName", database);
+                    properties.setProperty("encrypt", Boolean.toString(!local));
+                    properties.setProperty("trustServerCertificate", "false");
+                    properties.setProperty("loginTimeout", "8");
+                    properties.setProperty("socketTimeout", "20000");
+                }
+                case ORACLE -> {
+                    // A service name only: never accept a SID URL, TNS alias or caller-provided Oracle Net descriptor.
+                    String protocol = local ? "TCP" : "TCPS";
+                    url = "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=" + protocol + ")(HOST=" + host +
+                            ")(PORT=" + port + "))(CONNECT_DATA=(SERVICE_NAME=" + database + "))" +
+                            (local ? "" : "(SECURITY=(SSL_SERVER_DN_MATCH=YES))") + ")";
+                    properties.setProperty("oracle.net.ssl_server_dn_match", "true");
+                    properties.setProperty("oracle.net.CONNECT_TIMEOUT", "8000");
+                    properties.setProperty("oracle.jdbc.ReadTimeout", "20000");
+                }
+                case CLICKHOUSE -> {
+                    // The shaded ClickHouse JDBC v2 driver uses HTTP(S), not the native TCP protocol.
+                    url = "jdbc:clickhouse:" + (local ? "http" : "https") + "://" + endpoint + "/" + database;
+                    properties.setProperty("sslmode", "strict");
+                    properties.setProperty("connection_timeout", "8000");
+                    properties.setProperty("socket_timeout", "20000");
+                    properties.setProperty("clickhouse.jdbc.v1", "false");
+                }
+                case DM -> url = "jdbc:dm://" + endpoint;
+                case KINGBASE -> {
+                    url = "jdbc:kingbase8://" + endpoint + "/" + database;
+                    properties.setProperty("sslmode", "disable");
+                    properties.setProperty("connectTimeout", "8");
+                    properties.setProperty("socketTimeout", "20");
+                }
                 default -> throw new Rejected(ERROR_INVALID);
             }
         }
@@ -178,8 +217,8 @@ final class ConnectionFactory {
                 properties.setProperty("fallbackToSystemTrustStore", "false");
             }
             Driver driver;
-            try { driver = (Driver) Class.forName(engine.driverClass).getDeclaredConstructor().newInstance(); }
-            catch (ReflectiveOperationException ex) { throw new Rejected(ERROR_DRIVER); }
+            try { driver = Class.forName(engine.driverClass).asSubclass(Driver.class).getDeclaredConstructor().newInstance(); }
+            catch (ReflectiveOperationException | ClassCastException ex) { throw new Rejected(ERROR_DRIVER); }
             try {
                 opened = driver.connect(url, properties);
             } catch (SQLException ex) {
@@ -211,6 +250,23 @@ final class ConnectionFactory {
             properties.remove("password");
             deleteTrustStore(trustStore);
             if (opened != null && !accepted) try { opened.close(); } catch (SQLException ignored) { }
+        }
+    }
+
+    private static void validateImported(Engine engine, String host, String database, String user, int tls, X509Certificate ca)
+            throws Rejected {
+        if (tls != TLS_VERIFY && tls != TLS_LOOPBACK_PLAINTEXT) throw new Rejected(ERROR_INVALID);
+        // These variants have no verified TLS configuration in this slice. Never silently downgrade an external connection.
+        if ((engine == Engine.DM || engine == Engine.KINGBASE) && tls != TLS_LOOPBACK_PLAINTEXT) throw new Rejected(ERROR_INVALID);
+        if (ca != null) throw new Rejected(ERROR_CUSTOM_CA);
+        if (user.codePoints().anyMatch(Character::isISOControl) || database.isBlank() || encodedSize(database) > 516
+                || database.codePoints().anyMatch(Character::isISOControl)) throw new Rejected(ERROR_INVALID);
+        if ((engine == Engine.ORACLE || engine == Engine.CLICKHOUSE || engine == Engine.KINGBASE)
+                && !database.matches("[A-Za-z0-9_][A-Za-z0-9_.-]*")) throw new Rejected(ERROR_INVALID);
+        if (host.contains(":")) {
+            // A colon can reach this lookup only in the already validated literal IPv6 alphabet. No DNS lookup occurs.
+            try { java.net.InetAddress.getByName(host); }
+            catch (java.net.UnknownHostException ex) { throw new Rejected(ERROR_INVALID); }
         }
     }
 

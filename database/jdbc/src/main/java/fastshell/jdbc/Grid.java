@@ -2,6 +2,7 @@ package fastshell.jdbc;
 
 import java.io.*;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.*;
 
@@ -35,7 +36,14 @@ final class Grid {
     }
 
     QueryResult preview(ObjectRef object) throws SQLException, Rejected, IOException {
-        return execute("SELECT * FROM " + catalog.qualifiedName(object) + " LIMIT 101", true);
+        String table = catalog.qualifiedName(object);
+        String sql = switch (session.engine) {
+            case SQLSERVER -> "SELECT TOP (101) * FROM " + table;
+            case ORACLE -> "SELECT * FROM " + table + " FETCH FIRST 101 ROWS ONLY";
+            case DM -> "SELECT * FROM " + table + " WHERE ROWNUM <= 101";
+            default -> "SELECT * FROM " + table + " LIMIT 101";
+        };
+        return execute(sql, true);
     }
 
     private void streamRows(Statement statement) throws SQLException {
@@ -49,8 +57,11 @@ final class Grid {
         if (sqlite && !sql.stripLeading().matches("(?is)(SELECT|WITH)\\b.*")) throw new Rejected(ERROR_READ_ONLY);
         int limit = preview ? 100 : ROW_MAX;
         try (var statement = session.connection().createStatement()) {
-            statement.setMaxRows(limit + 1);
-            statement.setQueryTimeout(15);
+            if (!preview || !session.engine.importedDriver()) {
+                try { statement.setMaxRows(limit + 1); }
+                catch (SQLFeatureNotSupportedException ex) { if (!session.engine.importedDriver()) throw ex; }
+            }
+            session.queryTimeout(statement);
             if (preview) streamRows(statement);
             if (sqlite) try (var result = statement.executeQuery(sql)) { return rows.records(result, limit); }
             if (!statement.execute(sql)) return new QueryResult(List.of(), List.of(), false, statement.getLargeUpdateCount());
@@ -98,7 +109,7 @@ final class Grid {
             ordered.set(column);
         }
         for (int key : shape.key()) if (!ordered.get(key)) order.add(shape.column(key) + " ASC");
-        String statementSQL = sql.append(order).append(" LIMIT ? OFFSET ?").toString();
+        String statementSQL = pageSQL(sql.toString(), order.toString(), names.toString(), shape, size + 1, offset);
         int previewSize = includeSQL ? encodedSize(statementSQL) : 0;
         if (previewSize > REPLY_MAX / 2) throw new Rejected(ERROR_RANGE);
         var writable = new BitSet(shape.columns().size());
@@ -123,10 +134,12 @@ final class Grid {
             streamRows(statement);
             int parameter = 1;
             for (Object value : bindings) values.bind(statement, parameter++, value);
-            statement.setInt(parameter++, size + 1);
-            statement.setInt(parameter, offset);
+            if (!session.engine.importedDriver()) {
+                statement.setInt(parameter++, size + 1);
+                statement.setInt(parameter, offset);
+            }
             try (var resultSet = statement.executeQuery()) {
-                result = rows.records(resultSet, size, reserved, completeCells, deleteTokens);
+                result = rows.records(resultSet, size, reserved, maySnapshot ? completeCells : null, deleteTokens);
             }
         }
         int columns = shape.columns().size();
@@ -179,6 +192,29 @@ final class Grid {
         writeResult(out, result);
     }
 
+    private String pageSQL(String select, String order, String projection, TableShape shape, int limit, int offset) {
+        // These two integers come from bounded protocol fields, never from free-form SQL.
+        return switch (session.engine) {
+            case SQLSERVER, ORACLE -> select +
+                    (session.engine == Engine.SQLSERVER && order.isEmpty() ? " ORDER BY (SELECT NULL)" : order) +
+                    " OFFSET " + offset + " ROWS FETCH NEXT " + limit + " ROWS ONLY";
+            case DM -> {
+                // DM's Oracle-compatible ROWNUM avoids depending on a LIMIT compatibility mode.
+                // Pick an internal alias that cannot shadow a real column, even on case-insensitive installations.
+                var names = new HashSet<String>();
+                for (Column column : shape.columns()) names.add(column.name().toUpperCase(Locale.ROOT));
+                String rowNumber = "FS$ROWNUM";
+                for (int i = 1; names.contains(rowNumber); i++) rowNumber = "FS$ROWNUM" + i;
+                String alias = TableShape.quote(rowNumber, shape.quote());
+                yield "SELECT " + projection + " FROM (SELECT fs_source.*, ROWNUM " + alias +
+                        " FROM (" + select + order + ") fs_source WHERE ROWNUM <= " + (offset + limit) +
+                        ") fs_page WHERE " + alias + " > " + offset + " ORDER BY " + alias;
+            }
+            case CLICKHOUSE, KINGBASE -> select + order + " LIMIT " + limit + " OFFSET " + offset;
+            default -> select + order + " LIMIT ? OFFSET ?";
+        };
+    }
+
     private String filter(TableShape shape, Filter f, List<Object> bindings) throws Rejected {
         int index = bounded(f.column, 0, shape.columns().size() - 1);
         Column column = shape.columns().get(index);
@@ -189,9 +225,12 @@ final class Grid {
             case 10 -> name + " IS NOT NULL";
             case 6, 7, 8, 12 -> {
                 if (column.type() != ValueType.TEXT) throw new Rejected(ERROR_FILTER_VALUE);
-                String value = f.first.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+                boolean clickHouse = session.engine == Engine.CLICKHOUSE;
+                String value = clickHouse ? f.first.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") :
+                        f.first.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+                if (session.engine == Engine.SQLSERVER) value = value.replace("[", "![");
                 bindings.add((f.op == 7 ? "" : "%") + value + (f.op == 8 ? "" : "%"));
-                yield name + (f.op == 12 ? " NOT LIKE ? ESCAPE '!'" : " LIKE ? ESCAPE '!'");
+                yield name + (f.op == 12 ? " NOT LIKE ?" : " LIKE ?") + (clickHouse ? "" : " ESCAPE '!'");
             }
             case 11 -> {
                 bindings.add(values.value(column, f.first));

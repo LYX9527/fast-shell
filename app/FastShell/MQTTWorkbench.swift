@@ -14,6 +14,7 @@ struct MQTTWorkbench: View {
     @State private var historyDirection = HistoryDirection.all
     @State private var historyTopic = ""
     @State private var historyPayload = ""
+    @State private var expandedHistory: Set<UUID> = []
 
     private var canAct: Bool { session.phase == .connected && session.canChangeSubscriptions }
     private var filteredHistory: [MQTTHistoryItem] {
@@ -191,16 +192,24 @@ struct MQTTWorkbench: View {
                 if matches.isEmpty {
                     Text("没有消息符合当前筛选条件。").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                 } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(matches) { item in
-                            historyRow(item)
-                            rule
+                    // An independently bounded viewport keeps off-screen log rows out of layout.
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(matches) { item in
+                                historyRow(item)
+                                rule
+                            }
                         }
                     }
+                    .frame(height: 300)
+                    .accessibilityLabel("消息记录")
                     .background(PanelPalette.listing)
                     .tint(PanelPalette.accent)
                 }
             }
+        }
+        .onChange(of: session.history.last?.id) {
+            if !expandedHistory.isEmpty { expandedHistory.formIntersection(session.history.map(\.id)) }
         }
     }
 
@@ -235,17 +244,21 @@ struct MQTTWorkbench: View {
     }
 
     private func historyRow(_ item: MQTTHistoryItem) -> some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: item.topic).textSelection(.enabled)
-                Text(verbatim: historyEncoding.render(item, empty: localized("空负载")))
-                    .foregroundStyle(PanelPalette.ink).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if item.payload.count < item.byteCount {
-                    Text("仅显示前 \(item.payload.count) 字节").foregroundStyle(PanelPalette.warning)
+        DisclosureGroup(isExpanded: Binding(get: { expandedHistory.contains(item.id) }, set: {
+            if $0 { expandedHistory.insert(item.id) } else { expandedHistory.remove(item.id) }
+        })) {
+            if expandedHistory.contains(item.id) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: item.topic).textSelection(.enabled)
+                    Text(verbatim: historyEncoding.render(item, empty: localized("空负载")))
+                        .foregroundStyle(PanelPalette.ink).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if item.payload.count < item.byteCount {
+                        Text("仅显示前 \(item.payload.count) 字节").foregroundStyle(PanelPalette.warning)
+                    }
                 }
+                .font(.system(size: 11, design: .monospaced)).padding(.vertical, 5)
             }
-            .font(.system(size: 11, design: .monospaced)).padding(.vertical, 5)
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 7) {

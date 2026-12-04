@@ -517,6 +517,11 @@ final class TerminalSurface: TerminalViewDelegate {
     private(set) var directoryReport: TerminalDirectoryReport?
     private var filter = TerminalOutputFilter()
     private var lastSize: TerminalSize?
+    private var capture: TerminalRecording?
+    private var captureStart: TimeInterval = 0
+    var recordingStatus: (isRecording: Bool, bytes: Int, truncated: Bool) {
+        (capture != nil, capture?.byteCount ?? 0, capture?.truncated ?? false)
+    }
     private var awaitingInputEcho = false
     private var promptDirectoryUser: String?
     private var promptDirectoryTask: Task<Void, Never>?
@@ -594,6 +599,7 @@ final class TerminalSurface: TerminalViewDelegate {
                                  font: settings.resolvedFont, options: options)
         view.terminalDelegate = self
         view.linkReporting = .none
+        view.semanticPromptClickBehavior = .disabled
         view.bellStyle = .none
         view.copyOnSelect = .off
         view.configureFind()
@@ -622,11 +628,50 @@ final class TerminalSurface: TerminalViewDelegate {
     func feed(_ bytes: [UInt8]) {
         let printable = filter.process(bytes)
         if !printable.isEmpty {
+            if capture != nil, capture?.truncated == false {
+                let elapsed = (ProcessInfo.processInfo.systemUptime - captureStart) * 1000
+                capture?.append(printable, at: UInt32(max(0, min(Double(UInt32.max), elapsed))))
+            }
             view.feed(byteArray: printable[...])
             awaitingInputEcho = false
         }
         if let reported = currentRemoteDirectory { recordDirectory(reported) }
         else if !printable.isEmpty { samplePromptDirectory() }
+    }
+
+    func startRecording() {
+        guard capture == nil, view.acceptsShellInput else { return }
+        captureStart = ProcessInfo.processInfo.systemUptime
+        capture = TerminalRecording(rows: lastSize?.rows ?? 24, columns: lastSize?.cols ?? 80)
+    }
+
+    func stopRecording() -> TerminalRecording? {
+        let result = capture
+        capture = nil
+        return result
+    }
+
+    func jumpToPrompt(previous: Bool) {
+        if let row = previous ? view.previousSemanticPromptRow() : view.nextSemanticPromptRow() {
+            view.scrollTo(row: row)
+        } else {
+            view.onNotice?(WorkbenchLocalization.string("没有可跳转的命令标记。请确认 Shell 已启用 OSC 133 集成。"))
+        }
+    }
+
+    func selectCommandOutput() {
+        if !view.selectSemanticCommandOutput() {
+            view.onNotice?(WorkbenchLocalization.string("当前没有可选择的命令输出。"))
+        }
+    }
+
+    func commandBytes(_ text: String, submit: Bool) -> [UInt8]? {
+        guard view.acceptsShellInput, !view.hasMarkedText(), TerminalCommandText.accepts(text),
+              let state = view.terminalInputStateSnapshot(),
+              !state.isAlternateBuffer, !state.applicationCursor, !state.applicationKeypad,
+              state.mouseMode == .off, state.keyboardEnhancementFlags.isEmpty else { return nil }
+        let payload = state.bracketedPasteMode ? "\u{1b}[200~\(text)\u{1b}[201~" : text
+        return Array((payload + (submit ? "\r" : "")).utf8)
     }
 
     func showFind() {

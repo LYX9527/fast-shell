@@ -35,7 +35,10 @@ final class Catalog {
     }
 
     private String catalog() throws SQLException {
-        return session.engine == Engine.SQLITE ? null : session.connection().getCatalog();
+        return switch (session.engine) {
+            case SQLITE, ORACLE, DM, CLICKHOUSE -> null;
+            default -> session.connection().getCatalog();
+        };
     }
 
     void writeDatabases(DataOutputStream out) throws SQLException, IOException {
@@ -74,24 +77,49 @@ final class Catalog {
     }
 
     void writeObjects(DataOutputStream out, boolean includeComments) throws SQLException, IOException {
+        if (session.engine == Engine.CLICKHOUSE) {
+            try (var statement = session.prepared("""
+                    SELECT database AS TABLE_CAT, '' AS TABLE_SCHEM, name AS TABLE_NAME,
+                           multiIf(engine = 'MaterializedView', 'MATERIALIZED VIEW', endsWith(engine, 'View'), 'VIEW', 'TABLE') AS TABLE_TYPE,
+                           comment AS REMARKS
+                    FROM system.tables WHERE database = ? ORDER BY name LIMIT 1001
+                    """)) {
+                statement.setString(1, session.database());
+                try (var tables = statement.executeQuery()) { writeObjects(out, includeComments, tables, null); }
+            }
+            return;
+        }
         var metadata = session.connection().getMetaData();
+        String schema = switch (session.engine) {
+            case ORACLE -> session.connection().getSchema();
+            case DM -> session.database();
+            default -> null;
+        };
+        if (session.engine == Engine.ORACLE && (schema == null || schema.isEmpty())) throw new SQLException("No current Oracle schema");
+        String schemaPattern = schema == null ? null : pattern(schema, metadata.getSearchStringEscape());
+        try (var tables = metadata.getTables(catalog(), schemaPattern, "%", TYPES.toArray(String[]::new))) {
+            writeObjects(out, includeComments, tables, schema);
+        }
+    }
+
+    private void writeObjects(DataOutputStream out, boolean includeComments, ResultSet tables, String schema)
+            throws SQLException, IOException {
         var next = new ArrayList<ObjectRef>();
         var comments = new ArrayList<String>();
         boolean more = false;
         int bytes = 0;
-        try (var tables = metadata.getTables(catalog(), null, "%", TYPES.toArray(String[]::new))) {
-            while (tables.next()) {
-                var object = new ObjectRef(tables.getString("TABLE_CAT"), tables.getString("TABLE_SCHEM"),
-                        tables.getString("TABLE_NAME"), tables.getString("TABLE_TYPE"));
-                if (object.name() == null || object.type() == null || !TYPES.contains(object.type()) || dialect.systemObject(object)) continue;
-                if (next.size() == OBJECT_MAX) { more = true; break; }
-                String comment = includeComments ? singleLineComment(tables.getString("REMARKS")) : "";
-                bytes += encodedSize(object.catalog()) + encodedSize(object.schema()) + encodedSize(object.name()) + encodedSize(object.type()) + 4;
-                if (includeComments) bytes += encodedSize(comment);
-                if (bytes > REPLY_MAX - 16) { more = true; break; }
-                next.add(object);
-                if (includeComments) comments.add(comment);
-            }
+        while (tables.next()) {
+            var object = new ObjectRef(tables.getString("TABLE_CAT"), tables.getString("TABLE_SCHEM"),
+                    tables.getString("TABLE_NAME"), tables.getString("TABLE_TYPE"));
+            if (schema != null && !schema.equals(object.schema())) continue;
+            if (object.name() == null || object.type() == null || !TYPES.contains(object.type()) || dialect.systemObject(object)) continue;
+            if (next.size() == OBJECT_MAX) { more = true; break; }
+            String comment = includeComments ? singleLineComment(tables.getString("REMARKS")) : "";
+            bytes += encodedSize(object.catalog()) + encodedSize(object.schema()) + encodedSize(object.name()) + encodedSize(object.type()) + 4;
+            if (includeComments) bytes += encodedSize(comment);
+            if (bytes > REPLY_MAX - 16) { more = true; break; }
+            next.add(object);
+            if (includeComments) comments.add(comment);
         }
         objects = List.copyOf(next);
         out.writeBoolean(more);
@@ -136,24 +164,48 @@ final class Catalog {
     }
 
     void writeColumns(DataOutputStream out, ObjectRef object) throws SQLException, IOException, Rejected {
-        var rows = new ArrayList<List<Cell>>();
-        boolean more = false;
+        if (session.engine == Engine.CLICKHOUSE) {
+            try (var statement = session.prepared("""
+                    SELECT database AS TABLE_CAT, '' AS TABLE_SCHEM, table AS TABLE_NAME, name AS COLUMN_NAME,
+                           type AS TYPE_NAME,
+                           if(startsWith(type, 'Nullable(') OR startsWith(type, 'LowCardinality(Nullable('), 'YES', 'NO') AS IS_NULLABLE,
+                           position AS ORDINAL_POSITION, comment AS REMARKS
+                    FROM system.columns WHERE database = ? AND table = ? ORDER BY position LIMIT 501
+                    """)) {
+                statement.setString(1, object.catalog());
+                statement.setString(2, object.name());
+                try (var columns = statement.executeQuery()) { writeColumns(out, object, columns); }
+            }
+            return;
+        }
         var metadata = session.connection().getMetaData();
         String escape = metadata.getSearchStringEscape();
+        try (var columns = metadata.getColumns(object.catalog(), pattern(object.schema(), escape), pattern(object.name(), escape), "%")) {
+            writeColumns(out, object, columns);
+        }
+    }
+
+    static boolean sameObject(ResultSet metadata, ObjectRef object) throws SQLException {
+        return object.name().equals(metadata.getString("TABLE_NAME")) &&
+                Objects.equals(object.schema(), metadata.getString("TABLE_SCHEM")) &&
+                Objects.equals(object.catalog(), metadata.getString("TABLE_CAT"));
+    }
+
+    private void writeColumns(DataOutputStream out, ObjectRef object, ResultSet columns) throws SQLException, IOException {
+        var rows = new ArrayList<List<Cell>>();
+        boolean more = false;
         var headings = List.of("Name", "Type", "Nullable", "Position", "Comment");
         int bytes = 6 + 1 + 8 + 4 + 4 + headings.stream().mapToInt(Protocol::encodedSize).sum();
-        try (var columns = metadata.getColumns(object.catalog(), pattern(object.schema(), escape), pattern(object.name(), escape), "%")) {
-            while (columns.next()) {
-                if (!object.name().equals(columns.getString("TABLE_NAME"))) continue;
-                if (rows.size() == ROW_MAX) { more = true; break; }
-                String comment = columns.getString("REMARKS");
-                var row = List.of(cell(0, columns.getString("COLUMN_NAME")), cell(0, columns.getString("TYPE_NAME")),
-                        cell(0, columns.getString("IS_NULLABLE")), cell(1, columns.getString("ORDINAL_POSITION")),
-                        encodedSize(comment) > VALUE_MAX + 4 ? new Cell(4, "") : cell(0, comment));
-                for (var field : row) bytes += 1 + encodedSize(field.value());
-                if (bytes > REPLY_MAX) { more = true; break; }
-                rows.add(row);
-            }
+        while (columns.next()) {
+            if (session.engine.importedDriver() ? !sameObject(columns, object) : !object.name().equals(columns.getString("TABLE_NAME"))) continue;
+            if (rows.size() == ROW_MAX) { more = true; break; }
+            String comment = columns.getString("REMARKS");
+            var row = List.of(cell(0, columns.getString("COLUMN_NAME")), cell(0, columns.getString("TYPE_NAME")),
+                    cell(0, columns.getString("IS_NULLABLE")), cell(1, columns.getString("ORDINAL_POSITION")),
+                    encodedSize(comment) > VALUE_MAX + 4 ? new Cell(4, "") : cell(0, comment));
+            for (var field : row) bytes += 1 + encodedSize(field.value());
+            if (bytes > REPLY_MAX) { more = true; break; }
+            rows.add(row);
         }
         writeResult(out, new QueryResult(headings, rows, more, -1));
     }
@@ -189,7 +241,7 @@ final class Catalog {
             key.add(index);
         }
         boolean editCapable = details.editCapable() && !key.isEmpty() && key.stream().allMatch(i -> columns.get(i).usableKey());
-        return new TableShape(object, qualified, quote, details.identity(), List.copyOf(columns), List.copyOf(key),
+        return new TableShape(object, qualified, quote, session.engine, details.identity(), List.copyOf(columns), List.copyOf(key),
                 editCapable, details.mutationTable());
     }
 }

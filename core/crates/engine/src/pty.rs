@@ -3,10 +3,12 @@ use std::ffi::{CStr, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
+use std::net::IpAddr;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::thread;
@@ -68,9 +70,7 @@ fn account() -> io::Result<Account> {
 /// Explicit overrides are executables listed by the OS administrator, not command lines.
 /// Validate in native code as well as in the settings UI before accepting a PTY request.
 pub(crate) fn allowed_shell(shell: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    if !shell.starts_with('/') || shell.len() > 4096 || shell.chars().any(char::is_control) {
+    if !absolute_path(shell) {
         return false;
     }
     let Ok(file) = File::open("/etc/shells") else { return false };
@@ -97,20 +97,30 @@ pub(crate) fn login_shell_with(override_path: Option<PathBuf>) -> io::Result<Com
     } else {
         "/bin/sh"
     };
-    let shell = override_path.unwrap_or_else(|| {
+    let shell = override_path.as_deref().unwrap_or_else(|| {
         if account.shell.is_absolute() && account.shell.is_file() {
-            account.shell
+            account.shell.as_path()
         } else {
-            PathBuf::from(fallback)
+            Path::new(fallback)
         }
     });
-    let home = if account.home.is_dir() {
-        account.home
-    } else {
-        PathBuf::from("/")
-    };
     let mut argv0 = OsString::from("-");
     argv0.push(shell.file_name().unwrap_or(OsStr::new("sh")));
+    let mut command = terminal_command(shell, &account);
+    command.arg0(argv0).arg("-i").env("SHELL", shell);
+    inherit_absolute_path(&mut command, "SSH_AUTH_SOCK");
+    Ok(command)
+}
+
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+const COMMON_UTILITY_PATH: &str = "/usr/local/bin:/opt/homebrew/bin";
+
+fn terminal_command(executable: &Path, account: &Account) -> Command {
+    let home = if account.home.is_dir() {
+        account.home.as_path()
+    } else {
+        Path::new("/")
+    };
     let locale = env::var("LANG").ok().filter(|value| {
         let lower = value.to_ascii_lowercase();
         lower.contains("utf-8") || lower.contains("utf8")
@@ -120,29 +130,123 @@ pub(crate) fn login_shell_with(override_path: Option<PathBuf>) -> io::Result<Com
     } else {
         "C.UTF-8"
     };
-    let mut command = Command::new(&shell);
+    let mut command = Command::new(executable);
     command
-        .arg0(argv0)
-        .arg("-i")
-        .current_dir(&home)
+        .current_dir(home)
         .env_clear()
-        .env("HOME", &home)
+        .env("HOME", home)
         .env("USER", &account.name)
         .env("LOGNAME", &account.name)
-        .env("SHELL", &shell)
-        .env(
-            "PATH",
-            "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin",
-        )
+        .env("PATH", format!("{SYSTEM_PATH}:{COMMON_UTILITY_PATH}"))
         .env("TERM", "xterm-256color")
         .env("TERM_PROGRAM", "FastShell")
         .env("LANG", locale.as_deref().unwrap_or(default_locale));
-    for key in ["TMPDIR", "SSH_AUTH_SOCK"] {
-        if let Some(value) = env::var_os(key).filter(|value| PathBuf::from(value).is_absolute()) {
-            command.env(key, value);
+    inherit_absolute_path(&mut command, "TMPDIR");
+    command
+}
+
+fn inherit_absolute_path(command: &mut Command, key: &str) {
+    if let Some(value) = env::var_os(key).filter(|value| Path::new(value).is_absolute()) {
+        command.env(key, value);
+    }
+}
+
+/// External utilities have fixed argument layouts. The UI and C callers cannot pass flags,
+/// shell snippets, SSH command strings, remote commands, or credentials.
+pub enum ExternalTerminal {
+    Telnet { host: String, port: u16 },
+    Serial { device: String, baud: u32 },
+    Mosh { host: String, user: String },
+}
+
+impl ExternalTerminal {
+    pub(crate) fn validate(&self, executable: &str) -> bool {
+        if !absolute_path(executable)
+            || !std::fs::metadata(executable)
+                .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+        {
+            return false;
+        }
+        match self {
+            Self::Telnet { host, port } => valid_host(host) && *port > 0,
+            Self::Serial { device, baud } => {
+                valid_serial_device(device)
+                    && matches!(
+                        baud,
+                        1200 | 2400 | 4800 | 9600 | 19200 | 38400 | 57600 | 115200 | 230400
+                    )
+            }
+            Self::Mosh { host, user } => {
+                valid_host(host) && valid_user(user) && !executable.contains(':')
+            }
         }
     }
-    Ok(command)
+
+    pub(crate) fn command(self, executable: String) -> io::Result<Command> {
+        let executable = Path::new(&executable);
+        let mut command = terminal_command(executable, &account()?);
+        match self {
+            Self::Telnet { host, port } => {
+                // BSD telnet flags: skip .telnetrc and disable the local command escape.
+                command.args(["-c", "-E", &host, &port.to_string()]);
+            }
+            Self::Serial { device, baud } => {
+                // Taylor cu: direct device mode with local command escapes disabled.
+                command.args(["-E", "", "-l", &device, "-s", &baud.to_string(), "dir"]);
+            }
+            Self::Mosh { host, user } => {
+                let destination = format!("{user}@{host}");
+                command.args(["--ssh=/usr/bin/ssh", "--", &destination]);
+                inherit_absolute_path(&mut command, "SSH_AUTH_SOCK");
+                // Mosh finds its local mosh-client beside the chosen launcher or at a common install path.
+                if let Some(parent) = executable.parent() {
+                    let path = env::join_paths(
+                        env::split_paths(SYSTEM_PATH)
+                            .chain(std::iter::once(parent.to_path_buf()))
+                            .chain(env::split_paths(COMMON_UTILITY_PATH)),
+                    )
+                    .map_err(io::Error::other)?;
+                    command.env("PATH", path);
+                }
+            }
+        }
+        Ok(command)
+    }
+}
+
+fn absolute_path(path: &str) -> bool {
+    path.starts_with('/') && path.len() <= 4096 && !path.chars().any(char::is_control)
+}
+
+fn valid_host(host: &str) -> bool {
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    let host = host.strip_suffix('.').unwrap_or(host);
+    !host.is_empty()
+        && host.len() <= 253
+        && !(host.contains('.') && host.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.'))
+        && host.split('.').all(|label| {
+            label.len() <= 63
+                && label.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                && label.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+fn valid_user(user: &str) -> bool {
+    user.len() <= 64
+        && user.as_bytes().first().is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        && user.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+}
+
+fn valid_serial_device(device: &str) -> bool {
+    device.strip_prefix("/dev/cu.").is_some_and(|suffix| {
+        !suffix.is_empty()
+            && suffix.len() <= 255
+            && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+            && std::fs::symlink_metadata(device).is_ok_and(|info| info.file_type().is_char_device())
+    })
 }
 
 pub(crate) struct Pty {

@@ -1863,6 +1863,17 @@
         }
       }
     },
+    "JDBC 驱动是可执行代码。连接时它会以你的用户权限运行，可以读取你能访问的文件、接触数据库凭据，并访问网络。请只选择从数据库厂商获取且已自行核验的 JAR。FastShell 记录文件大小和 SHA-256 来检测后续修改，不验证发布者身份。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JDBC drivers are executable code. When you connect, the driver runs with your user permissions and can read files you can access, handle database credentials, and use the network. Choose only a JAR obtained from the database vendor and verified by you. FastShell records the file size and SHA-256 to detect changes, not to verify the publisher."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "JDBC 驱动需要「共享运行时」中的 Java；Redis 无需安装。": {
       "localizations": {
         "en": {
@@ -3719,6 +3730,17 @@
       },
       "comment": "Feature areas: vector"
     },
+    "SQL 按账号权限执行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL runs with your database account permissions"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "SQL 编辑器": {
       "localizations": {
         "en": {
@@ -5170,6 +5192,17 @@
       },
       "comment": "Feature areas: desktop"
     },
+    "上排 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Top row %@"
+          }
+        }
+      },
+      "comment": "Feature areas: workbench"
+    },
     "上次打开的工作区：%@": {
       "localizations": {
         "en": {
@@ -5822,6 +5855,17 @@
       },
       "comment": "Feature areas: ssh-terminal"
     },
+    "不是此数据库可用的 JDBC 驱动 JAR，或该文件超过 128 MiB、包含外部依赖路径。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This is not a usable JDBC driver JAR for this database, it exceeds 128 MiB, or it references external dependencies."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "不等于": {
       "localizations": {
         "en": {
@@ -5887,6 +5931,28 @@
         }
       },
       "comment": "Feature areas: connections"
+    },
+    "串口": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serial"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
+    },
+    "串口设备": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serial device"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
     },
     "为 NULL": {
       "localizations": {
@@ -6264,6 +6330,17 @@
       },
       "comment": "Feature areas: ssh-terminal"
     },
+    "仅发送到本窗口勾选的已连接 SSH 会话。不会镜像键盘、密码或终端事件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send only to the selected connected SSH sessions in this window. Keystrokes, passwords, and terminal events are not mirrored."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "仅在私钥有口令时填写": {
       "localizations": {
         "en": {
@@ -6385,6 +6462,17 @@
       },
       "comment": "Feature areas: sftp"
     },
+    "仅浏览表格 · 没有唯一排序时翻页可能不稳定": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browse only · Paging may be unstable without a unique sort order"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "仅移除「%@」的保存布局，不关闭任何终端。": {
       "localizations": {
         "en": {
@@ -6484,6 +6572,17 @@
       },
       "comment": "Feature areas: services"
     },
+    "从头回放": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replay from Start"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "从头重试，不覆盖同名文件。": {
       "localizations": {
         "en": {
@@ -6516,6 +6615,17 @@
         }
       },
       "comment": "Feature areas: services"
+    },
+    "从现在开始录制，不包含已有屏幕内容。输出可能含回显的命令或敏感数据；只有手动导出才会写入文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recording starts now and excludes existing screen contents. Output may contain echoed commands or sensitive data. Nothing is written to a file until you export it."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "从请求地址计算": {
       "localizations": {
@@ -6781,6 +6891,17 @@
       },
       "comment": "Feature areas: sftp"
     },
+    "使用 ClickHouse 的 HTTP(S) 端口，而非原生 TCP 端口。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the ClickHouse HTTP(S) port, not its native TCP port."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "使用 Java 运行时的信任库并验证主机名。": {
       "localizations": {
         "en": {
@@ -6803,6 +6924,17 @@
       },
       "comment": "Feature areas: vector"
     },
+    "使用 Oracle Thin 服务名，浏览树只显示当前模式。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use an Oracle Thin service name. The browser shows only the current schema."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "使用 SSH_AUTH_SOCK": {
       "localizations": {
         "en": {
@@ -6813,6 +6945,17 @@
         }
       },
       "comment": "Feature areas: ssh-terminal"
+    },
+    "使用 macOS 屏幕共享打开此 VNC 地址，不在 FastShell 中嵌入。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opens this VNC address in macOS Screen Sharing, not within FastShell."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
     },
     "使用 macOS 网络框架，无需额外安装。": {
       "localizations": {
@@ -7418,6 +7561,17 @@
       },
       "comment": "Feature areas: sftp"
     },
+    "信任此 JDBC 驱动？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trust this JDBC driver?"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "修改 Broker、认证方式、账号、证书或 CA 会清除旧密码。在线会话不会改变。": {
       "localizations": {
         "en": {
@@ -7572,6 +7726,17 @@
       },
       "comment": "Feature areas: services"
     },
+    "停止录制": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop Recording"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "停止运行": {
       "localizations": {
         "en": {
@@ -7604,6 +7769,17 @@
         }
       },
       "comment": "Feature areas: database"
+    },
+    "允许非 TLS（仅回环地址）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow non-TLS (loopback only)"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
     },
     "先在左侧选择数据库": {
       "localizations": {
@@ -7880,6 +8056,17 @@
       },
       "comment": "Feature areas: workspaces"
     },
+    "关闭回放": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Replay"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "关闭多个标签？": {
       "localizations": {
         "en": {
@@ -8044,6 +8231,17 @@
         }
       },
       "comment": "Feature areas: sftp"
+    },
+    "其他协议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other Protocols"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
     },
     "其余提示已省略。": {
       "localizations": {
@@ -9973,6 +10171,17 @@
       },
       "comment": "Feature areas: api"
     },
+    "发送并回车": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send and press Return"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "发送请求后在这里查看响应。": {
       "localizations": {
         "en": {
@@ -10147,6 +10356,17 @@
         }
       },
       "comment": "Feature areas: services"
+    },
+    "另一个会话正在录制，请先停止它。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop the recording in the other session first."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "另存…": {
       "localizations": {
@@ -10512,6 +10732,17 @@
       },
       "comment": "Feature areas: connections"
     },
+    "可调整上下排高度，连按两次恢复等高": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resize the top and bottom rows. Double-click to restore equal heights."
+          }
+        }
+      },
+      "comment": "Feature areas: workbench"
+    },
     "可调整左右栏宽度，连按两次恢复等宽": {
       "localizations": {
         "en": {
@@ -10611,6 +10842,28 @@
       },
       "comment": "Feature areas: connections"
     },
+    "右上": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Top Right"
+          }
+        }
+      },
+      "comment": "Feature areas: workbench"
+    },
+    "右下": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bottom Right"
+          }
+        }
+      },
+      "comment": "Feature areas: workbench"
+    },
     "右栏": {
       "localizations": {
         "en": {
@@ -10677,6 +10930,17 @@
       },
       "comment": "Feature areas: shared, workspaces"
     },
+    "合并所有窗格": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Merge All Panes"
+          }
+        }
+      },
+      "comment": "Feature areas: workbench"
+    },
     "同名文件已存在": {
       "localizations": {
         "en": {
@@ -10730,6 +10994,17 @@
         }
       },
       "comment": "Feature areas: api"
+    },
+    "名称须以字母、数字或下划线开头，只能包含英文字母、数字、下划线、点和连字符。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start the name with a letter, number, or underscore. Use only ASCII letters, numbers, underscores, periods, and hyphens."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
     },
     "向量列": {
       "localizations": {
@@ -11061,6 +11336,28 @@
       },
       "comment": "Feature areas: services"
     },
+    "命令": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
+    "命令导航": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command Navigation"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "命令控制台": {
       "localizations": {
         "en": {
@@ -11082,6 +11379,17 @@
         }
       },
       "comment": "Feature areas: services"
+    },
+    "命令片段": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snippets"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "命名向量": {
       "localizations": {
@@ -11258,6 +11566,28 @@
         }
       },
       "comment": "Feature areas: api"
+    },
+    "回放录制": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replay Recording"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
+    "回放速度": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playback Speed"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "回答 %lld": {
       "localizations": {
@@ -12194,6 +12524,17 @@
       },
       "comment": "Feature areas: api, settings, shared"
     },
+    "如 FREEPDB1，不支持 SID": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. FREEPDB1; SID is not supported"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "如 X-API-Key": {
       "localizations": {
         "en": {
@@ -12204,6 +12545,17 @@
         }
       },
       "comment": "Feature areas: api"
+    },
+    "如 default": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. default"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
     },
     "字体": {
       "localizations": {
@@ -12369,6 +12721,17 @@
         }
       },
       "comment": "Feature areas: database"
+    },
+    "安装 Java 运行时并导入 %@ JDBC 驱动后即可连接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install the Java runtime and import the %@ JDBC driver to connect."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
     },
     "安装运行时": {
       "localizations": {
@@ -12746,6 +13109,39 @@
       },
       "comment": "Feature areas: api"
     },
+    "导入 ClickHouse JDBC v2 的 all JAR（包含依赖）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import the ClickHouse JDBC v2 all JAR, which includes its dependencies."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
+    "导入 JAR…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import JAR…"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
+    "导入 JDBC 驱动前，请先安装共享 Java 运行时。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install the shared Java runtime before importing a JDBC driver."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "导入 Postman 集合…": {
       "localizations": {
         "en": {
@@ -12778,6 +13174,50 @@
         }
       },
       "comment": "Feature areas: connections"
+    },
+    "导入支持 Java 21 的 KingbaseES JDBC 驱动 JAR。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import a KingbaseES JDBC driver JAR that supports Java 21."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
+    "导入支持 Java 21 的 Microsoft JDBC 驱动 JAR。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import a Microsoft JDBC driver JAR that supports Java 21."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
+    "导入支持 Java 21 的 Oracle Thin JDBC 驱动 JAR（无需钱包）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import an Oracle Thin JDBC driver JAR that supports Java 21 without a wallet."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
+    "导入支持 Java 21 的达梦 DM8 JDBC 驱动 JAR。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import a DM8 JDBC driver JAR that supports Java 21."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
     },
     "导入文件含有重复的连接标识。": {
       "localizations": {
@@ -12879,6 +13319,17 @@
       },
       "comment": "Feature areas: connections"
     },
+    "导出录制": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export Recording"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "导出文件超过 2 MiB。": {
       "localizations": {
         "en": {
@@ -12922,6 +13373,17 @@
         }
       },
       "comment": "Feature areas: sftp"
+    },
+    "将命令发送到所选 SSH 会话？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send this command to the selected SSH sessions?"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "将文件中兼容的密码加密保存在本机": {
       "localizations": {
@@ -13294,6 +13756,28 @@
         }
       },
       "comment": "Feature areas: connections"
+    },
+    "左上": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Top Left"
+          }
+        }
+      },
+      "comment": "Feature areas: workbench"
+    },
+    "左下": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bottom Left"
+          }
+        }
+      },
+      "comment": "Feature areas: workbench"
     },
     "左右分屏": {
       "localizations": {
@@ -14694,6 +15178,17 @@
       },
       "comment": "Feature areas: vector"
     },
+    "已提交到 %lld / %lld 个会话；不代表命令执行成功。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Submitted to %lld of %lld sessions. This does not confirm command success."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "已收到响应，但未能写入本地历史。": {
       "localizations": {
         "en": {
@@ -14992,6 +15487,17 @@
       },
       "comment": "Feature areas: api"
     },
+    "已达录制限制，额外输出未保留。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recording limit reached. Additional output was not kept."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "已达缓存上限": {
       "localizations": {
         "en": {
@@ -15080,6 +15586,17 @@
       },
       "comment": "Feature areas: connections"
     },
+    "已选择 %lld 个会话": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld sessions selected"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "已通过 Broker 健康检查，未保存草稿。": {
       "localizations": {
         "en": {
@@ -15156,6 +15673,17 @@
         }
       },
       "comment": "Feature areas: services"
+    },
+    "广播输入": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Broadcast"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "应用": {
       "localizations": {
@@ -15243,6 +15771,28 @@
         }
       },
       "comment": "Feature areas: database, services"
+    },
+    "开始录制": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start Recording"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
+    "开始录制终端输出？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start recording terminal output?"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "开始扫描": {
       "localizations": {
@@ -15475,6 +16025,17 @@
       },
       "comment": "Feature areas: sftp"
     },
+    "当前没有可选择的命令输出。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No command output to select."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "当前没有订阅。": {
       "localizations": {
         "en": {
@@ -15575,6 +16136,28 @@
       },
       "comment": "Feature areas: database"
     },
+    "录制与回放": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record & Replay"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
+    "录制只捕获终端输出，不会保存密码输入或连接配置。回放不会连接主机，也不会执行命令。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Records terminal output only, not password input or connection settings. Replay does not connect to a host or execute commands."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "录制快捷键；按 Esc 取消。": {
       "comment": "Feature areas: settings",
       "localizations": {
@@ -15618,6 +16201,17 @@
         }
       },
       "comment": "Feature areas: services"
+    },
+    "必填数据库名称": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Database name required"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
     },
     "快捷键": {
       "localizations": {
@@ -15684,6 +16278,17 @@
         }
       },
       "comment": "Feature areas: workspaces"
+    },
+    "恢复等高": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore equal heights"
+          }
+        }
+      },
+      "comment": "Feature areas: workbench"
     },
     "恢复默认值": {
       "localizations": {
@@ -15950,6 +16555,17 @@
       },
       "comment": "Feature areas: settings"
     },
+    "打开屏幕共享": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Screen Sharing"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
+    },
     "打开工作区": {
       "localizations": {
         "en": {
@@ -15971,6 +16587,17 @@
         }
       },
       "comment": "Feature areas: workspaces"
+    },
+    "打开录制文件…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Recording…"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "打开放大版 SFTP 文件管理器": {
       "localizations": {
@@ -16917,6 +17544,17 @@
         }
       },
       "comment": "Feature areas: vector"
+    },
+    "插入终端": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insert into Terminal"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "插入记录没有有效字段。": {
       "localizations": {
@@ -18886,6 +19524,17 @@
       },
       "comment": "Feature areas: vector"
     },
+    "无法保存录制。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot save the recording."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "无法保存本地草稿。窗口保持打开；请检查磁盘空间或本机权限。": {
       "localizations": {
         "en": {
@@ -19108,6 +19757,17 @@
       },
       "comment": "Feature areas: services"
     },
+    "无法启动本地实用程序，请检查路径和连接参数。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not start the local utility. Check the path and connection settings."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
+    },
     "无法启动终端核心。": {
       "localizations": {
         "en": {
@@ -19252,6 +19912,17 @@
       },
       "comment": "Feature areas: sftp"
     },
+    "无法导入 JDBC 驱动。请检查文件权限和本机存储空间。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not import the JDBC driver. Check file permissions and available storage."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "无法导入混合的 cURL JSON 和表单正文。": {
       "localizations": {
         "en": {
@@ -19364,6 +20035,28 @@
         }
       },
       "comment": "Feature areas: ssh-terminal"
+    },
+    "无法打开 macOS 屏幕共享。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open macOS Screen Sharing."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
+    },
+    "无法打开录制：文件无效或超过大小限制。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot open the recording: the file is invalid or exceeds the size limit."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "无法打开所选本机文件夹。": {
       "localizations": {
@@ -21125,6 +21818,17 @@
       },
       "comment": "Feature areas: settings"
     },
+    "服务名": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Service name"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "服务器": {
       "localizations": {
         "en": {
@@ -22475,6 +23179,17 @@
       },
       "comment": "Feature areas: workspaces"
     },
+    "本地可执行文件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local executable"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
+    },
     "本地时间": {
       "localizations": {
         "en": {
@@ -22859,6 +23574,17 @@
         }
       },
       "comment": "Feature areas: sftp"
+    },
+    "本窗口没有已连接的 SSH 会话。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No connected SSH sessions in this window."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "机架": {
       "localizations": {
@@ -23411,6 +24137,17 @@
       },
       "comment": "Feature areas: drivers"
     },
+    "检查并发送": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review and Send"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "检查结果": {
       "localizations": {
         "en": {
@@ -23476,6 +24213,17 @@
         }
       },
       "comment": "Feature areas: vector"
+    },
+    "模式名": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schema name"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
     },
     "模板名称": {
       "localizations": {
@@ -23994,6 +24742,17 @@
       },
       "comment": "Feature areas: services"
     },
+    "正在导入 %@…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importing %@…"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "正在建立 SSH 连接": {
       "localizations": {
         "en": {
@@ -24004,6 +24763,17 @@
         }
       },
       "comment": "Feature areas: ssh-terminal"
+    },
+    "正在录制 · %lld 字节": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recording · %lld bytes"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "正在恢复": {
       "localizations": {
@@ -24743,6 +25513,28 @@
       },
       "comment": "Feature areas: sftp"
     },
+    "此数据库不支持所选的连接加密模式。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This database does not support the selected encryption mode."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
+    "此数据库不支持自定义 CA。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This database does not support a custom CA."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "此数据库对象不能显示建表或建视图语句。": {
       "extractionState": "manual",
       "comment": "Feature areas: database",
@@ -24755,6 +25547,17 @@
         }
       }
     },
+    "此数据库目前只支持回环地址（127.0.0.1 或 ::1），可配合独立的 SSH 隧道。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This database is currently limited to loopback addresses (127.0.0.1 or ::1). You can use a separate SSH tunnel."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "此数据库连接已不存在。": {
       "extractionState": "manual",
       "comment": "Feature areas: database",
@@ -24766,6 +25569,17 @@
           }
         }
       }
+    },
+    "此数据库需要导入本地 JDBC 驱动 JAR。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This database requires a local JDBC driver JAR."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
     },
     "此文件不包含可导入的 iTerm2 配色。": {
       "localizations": {
@@ -25118,6 +25932,17 @@
         }
       },
       "comment": "Feature areas: api"
+    },
+    "每次最多 8 MiB 或两小时。请在关闭此工具前导出要保留的录制。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Up to 8 MiB or two hours per recording. Export recordings you want to keep before closing this tool."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "每秒命令": {
       "localizations": {
@@ -25526,6 +26351,17 @@
       },
       "comment": "Feature areas: sftp"
     },
+    "没有可跳转的命令标记。请确认 Shell 已启用 OSC 133 集成。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No command marker to jump to. Check that OSC 133 integration is enabled in your shell."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "没有可预览的连接条目。": {
       "localizations": {
         "en": {
@@ -25745,6 +26581,17 @@
         }
       },
       "comment": "Feature areas: database"
+    },
+    "波特率": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Baud rate"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
     },
     "活跃成员（%lld）": {
       "localizations": {
@@ -26350,6 +27197,28 @@
         }
       },
       "comment": "Feature areas: connections"
+    },
+    "片段保存在本机，不要保存密码、令牌或私钥。插入不会自动回车。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snippets are stored on this Mac. Do not save passwords, tokens, or private keys. Insert does not press Return."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
+    "片段名称": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snippet name"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "状态": {
       "localizations": {
@@ -28808,6 +29677,17 @@
       },
       "comment": "Feature areas: ssh-terminal"
     },
+    "终端不可写，未发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The terminal cannot receive input. Nothing was sent."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "终端中的输出仍可查看。": {
       "localizations": {
         "en": {
@@ -28851,6 +29731,39 @@
         }
       },
       "comment": "Feature areas: settings"
+    },
+    "终端工具": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal tools"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
+    "终端工具…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal Tools…"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
+    "终端录制": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal Recording"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "终端暂不可写，已暂存这段输入。": {
       "localizations": {
@@ -29261,6 +30174,28 @@
       },
       "comment": "Feature areas: api"
     },
+    "网格分屏": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grid Split"
+          }
+        }
+      },
+      "comment": "Feature areas: workbench"
+    },
+    "网格行分隔线": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grid row divider"
+          }
+        }
+      },
+      "comment": "Feature areas: workbench"
+    },
     "网线": {
       "localizations": {
         "en": {
@@ -29627,6 +30562,17 @@
       },
       "comment": "Feature areas: api"
     },
+    "表格不支持编辑；运行 SQL 仍可写入或修改结构，取决于数据库账号权限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grid editing is unavailable. SQL can still write data or change the schema if your database account permits it."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "表结构已变化。请在左侧刷新对象，再重新编辑字段。": {
       "localizations": {
         "en": {
@@ -29670,6 +30616,17 @@
         }
       },
       "comment": "Feature areas: ssh-terminal"
+    },
+    "要浏览的模式（区分大小写）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schema to browse (case-sensitive)"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
     },
     "覆盖": {
       "localizations": {
@@ -30055,6 +31012,17 @@
       },
       "comment": "Feature areas: database"
     },
+    "请先安装共享 Java 运行时": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install the shared Java runtime first"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "请先把 GraphQL 请求转换为 HTTP 请求。": {
       "localizations": {
         "en": {
@@ -30066,6 +31034,17 @@
       },
       "comment": "Feature areas: api"
     },
+    "请先断开数据库连接并等待驱动操作完成，再导入 JAR。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disconnect database sessions and wait for driver operations to finish before importing a JAR."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "请先移动或删除其中的子分组。": {
       "localizations": {
         "en": {
@@ -30076,6 +31055,17 @@
         }
       },
       "comment": "Feature areas: connections"
+    },
+    "请先移除现有的本地 JDBC 驱动，再导入。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove the existing local JDBC driver before importing."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
     },
     "请先解析继承的身份验证设置。": {
       "localizations": {
@@ -30209,6 +31199,17 @@
           }
         }
       }
+    },
+    "请填写数据库名称、服务名或模式名。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a database, service, or schema name."
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
     },
     "请填写有效字段名和类型，避免重名。复杂表达式或特殊字段可在 SQL 查询中处理。": {
       "localizations": {
@@ -30653,6 +31654,17 @@
       },
       "comment": "Feature areas: settings"
     },
+    "请输入 1 到 65535 之间的端口。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a port between 1 and 65535."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
+    },
     "请输入 1–249 个 ASCII 字母、数字、点、短横线或下划线。名称不能为 . 或 ..。": {
       "localizations": {
         "en": {
@@ -30819,6 +31831,17 @@
       },
       "comment": "Feature areas: workspaces"
     },
+    "请输入已连接的 /dev/cu.* 串口设备路径。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the /dev/cu.* path of a connected serial device."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
+    },
     "请输入带标准填充且不含空白的 Base64": {
       "localizations": {
         "en": {
@@ -30941,6 +31964,17 @@
       },
       "comment": "Feature areas: services"
     },
+    "请输入有效的 SSH 用户名（字母、数字、点、下划线或连字符）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid SSH username (letters, digits, dots, underscores, or hyphens)."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
+    },
     "请输入有效的 Windows 用户名（最多 255 字节）。": {
       "localizations": {
         "en": {
@@ -30951,6 +31985,17 @@
         }
       },
       "comment": "Feature areas: desktop"
+    },
+    "请输入有效的主机名或 IP 地址，不要包含协议、端口或路径。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid hostname or IP address without a protocol, port, or path."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
     },
     "请输入有效的主题筛选器（最多 65535 字节）": {
       "localizations": {
@@ -31142,6 +32187,17 @@
           }
         }
       }
+    },
+    "请选择可信的本地实用程序可执行文件（绝对路径）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a trusted local executable (absolute path)."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
     },
     "请选择可读取的私钥文件（不超过 64 KiB，不支持符号链接）。": {
       "localizations": {
@@ -31639,6 +32695,28 @@
       },
       "comment": "Feature areas: ssh-terminal"
     },
+    "跳到上一条命令": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jump to Previous Command"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
+    "跳到下一条命令": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jump to Next Command"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
+    },
     "跳板": {
       "localizations": {
         "en": {
@@ -31814,6 +32892,17 @@
         }
       },
       "comment": "Feature areas: ssh-terminal"
+    },
+    "输入一行命令": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a single-line command"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "输入值": {
       "localizations": {
@@ -32078,6 +33167,17 @@
         }
       },
       "comment": "Feature areas: drivers"
+    },
+    "返回左右分屏": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return to Side-by-Side Split"
+          }
+        }
+      },
+      "comment": "Feature areas: workbench"
     },
     "返回本机个人目录": {
       "localizations": {
@@ -33413,6 +34513,17 @@
       },
       "comment": "Feature areas: database, vector"
     },
+    "选择 JAR…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose JAR…"
+          }
+        }
+      },
+      "comment": "Feature areas: database, drivers"
+    },
     "选择 OpenSSH 配置、FastShell 导出的 JSON，或 Navicat 导出的 .ncx 文件。": {
       "localizations": {
         "en": {
@@ -33446,6 +34557,17 @@
       },
       "comment": "Feature areas: services"
     },
+    "选择兼容 Taylor UUCP 的 cu（通常为 /usr/bin/cu）。需要已连接且可读写的 /dev/cu.* 设备。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a Taylor UUCP-compatible cu (usually /usr/bin/cu). A connected, readable and writable /dev/cu.* device is required."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
+    },
     "选择客户端证书…": {
       "localizations": {
         "en": {
@@ -33457,6 +34579,28 @@
       },
       "comment": "Feature areas: api"
     },
+    "选择已安装、兼容 BSD 的 telnet。Telnet 不加密，请勿用于传输敏感信息。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose an installed BSD-compatible telnet client. Telnet is unencrypted; do not use it for sensitive information."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
+    },
+    "选择已安装的 mosh。远端需有 mosh-server；连接使用系统 SSH 设置和 UDP。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose an installed Mosh client. The remote host needs mosh-server; Mosh uses system SSH settings and UDP."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh"
+    },
     "选择已通过「钥匙串访问」导入的证书及私钥。仅为此标签当前 HTTPS 来源提供证书，切换环境或主机后需重新选择。": {
       "localizations": {
         "en": {
@@ -33467,6 +34611,17 @@
         }
       },
       "comment": "Feature areas: api"
+    },
+    "选择当前命令输出": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Current Command Output"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal"
     },
     "选择文件": {
       "localizations": {

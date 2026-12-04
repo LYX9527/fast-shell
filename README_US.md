@@ -15,7 +15,7 @@
 
 FastShell is a native macOS tool built for Apple Silicon. Put a local shell next to an SSH session, edit remote configuration files over SFTP, then query a database, inspect Kafka consumer lag, or replay an HTTP request without switching apps.
 
-**Version 0.8.2 (Build 27)** adds live switching between English and Simplified Chinese, a dedicated Settings window with shortcut recording, SSH agent and keyboard-interactive authentication, and single-file SFTP download resume. Database column dividers are also easier to grab. See the [bilingual release notes](docs/release-notes/0.8.2-build27.md).
+**Version 0.8.3 (Build 28)** adds terminal snippets, SSH broadcast, recording and replay, and a 2×2 terminal grid. It expands remote protocol and JDBC support and lets one SSH session download two independent files at once. Kafka previews support cross-line copying, and closing the last right-hand tab now collapses a side-by-side split. See the [bilingual release notes](docs/release-notes/0.8.3-build28.md).
 
 ## Features
 
@@ -23,11 +23,26 @@ FastShell is a native macOS tool built for Apple Silicon. Put a local shell next
 
 | Feature | What you can do |
 | :--- | :--- |
-| **Local terminal** | Open multiple tabs and windows, split them side by side, move tabs between panes, and search terminal content. Press `⌘T` to start a local shell without configuring a server. |
+| **Local terminal** | Open multiple tabs and windows, split them side by side or into a 2×2 grid, move tabs between panes, and search terminal content. The two-pane split closes when you close its last right-hand tab. Press `⌘T` to start a local shell without configuring a server. |
 | **SSH** | Verify host fingerprints and sign in with a password, an Ed25519/ECDSA/RSA-SHA2 key, a local SSH agent, or keyboard-interactive prompts (including OTP). Use `SSH_AUTH_SOCK` or the socket path supplied by 1Password or Secretive. Agent forwarding is not enabled. Supports up to three jump hosts, live Linux metrics, and local loopback port forwarding. |
-| **SFTP** | Drag files or folders between local and remote panes and track them in Transfers. Single-file transfers use pipelined chunks. An interrupted single-file download can resume after verification in the original SSH session; uploads, folder transfers, and downloads after reconnection cannot resume. Edit remote text files; when FastShell detects a remote change, it blocks the overwrite and keeps a local draft. |
+| **SFTP** | Drag files or folders between local and remote panes and track them in Transfers. Single-file transfers use pipelined chunks. Up to two independent files can download at once over one SSH session, falling back to serial transfers if the server refuses an additional channel. Uploads and folder jobs still use that session's file lane exclusively. An interrupted single-file download can resume after verification in the original SSH session; uploads, folder transfers, and downloads after reconnection cannot resume. Edit remote text files; when FastShell detects a remote change, it blocks the overwrite and keeps a local draft. |
 | **Docker** | When Docker is accessible on the SSH host, inspect containers and port mappings and start or stop containers. If a container records a Compose file path, jump to that file in SFTP. |
 | **Windows Remote Desktop** | Open a Windows desktop from an RDP host with NLA, and detach it into a full-screen window when needed. Copy and paste plain text and regular files between Mac and Windows when the remote host allows the relevant clipboard redirection. |
+| **Telnet, serial, and Mosh** | Explicitly select a trusted local executable to open an interactive terminal tab. FastShell does not bundle or download these tools, or save connection details or credentials for session restoration. |
+| **VNC** | Enter a host and port (5900 by default) to open the built-in macOS Screen Sharing app. FastShell does not embed VNC sessions. |
+
+Start a connection from **File → Other Protocols**. External tool requirements:
+
+- **Telnet:** Select an installed client that supports the BSD `telnet` options `-c` and `-E`. The default TCP port is 23. Telnet is unencrypted; do not use it to transmit sensitive information.
+- **Serial:** Select a Taylor UUCP-compatible `cu` (typically `/usr/bin/cu` on macOS), a connected `/dev/cu.*` device that your account can read and write, and the baud rate. Close the terminal tab to disconnect.
+- **Mosh:** Install `mosh` and `mosh-client` locally; keep the client beside the launcher or in a standard system or Homebrew `bin` directory. The remote host needs `mosh-server` on its `PATH` and must allow access to the UDP port selected for the session (normally within 60000–61000). Initial login uses macOS `/usr/bin/ssh` and its configuration; configure a custom SSH port in `~/.ssh/config`.
+
+### Terminal tools
+
+- **Command snippets:** Save frequently used single-line commands under **Session → Terminal Tools**. Inserting a snippet writes it to the current terminal without pressing Return. Snippets are stored as local text; do not save passwords or tokens in them.
+- **Broadcast input:** Select connected SSH sessions in the current window, then review the command and targets before submitting it once. Ordinary keystrokes are not mirrored, and rejected submissions are not retried. A submission does not confirm that the remote command succeeded.
+- **Record and replay:** Start recording subsequent terminal output, up to 8 MiB or two hours. Export the recording to play it offline at 1× or 4×. Replay does not send input, connect to a host, or restore the screen from before recording. Echoed secrets may appear in the output.
+- **Shell integration:** If your shell is already configured to emit OSC 133 command markers, use the **Session** menu to jump between commands or select the current command's output. FastShell does not edit your shell startup files.
 
 ### Data and messaging workbenches
 
@@ -37,9 +52,11 @@ FastShell is a native macOS tool built for Apple Silicon. Put a local shell next
 | **Vector databases** | Connect to Milvus, Qdrant, Weaviate, pgvector, or Elasticsearch. Inspect collection, table, or index metadata, browse records, and supply a numeric vector for top-K similarity search. Create collections, write JSON, or delete records by ID where the backend permits. FastShell does not generate vectors from text. |
 | **Redis** | Scan keys by pattern or open a known key, switch logical databases, inspect and edit common data types and TTLs, and view server and keyspace information. A console accepts a set of common commands. Standalone instances only; Cluster and Sentinel are not supported. |
 | **MQTT** | Connect with MQTT 3.1, 3.1.1, or 5.0 over TCP, TLS, WS, or WSS. Publish and subscribe at QoS 0–2, set retained messages or a Last Will, and filter recent traffic. Subscription filters are saved locally; prior broker subscriptions and in-flight QoS state are not restored. |
-| **Kafka** | Inspect brokers, topics, partitions, and consumer lag. Read from the earliest or latest position, a timestamp, or an offset; pause and resume, and inspect keys, values, and headers. Create or delete topics and publish individual messages. Browsing does not join a consumer group or commit offsets. |
+| **Kafka** | Inspect brokers, topics, partitions, and consumer lag. Read from the earliest or latest position, a timestamp, or an offset; pause and resume, and inspect keys, values, and headers. Select and copy across lines in JSON and text previews, or use the context menu to copy a cell in an information table. Create or delete topics and publish individual messages. Browsing does not join a consumer group or commit offsets. |
 
 **Drivers are installed on demand.** Install the required JDBC driver or Kafka client through Driver Management. Both use a shared app-managed Temurin 21 runtime. Launching FastShell or opening Driver Management does not start a download. Redis, MQTT, and vector databases need no additional drivers.
+
+**Additional JDBC databases.** SQL Server, Oracle, ClickHouse, DM8, and KingbaseES support connecting, browsing tables and columns, paging, and running SQL. Install the Java runtime first, then use Driver Management to import a Java 21-compatible JAR you obtained from the vendor and verified yourself. For ClickHouse, use the JDBC v2 `all` JAR, which includes its dependencies. A driver runs with your user permissions; FastShell records its hash to detect file changes, not to verify the publisher. These engines do not support grid edits, DDL display, or custom CAs. Direct SQL still runs with the database account's permissions. Oracle Thin uses a service name and shows only the current schema. ClickHouse uses its HTTP(S) port. DM8 and KingbaseES are limited to loopback addresses and can be used with a separate SSH tunnel.
 
 ### API workbench
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import WorkbenchConnectors
 
 enum DriverCategory: String, CaseIterable, Identifiable {
@@ -27,6 +28,11 @@ struct DriverCenter: View {
     let back: @MainActor () -> Void
     private enum Removal { case jdbc(JDBCEngine?), kafka }
     @State private var removal: Removal?
+    @State private var pendingImport: JDBCEngine?
+    @State private var pickerEngine: JDBCEngine?
+    @State private var pickingJar = false
+    @State private var importing: JDBCEngine?
+    @State private var importFailure: String?
 
     var body: some View {
         ScrollView {
@@ -52,6 +58,35 @@ struct DriverCenter: View {
             case .jdbc(nil): Text("数据库和 Kafka 共用 Java 运行时。移除后需重新安装才能连接，不会删除连接配置或数据。")
             }
         }
+        .alert("信任此 JDBC 驱动？", isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
+               presenting: pendingImport) { engine in
+            Button("选择 JAR…") { pickerEngine = engine; pickingJar = true }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("JDBC 驱动是可执行代码。连接时它会以你的用户权限运行，可以读取你能访问的文件、接触数据库凭据，并访问网络。请只选择从数据库厂商获取且已自行核验的 JAR。FastShell 记录文件大小和 SHA-256 来检测后续修改，不验证发布者身份。")
+        }
+        .fileImporter(isPresented: $pickingJar, allowedContentTypes: [UTType(filenameExtension: "jar") ?? .data]) { result in
+            guard let engine = pickerEngine else { return }
+            pickerEngine = nil
+            guard case let .success(file) = result else { return }
+            importJar(file, for: engine)
+        }
+    }
+
+    private func importJar(_ file: URL, for engine: JDBCEngine) {
+        guard importing == nil, model.canRemoveDriver(engine) else {
+            importFailure = localized("请先断开数据库连接并等待驱动操作完成，再导入 JAR。")
+            return
+        }
+        importing = engine
+        importFailure = nil
+        Task {
+            defer { importing = nil }
+            do { try await model.drivers.importDriver(engine, from: file) }
+            catch let error as JDBCError { importFailure = error.workbenchDescription(locale: locale) }
+            catch { importFailure = localized("无法导入 JDBC 驱动。请检查文件权限和本机存储空间。") }
+            await model.refreshDrivers()
+        }
     }
 
     private var content: some View {
@@ -64,6 +99,11 @@ struct DriverCenter: View {
             Text("打开此页只检查本机。仅在点击安装时下载，安装前会校验完整性。")
                 .font(.system(size: 12)).foregroundStyle(PanelPalette.muted)
             categorySelector
+            if let importing {
+                Text("正在导入 \(importing.title)…").font(.system(size: 12)).foregroundStyle(PanelPalette.accent)
+                WorkbenchActivityLine()
+            }
+            if let importFailure { Text(importFailure).font(.system(size: 12)).foregroundStyle(PanelPalette.error) }
             if category == .database {
                 Text("JDBC 驱动需要「共享运行时」中的 Java；Redis 无需安装。")
                     .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
@@ -103,7 +143,8 @@ struct DriverCenter: View {
             switch category {
             case .database:
                 ForEach(JDBCEngine.allCases) { engine in
-                    jdbcRow(engine, title: engine.title, detail: "\(engine.version) · Maven Central · \(engine.license)", status: model.statuses[engine])
+                    if engine.requiresLocalDriver { localJdbcRow(engine) }
+                    else { jdbcRow(engine, title: engine.title, detail: "\(engine.version) · Maven Central · \(engine.license)", status: model.statuses[engine]) }
                     DatabaseRule()
                 }
                 builtInRow(.redis, detail: "使用 macOS 网络框架，无需额外安装。")
@@ -139,6 +180,23 @@ struct DriverCenter: View {
     private func builtInRow(_ kind: ServiceKind, detail: LocalizedStringResource) -> some View {
         driverRow(title: kind.title, detail: detail, symbol: kind.symbol) {
             statusLabel("内置 · 无需下载", color: PanelPalette.good)
+        }
+    }
+
+    private func localJdbcRow(_ engine: JDBCEngine) -> some View {
+        let status = model.statuses[engine]
+        return driverRow(title: engine.title, detail: engine.localDriverDetail, symbol: engine.symbol) {
+            VStack(alignment: .trailing, spacing: 7) {
+                driverStatus(status)
+                if status == .missing {
+                    WorkbenchAction("导入 JAR…", primary: true, compact: true) { pendingImport = engine }
+                        .disabled(importing != nil || model.runtime != .ready || !model.canRemoveDriver(engine))
+                    if model.runtime != .ready { statusLabel("请先安装共享 Java 运行时", color: PanelPalette.muted) }
+                } else if status == .ready || status == .invalid {
+                    WorkbenchAction("移除…", compact: true) { removal = .jdbc(engine) }
+                        .disabled(importing != nil || !model.canRemoveDriver(engine))
+                }
+            }
         }
     }
 

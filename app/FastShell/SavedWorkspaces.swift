@@ -10,12 +10,36 @@ struct SavedWorkspace: Identifiable, Codable, Sendable {
         let routeStamp: String?
     }
     struct Window: Codable, Sendable {
+        struct Pane: Codable, Sendable {
+            let entries: [Entry]
+            let selected: Int?
+        }
+        struct Grid: Codable, Sendable {
+            let bottomLeft: Pane
+            let bottomRight: Pane
+            let focused: SessionPane
+        }
+
         let left: [Entry]
         let right: [Entry]
         let selectedLeft: Int?
         let selectedRight: Int?
         let split: Bool
         let focusRight: Bool
+        // Absent in legacy payloads and in new single/side-by-side snapshots.
+        var grid: Grid? = nil
+
+        var focused: SessionPane { grid?.focused ?? (focusRight ? .right : .left) }
+        var entries: [Entry] { SessionPane.allCases.flatMap { self[$0].entries } }
+
+        subscript(pane: SessionPane) -> Pane {
+            switch pane {
+            case .left: Pane(entries: left, selected: selectedLeft)
+            case .right: Pane(entries: right, selected: selectedRight)
+            case .bottomLeft: grid?.bottomLeft ?? Pane(entries: [], selected: nil)
+            case .bottomRight: grid?.bottomRight ?? Pane(entries: [], selected: nil)
+            }
+        }
     }
     let id: UUID
     let name: String
@@ -41,17 +65,21 @@ struct SavedWorkspace: Identifiable, Codable, Sendable {
     }
 
     fileprivate func validate() throws {
-        let count = windows.reduce(0) { $0 + $1.left.count + $1.right.count }
+        let count = windows.reduce(0) { $0 + $1.entries.count }
         guard (1...12).contains(windows.count), (1...64).contains(count) else {
             throw ProfileValidation(message: WorkbenchLocalization.string("工作区必须包含 1 至 12 个窗口和 1 至 64 个标签。"))
         }
         for window in windows {
-            guard window.split || (window.right.isEmpty && !window.focusRight),
-                  window.selectedLeft.map(window.left.indices.contains) ?? window.left.isEmpty,
-                  window.selectedRight.map(window.right.indices.contains) ?? window.right.isEmpty else {
+            guard window.split || (window.right.isEmpty && !window.focusRight && window.grid == nil) else {
                 throw ProfileValidation(message: WorkbenchLocalization.string("工作区布局无效。"))
             }
-            for entry in window.left + window.right {
+            for slot in SessionPane.allCases {
+                let pane = window[slot]
+                guard pane.selected.map(pane.entries.indices.contains) ?? pane.entries.isEmpty else {
+                    throw ProfileValidation(message: WorkbenchLocalization.string("工作区布局无效。"))
+                }
+            }
+            for entry in window.entries {
                 _ = try validatedProfileField(entry.title, limit: 160, error: WorkbenchLocalization.string("工作区含有无效的标签名称。"))
                 if let path = entry.remoteDirectory, entry.profileID == nil || !Self.permitsDirectory(path) {
                     throw ProfileValidation(message: WorkbenchLocalization.string("工作区含有无效的远端目录。"))

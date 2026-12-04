@@ -22,46 +22,48 @@ extension WorkbenchView {
     var workArea: some View {
         GeometryReader { proxy in
             let size = proxy.size
-            let split = layout.isSplit
-            let geometry = TerminalSplitGeometry(width: size.width, fraction: splitFraction)
-            let leftWidth = split ? geometry.left : size.width
-            let inset = split ? Self.paneTabHeight + 1 : 0
-            let height = max(0, size.height - inset)
-            let left = CGRect(x: 0, y: inset, width: leftWidth, height: height)
-            let right = CGRect(x: geometry.left + geometry.divider, y: inset, width: geometry.right, height: height)
+            let geometry = paneGeometry(for: size)
             ZStack(alignment: .topLeading) {
-                HStack(spacing: 0) {
-                    paneChrome(.left, width: leftWidth)
-                    if split {
-                        splitDivider(geometry)
-                        paneChrome(.right, width: geometry.right)
-                    }
-                }.coordinateSpace(name: "terminal-split")
+                ForEach(layout.activePanes, id: \.self) { pane in
+                    let frame = geometry.frame(for: pane)
+                    paneChrome(pane)
+                        .frame(width: frame.width, height: frame.height)
+                        .clipped().offset(x: frame.minX, y: frame.minY)
+                }
+                if let rows = geometry.rows {
+                    splitDivider(rows, vertical: false, length: size.width)
+                        .offset(y: rows.first)
+                }
+                if let columns = geometry.columns {
+                    splitDivider(columns, vertical: true, length: size.height)
+                        .offset(x: columns.first)
+                }
 
                 // Keep a single, stable view per auxiliary type. Moving a tab changes
                 // its frame, not its identity or the underlying transport/documents.
                 if databaseSession.profile != nil {
-                    paneOverlay(.database, left: left, right: right) {
+                    paneOverlay(.database, geometry: geometry) {
                         JDBCWorkspace(session: databaseSession, showDrivers: { showDrivers(.database) })
                     }
                 }
                 if vectorDBSession.profile != nil {
-                    paneOverlay(.vectorDB, left: left, right: right) {
+                    paneOverlay(.vectorDB, geometry: geometry) {
                         VectorDBWorkspace(session: vectorDBSession)
                     }
                 }
-                if visiblePane(for: .drivers) != nil {
-                    paneOverlay(.drivers, left: left, right: right) {
+                if let pane = layout.pane(for: .drivers), layout.content(in: pane) == .drivers {
+                    paneOverlay(.drivers, geometry: geometry) {
                         DriverCenter(category: $driverCategory, back: { closeContent(.drivers) })
                     }
                 }
-                if rdp.profile != nil, visiblePane(for: .rdp) != nil {
-                    paneOverlay(.rdp, left: left, right: right) { RDPWorkbench(session: rdp) }
+                // RDP's appearance controls frame polling and clears password entry when hidden.
+                if rdp.profile != nil, let pane = layout.pane(for: .rdp), layout.content(in: pane) == .rdp {
+                    paneOverlay(.rdp, geometry: geometry) { RDPWorkbench(session: rdp) }
                 }
                 ForEach(serviceTabs.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
                     if let tab = serviceTabs[id] {
                         let page = WorkbenchContent.service(id)
-                        paneOverlay(page, left: left, right: right) {
+                        paneOverlay(page, geometry: geometry) {
                             ServiceWorkbenchPage(tab: tab, savedProfile: serviceProfiles.first { $0.id == id },
                                                  disconnecting: content.services.isDisconnecting(id), connect: {
                                 guard model.controlsEnabled, let profile = serviceProfiles.first(where: { $0.id == id }) else { return }
@@ -74,41 +76,43 @@ extension WorkbenchView {
                 }
                 ForEach(content.apiTabs.tabs.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
                     if let tab = content.apiTabs.tabs[id] {
-                        paneOverlay(.api(id), left: left, right: right) {
+                        paneOverlay(.api(id), geometry: geometry) {
                             APIWorkbench(session: tab, open: { openAPI($0) })
                         }
                     }
                 }
                 if let pointer = tabPointer, let destination = tabDestination(at: pointer.location, from: pointer.source) {
-                    let width = split ? (destination == .left ? geometry.left : geometry.right) : size.width / 2
-                    let offset = destination == .left ? 0 : size.width - width
-                    TabDropHighlight(pane: destination, splitting: !split)
-                        .frame(width: width, height: size.height).offset(x: offset)
+                    let target = geometry.dropFrame(for: destination)
+                    TabDropHighlight(title: layout.title(for: destination), splitting: !layout.isSplit, grid: layout.isGrid)
+                        .frame(width: target.width, height: target.height).offset(x: target.minX, y: target.minY)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .coordinateSpace(name: "terminal-split")
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workbench-tabs")) } action: { consoleBounds = $0 }
         .background(terminal).clipped()
     }
 
-    private func visiblePane(for page: WorkbenchContent) -> SessionPane? {
-        guard let pane = layout.pane(for: page), layout.content(in: pane) == page else { return nil }
-        return pane
+    func paneGeometry(for size: CGSize) -> WorkbenchPaneGeometry {
+        WorkbenchPaneGeometry(size: size, split: layout.isSplit, grid: layout.isGrid,
+                              columnFraction: splitFraction, rowFraction: rowSplitFraction)
     }
 
-    private func paneOverlay<Body: View>(_ page: WorkbenchContent, left: CGRect, right: CGRect,
+    private func paneOverlay<Body: View>(_ page: WorkbenchContent, geometry: WorkbenchPaneGeometry,
                                          @ViewBuilder body: () -> Body) -> some View {
-        let pane = visiblePane(for: page)
-        let frame = pane == .right ? right : left
-        return body().frame(width: frame.width, height: frame.height).clipped()
-            .offset(x: frame.minX, y: frame.minY)
-            .opacity(pane == nil ? 0 : 1).allowsHitTesting(pane != nil).disabled(pane == nil)
-            .accessibilityHidden(pane == nil)
+        let pane = layout.pane(for: page)
+        let visible = pane.map { layout.content(in: $0) == page } ?? false
+        let bounds = geometry.frame(for: pane ?? .left)
+        let inset = layout.isSplit ? min(bounds.height, Self.paneTabHeight + 1) : 0
+        return body().frame(width: bounds.width, height: bounds.height - inset).clipped()
+            .offset(x: bounds.minX, y: bounds.minY + inset)
+            .opacity(visible ? 1 : 0).allowsHitTesting(visible).disabled(!visible)
+            .accessibilityHidden(!visible)
     }
 
-    private func paneChrome(_ pane: SessionPane, width: CGFloat) -> some View {
+    private func paneChrome(_ pane: SessionPane) -> some View {
         VStack(spacing: 0) {
             if layout.isSplit {
                 tabStrip(pane)
@@ -121,36 +125,51 @@ extension WorkbenchView {
                     .background(WorkbenchPaneProbe(pane: pane, router: content) { activatePaneFromClick(pane, window: $0) })
                     .accessibilityHidden(true)
             }
-        }.frame(width: width).frame(maxHeight: .infinity).clipped()
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func splitDivider(_ geometry: TerminalSplitGeometry) -> some View {
-        Rectangle().fill(terminal)
-            .overlay { Rectangle().fill(dividerHovered ? accent : hair).frame(width: dividerHovered ? 2 : 1) }
-            .frame(width: geometry.divider).frame(maxHeight: .infinity)
+    private func splitDivider(_ axis: WorkbenchSplitAxis, vertical: Bool, length: CGFloat) -> some View {
+        let hovered = vertical ? $dividerHovered : $rowDividerHovered
+        let fraction = vertical ? $splitFraction : $rowSplitFraction
+        let line: CGFloat = hovered.wrappedValue ? 2 : 1
+        let percent = Double(axis.fraction(for: axis.first)).formatted(.percent.precision(.fractionLength(0)))
+        return Rectangle().fill(terminal)
+            .overlay {
+                Rectangle().fill(hovered.wrappedValue ? accent : hair)
+                    .frame(width: vertical ? line : nil, height: vertical ? nil : line)
+            }
+            .frame(width: vertical ? axis.divider : length, height: vertical ? length : axis.divider)
             .contentShape(Rectangle())
             .onHover { inside in
-                dividerHovered = inside
-                if inside { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
+                hovered.wrappedValue = inside
+                updateSplitCursor()
             }
             .onDisappear {
-                if dividerHovered { NSCursor.arrow.set(); dividerHovered = false }
+                if hovered.wrappedValue { hovered.wrappedValue = false; updateSplitCursor() }
             }
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("terminal-split")).onChanged { value in
-                splitFraction = geometry.fraction(for: value.location.x - geometry.divider / 2)
+                let position = vertical ? value.location.x : value.location.y
+                fraction.wrappedValue = axis.fraction(for: position - axis.divider / 2)
             })
-            .onTapGesture(count: 2) { splitFraction = 0.5 }
-            .accessibilityElement(children: .ignore).accessibilityLabel("分屏分隔线")
-            .accessibilityValue("左栏 \(Double(geometry.fraction(for: geometry.left)).formatted(.percent.precision(.fractionLength(0))))")
-            .accessibilityHint("可调整左右栏宽度，连按两次恢复等宽")
+            .onTapGesture(count: 2) { fraction.wrappedValue = 0.5 }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(vertical ? Text("分屏分隔线") : Text("网格行分隔线"))
+            .accessibilityValue(vertical ? Text("左栏 \(percent)") : Text("上排 \(percent)"))
+            .accessibilityHint(vertical ? Text("可调整左右栏宽度，连按两次恢复等宽") : Text("可调整上下排高度，连按两次恢复等高"))
             .accessibilityAdjustableAction { direction in
                 switch direction {
-                case .increment: splitFraction = geometry.fraction(for: geometry.left + geometry.contentWidth * 0.10)
-                case .decrement: splitFraction = geometry.fraction(for: geometry.left - geometry.contentWidth * 0.10)
+                case .increment: fraction.wrappedValue = axis.fraction(for: axis.first + axis.contentLength * 0.10)
+                case .decrement: fraction.wrappedValue = axis.fraction(for: axis.first - axis.contentLength * 0.10)
                 @unknown default: break
                 }
             }
-            .accessibilityAction(named: Text("恢复等宽")) { splitFraction = 0.5 }
+            .accessibilityAction(named: vertical ? Text("恢复等宽") : Text("恢复等高")) { fraction.wrappedValue = 0.5 }
+    }
+
+    private func updateSplitCursor() {
+        if dividerHovered { NSCursor.resizeLeftRight.set() }
+        else if rowDividerHovered { NSCursor.resizeUpDown.set() }
+        else { NSCursor.arrow.set() }
     }
 
     private func terminalPane(_ pane: SessionPane) -> some View {
@@ -179,7 +198,7 @@ extension WorkbenchView {
                         }.disabled(!model.controlsEnabled || (entry.profileID != nil && (profile == nil || !model.sshAvailable)))
                     }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .simultaneousGesture(TapGesture().onEnded { focusPane(pane) })
-                } else if let profile = tab.profile, !tab.shellOpened {
+                } else if !tab.isExternalTerminal, let profile = tab.profile, !tab.shellOpened {
                     GeometryReader { geometry in
                         ScrollView {
                             let current = tab.route.indices.contains(tab.hop) ? tab.route[tab.hop] : profile
@@ -228,8 +247,13 @@ extension WorkbenchView {
                 }.scrollIndicators(.hidden)
             } else {
                 Rectangle().fill(accent.opacity(0.48)).frame(width: 15, height: 1).accessibilityHidden(true)
-                Text(tab == nil ? localized("没有会话") : (tab?.phase == .restored ? localized("待打开的标签") : localized("本地会话")))
-                    .foregroundStyle(muted).lineLimit(1)
+                if let tab, tab.isExternalTerminal {
+                    Text(verbatim: tab.phase == .starting ? tab.phase.caption : tab.title)
+                        .foregroundStyle(muted).lineLimit(1).help(tab.title)
+                } else {
+                    Text(tab == nil ? localized("没有会话") : (tab?.phase == .restored ? localized("待打开的标签") : localized("本地会话")))
+                        .foregroundStyle(muted).lineLimit(1)
+                }
                 Spacer(minLength: 0)
             }
             if let tab, tab.canReconnectFromInput {
@@ -249,24 +273,54 @@ extension WorkbenchView {
     }
 }
 
-/// All pane widths are explicit, so the PTY's intrinsic size cannot bias the initial split.
-struct TerminalSplitGeometry {
-    let contentWidth: CGFloat
-    let divider: CGFloat
-    let minimum: CGFloat
-    let left: CGFloat
-    var right: CGFloat { contentWidth - left }
+/// Rendered panes, auxiliary overlays and drag targets all use the same geometry.
+struct WorkbenchPaneGeometry {
+    let size: CGSize
+    let columns: WorkbenchSplitAxis?
+    let rows: WorkbenchSplitAxis?
 
-    init(width: CGFloat, fraction: CGFloat) {
-        divider = min(9, max(0, width))
-        contentWidth = max(0, width - divider)
-        minimum = min(176, contentWidth * 0.45)
-        left = min(contentWidth - minimum, max(minimum, contentWidth * fraction))
+    init(size: CGSize, split: Bool, grid: Bool, columnFraction: CGFloat, rowFraction: CGFloat) {
+        self.size = size
+        columns = split ? WorkbenchSplitAxis(length: size.width, fraction: columnFraction, preferredMinimum: 176) : nil
+        rows = grid ? WorkbenchSplitAxis(length: size.height, fraction: rowFraction, preferredMinimum: 154) : nil
     }
 
-    func fraction(for requestedLeft: CGFloat) -> CGFloat {
-        guard contentWidth > 0 else { return 0.5 }
-        return min(contentWidth - minimum, max(minimum, requestedLeft)) / contentWidth
+    func frame(for pane: SessionPane) -> CGRect {
+        let trailing = pane == .right || pane == .bottomRight
+        let bottom = pane == .bottomLeft || pane == .bottomRight
+        let x = trailing ? columns.map { $0.first + $0.divider } ?? 0 : 0
+        let y = bottom ? rows.map { $0.first + $0.divider } ?? 0 : 0
+        let width = columns.map { trailing ? $0.second : $0.first } ?? size.width
+        let height = rows.map { bottom ? $0.second : $0.first } ?? size.height
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    func dropFrame(for pane: SessionPane) -> CGRect {
+        guard columns == nil else { return frame(for: pane) }
+        // Single-pane dragging previews a side-by-side split.
+        let half = size.width / 2
+        return CGRect(x: pane == .left ? 0 : half, y: 0, width: half, height: size.height)
+    }
+}
+
+/// Explicit widths and heights keep the PTY's intrinsic size from biasing the split.
+struct WorkbenchSplitAxis {
+    let contentLength: CGFloat
+    let divider: CGFloat
+    let minimum: CGFloat
+    let first: CGFloat
+    var second: CGFloat { contentLength - first }
+
+    init(length: CGFloat, fraction: CGFloat, preferredMinimum: CGFloat) {
+        divider = min(9, max(0, length))
+        contentLength = max(0, length - divider)
+        minimum = min(preferredMinimum, contentLength * 0.45)
+        first = min(contentLength - minimum, max(minimum, contentLength * fraction))
+    }
+
+    func fraction(for requestedFirst: CGFloat) -> CGFloat {
+        guard contentLength > 0 else { return 0.5 }
+        return min(contentLength - minimum, max(minimum, requestedFirst)) / contentLength
     }
 }
 
@@ -310,8 +364,9 @@ private struct WorkbenchPaneProbe: NSViewRepresentable {
     }
 }
 private struct TabDropHighlight: View {
-    let pane: SessionPane
+    let title: String
     let splitting: Bool
+    let grid: Bool
 
     var body: some View {
         RoundedRectangle(cornerRadius: 7)
@@ -319,9 +374,9 @@ private struct TabDropHighlight: View {
             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(PanelPalette.accent, style: StrokeStyle(lineWidth: 1, dash: [5, 4])) }
             .overlay(alignment: .top) {
                 Label {
-                    Text(splitting ? "拆分到\(pane.columnTitle)" : "移到\(pane.columnTitle)")
+                    Text(splitting ? "拆分到\(title)" : "移到\(title)")
                 } icon: {
-                    Image(systemName: "rectangle.split.2x1")
+                    Image(systemName: grid ? "rectangle.split.2x2" : "rectangle.split.2x1")
                 }
                     .font(.system(size: 11, weight: .semibold)).foregroundStyle(PanelPalette.ink)
                     .padding(.horizontal, 10).padding(.vertical, 6)

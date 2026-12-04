@@ -2,15 +2,15 @@
 #![allow(clippy::missing_safety_doc)] // Pointer and concurrency contracts live in fastshell_core.h.
 
 use fastshell_engine::{
-    Batch, Engine, EventKind, Failure, Problem, Size, SshAuth, SshEndpoint, SshKeyError, SshPrompt,
-    SshTool, MAX_KEY_PASSPHRASE, MAX_PRIVATE_KEY, MAX_SSH_AGENT_PATH, MAX_SSH_AUTH_PAYLOAD,
-    MAX_WRITE,
+    Batch, Engine, EventKind, ExternalTerminal, Failure, Problem, Size, SshAuth, SshEndpoint,
+    SshKeyError, SshPrompt, SshTool, MAX_KEY_PASSPHRASE, MAX_PRIVATE_KEY, MAX_SSH_AGENT_PATH,
+    MAX_SSH_AUTH_PAYLOAD, MAX_WRITE,
 };
 use std::os::fd::BorrowedFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::{ptr, slice, time::Duration};
 
-const ABI_VERSION: u32 = 6;
+const ABI_VERSION: u32 = 7;
 const OK: i32 = 0;
 const TIMEOUT: i32 = 1;
 const INVALID: i32 = 2;
@@ -159,6 +159,56 @@ pub unsafe extern "C" fn fs_open_local_with_shell(
                 return INVALID;
             };
             match engine.open_local_with_shell(size.into(), shell) {
+                Ok(session) => {
+                    out.write(session);
+                    OK
+                }
+                Err(problem) => code(problem),
+            }
+        })
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fs_open_external(
+    engine: *mut FsEngine,
+    size: FsSize,
+    kind: i32,
+    executable: *const u8,
+    executable_len: usize,
+    target: *const u8,
+    target_len: usize,
+    user: *const u8,
+    user_len: usize,
+    number: u32,
+    out: *mut u64,
+) -> i32 {
+    if out.is_null() {
+        return INVALID;
+    }
+    // SAFETY: caller supplies a live handle, readable UTF-8 inputs and writable output.
+    unsafe {
+        out.write(0);
+        use_engine(engine, |engine| {
+            let (Ok(executable), Ok(target), Ok(user)) = (
+                copy_utf8(executable, executable_len, 4096),
+                copy_utf8(target, target_len, 264),
+                copy_utf8(user, user_len, 64),
+            ) else {
+                return INVALID;
+            };
+            let terminal = match kind {
+                1 if user.is_empty() && (1..=u16::MAX as u32).contains(&number) => {
+                    ExternalTerminal::Telnet {
+                        host: target,
+                        port: number as u16,
+                    }
+                }
+                2 if user.is_empty() => ExternalTerminal::Serial { device: target, baud: number },
+                3 if number == 0 => ExternalTerminal::Mosh { host: target, user },
+                _ => return INVALID,
+            };
+            match engine.open_external(size.into(), executable, terminal) {
                 Ok(session) => {
                     out.write(session);
                     OK

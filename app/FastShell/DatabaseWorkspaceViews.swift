@@ -58,7 +58,8 @@ struct JDBCWorkspace: View {
                 Label { Text(operation) } icon: { Image(systemName: "ellipsis.circle") }
             }
             else if !catalog.ready(profile.engine) {
-                Label("安装 Java 运行时和 \(profile.engine.title) 驱动后即可连接。", systemImage: "arrow.down.circle")
+                Label(profile.engine.requiresLocalDriver ? "安装 Java 运行时并导入 \(profile.engine.title) JDBC 驱动后即可连接。"
+                      : "安装 Java 运行时和 \(profile.engine.title) 驱动后即可连接。", systemImage: "arrow.down.circle")
                     .fixedSize(horizontal: false, vertical: true)
                 WorkbenchAction("驱动管理", primary: true, action: showDrivers)
             } else {
@@ -83,6 +84,11 @@ struct JDBCWorkspace: View {
             if let document = session.activeDocument {
                 switch document.content {
                 case let .table(table):
+                    if session.profile?.engine.requiresLocalDriver == true {
+                        Label("仅浏览表格 · 没有唯一排序时翻页可能不稳定", systemImage: "eye")
+                            .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 9).padding(.vertical, 4)
+                    }
                     DatabaseTableBrowser(session: session, document: document, table: table).id(document.id)
                 case let .query(query):
                     queryPane(document, query: query).id(document.id)
@@ -143,7 +149,7 @@ struct JDBCWorkspace: View {
         let text = Binding(get: { query.sql }, set: { session.setSQL($0, document: document.id) })
         let engine = session.profile?.engine
         let dialect: DatabaseSQLDialect = switch engine {
-        case .postgres: .postgres
+        case .postgres, .kingbase: .postgres
         case .mysql: .mysql
         case .mariadb: .mariadb
         default: .sqlite
@@ -157,6 +163,10 @@ struct JDBCWorkspace: View {
                 HStack(spacing: 8) {
                     Label(session.databaseLabel(document.database), systemImage: "cylinder").lineLimit(1)
                     if engine == .sqlite { Text("只读").foregroundStyle(PanelPalette.muted).lineLimit(1) }
+                    else if engine?.requiresLocalDriver == true {
+                        Text("SQL 按账号权限执行").foregroundStyle(PanelPalette.muted).lineLimit(1)
+                            .help("表格不支持编辑；运行 SQL 仍可写入或修改结构，取决于数据库账号权限。")
+                    }
                     Spacer(minLength: 2)
                     Text("选中语句 · ⌘↵").foregroundStyle(PanelPalette.muted).fixedSize()
                     WorkbenchAction("运行 SQL", primary: true, compact: true) { session.run(query.sql, document: document.id) }

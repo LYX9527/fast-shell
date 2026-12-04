@@ -7,20 +7,28 @@ extension WorkbenchView {
     func emptyTerminal(_ pane: SessionPane) -> some View {
         GeometryReader { geometry in
             if layout.isSplit {
-                VStack(spacing: 10) {
-                    Image(systemName: pane == .left ? "rectangle.lefthalf.inset.filled" : "rectangle.righthalf.inset.filled")
-                        .font(.system(size: 22, weight: .light)).foregroundStyle(accent).accessibilityHidden(true)
-                    Text("\(pane.columnTitle)还没有会话").font(.system(size: 15, weight: .semibold))
+                let compactGrid = layout.isGrid && geometry.size.height < 148
+                let symbol = layout.isGrid ? "rectangle.split.2x2" : (pane == .left ? "rectangle.lefthalf.inset.filled" : "rectangle.righthalf.inset.filled")
+                VStack(spacing: compactGrid ? 5 : 10) {
+                    if !compactGrid {
+                        Image(systemName: symbol).font(.system(size: 22, weight: .light))
+                            .foregroundStyle(accent).accessibilityHidden(true)
+                    }
+                    Text("\(layout.title(for: pane))还没有会话").font(.system(size: 15, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Text("把标签拖到这里，或打开新会话。").font(.system(size: 11)).foregroundStyle(muted)
-                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    if layout.focused == pane { recentWorkspaceAction(in: pane) }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) { emptyPaneActions(pane, compact: true) }
-                        VStack(spacing: 6) { emptyPaneActions(pane, compact: true) }
-                    }.padding(.top, 3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !compactGrid {
+                        if layout.focused == pane { recentWorkspaceAction(in: pane) }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) { emptyPaneActions(pane, compact: true) }
+                            VStack(spacing: 6) { emptyPaneActions(pane, compact: true) }
+                        }.padding(.top, 3)
+                    }
                 }.multilineTextAlignment(.center).padding(10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(TapGesture().onEnded { focusPane(pane) })
             } else {
                 welcome(pane, showSaved: geometry.size.height >= 398)
                     .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.horizontal, 20)

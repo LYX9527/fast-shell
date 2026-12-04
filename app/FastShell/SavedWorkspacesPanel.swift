@@ -53,11 +53,12 @@ struct SavedWorkspacesPanel: View {
     }
 
     private func row(_ item: SavedWorkspace) -> some View {
-        let tabCount = item.windows.reduce(0) { $0 + $1.left.count + $1.right.count }
+        let tabCount = item.windows.reduce(0) { $0 + $1.entries.count }
         let isSelected = selected == item.id
+        let hasGrid = item.windows.contains { $0.grid != nil }
         return Button { selected = item.id } label: {
             HStack(spacing: 8) {
-                Image(systemName: "rectangle.split.2x1").foregroundStyle(PanelPalette.accent)
+                Image(systemName: hasGrid ? "rectangle.split.2x2" : "rectangle.split.2x1").foregroundStyle(PanelPalette.accent)
                 Text(verbatim: item.name).lineLimit(1)
                 Spacer(minLength: 8)
                 note(WorkbenchLocalization.string("\(item.windows.count) 窗口 · \(tabCount) 标签"))

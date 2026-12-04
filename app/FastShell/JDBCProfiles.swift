@@ -111,9 +111,16 @@ struct JDBCProfile: Codable, Identifiable, Equatable, Sendable {
             throw JDBCError(localizing: "请检查主机名和端口（1–65535）。")
         }
         guard tls != .local || ["127.0.0.1", "::1"].contains(normalized) else { throw JDBCError(localizing: "只有回环地址可以不使用 TLS。") }
+        guard engine.connectionTLSModes.contains(tls) else { throw JDBCError(localizing: "此数据库不支持所选的连接加密模式。") }
+        if trustedCA != nil && !engine.acceptsCustomCA { throw JDBCError(localizing: "此数据库不支持自定义 CA。") }
         let catalog = database.trimmingCharacters(in: .whitespaces)
         guard catalog.utf8.count <= 512, !database.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
             throw JDBCError(localizing: "数据库名称无效（最多 512 字节）。")
+        }
+        if engine.requiresLocalDriver && catalog.isEmpty { throw JDBCError(localizing: "请填写数据库名称、服务名或模式名。") }
+        if [.oracle, .clickHouse, .kingbase].contains(engine),
+           catalog.range(of: #"^[A-Za-z0-9_][A-Za-z0-9_.-]*$"#, options: .regularExpression) == nil {
+            throw JDBCError(localizing: "名称须以字母、数字或下划线开头，只能包含英文字母、数字、下划线、点和连字符。")
         }
         let username = try field(user, limit: 512, message: "请输入用户名（最多 512 字节）。")
         guard tls == .verify || trustedCA == nil else { throw JDBCError(localizing: "自定义 CA 仅与证书验证模式一起使用。") }

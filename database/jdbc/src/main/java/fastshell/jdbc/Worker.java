@@ -3,6 +3,8 @@ package fastshell.jdbc;
 import java.io.*;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
+import java.util.jar.Attributes;
+import java.util.jar.JarFile;
 
 import static fastshell.jdbc.Protocol.*;
 import static fastshell.jdbc.Rows.writeResult;
@@ -26,6 +28,9 @@ public final class Worker {
     }
 
     public static void main(String[] args) throws IOException {
+        if (args.length == 3 && args[0].equals("--inspect-driver")) {
+            System.exit(inspectDriver(args[1], args[2]) ? 0 : 1);
+        }
         if (args.length != 1) return;
         final Engine engine;
         try { engine = Engine.valueOf(args[0]); } catch (IllegalArgumentException ex) { return; }
@@ -44,6 +49,45 @@ public final class Worker {
             }
         }));
         new Worker(engine).run(new DataInputStream(new BufferedInputStream(System.in)), output);
+    }
+
+    // The probe's JVM classpath contains only FastShellJDBC.jar. Inspect the selected archive without loading its classes.
+    private static boolean inspectDriver(String name, String path) {
+        try (var jar = new JarFile(path, false)) {
+            var engine = Engine.valueOf(name);
+            if (!engine.importedDriver() || jar.size() > 50_000) return false;
+            var entry = jar.getJarEntry(engine.driverClass.replace('.', '/') + ".class");
+            if (entry == null || entry.getSize() < 8) return false;
+            try (var in = new DataInputStream(jar.getInputStream(entry))) {
+                if (in.readInt() != 0xcafebabe) return false;
+                in.readUnsignedShort(); // minor class-file version
+                if (in.readUnsignedShort() > Runtime.version().feature() + 44) return false;
+            }
+            // Match the JDK's case-insensitive manifest fallback, and reject ambiguous archive layouts.
+            java.util.jar.JarEntry manifest = null;
+            var entries = jar.entries();
+            while (entries.hasMoreElements()) {
+                var candidate = entries.nextElement();
+                if (!candidate.getName().equalsIgnoreCase(JarFile.MANIFEST_NAME)) continue;
+                if (manifest != null) return false;
+                manifest = candidate;
+            }
+            if (manifest == null) return true;
+            if (manifest.getSize() < 0 || manifest.getSize() > 65_536) return false;
+            // Oracle's standalone driver can list optional sibling jars. Only allow plain local basenames, and keep
+            // the imported driver in a directory containing no other JARs. Never follow paths or URL dependencies.
+            var manifestBytes = jar.getInputStream(manifest);
+            try (manifestBytes) {
+                var bytes = manifestBytes.readNBytes(65_537);
+                if (bytes.length > 65_536) return false;
+                var attributes = new java.util.jar.Manifest(new ByteArrayInputStream(bytes)).getMainAttributes();
+                String classPath = attributes.getValue(Attributes.Name.CLASS_PATH);
+                if (classPath != null) for (String component : classPath.strip().split("\\s+")) {
+                    if (!component.isEmpty() && !component.matches("[A-Za-z0-9_][A-Za-z0-9_.-]*\\.jar")) return false;
+                }
+            }
+            return true;
+        } catch (IOException | RuntimeException ex) { return false; }
     }
 
     private void run(DataInputStream pipe, DataOutputStream output) throws IOException {
@@ -102,8 +146,15 @@ public final class Worker {
                         case CLOSE -> requireEnd(in);
                         case DATABASES -> { requireEnd(in); mutations.clearBrowseState(); catalog.writeDatabases(body); }
                         case TABLE_DATA -> { mutations.clearPlan(); grid.tableData(in, body); }
-                        case PLAN_EDIT, APPLY_EDIT -> { mutations.clearPlan(); mutations.edit(in, body, request == APPLY_EDIT); }
-                        case PLAN_INSERT, APPLY_INSERT, PLAN_DELETE, APPLY_DELETE -> mutations.mutate(in, body, request);
+                        case PLAN_EDIT, APPLY_EDIT -> {
+                            if (!session.engine.supportsGridWrites()) throw new Rejected(ERROR_EDIT_UNAVAILABLE);
+                            mutations.clearPlan();
+                            mutations.edit(in, body, request == APPLY_EDIT);
+                        }
+                        case PLAN_INSERT, APPLY_INSERT, PLAN_DELETE, APPLY_DELETE -> {
+                            if (!session.engine.supportsGridWrites()) throw new Rejected(ERROR_MUTATION_UNAVAILABLE);
+                            mutations.mutate(in, body, request);
+                        }
                         default -> throw new Rejected(ERROR_INVALID);
                     }
                     int replyLimit = request == TABLE_DATA || request == EXECUTE || request == PREVIEW ? GRID_REPLY_MAX : REPLY_MAX;

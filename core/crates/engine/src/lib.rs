@@ -7,6 +7,8 @@ mod pty;
 mod ssh;
 mod worker;
 
+pub use pty::ExternalTerminal;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
@@ -384,6 +386,18 @@ impl Engine {
             return Err(Problem::Invalid);
         }
         self.open_with(size, move || pty::login_shell_with(Some(shell.into())))
+    }
+
+    pub fn open_external(
+        &self,
+        size: Size,
+        executable: String,
+        terminal: ExternalTerminal,
+    ) -> Result<SessionId, Problem> {
+        if !terminal.validate(&executable) {
+            return Err(Problem::Invalid);
+        }
+        self.open_with(size, move || terminal.command(executable))
     }
 
     #[cfg(not(feature = "ssh"))]

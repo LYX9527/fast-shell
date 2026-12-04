@@ -104,56 +104,104 @@ struct KafkaRecordInspector: View {
             .disabled(!session.registryConfigured || session.schemaLoading)
     }
 
-    private static let jsonToken = try? NSRegularExpression(
-        pattern: #""(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"#)
-
-    private func jsonLine(_ line: String) -> AttributedString {
-        var result = AttributedString()
-        var end = line.startIndex
-        for match in Self.jsonToken?.matches(in: line, range: NSRange(line.startIndex..., in: line)) ?? [] {
-            guard let range = Range(match.range, in: line) else { continue }
-            result += AttributedString(String(line[end..<range.lowerBound]))
-            var token = AttributedString(String(line[range]))
-            if line[range].first == "\"" {
-                token.foregroundColor = line[range.upperBound...].first == ":" ? PanelPalette.accent : PanelPalette.good
-            } else {
-                token.foregroundColor = PanelPalette.warning
-            }
-            result += token
-            end = range.upperBound
-        }
-        result += AttributedString(String(line[end...]))
-        return result
-    }
-
     private func jsonBlock(_ text: String, height: CGFloat) -> some View {
         let lines = text.split(separator: "\n", maxSplits: 2_000, omittingEmptySubsequences: false)
+        let shown = min(lines.count, 2_000)
         return VStack(alignment: .leading, spacing: 4) {
-            ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(0..<min(lines.count, 2_000), id: \.self) { index in
-                        HStack(spacing: 10) {
-                            Text("\(index + 1)").foregroundStyle(PanelPalette.muted)
-                                .frame(width: 32, alignment: .trailing).accessibilityHidden(true)
-                            Text(jsonLine(String(lines[index]))).fixedSize(horizontal: true, vertical: false)
-                                .textSelection(.enabled)
-                        }.frame(height: 16, alignment: .leading)
-                    }
-                }.padding(.vertical, 6).padding(.trailing, 8)
-            }.font(.system(size: 11, design: .monospaced))
-                .frame(height: min(height, 12 + CGFloat(lines.count) * 16))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 4))
-            if lines.count > 2_000 { KafkaWorkbenchChrome.hint(localized("仅显示前 2,000 行；可复制完整的格式化 JSON。")) }
+            KafkaSelectablePreview(text: lines.count == shown ? text : lines.prefix(shown).joined(separator: "\n"), json: true)
+                .frame(height: min(height, 12 + CGFloat(shown) * 16))
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+            if lines.count > shown { KafkaWorkbenchChrome.hint(localized("仅显示前 2,000 行；可复制完整的格式化 JSON。")) }
         }
     }
 
     private func block(_ text: String, height: CGFloat) -> some View {
-        ScrollView {
-            Text(verbatim: text).font(.system(size: 11, design: .monospaced))
-                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(7)
-        }.frame(height: min(height, max(36, CGFloat(text.prefix(800).filter { $0 == "\n" }.count) * 15 + (text.count > 120 ? 94 : 36))))
-            .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 4))
+        KafkaSelectablePreview(text: text, json: false)
+            .frame(height: min(height, max(36, CGFloat(text.prefix(800).filter { $0 == "\n" }.count) * 15 + (text.count > 120 ? 94 : 36))))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+/// A single native text surface lets selection cross line boundaries. The gutter is
+/// separate, so copying never includes line numbers or UI decoration.
+struct KafkaSelectablePreview: NSViewRepresentable {
+    let text: String
+    let json: Bool
+    var pasteboard: NSPasteboard? = nil
+
+    private static let jsonToken = try? NSRegularExpression(
+        pattern: #""(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"#)
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        layout.allowsNonContiguousLayout = true
+        storage.addLayoutManager(layout)
+        let unlimited = CGFloat.greatestFiniteMagnitude
+        let container = NSTextContainer(containerSize: NSSize(width: json ? unlimited : 1, height: unlimited))
+        container.widthTracksTextView = !json
+        layout.addTextContainer(container)
+        let editor = PreviewTextView(frame: .zero, textContainer: container)
+        editor.isRichText = false
+        editor.isEditable = false
+        editor.isSelectable = true
+        editor.isVerticallyResizable = true
+        editor.isHorizontallyResizable = json
+        editor.autoresizingMask = json ? [] : [.width]
+        editor.maxSize = NSSize(width: unlimited, height: unlimited)
+        editor.textContainerInset = NSSize(width: 7, height: 6)
+        editor.backgroundColor = NSColor(PanelPalette.listing)
+        let scroll = NSScrollView()
+        scroll.backgroundColor = editor.backgroundColor
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = json
+        scroll.autohidesScrollers = true
+        scroll.documentView = editor
+        if json {
+            scroll.verticalRulerView = WorkbenchLineGutter(scroll: scroll, text: editor)
+            scroll.hasVerticalRuler = true
+            scroll.rulersVisible = true
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let editor = scroll.documentView as? PreviewTextView else { return }
+        editor.pasteboard = pasteboard
+        guard editor.string != text else { return }
+        editor.string = text
+        editor.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        editor.textColor = NSColor(PanelPalette.ink)
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        guard json else { return }
+        let lines = SFTPTextLines(lfSeparated: text)
+        (scroll.verticalRulerView as? WorkbenchLineGutter)?.setLines(lines, firstLine: 1, total: lines.starts.count, lastPage: true)
+        let ns = text as NSString
+        Self.jsonToken?.enumerateMatches(in: text, range: NSRange(location: 0, length: ns.length)) { match, _, _ in
+            guard let range = match?.range else { return }
+            let end = NSMaxRange(range)
+            let color = ns.character(at: range.location) == 34
+                ? (end < ns.length && ns.character(at: end) == 58 ? PanelPalette.accent : PanelPalette.good)
+                : PanelPalette.warning
+            editor.layoutManager?.addTemporaryAttribute(.foregroundColor, value: NSColor(color), forCharacterRange: range)
+        }
+    }
+
+    private final class PreviewTextView: NSTextView {
+        var pasteboard: NSPasteboard?
+
+        override func copy(_ sender: Any?) {
+            let source = string as NSString
+            let ranges = selectedRanges.map(\.rangeValue).filter { $0.length > 0 && NSMaxRange($0) <= source.length }
+            guard !ranges.isEmpty else { return }
+            KafkaSelectablePreview.copyPlainText(ranges.map { source.substring(with: $0) }.joined(separator: "\n"),
+                                                 to: pasteboard ?? .general)
+        }
+    }
+
+    static func copyPlainText(_ value: String, to pasteboard: NSPasteboard = .general) {
+        pasteboard.clearContents()
+        pasteboard.setString(value, forType: .string)
     }
 }
 

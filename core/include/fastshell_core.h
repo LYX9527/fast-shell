@@ -32,7 +32,7 @@ typedef struct {
     int32_t stopping;
 } FS_ForwardStatus;
 
-#define FS_ABI_VERSION 6
+#define FS_ABI_VERSION 7
 #define FS_OK 0
 #define FS_TIMEOUT 1
 #define FS_INVALID 2
@@ -97,6 +97,16 @@ int32_t fs_open_local(FS_Engine *engine, FS_Size size, uint64_t *session);
    UTF-8 bytes are copied; arguments and shell expressions are not accepted. */
 int32_t fs_open_local_with_shell(FS_Engine *engine, FS_Size size, const uint8_t *shell,
                                  size_t shell_len, uint64_t *session);
+#define FS_EXTERNAL_TELNET 1
+#define FS_EXTERNAL_SERIAL 2
+#define FS_EXTERNAL_MOSH 3
+/* Opens a local PTY with a user-selected absolute executable (no shell command or custom flags).
+   UTF-8 fields are copied. Telnet takes host + TCP port; serial takes /dev/cu.* + baud rate;
+   Mosh takes host + user and number=0. user_len must be zero for Telnet and serial. */
+int32_t fs_open_external(FS_Engine *engine, FS_Size size, int32_t kind,
+                         const uint8_t *executable, size_t executable_len,
+                         const uint8_t *target, size_t target_len,
+                         const uint8_t *user, size_t user_len, uint32_t number, uint64_t *session);
 /* Nonzero for an SSH-enabled test build. Host/user are copied UTF-8, not NUL-terminated.
    Success queues an attempt; STARTED is sent only after authentication and Shell acceptance. */
 int32_t fs_ssh_available(void);
@@ -145,7 +155,9 @@ int32_t fs_open_ssh_route(FS_Engine *engine, FS_Size size, const uint8_t *route,
    and 16 stops it (result 'ok' or 'stale', then LF). 14–16 take a full lowercase
    hex container ID in path. Docker output is at most 8192 bytes; at most three
    Docker jobs can be active across sessions. One operation per lane (files, metrics,
-   facts, Docker) in flight per active SSH session. Metrics and facts submissions are rate-limited
+   facts, Docker) in flight per active SSH session, except up to two opcode-4 downloads
+   in the files lane when no other file operation owns it. At most three retained
+   transfer slots across sessions. Metrics and facts submissions are rate-limited
    to one per 5 and 60 seconds respectively. IDs must be positive and not reused.
    The result event returns value=id, signal=operation status (0 success). Facts success
    contains UTF-8 key-tab-value-LF rows, independently optional: os, kernel, openssl,

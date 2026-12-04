@@ -3,7 +3,27 @@ import WorkbenchCore
 
 public enum JDBCEngine: String, Identifiable, CaseIterable, Codable, Sendable {
     case postgres = "POSTGRES", mysql = "MYSQL", mariadb = "MARIADB", sqlite = "SQLITE"
+    case sqlServer = "SQLSERVER", oracle = "ORACLE", clickHouse = "CLICKHOUSE", dm = "DM", kingbase = "KINGBASE"
     public var id: Self { self }
+
+    public var requiresLocalDriver: Bool {
+        switch self {
+        case .sqlServer, .oracle, .clickHouse, .dm, .kingbase: true
+        default: false
+        }
+    }
+
+    public var acceptsCustomCA: Bool { self != .sqlite && !requiresLocalDriver }
+
+    public var defaultTLS: JDBCTLS { requiresLocalDriver ? (loopbackOnly ? .local : .verify) : .automatic }
+    public var loopbackOnly: Bool { self == .dm || self == .kingbase }
+
+    public var connectionTLSModes: [JDBCTLS] {
+        if loopbackOnly { return [.local] }
+        if requiresLocalDriver { return [.verify, .local] }
+        if self == .mysql { return [.automatic, .verify, .encryptOnly, .local] }
+        return [.automatic, .verify, .local]
+    }
 }
 
 public enum JDBCTLS: Int, Codable, CaseIterable, Sendable {

@@ -206,17 +206,19 @@ struct WorkbenchView: View {
 
     private var shellLifecycle: some View {
         shellLayout
-        .task {
-            async let dbLoad: Void = databases.load()
-            async let vdbLoad: Void = vectorDBs.load()
-            _ = await (reload(), dbLoad, vdbLoad)
-        }
+        .task { await reload() }
+        .task { await databases.load() }
+        .task { await vectorDBs.load() }
         .onChange(of: model.catalogChange) { _, _ in Task { await reload(force: true) } }
         .onChange(of: tabs.filter { $0.profile != nil && $0.phase == .active }.map(\.id)) { _, ids in panels.retain(ids) }
         .onDisappear(perform: cleanupWindowSessions)
         .onChange(of: content.closeRequest) { _, request in
             if let request { closeContent(request.page) }
         }
+    }
+
+    private var shell: some View {
+        shellLifecycle
         .onChange(of: databaseSession.operation) { _, operation in
             guard operation == nil, databaseSession.connected, let name = recentCatalogToOpen else { return }
             recentCatalogToOpen = nil

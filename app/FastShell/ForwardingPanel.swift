@@ -8,6 +8,7 @@ struct ForwardingPanel: View {
     let visible: Bool
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.locale) private var locale
     @State private var editor: ForwardDraft?
     @State private var presets: [ForwardPreset] = []
     @State private var deletion: ForwardPreset?
@@ -111,7 +112,7 @@ struct ForwardingPanel: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func address(_ label: String, _ endpoint: String) -> some View {
+    private func address(_ label: LocalizedStringKey, _ endpoint: String) -> some View {
         HStack(spacing: 5) {
             Text(label).foregroundStyle(PanelPalette.muted)
             Text(verbatim: endpoint).monospaced().lineLimit(1).truncationMode(.middle).help(endpoint)
@@ -121,12 +122,12 @@ struct ForwardingPanel: View {
     private func openInBrowser(_ id: LiveForward.ID) {
         model.refreshForwards(session)
         guard connected, let url = rules.first(where: { $0.id == id })?.browserURL else {
-            feedback = "此转发已停止，无法打开本机端口。"
+            feedback = WorkbenchLocalization.string("此转发已停止，无法打开本机端口。", locale: locale)
             return
         }
         feedback = nil
         openURL(url) { accepted in
-            if !accepted { feedback = "无法用默认浏览器打开本机端口。" }
+            if !accepted { feedback = WorkbenchLocalization.string("无法用默认浏览器打开本机端口。", locale: locale) }
         }
     }
 
@@ -144,7 +145,7 @@ struct ForwardingPanel: View {
 
     private func reloadPresets() async {
         do { presets = try await model.store.forwardPresets(for: profile.id) }
-        catch { feedback = "无法读取本机转发模板。" }
+        catch { feedback = WorkbenchLocalization.string("无法读取本机转发模板。", locale: locale) }
     }
 
     private func remove(_ preset: ForwardPreset) async {
@@ -155,7 +156,7 @@ struct ForwardingPanel: View {
         } catch { feedback = error.localizedDescription }
     }
 
-    private func forwardError(_ code: Int32) -> String? {
+    private func forwardError(_ code: Int32) -> LocalizedStringKey? {
         switch code {
         case 0: nil
         case 1: "无法连接远端端口。请检查服务是否运行及 SSH 转发权限。"
@@ -203,6 +204,7 @@ private struct ForwardDraft: Identifiable {
 @MainActor
 private struct ForwardEditor: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @State var draft: ForwardDraft
     let target: String
     let start: (ForwardPreset) throws -> LiveForward
@@ -222,19 +224,23 @@ private struct ForwardEditor: View {
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                 GridRow {
                     Text("远端端口")
-                    WorkbenchField(label: "远端端口", text: $draft.remotePort, placeholder: "1–65535", autofocus: true)
+                    WorkbenchField(label: WorkbenchLocalization.string("远端端口", locale: locale),
+                                   text: $draft.remotePort, placeholder: "1–65535", autofocus: true)
                 }
                 GridRow {
                     Text("本机地址")
-                    WorkbenchDropdown("本机地址", selection: $draft.ipv6, choices: [(false, "127.0.0.1"), (true, "::1")])
+                    WorkbenchDropdown(WorkbenchLocalization.string("本机地址", locale: locale),
+                                      selection: $draft.ipv6, choices: [(false, "127.0.0.1"), (true, "::1")])
                 }
                 GridRow {
                     Text("本机端口")
-                    WorkbenchField(label: "本机端口", text: $draft.localPort, placeholder: "留空自动分配")
+                    WorkbenchField(label: WorkbenchLocalization.string("本机端口", locale: locale), text: $draft.localPort,
+                                   placeholder: WorkbenchLocalization.string("留空自动分配", locale: locale))
                 }
                 GridRow {
                     Text("模板名称")
-                    WorkbenchField(label: "模板名称", text: $draft.name, placeholder: "可选，仅保存模板时需要")
+                    WorkbenchField(label: WorkbenchLocalization.string("模板名称", locale: locale), text: $draft.name,
+                                   placeholder: WorkbenchLocalization.string("可选，仅保存模板时需要", locale: locale))
                 }
             }.font(.system(size: 12)).disabled(busy)
             if draft.usedCustomHost {

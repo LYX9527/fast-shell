@@ -15,6 +15,8 @@
 
 FastShell is a native macOS tool built for Apple Silicon. Put a local shell next to an SSH session, edit remote configuration files over SFTP, then query a database, inspect Kafka consumer lag, or replay an HTTP request without switching apps.
 
+**Version 0.8.2 (Build 27)** adds live switching between English and Simplified Chinese, a dedicated Settings window with shortcut recording, SSH agent and keyboard-interactive authentication, and single-file SFTP download resume. Database column dividers are also easier to grab. See the [bilingual release notes](docs/release-notes/0.8.2-build27.md).
+
 ## Features
 
 ### Terminals and remote hosts
@@ -22,8 +24,8 @@ FastShell is a native macOS tool built for Apple Silicon. Put a local shell next
 | Feature | What you can do |
 | :--- | :--- |
 | **Local terminal** | Open multiple tabs and windows, split them side by side, move tabs between panes, and search terminal content. Press `⌘T` to start a local shell without configuring a server. |
-| **SSH** | Sign in with a password or an Ed25519 or ECDSA key, use up to three jump hosts, and verify host fingerprints. Check live CPU, memory, disk, and network metrics on Linux hosts. Forward a local loopback port to `localhost` on the target host or save the settings as a template. |
-| **SFTP** | Drag files between local and remote panes and track uploads and downloads in the transfer center. Recursive directory transfers are not supported. Open a remote text file and save edits back to the server; if FastShell detects a change to the remote original, it blocks the overwrite and keeps a local draft. |
+| **SSH** | Verify host fingerprints and sign in with a password, an Ed25519/ECDSA/RSA-SHA2 key, a local SSH agent, or keyboard-interactive prompts (including OTP). Use `SSH_AUTH_SOCK` or the socket path supplied by 1Password or Secretive. Agent forwarding is not enabled. Supports up to three jump hosts, live Linux metrics, and local loopback port forwarding. |
+| **SFTP** | Drag files or folders between local and remote panes and track them in Transfers. Single-file transfers use pipelined chunks. An interrupted single-file download can resume after verification in the original SSH session; uploads, folder transfers, and downloads after reconnection cannot resume. Edit remote text files; when FastShell detects a remote change, it blocks the overwrite and keeps a local draft. |
 | **Docker** | When Docker is accessible on the SSH host, inspect containers and port mappings and start or stop containers. If a container records a Compose file path, jump to that file in SFTP. |
 | **Windows Remote Desktop** | Open a Windows desktop from an RDP host with NLA, and detach it into a full-screen window when needed. Copy and paste plain text and regular files between Mac and Windows when the remote host allows the relevant clipboard redirection. |
 
@@ -31,7 +33,7 @@ FastShell is a native macOS tool built for Apple Silicon. Put a local shell next
 
 | Workbench | What you can do |
 | :--- | :--- |
-| **SQL** | Connect to PostgreSQL, MySQL, or MariaDB, or open an existing local SQLite file. Browse tables, views, columns, and DDL; page through, filter, and sort rows. Use SQL completion and run a selection or the current statement. Edit, insert, or delete rows on eligible server tables in the table browser. SQLite is read-only. |
+| **SQL** | Connect to PostgreSQL, MySQL, or MariaDB, or open an existing local SQLite file. Browse tables, views, columns, and DDL; page through, filter, and sort rows. Hover near a header divider until the resize cursor appears, then drag to change the column width. Click the column title to sort. Use SQL completion and run a selection or the current statement. Edit, insert, or delete rows on eligible server tables in the table browser. SQLite is read-only. |
 | **Vector databases** | Connect to Milvus, Qdrant, Weaviate, pgvector, or Elasticsearch. Inspect collection, table, or index metadata, browse records, and supply a numeric vector for top-K similarity search. Create collections, write JSON, or delete records by ID where the backend permits. FastShell does not generate vectors from text. |
 | **Redis** | Scan keys by pattern or open a known key, switch logical databases, inspect and edit common data types and TTLs, and view server and keyspace information. A console accepts a set of common commands. Standalone instances only; Cluster and Sentinel are not supported. |
 | **MQTT** | Connect with MQTT 3.1, 3.1.1, or 5.0 over TCP, TLS, WS, or WSS. Publish and subscribe at QoS 0–2, set retained messages or a Last Will, and filter recent traffic. Subscription filters are saved locally; prior broker subscriptions and in-flight QoS state are not restored. |
@@ -51,6 +53,12 @@ FastShell is a native macOS tool built for Apple Silicon. Put a local shell next
 - **Find connections:** Filter by type, drag entries into nested groups, or press `⌘⇧K` to search saved connections by name, address, or group.
 - **Migrate settings:** Import supported OpenSSH host entries and Navicat `.ncx` database profiles. FastShell JSON transfers **SSH profiles, groups, and port-forwarding templates**. It leaves out credentials, host trust records, and other connection types, so it is not a complete backup.
 - **Save layouts:** Preserve local and SSH terminal windows, splits, tab order, and the last SFTP directory. Start or reconnect sessions when you reopen a layout. Terminal output, running processes, and other workbench tabs such as SQL and API are not restored.
+
+### Workbench settings
+
+Press `⌘,` to open the dedicated **Settings** window. Under **General**, choose an interface language (Follow System, 简体中文, or English) and a default local shell. Under **Shortcuts**, click the keycaps and press a shortcut to record it, or use the menu to reset or disable it. Saving updates translated interface text without disconnecting sessions. Standard macOS menus may require a restart. The shell setting affects only new local terminals, not your system or remote login shell.
+
+Use **Open JSON** to edit the same settings file. Version `2` uses `workbench.language` (`system`, `zh-Hans`, or `en`), `terminal.integrated.shell.osx` (`system` or a path in `/etc/shells`), and `workbench.keybindings` (for example, `{"newLocalTerminal":"cmd+shift+t","findInTerminal":"none"}`). FastShell can still read version `1` and keeps the last valid settings if the file is invalid. This JSON contains no connection passwords or private keys.
 
 ## Quick start
 
@@ -96,9 +104,26 @@ The build creates `build/macos-ssh/Build/Products/Release/FastShell.app`. Set `F
 | Source entry point | What's inside |
 | :--- | :--- |
 | [`WorkbenchView.swift`](app/FastShell/WorkbenchView.swift) | Connection sidebar, tabs, panes, and workbench routes |
+| [`WorkbenchKit`](app/Packages/WorkbenchKit/) · [`WorkbenchConnectorCatalog.swift`](app/FastShell/WorkbenchConnectorCatalog.swift) | `WorkbenchCore` defines connector protocols, `WorkbenchConnectors` supplies connection and transport implementations, and `WorkbenchUI` supplies shared UI components. The app registers 11 built-in workbenches and does not load third-party plugins. |
 | [`DatabaseWorkbench.swift`](app/FastShell/DatabaseWorkbench.swift) · [`VectorDBWorkspaceViews.swift`](app/FastShell/VectorDBWorkspaceViews.swift) · [`ServiceWorkbenchTab.swift`](app/FastShell/ServiceWorkbenchTab.swift) | SQL, vector databases, and messaging workbenches |
 | [`APIWorkbench.swift`](app/FastShell/APIWorkbench.swift) | Request editing, response inspection, and stream mode |
 | [`core/`](core/) · [`database/`](database/) | Rust terminal and remote-protocol code, plus JDBC and Kafka Java workers |
+
+## Contribute a translation
+
+The [String Catalog](app/FastShell/Localizable.xcstrings) is the source of truth for UI translations. No Xcode installation is needed to export a single editable JSON file. For example, export SFTP strings for Japanese (omit `--area` to export the entire app):
+
+```bash
+python3 scripts/localize-catalog.py export --area sftp --language ja > sftp-ja.json
+```
+
+Edit the values under `strings`, preserving keys and placeholders such as `%@` and `%lld`. Share that one JSON file to contribute. The import checks placeholders; omit `--apply` to validate without writing:
+
+```bash
+python3 scripts/localize-catalog.py import sftp-ja.json --apply
+```
+
+Languages bundled into the app appear in Settings. Untranslated entries fall back to the source text. For new UI, use extractable SwiftUI literals or `LocalizedStringResource`. Use `WorkbenchLocalization.string` (backed by `String(localized:)`) for model and AppKit copy. Keep protocol values and user data verbatim. After building, maintainers can refresh feature annotations with `localize-catalog.py index --build-dir` pointing to the compiler’s `.stringsdata` directory.
 
 ## Releases and feedback
 

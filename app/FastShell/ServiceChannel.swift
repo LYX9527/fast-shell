@@ -7,12 +7,12 @@ enum ServiceChannelError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidEndpoint: "连接地址或 TLS 配置无效。"
-        case .timeout: "网络操作超时，连接已关闭。"
-        case .closed: "对端已关闭连接。"
-        case .invalidWebSocket: "Broker 未协商 MQTT WebSocket 子协议，或返回了非二进制消息。"
-        case .sizeLimit: "网络消息超过本地大小限制。"
-        case let .network(error): "网络连接失败：\(error.localizedDescription)"
+        case .invalidEndpoint: WorkbenchLocalization.string("连接地址或 TLS 配置无效。")
+        case .timeout: WorkbenchLocalization.string("网络操作超时，连接已关闭。")
+        case .closed: WorkbenchLocalization.string("对端已关闭连接。")
+        case .invalidWebSocket: WorkbenchLocalization.string("Broker 未协商 MQTT WebSocket 子协议，或返回了非二进制消息。")
+        case .sizeLimit: WorkbenchLocalization.string("网络消息超过本地大小限制。")
+        case let .network(error): WorkbenchLocalization.string("网络连接失败：\(error.localizedDescription)")
         }
     }
 }

@@ -12,9 +12,9 @@ struct DatabaseSchema: Equatable {
 
         var title: String {
             switch self {
-            case .add: "新增字段"
-            case .edit: "编辑字段"
-            case .drop: "删除字段"
+            case .add: WorkbenchLocalization.string("新增字段")
+            case .edit: WorkbenchLocalization.string("编辑字段")
+            case .drop: WorkbenchLocalization.string("删除字段")
             }
         }
 

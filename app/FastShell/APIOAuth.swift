@@ -8,6 +8,7 @@ import SwiftUI
 
 @MainActor
 struct APIOAuthSheet: View {
+    @APIViewLocalization private var localized
     let onToken: @MainActor (String) throws -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -62,10 +63,10 @@ struct APIOAuthSheet: View {
         .onDisappear { flow.cancel() }
     }
 
-    private func field(_ label: String, placeholder: String, text: Binding<String>) -> some View {
+    private func field(_ label: LocalizedStringResource, placeholder: LocalizedStringResource, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).foregroundStyle(PanelPalette.muted).accessibilityHidden(true)
-            WorkbenchField(label: label, text: text, placeholder: placeholder)
+            WorkbenchField(label: localized(label), text: text, placeholder: localized(placeholder))
         }
     }
 }
@@ -73,7 +74,7 @@ struct APIOAuthSheet: View {
 @Observable @MainActor
 private final class APIOAuthFlow {
     private(set) var isBusy = false
-    private(set) var status: String?
+    private(set) var status: LocalizedStringResource?
     @ObservationIgnored private var attemptID: UUID?
     @ObservationIgnored private var browser: ASWebAuthenticationSession?
     @ObservationIgnored private var presentation: APIOAuthPresentation?
@@ -178,7 +179,7 @@ private final class APIOAuthPresentation: NSObject, ASWebAuthenticationPresentat
 private enum APIOAuthFailure: Error {
     case endpoints, authorizationParameters, clientID, randomness, browser, cancelled, callback, denied, exchange, save
 
-    var message: String {
+    var message: LocalizedStringResource {
         switch self {
         case .endpoints: "请输入有效的 HTTPS 端点，不可包含账号、密码或片段。"
         case .authorizationParameters: "端点 URL 不可预填 OAuth 参数。请核对端点配置。"

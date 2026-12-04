@@ -15,7 +15,7 @@ private enum TransferSection: String, CaseIterable, Identifiable {
         }
     }
 
-    var title: String {
+    var title: LocalizedStringResource {
         switch self {
         case .running: "传输中"
         case .queued: "排队"
@@ -62,6 +62,7 @@ struct TransferCenter: View {
     let queue: TransferQueue
     let compact: Bool
     let close: @MainActor () -> Void
+    @Environment(\.locale) private var locale
     @State private var section: TransferSection?
     @State private var direction: TransferRequest.Direction?
     @State private var profile: UUID?
@@ -74,7 +75,7 @@ struct TransferCenter: View {
     private var hosts: [(UUID?, String)] {
         var names: [UUID: String] = [:]
         for job in queue.jobs { names[job.request.profileID] = job.request.hostName }
-        return [(nil, "所有连接")] + names.sorted {
+        return [(nil, WorkbenchLocalization.string("所有连接", locale: locale))] + names.sorted {
             let order = $0.value.localizedStandardCompare($1.value)
             return order == .orderedSame ? $0.key.uuidString < $1.key.uuidString : order == .orderedAscending
         }.map { (Optional($0.key), $0.value) }
@@ -124,7 +125,7 @@ struct TransferCenter: View {
             Button("保留历史", role: .cancel) {}
             Button("清除历史", role: .destructive) { queue.clearHistory(); feedback = nil }
         } message: {
-            Text("只移除已结束的记录，不会删除文件，也不会停止传输。")
+            Text("将移除已结束的记录及其保留的下载临时数据。已保存的文件和进行中的传输不受影响。")
         }
     }
 
@@ -148,28 +149,29 @@ struct TransferCenter: View {
         let running = queue.jobs.filter { TransferSection($0.state) == .running }
         let waiting = queue.jobs.filter { $0.state == .queued }.count
         let rates = running.compactMap { $0.rate(at: now) }
+        let rate = rates.isEmpty ? nil : WorkbenchLocalization.string("\(bytes(rates.reduce(0, +)))/s", locale: locale)
         let acknowledged = running.reduce(0.0) { $0 + Double($1.progress?.copied ?? 0) }
         let known = !running.isEmpty && running.allSatisfy { $0.progress?.total != nil }
         let total = running.reduce(0.0) { $0 + Double($1.progress?.total ?? 0) }
         let fraction = known && total > 0 ? min(1, acknowledged / total) : nil
-        let amount = running.isEmpty ? (queue.paused ? "排队已暂停，当前没有运行的任务" : "没有正在传输的任务")
+        let amount: LocalizedStringResource = running.isEmpty ? (queue.paused ? "排队已暂停，当前没有运行的任务" : "没有正在传输的任务")
             : known ? "\(bytes(acknowledged)) / \(bytes(total))" : "已传输 \(bytes(acknowledged)) · 总量未确定"
         return HStack(spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(running.count) 项传输中 · \(waiting) 项排队")
                     .font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                Text(verbatim: amount).font(.system(size: 11)).monospacedDigit().foregroundStyle(PanelPalette.muted)
+                Text(amount).font(.system(size: 11)).monospacedDigit().foregroundStyle(PanelPalette.muted)
             }.frame(width: 197, alignment: .leading)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text(fraction.map(percent) ?? "—").monospacedDigit()
                     Spacer(minLength: 0)
-                    Text(rates.isEmpty ? "—" : "\(bytes(rates.reduce(0, +)))/s").monospacedDigit()
+                    Text(rate ?? "—").monospacedDigit()
                 }.font(.system(size: 11, weight: .medium))
                 FileTransferMeter(fraction: fraction).accessibilityHidden(true)
             }.frame(maxWidth: .infinity)
                 .accessibilityElement(children: .combine).accessibilityLabel("进行中的任务总进度及速率")
-                .accessibilityValue("\(fraction.map(percent) ?? "未知")，\(rates.isEmpty ? "速率未知" : "\(bytes(rates.reduce(0, +)))/s")")
+                .accessibilityValue("\(fraction.map(percent) ?? WorkbenchLocalization.string("未知", locale: locale))，\(rate ?? WorkbenchLocalization.string("速率未知", locale: locale))")
                 .help("仅汇总进行中的任务。总量未知时不显示百分比。")
             HStack(spacing: 7) {
                 WorkbenchAction(queue.paused ? "继续排队" : "暂停排队", compact: true) { queue.setPaused(!queue.paused) }
@@ -190,7 +192,7 @@ struct TransferCenter: View {
         }.accessibilityElement(children: .contain).accessibilityLabel("传输状态筛选")
     }
 
-    private func tab(_ title: String, count: Int, phase: TransferSection?) -> some View {
+    private func tab(_ title: LocalizedStringResource, count: Int, phase: TransferSection?) -> some View {
         let selected = section == phase
         return Button {
             section = phase
@@ -210,10 +212,12 @@ struct TransferCenter: View {
 
     private var filters: some View {
         HStack(spacing: 8) {
-            WorkbenchDropdown("连接", selection: $profile, choices: hosts).frame(width: compact ? 125 : 152)
-            WorkbenchDropdown("传输方向", selection: $direction, choices: [(nil, "所有方向")] +
-                              TransferRequest.Direction.allCases.map { (Optional($0), $0.title) }).frame(width: compact ? 94 : 110)
-            WorkbenchField(label: "搜索文件名", text: $query, placeholder: "搜索文件名", icon: "magnifyingglass")
+            WorkbenchDropdown(WorkbenchLocalization.string("连接", locale: locale), selection: $profile, choices: hosts).frame(width: compact ? 125 : 152)
+            WorkbenchDropdown(WorkbenchLocalization.string("传输方向", locale: locale), selection: $direction,
+                              choices: [(nil, WorkbenchLocalization.string("所有方向", locale: locale))] +
+                                TransferRequest.Direction.allCases.map { (Optional($0), WorkbenchLocalization.string($0.title, locale: locale)) }).frame(width: compact ? 94 : 110)
+            let searchLabel = WorkbenchLocalization.string("搜索文件名", locale: locale)
+            WorkbenchField(label: searchLabel, text: $query, placeholder: searchLabel, icon: "magnifyingglass")
                 .frame(maxWidth: 290)
             Spacer(minLength: 0)
             WorkbenchAction("清除历史", compact: true) { confirmingClear = true }
@@ -263,13 +267,13 @@ struct TransferCenter: View {
                 Spacer(minLength: 0)
             }.padding(.horizontal, 6).frame(height: 32).contentShape(Rectangle())
         }.buttonStyle(.plain)
-            .accessibilityLabel("\(phase.title)，\(count) 项")
+            .accessibilityLabel("\(WorkbenchLocalization.string(phase.title, locale: locale))，\(count) 项")
             .accessibilityValue(collapsed.contains(phase) ? "已折叠" : "已展开")
     }
 
     private func row(_ job: TransferJob, now: ContinuousClock.Instant) -> some View {
         let request = job.request
-        let direction = Label(request.direction.title, systemImage: request.direction.symbol)
+        let direction = Label { Text(request.direction.title) } icon: { Image(systemName: request.direction.symbol) }
             .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).frame(width: 51, alignment: .leading)
         return Group {
             if compact {
@@ -286,7 +290,7 @@ struct TransferCenter: View {
                     direction
                     details(job).frame(width: 184, alignment: .leading)
                     timing(job, now: now)
-                    actions(job).frame(width: 123, alignment: .trailing)
+                    actions(job).frame(width: 145, alignment: .trailing)
                 }
             }
         }.padding(.horizontal, 6).padding(.vertical, 6).frame(minHeight: 48)
@@ -296,7 +300,7 @@ struct TransferCenter: View {
 
     private func fileIdentity(_ request: TransferRequest) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "doc").font(.system(size: 13)).foregroundStyle(PanelPalette.accent)
+            Image(systemName: request.kind == .directory ? "folder" : "doc").font(.system(size: 13)).foregroundStyle(PanelPalette.accent)
                 .frame(width: 18).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: request.name).font(.system(size: 12, weight: .medium))
@@ -328,13 +332,13 @@ struct TransferCenter: View {
         switch job.state {
         case .running, .cancelling:
             let copied = job.progress.map { bytes(Double($0.copied)) }
-            let amount = if job.state == .cancelling { "正在取消…" }
+            let amount: LocalizedStringResource = if job.state == .cancelling { "正在取消…" }
                 else if let copied, let size { "\(copied) / \(bytes(Double(size)))" }
                 else if let copied { "已传输 \(copied)" }
                 else { "正在准备…" }
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
-                    Text(verbatim: amount).lineLimit(1)
+                    Text(amount).lineLimit(1)
                     Spacer(minLength: 0)
                     if let fraction = job.fraction, job.state == .running { Text(percent(fraction)).fixedSize() }
                 }.font(.system(size: 11)).monospacedDigit()
@@ -346,21 +350,26 @@ struct TransferCenter: View {
                        note: size.map { bytes(Double($0)) })
         case .completed:
             let savedName = job.savedDownloadURL?.lastPathComponent
-            let renamed = savedName.flatMap { $0.utf8.elementsEqual(job.request.name.utf8) ? nil : "另存为 \($0)" }
+            let renamed = savedName.flatMap { $0.utf8.elementsEqual(job.request.name.utf8) ? nil : WorkbenchLocalization.string("另存为 \($0)", locale: locale) }
             stateLabel("已完成", icon: "checkmark.circle", tint: PanelPalette.good,
                        note: renamed ?? (job.progress?.copied ?? job.progress?.total).map { bytes(Double($0)) })
         case let .failed(reason):
             stateLabel("失败", icon: "exclamationmark.circle", tint: PanelPalette.error,
-                       note: reason + (job.request.direction == .upload && job.started != nil ? " 请核对远端文件。" : ""))
+                       note: reason + (partialResultNote(job).map { " \($0)" } ?? ""))
         case .skipped:
-            stateLabel("同名跳过", icon: "arrow.turn.down.right", tint: PanelPalette.warning, note: "没有覆盖目标文件")
+            stateLabel("同名跳过", icon: "arrow.turn.down.right", tint: PanelPalette.warning, note: WorkbenchLocalization.string("没有覆盖目标条目", locale: locale))
         case .cancelled:
-            stateLabel("已取消", icon: "xmark.circle", tint: PanelPalette.muted,
-                       note: job.request.direction == .upload && job.started != nil ? "请核对远端文件。" : nil)
+            stateLabel("已取消", icon: "xmark.circle", tint: PanelPalette.muted, note: partialResultNote(job))
         }
     }
 
-    private func stateLabel(_ title: String, icon: String, tint: Color, note: String?) -> some View {
+    private func partialResultNote(_ job: TransferJob) -> String? {
+        guard job.started != nil else { return nil }
+        if job.request.kind == .directory { return WorkbenchLocalization.string("目标位置可能保留已传输的部分内容。", locale: locale) }
+        return job.request.direction == .upload ? WorkbenchLocalization.string("请核对远端文件。", locale: locale) : nil
+    }
+
+    private func stateLabel(_ title: LocalizedStringResource, icon: String, tint: Color, note: String?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
                 Image(systemName: icon).foregroundStyle(tint).accessibilityHidden(true)
@@ -382,8 +391,14 @@ struct TransferCenter: View {
                 if job.state == .completed, let url = job.savedDownloadURL {
                     WorkbenchAction("在访达显示", compact: true) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                         .accessibilityLabel("在访达显示 \(job.request.name)")
-                } else if job.state != .completed {
+                } else if job.state != .completed, job.request.kind == .file {
                     let canRetry = queue.canRetry(job)
+                    if queue.canResume(job) {
+                        WorkbenchAction("续传", compact: true) {
+                            do { try queue.resume(job.id); feedback = nil } catch { feedback = error.localizedDescription }
+                        }.help("在原 SSH 会话中校验源文件与已下载的数据后继续；同名目标仍会询问。")
+                            .accessibilityLabel("续传 \(job.request.name)")
+                    }
                     WorkbenchAction("重试", compact: true) {
                         do { try queue.retry(job.id); feedback = nil } catch { feedback = error.localizedDescription }
                     }.disabled(!canRetry).help(!canRetry ? "原 SSH 会话已结束，请重新选择文件。" :
@@ -391,7 +406,8 @@ struct TransferCenter: View {
                         .accessibilityLabel("重试 \(job.request.name)")
                 }
                 WorkbenchAction("移除", compact: true) { queue.remove(job.id) }
-                    .help("仅移除记录，不删除文件").accessibilityLabel("移除 \(job.request.name) 的传输记录")
+                    .help(queue.canResume(job) ? "移除记录并丢弃下载临时数据，不删除已保存的文件。" : "仅移除记录，不删除已保存的文件。")
+                    .accessibilityLabel("移除 \(job.request.name) 的传输记录")
             }
         }.fixedSize()
     }
@@ -407,8 +423,8 @@ struct TransferCenter: View {
     }
 
     private func time(_ seconds: Int) -> String {
-        if seconds >= 3600 { return "\(seconds / 3600) 小时 \(seconds / 60 % 60) 分" }
-        if seconds >= 60 { return "\(seconds / 60) 分 \(seconds % 60) 秒" }
-        return "\(seconds) 秒"
+        if seconds >= 3600 { return WorkbenchLocalization.string("\(seconds / 3600) 小时 \(seconds / 60 % 60) 分", locale: locale) }
+        if seconds >= 60 { return WorkbenchLocalization.string("\(seconds / 60) 分 \(seconds % 60) 秒", locale: locale) }
+        return WorkbenchLocalization.string("\(seconds) 秒", locale: locale)
     }
 }

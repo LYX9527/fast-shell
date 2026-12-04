@@ -1,7 +1,14 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import WorkbenchUI
 
 struct ServiceProfileEditor: View {
+    @Environment(\.locale) private var locale
+
+    private func localized(_ resource: LocalizedStringResource) -> String {
+        WorkbenchLocalization.string(resource, locale: locale)
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.workbenchToast) private var toasts
     @EnvironmentObject private var drivers: DatabaseWorkbenchModel
@@ -64,7 +71,7 @@ struct ServiceProfileEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: profile.kind.symbol).foregroundStyle(PanelPalette.accent)
-                Text("\(initial == nil ? "新建" : "编辑") \(profile.kind.title) 连接").font(.system(size: 15, weight: .semibold))
+                Text(initial == nil ? "新建 \(profile.kind.title) 连接" : "编辑 \(profile.kind.title) 连接").font(.system(size: 15, weight: .semibold))
                 Spacer()
                 if let chooseKind {
                     WorkbenchAction("更换连接类型", compact: true, action: chooseKind).disabled(working)
@@ -121,7 +128,7 @@ struct ServiceProfileEditor: View {
         .task {
             guard let initial else { return }
             do { hasPassword = try await store.hasServicePassword(for: initial) }
-            catch { failure = "无法检查已保存的密码。" }
+            catch { failure = localized("无法检查已保存的密码。") }
         }
         .onChange(of: profile.transport) { old, new in
             if port == String(profile.kind.defaultPort(old)) { port = String(profile.kind.defaultPort(new)) }
@@ -133,30 +140,30 @@ struct ServiceProfileEditor: View {
 
     private var fields: some View {
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
-            GridRow { Text("名称"); WorkbenchField(label: "名称", text: $profile.name, autofocus: true) }
-            GridRow { Text("分组"); WorkbenchDropdown("分组", selection: $profile.groupID, choices: ConnectionGroupTree(groups).choices) }
+            GridRow { Text("名称"); WorkbenchField(label: localized("名称"), text: $profile.name, autofocus: true) }
+            GridRow { Text("分组"); WorkbenchDropdown(localized("分组"), selection: $profile.groupID, choices: ConnectionGroupTree(groups).choices) }
             GridRow { Text("图标"); ServerIconPicker(selection: $profile.icon) }
-            GridRow { Text(profile.kind == .kafka ? "Bootstrap 主机" : "主机"); WorkbenchField(label: "主机", text: $profile.host, placeholder: "DNS 名称或 IPv4 / IPv6") }
-            GridRow { Text("端口"); WorkbenchField(label: "端口", text: $port) }
+            GridRow { Text(profile.kind == .kafka ? "Bootstrap 主机" : "主机"); WorkbenchField(label: localized("主机"), text: $profile.host, placeholder: localized("DNS 名称或 IPv4 / IPv6")) }
+            GridRow { Text("端口"); WorkbenchField(label: localized("端口"), text: $port) }
             if profile.kind == .kafka {
                 kafkaFields
             } else {
                 GridRow {
                     Text("传输")
-                    WorkbenchDropdown("传输", selection: $profile.transport, choices: profile.kind.transports.map { ($0, $0.title) })
+                    WorkbenchDropdown(localized("传输"), selection: $profile.transport, choices: profile.kind.transports.map { ($0, $0.title) })
                 }
                 if profile.transport.webSocket {
-                    GridRow { Text("路径"); WorkbenchField(label: "WebSocket 路径", text: $profile.webSocketPath, placeholder: "/mqtt") }
+                    GridRow { Text("路径"); WorkbenchField(label: localized("WebSocket 路径"), text: $profile.webSocketPath, placeholder: "/mqtt") }
                 }
-                GridRow { Text("用户名"); WorkbenchField(label: "用户名", text: $profile.user, placeholder: "可选") }
-                GridRow { Text("密码"); WorkbenchField(label: "密码", text: $password, placeholder: hasPassword ? "留空保留旧密码" : "可选 · 加密保存", secure: true) }
+                GridRow { Text("用户名"); WorkbenchField(label: localized("用户名"), text: $profile.user, placeholder: localized("可选")) }
+                GridRow { Text("密码"); WorkbenchField(label: localized("密码"), text: $password, placeholder: hasPassword ? localized("留空保留旧密码") : localized("可选 · 加密保存"), secure: true) }
             }
             if profile.kind == .mqtt {
                 GridRow {
                     Text("协议版本")
-                    WorkbenchDropdown("MQTT 版本", selection: $profile.mqttVersion, choices: MQTTVersion.allCases.map { ($0, $0.title) })
+                    WorkbenchDropdown(localized("MQTT 版本"), selection: $profile.mqttVersion, choices: MQTTVersion.allCases.map { ($0, $0.title) })
                 }
-                GridRow { Text("客户端 ID"); WorkbenchField(label: "客户端 ID", text: $profile.mqttClientID) }
+                GridRow { Text("客户端 ID"); WorkbenchField(label: localized("客户端 ID"), text: $profile.mqttClientID) }
             }
         }.font(.system(size: 12))
     }
@@ -164,20 +171,20 @@ struct ServiceProfileEditor: View {
     @ViewBuilder private var kafkaFields: some View {
         GridRow {
             Text("备用 Bootstrap")
-            WorkbenchField(label: "备用 Bootstrap", text: $kafkaBootstrap, placeholder: "可选，多个 host:port 用逗号分隔")
+            WorkbenchField(label: localized("备用 Bootstrap"), text: $kafkaBootstrap, placeholder: localized("可选，多个 host:port 用逗号分隔"))
         }
         GridRow {
             Text("安全协议")
-            WorkbenchDropdown("Kafka 安全协议", selection: $kafkaOptions.security,
-                              choices: KafkaSecurity.allCases.map { ($0, $0.title) })
+            WorkbenchDropdown(localized("Kafka 安全协议"), selection: $kafkaOptions.security,
+                              choices: KafkaSecurity.allCases.map { ($0, localized($0.title)) })
         }
         if kafkaOptions.security.sasl {
             GridRow {
                 Text("SASL 机制")
-                WorkbenchDropdown("Kafka SASL 机制", selection: $kafkaOptions.mechanism,
+                WorkbenchDropdown(localized("Kafka SASL 机制"), selection: $kafkaOptions.mechanism,
                                   choices: KafkaMechanism.allCases.map { ($0, $0.rawValue) })
             }
-            GridRow { Text("用户名"); WorkbenchField(label: "Kafka 用户名", text: $profile.user) }
+            GridRow { Text("用户名"); WorkbenchField(label: localized("Kafka 用户名"), text: $profile.user) }
         }
         if kafkaOptions.security == .tls {
             GridRow {
@@ -195,15 +202,15 @@ struct ServiceProfileEditor: View {
             }
         }
         if kafkaUsesPassword {
-            let label = kafkaOptions.security.sasl ? "密码" : "证书密码"
+            let label = localized(kafkaOptions.security.sasl ? "密码" : "证书密码")
             GridRow {
                 Text(label)
-                WorkbenchField(label: label, text: $password, placeholder: hasPassword ? "留空保留可继续使用的旧密码" : "加密保存", secure: true)
+                WorkbenchField(label: label, text: $password, placeholder: hasPassword ? localized("留空保留可继续使用的旧密码") : localized("加密保存"), secure: true)
             }
         }
         GridRow {
             Text("Schema Registry")
-            WorkbenchField(label: "Schema Registry 地址", text: $kafkaRegistry, placeholder: "可选 HTTPS 地址（与 Kafka 认证分开）")
+            WorkbenchField(label: localized("Schema Registry 地址"), text: $kafkaRegistry, placeholder: localized("可选 HTTPS 地址（与 Kafka 认证分开）"))
         }
     }
 
@@ -228,14 +235,14 @@ struct ServiceProfileEditor: View {
                     .disabled(profile.mqttVersion == .v31)
                 Text("此预览不恢复 Broker 已有会话的订阅或 QoS 状态。检测到旧会话时请启用清理后重试。")
                     .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-                WorkbenchField(label: "保活（秒）", text: $keepAlive, placeholder: "5–600 秒")
-                if profile.mqttVersion == .v5 { WorkbenchField(label: "会话过期（秒）", text: $expiry, placeholder: "0 · 断开时到期") }
+                WorkbenchField(label: localized("保活（秒）"), text: $keepAlive, placeholder: localized("5–600 秒"))
+                if profile.mqttVersion == .v5 { WorkbenchField(label: localized("会话过期（秒）"), text: $expiry, placeholder: localized("0 · 断开时到期")) }
                 Toggle("配置遗嘱", isOn: $useWill)
                 if useWill {
-                    WorkbenchField(label: "遗嘱主题", text: $willTopic, placeholder: "遗嘱主题（不含通配符）")
-                    WorkbenchField(label: "遗嘱负载", text: $willPayload, placeholder: "UTF-8 负载（可为空）")
+                    WorkbenchField(label: localized("遗嘱主题"), text: $willTopic, placeholder: localized("遗嘱主题（不含通配符）"))
+                    WorkbenchField(label: localized("遗嘱负载"), text: $willPayload, placeholder: localized("UTF-8 负载（可为空）"))
                     HStack {
-                        WorkbenchDropdown("遗嘱 QoS", selection: $willQoS, choices: [0, 1, 2].map { ($0, "QoS \($0)") })
+                        WorkbenchDropdown(localized("遗嘱 QoS"), selection: $willQoS, choices: [0, 1, 2].map { ($0, localized("QoS \($0)")) })
                         Toggle("保留", isOn: $willRetain)
                     }
                     Text("意外断线时可由 Broker 发布遗嘱；主题和负载作为本地配置保存，请不要填写密钥。")
@@ -253,10 +260,10 @@ struct ServiceProfileEditor: View {
             defer { working = false }
             do {
                 guard let secret = try await store.readServicePassword(for: initial), SavedPasswordClipboard.copy(secret) else {
-                    failure = "没有可复制的密码，或未能写入剪贴板。"; return
+                    failure = localized("没有可复制的密码，或未能写入剪贴板。"); return
                 }
-                toasts?.show(.copied("已复制密码"))
-            } catch { failure = "无法读取已保存的密码。" }
+                toasts?.show(.copied(localized("已复制密码")))
+            } catch { failure = localized("无法读取已保存的密码。") }
         }
     }
 
@@ -269,7 +276,7 @@ struct ServiceProfileEditor: View {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]),
               values.isRegularFile == true, values.isSymbolicLink == false,
               let size = values.fileSize, (1...1_048_576).contains(size) else {
-            failure = "请选择 1 MiB 以内的普通 PKCS#12 文件。"
+            failure = localized("请选择 1 MiB 以内的普通 PKCS#12 文件。")
             return
         }
         kafkaOptions.clientPKCS12 = url.path
@@ -284,7 +291,7 @@ struct ServiceProfileEditor: View {
         Task {
             defer { working = false }
             do { profile.caPEM = try await Task.detached(priority: .userInitiated) { try RDPPrivateCA.read(url) }.value }
-            catch { failure = "无法读取 CA 证书，请选择单张 PEM 或 DER 格式的 CA 证书。" }
+            catch { failure = localized("无法读取 CA 证书，请选择单张 PEM 或 DER 格式的 CA 证书。") }
         }
     }
 
@@ -294,7 +301,7 @@ struct ServiceProfileEditor: View {
             return !raw.isEmpty && raw.utf8.allSatisfy { (48...57).contains($0) } ? T(raw) : nil
         }
         guard let port = number(port, as: UInt16.self), port > 0 else {
-            throw ProfileValidation(message: "端口必须在 1 到 65535 之间。")
+            throw ProfileValidation(message: localized("端口必须在 1 到 65535 之间。"))
         }
         var value = profile
         value.port = port
@@ -312,7 +319,7 @@ struct ServiceProfileEditor: View {
         if value.kind == .mqtt {
             let expirySeconds: UInt32? = value.mqttVersion == .v5 ? number(expiry, as: UInt32.self) : 0
             guard let keepAlive = number(keepAlive, as: UInt16.self), let expirySeconds else {
-                throw ProfileValidation(message: "请输入有效的 MQTT 保活与会话过期时间。")
+                throw ProfileValidation(message: localized("请输入有效的 MQTT 保活与会话过期时间。"))
             }
             value.mqttKeepAlive = keepAlive
             value.mqttSessionExpiry = expirySeconds
@@ -329,13 +336,13 @@ struct ServiceProfileEditor: View {
         failure = nil
         let value: ServiceProfile
         do { value = try draftProfile(forConnectionTest: true) }
-        catch { failure = (error as? ProfileValidation)?.message ?? "Kafka 配置无效。"; return }
+        catch { failure = (error as? ProfileValidation)?.message ?? localized("Kafka 配置无效。"); return }
         let connection = value.kafkaConnection
         let usePassword = kafkaUsesPassword
         let typedPassword = password
         let useSavedPassword = initial != nil && !removePassword
         let driverLease = UUID()
-        guard drivers.beginKafkaUse(driverLease) else { failure = "请等待 Kafka 所需组件处理完成后再测试。"; return }
+        guard drivers.beginKafkaUse(driverLease) else { failure = localized("请等待 Kafka 所需组件处理完成后再测试。"); return }
         working = true
         testingKafka = true
         Task {
@@ -349,18 +356,18 @@ struct ServiceProfileEditor: View {
                 if usePassword && !typedPassword.isEmpty {
                     guard typedPassword.utf8.count <= 4096, !typedPassword.utf8.contains(0),
                           value.kafka?.security.sasl != true || !typedPassword.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-                        throw ProfileValidation(message: "Kafka 密码无效，不能包含空字符或超过 4096 字节；SASL 也不允许控制字符。")
+                        throw ProfileValidation(message: localized("Kafka 密码无效，不能包含空字符或超过 4096 字节；SASL 也不允许控制字符。"))
                     }
                     secret = typedPassword
                 } else if usePassword && useSavedPassword {
                     do { secret = try await store.readServicePassword(for: value) }
                     catch ProfileStore.PasswordError.profileChanged {
-                        throw ProfileValidation(message: "当前认证设置不能使用已保存的密码，请输入新密码。")
-                    } catch { throw ProfileValidation(message: "无法读取已保存的密码。") }
+                        throw ProfileValidation(message: localized("当前认证设置不能使用已保存的密码，请输入新密码。"))
+                    } catch { throw ProfileValidation(message: localized("无法读取已保存的密码。")) }
                 }
                 let rows = try await KafkaClient(connection: connection, password: secret).request("health")
                 kafkaTestPassed = rows.contains { $0.kind == "health" }
-                if !kafkaTestPassed { failure = "没有收到有效的 Kafka 集群信息。" }
+                if !kafkaTestPassed { failure = localized("没有收到有效的 Kafka 集群信息。") }
             } catch let error as ProfileValidation { failure = error.message }
             catch { failure = error.localizedDescription }
         }
@@ -370,7 +377,7 @@ struct ServiceProfileEditor: View {
         guard !working, !pickingCA else { return }
         let value: ServiceProfile
         do { value = try draftProfile() }
-        catch { failure = (error as? ProfileValidation)?.message ?? "连接配置无效。"; return }
+        catch { failure = (error as? ProfileValidation)?.message ?? localized("连接配置无效。"); return }
         let change: ProfileStore.ServicePasswordChange = !password.isEmpty ? .replace(password) : (removePassword ? .remove : .keep)
         working = true
         failure = nil
@@ -378,7 +385,7 @@ struct ServiceProfileEditor: View {
             defer { working = false }
             do { try await save(value, initial, change); password = ""; dismiss() }
             catch let error as ProfileValidation { failure = error.message }
-            catch { failure = "未保存连接。请检查本地连接目录和加密密钥是否可用。" }
+            catch { failure = localized("未保存连接。请检查本地连接目录和加密密钥是否可用。") }
         }
     }
 }

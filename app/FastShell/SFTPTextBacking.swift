@@ -34,12 +34,12 @@ struct SFTPTextBacking: Sendable {
     struct Draft: Sendable {
         let url: URL
         let digest: String?
-        let encodingError: String?
+        let encodingError: SFTPTextCodecError?
     }
 
     struct Issue: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
+        let message: LocalizedStringResource
+        var errorDescription: String? { WorkbenchLocalization.string(message) }
     }
 
     let directory: URL
@@ -175,7 +175,7 @@ struct SFTPTextBacking: Sendable {
                 defer { try? input.close() }
                 try Self.copy(input, to: file, count: nil)
             }
-            return Draft(url: target, digest: nil, encodingError: error.localizedDescription)
+            return Draft(url: target, digest: nil, encodingError: error)
         }
     }
 

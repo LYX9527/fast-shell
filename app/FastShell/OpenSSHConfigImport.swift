@@ -30,11 +30,11 @@ enum OpenSSHConfigImport {
 
         var errorDescription: String? {
             switch self {
-            case .tooLarge: "SSH 配置不能超过 256 KiB。"
-            case .invalidText: "SSH 配置必须是无 BOM、无特殊控制字符的 UTF-8 文本。"
-            case .tooManyLines: "SSH 配置不能超过 4096 行。"
-            case .longLine(let line): "SSH 配置第 \(line) 行超过 8 KiB。"
-            case .tooManyAliases: "SSH 配置不能超过 256 个具体 Host 别名。"
+            case .tooLarge: WorkbenchLocalization.string("SSH 配置不能超过 256 KiB。")
+            case .invalidText: WorkbenchLocalization.string("SSH 配置必须是无 BOM、无特殊控制字符的 UTF-8 文本。")
+            case .tooManyLines: WorkbenchLocalization.string("SSH 配置不能超过 4096 行。")
+            case .longLine(let line): WorkbenchLocalization.string("SSH 配置第 \(line) 行超过 8 KiB。")
+            case .tooManyAliases: WorkbenchLocalization.string("SSH 配置不能超过 256 个具体 Host 别名。")
             }
         }
     }
@@ -49,7 +49,7 @@ enum OpenSSHConfigImport {
         guard count <= maxLines else { throw ParseError.tooManyLines }
 
         var global = Diagnostics()
-        global.add("预览只分析选中的文件，不读取系统 SSH 配置、密钥文件或 SSH Agent。")
+        global.add(WorkbenchLocalization.string("预览只分析选中的文件，不读取系统 SSH 配置、密钥文件或 SSH Agent。"))
         var globalBlockers = Diagnostics()
         var discovered = [String]()
         var seen = Set<String>()
@@ -63,18 +63,18 @@ enum OpenSSHConfigImport {
             guard let head = directive(in: bytes) else { continue }
             switch head.keyword {
             case "include":
-                globalBlockers.add("第 \(number) 行：Include 未读取，无法确认任何连接的有效设置。")
+                globalBlockers.add(WorkbenchLocalization.string("第 \(number) 行：Include 未读取，无法确认任何连接的有效设置。"))
             case "match":
-                globalBlockers.add("第 \(number) 行：Match 未求值，无法确认任何连接的有效设置。")
+                globalBlockers.add(WorkbenchLocalization.string("第 \(number) 行：Match 未求值，无法确认任何连接的有效设置。"))
                 sections.append(Section(scope: .skipped, line: number))
             case "":
                 // An unrecognized keyword spelling (e.g. quoted "Host") may be a section boundary.
-                globalBlockers.add("第 \(number) 行：不支持此指令的写法，无法确认其适用范围。")
+                globalBlockers.add(WorkbenchLocalization.string("第 \(number) 行：不支持此指令的写法，无法确认其适用范围。"))
                 sections.append(Section(scope: .skipped, line: number))
             case "host":
                 guard let patterns = arguments(in: bytes, from: head.start), !patterns.isEmpty,
                       patterns.allSatisfy(isHostPattern) else {
-                    globalBlockers.add("第 \(number) 行：不支持此 Host 声明，无法确认其适用范围。")
+                    globalBlockers.add(WorkbenchLocalization.string("第 \(number) 行：不支持此 Host 声明，无法确认其适用范围。"))
                     sections.append(Section(scope: .skipped, line: number))
                     continue
                 }
@@ -89,7 +89,7 @@ enum OpenSSHConfigImport {
                     scope = .aliases(Set(patterns))
                 } else {
                     scope = .unsupportedPatterns(patterns.map(Pattern.init))
-                    global.add("第 \(number) 行：除单独的 Host * 外，不迁移通配或否定 Host 模式中的设置。")
+                    global.add(WorkbenchLocalization.string("第 \(number) 行：除单独的 Host * 外，不迁移通配或否定 Host 模式中的设置。"))
                 }
                 sections.append(Section(scope: scope, line: number))
             default:
@@ -108,7 +108,7 @@ enum OpenSSHConfigImport {
             }
         }
 
-        if discovered.isEmpty { global.add("未找到支持的具体 Host 别名。") }
+        if discovered.isEmpty { global.add(WorkbenchLocalization.string("未找到支持的具体 Host 别名。")) }
         // Bound wildcard matching independently of input size and fail closed if the budget runs out.
         var patternBudget = 2_000_000
         let candidates = discovered.map { alias -> Candidate in
@@ -121,9 +121,9 @@ enum OpenSSHConfigImport {
                     for rule in section.rules { candidate.apply(rule) }
                 case .unsupportedPatterns(let patterns) where patternBudget >= 0:
                     switch matches(patterns, alias: alias, budget: &patternBudget) {
-                    case true?: candidate.block("第 \(section.line) 行：此别名匹配未迁移的 Host 模式。")
+                    case true?: candidate.block(WorkbenchLocalization.string("第 \(section.line) 行：此别名匹配未迁移的 Host 模式。"))
                     case false?: break
-                    case nil: globalBlockers.add("Host 模式过多或过于复杂，无法确认其适用范围。")
+                    case nil: globalBlockers.add(WorkbenchLocalization.string("Host 模式过多或过于复杂，无法确认其适用范围。"))
                     }
                 default:
                     break
@@ -137,7 +137,7 @@ enum OpenSSHConfigImport {
         let hosts = candidates.map { original -> Host in
             var candidate = original
             if !blockers.isEmpty {
-                candidate.block("文件包含无法安全解析的全局设置；请查看文件提示。")
+                candidate.block(WorkbenchLocalization.string("文件包含无法安全解析的全局设置；请查看文件提示。"))
             } else if candidate.canImport, let problem = routeProblem(for: candidate, byAlias: byAlias) {
                 candidate.block(problem)
             }
@@ -151,10 +151,10 @@ enum OpenSSHConfigImport {
     private struct Diagnostics {
         private var entries = [String]()
         private var omitted = false
-        var messages: [String] { omitted ? entries + ["其余提示已省略。"] : entries }
+        var messages: [String] { omitted ? entries + [WorkbenchLocalization.string("其余提示已省略。")] : entries }
 
-        mutating func add(_ message: String) {
-            if entries.count < 12 { entries.append(message) }
+        mutating func add(_ message: @autoclosure () -> String) {
+            if entries.count < 12 { entries.append(message()) }
             else { omitted = true }
         }
     }
@@ -200,52 +200,52 @@ enum OpenSSHConfigImport {
             self.hostname = alias
         }
 
-        mutating func block(_ message: String) {
+        mutating func block(_ message: @autoclosure () -> String) {
             canImport = false
-            diagnostics.add(message)
+            diagnostics.add(message())
         }
 
         mutating func apply(_ rule: Rule) {
-            let location = "第 \(rule.line) 行："
             switch rule.keyword {
             case "hostname":
                 let first = seenOptions.insert("hostname").inserted
-                guard let value = rule.argument else { block(location + "无法解析 HostName。"); return }
+                guard let value = rule.argument else { block(WorkbenchLocalization.string("第 \(rule.line) 行：无法解析 HostName。")); return }
                 if first {
                     hostname = value
                 }
             case "user":
                 let first = seenOptions.insert("user").inserted
-                guard let value = rule.argument else { block(location + "无法解析 User。"); return }
+                guard let value = rule.argument else { block(WorkbenchLocalization.string("第 \(rule.line) 行：无法解析 User。")); return }
                 if first {
                     user = value
-                    if !isStaticUser(value) { block(location + "User 不是支持的静态用户名。") }
+                    if !isStaticUser(value) { block(WorkbenchLocalization.string("第 \(rule.line) 行：User 不是支持的静态用户名。")) }
                 }
             case "port":
                 let first = seenOptions.insert("port").inserted
                 guard let value = rule.argument, value.utf8.allSatisfy(isDigit),
                       let number = UInt16(value), number > 0 else {
-                    block(location + (first ? "无法解析 Port；预览所示的 22 不是该设置的值。" : "无法解析 Port。"))
+                    block(first ? WorkbenchLocalization.string("第 \(rule.line) 行：无法解析 Port；预览所示的 22 不是该设置的值。")
+                                : WorkbenchLocalization.string("第 \(rule.line) 行：无法解析 Port。"))
                     return
                 }
                 if first { port = number }
             case "identityfile":
-                guard let value = rule.argument else { block(location + "无法解析 IdentityFile。"); return }
+                guard let value = rule.argument else { block(WorkbenchLocalization.string("第 \(rule.line) 行：无法解析 IdentityFile。")); return }
                 // OpenSSH deduplicates by byte spelling, not Unicode canonical equivalence.
                 guard seenIdentities.insert(Data(value.utf8)).inserted else { return }
                 identityFiles.append(value)
                 if value.lowercased() == "none" {
-                    block(location + "IdentityFile none 的禁用语义不迁移。")
+                    block(WorkbenchLocalization.string("第 \(rule.line) 行：IdentityFile none 的禁用语义不迁移。"))
                 } else if value.utf8.first == 0x7e || value.utf8.contains(0x25) || value.utf8.contains(0x24) {
-                    block(location + "IdentityFile 包含路径展开；只显示原始路径，不进行展开。")
+                    block(WorkbenchLocalization.string("第 \(rule.line) 行：IdentityFile 包含路径展开；只显示原始路径，不进行展开。"))
                 }
             case "proxyjump":
                 let first = seenOptions.insert("route").inserted
-                guard let value = rule.argument else { block(location + "无法解析 ProxyJump。"); return }
+                guard let value = rule.argument else { block(WorkbenchLocalization.string("第 \(rule.line) 行：无法解析 ProxyJump。")); return }
                 if value.lowercased() == "none" { return }
                 let aliases = value.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
                 guard aliases.allSatisfy(isAlias), !aliases.contains(where: { $0.lowercased() == "none" }) else {
-                    block(location + "ProxyJump 仅支持具体 Host 别名，不支持用户、端口、URI 或动态值。")
+                    block(WorkbenchLocalization.string("第 \(rule.line) 行：ProxyJump 仅支持具体 Host 别名，不支持用户、端口、URI 或动态值。"))
                     return
                 }
                 if first { jumpAliases = aliases }
@@ -253,23 +253,23 @@ enum OpenSSHConfigImport {
                 seenOptions.insert("route")
                 // OpenSSH leaves ProxyCommand available after ProxyJump none, unlike a real jump.
                 if rule.values == nil || jumpAliases.isEmpty {
-                    block(location + "ProxyCommand 不迁移，也不会执行。")
+                    block(WorkbenchLocalization.string("第 \(rule.line) 行：ProxyCommand 不迁移，也不会执行。"))
                 } else {
-                    diagnostics.add(location + "ProxyCommand 已被较早的 ProxyJump 覆盖，不会执行。")
+                    diagnostics.add(WorkbenchLocalization.string("第 \(rule.line) 行：ProxyCommand 已被较早的 ProxyJump 覆盖，不会执行。"))
                 }
             default:
-                block(location + "不迁移此 SSH 配置项：\(rule.keyword)。")
+                block(WorkbenchLocalization.string("第 \(rule.line) 行：不迁移此 SSH 配置项：\(rule.keyword)。"))
             }
         }
 
         mutating func finish() {
             if !isStaticHostname(hostname) {
-                block("HostName（或默认使用的别名）不是支持的静态 DNS 名称或 IP 地址。")
+                block(WorkbenchLocalization.string("HostName（或默认使用的别名）不是支持的静态 DNS 名称或 IP 地址。"))
             }
             if identityFiles.count > 1 {
-                block("多个 IdentityFile 会依次尝试，无法安全迁移为单个私钥。")
+                block(WorkbenchLocalization.string("多个 IdentityFile 会依次尝试，无法安全迁移为单个私钥。"))
             } else if identityFiles.count == 1, canImport {
-                diagnostics.add("IdentityFile 路径仅供预览；导入后须手动选择私钥，应用不会读取此路径。")
+                diagnostics.add(WorkbenchLocalization.string("IdentityFile 路径仅供预览；导入后须手动选择私钥，应用不会读取此路径。"))
             }
         }
     }
@@ -278,19 +278,19 @@ enum OpenSSHConfigImport {
                                      visited: Set<String> = [], remaining: Int = maxJumpHosts) -> String? {
         let jumps = candidate.jumpAliases
         guard !jumps.isEmpty else { return nil }
-        guard jumps.count <= remaining else { return "ProxyJump 路线最多支持 3 个跳板。" }
+        guard jumps.count <= remaining else { return WorkbenchLocalization.string("ProxyJump 路线最多支持 3 个跳板。") }
         var seen = visited
         seen.insert(candidate.alias)
         for alias in jumps {
-            guard seen.insert(alias).inserted else { return "ProxyJump 路线包含循环或重复别名：\(alias)。" }
-            guard let jump = byAlias[alias] else { return "ProxyJump 别名没有可预览的 Host 定义：\(alias)。" }
-            guard jump.canImport else { return "ProxyJump 引用不可迁移的 Host：\(alias)。" }
+            guard seen.insert(alias).inserted else { return WorkbenchLocalization.string("ProxyJump 路线包含循环或重复别名：\(alias)。") }
+            guard let jump = byAlias[alias] else { return WorkbenchLocalization.string("ProxyJump 别名没有可预览的 Host 定义：\(alias)。") }
+            guard jump.canImport else { return WorkbenchLocalization.string("ProxyJump 引用不可迁移的 Host：\(alias)。") }
             if jumps.count == 1 {
                 return routeProblem(for: jump, byAlias: byAlias, visited: visited.union([candidate.alias]), remaining: remaining - 1)
             }
             // OpenSSH overrides later jumps' configured routes with the preceding explicit chain.
             // Do not guess how a mix of explicit and separately configured routes should be saved.
-            guard jump.jumpAliases.isEmpty else { return "显式 ProxyJump 链与 \(alias) 自身的跳板设置冲突。" }
+            guard jump.jumpAliases.isEmpty else { return WorkbenchLocalization.string("显式 ProxyJump 链与 \(alias) 自身的跳板设置冲突。") }
         }
         return nil
     }

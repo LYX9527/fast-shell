@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
+import WorkbenchConnectors
 
 extension OpenSSHConfigImport.Preview {
     func archive(selecting selected: Set<String>, localUser: String) throws -> ConnectionArchive {
@@ -11,7 +12,7 @@ extension OpenSSHConfigImport.Preview {
         var result: [ConnectionProfile] = []
 
         func build(_ alias: String, predecessor: UUID?, resolving: Set<String>) throws -> UUID {
-            let missing = ProfileValidation(message: "跳板引用缺失、存在循环或无法静态迁移。")
+            let missing = ProfileValidation(message: WorkbenchLocalization.string("跳板引用缺失、存在循环或无法静态迁移。"))
             guard let host = byAlias[alias], !resolving.contains(alias), resolving.count <= 3 else { throw missing }
             var jump = predecessor
             if jump == nil {
@@ -22,7 +23,7 @@ extension OpenSSHConfigImport.Preview {
             let key = RouteKey(alias: alias, predecessor: jump)
             if let id = built[key] { return id }
             var draft = ProfileDraft()
-            draft.name = predecessor == nil ? host.alias : "\(host.alias)（跳板）"
+            draft.name = predecessor == nil ? host.alias : WorkbenchLocalization.string("\(host.alias)（跳板）")
             draft.host = host.hostname
             draft.user = host.user ?? localUser
             draft.port = String(host.port)
@@ -78,6 +79,7 @@ struct ConnectionMigrationPanel: View {
     let didImportDatabases: (UUID?) -> Void
     @EnvironmentObject private var databases: DatabaseWorkbenchModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @State private var source = Source.openSSH
     @State private var picking = false
     @State private var exporting = false
@@ -88,7 +90,7 @@ struct ConnectionMigrationPanel: View {
     @State private var selectedNCX: Set<Int> = []
     @State private var saveNCXPasswords = true
     @State private var destinationGroup: UUID?
-    @State private var importSummary: String?
+    @State private var importSummary: LocalizedStringResource?
     @State private var selected: Set<String> = []
     @State private var busy = false
     @State private var message: String?
@@ -109,7 +111,7 @@ struct ConnectionMigrationPanel: View {
             if let preview {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(preview.warnings.enumerated()), id: \.offset) { _, text in note(text, warning: true) }
+                        ForEach(Array(preview.warnings.enumerated()), id: \.offset) { _, text in note(verbatim: text, warning: true) }
                         if preview.hosts.isEmpty { note("此文件没有可预览的静态主机别名。") }
                         ForEach(preview.hosts) { row($0) }
                     }.padding(10)
@@ -139,7 +141,7 @@ struct ConnectionMigrationPanel: View {
                 note("选择 OpenSSH 配置、FastShell 导出的 JSON，或 Navicat 导出的 .ncx 文件。")
                     .frame(maxWidth: .infinity, minHeight: 100, alignment: .leading)
             }
-            if let message { note(message, warning: true).accessibilityAddTraits(.updatesFrequently) }
+            if let message { note(verbatim: message, warning: true).accessibilityAddTraits(.updatesFrequently) }
             WorkbenchFormActions {
                 WorkbenchAction("关闭", shortcut: .cancelAction) { dismiss() }.disabled(busy)
                 if preview != nil || archive != nil || ncx != nil {
@@ -155,11 +157,11 @@ struct ConnectionMigrationPanel: View {
                 let kind = source
                 switch result {
                 case let .success(url): read(url, as: kind)
-                case .failure: message = "未能打开所选文件。"
+                case .failure: message = WorkbenchLocalization.string("未能打开所选文件。", locale: locale)
                 }
             }
             .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: "FastShell-connections") { result in
-                if case .failure = result { message = "未能写入导出文件。" }
+                if case .failure = result { message = WorkbenchLocalization.string("未能写入导出文件。", locale: locale) }
                 document = nil
             }
     }
@@ -175,7 +177,7 @@ struct ConnectionMigrationPanel: View {
                 .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
             HStack(spacing: 8) {
                 Text("导入到分组").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-                WorkbenchDropdown("导入到分组", selection: $destinationGroup,
+                WorkbenchDropdown(WorkbenchLocalization.string("导入到分组", locale: locale), selection: $destinationGroup,
                                   choices: ConnectionGroupTree(groups).choices)
                     .frame(maxWidth: 190)
                 Spacer()
@@ -201,10 +203,10 @@ struct ConnectionMigrationPanel: View {
                     Text(verbatim: entry.kind).font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                 }
                 if let profile = entry.profile {
-                    note(profile.address)
+                    note(verbatim: profile.address)
                     if profile.engine != .sqlite { note(entry.hasPassword ? "文件包含密码" : "文件未包含密码") }
                 }
-                if let warning = entry.warning { note(warning, warning: true) }
+                if let warning = entry.warning { note(verbatim: warning, warning: true) }
             }
         }.padding(7).background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 5))
     }
@@ -220,16 +222,29 @@ struct ConnectionMigrationPanel: View {
                     Spacer()
                     note(host.canImport ? "可导入" : "无法迁移", warning: !host.canImport)
                 }
-                note("\(host.user ?? localUser) @ \(host.hostname) : \(host.port)" + (host.user == nil ? "  ·  本机用户名" : ""))
-                if !host.identityFiles.isEmpty { note("身份文件：\(host.identityFiles.joined(separator: "、"))") }
+                let address = "\(host.user ?? localUser) @ \(host.hostname) : \(host.port)"
+                if host.user == nil {
+                    note("\(address)  ·  本机用户名")
+                } else {
+                    note(verbatim: address)
+                }
+                if !host.identityFiles.isEmpty { note("身份文件：\(host.identityFiles.joined(separator: " · "))") }
                 if !host.jumpAliases.isEmpty { note("ProxyJump：\(host.jumpAliases.joined(separator: " → "))") }
-                ForEach(Array(host.warnings.enumerated()), id: \.offset) { _, warning in note(warning, warning: true) }
+                ForEach(Array(host.warnings.enumerated()), id: \.offset) { _, warning in note(verbatim: warning, warning: true) }
             }
         }.padding(7).background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 5))
     }
 
-    private func note(_ text: String, warning: Bool = false) -> some View {
-        Text(verbatim: text).font(.system(size: 11)).foregroundStyle(warning ? PanelPalette.warning : PanelPalette.muted)
+    private func note(_ resource: LocalizedStringResource, warning: Bool = false) -> some View {
+        styledNote(Text(resource), warning: warning)
+    }
+
+    private func note(verbatim text: String, warning: Bool = false) -> some View {
+        styledNote(Text(verbatim: text), warning: warning)
+    }
+
+    private func styledNote(_ text: Text, warning: Bool) -> some View {
+        text.font(.system(size: 11)).foregroundStyle(warning ? PanelPalette.warning : PanelPalette.muted)
             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
 
@@ -250,7 +265,7 @@ struct ConnectionMigrationPanel: View {
             defer { busy = false }
             do {
                 if kind == .navicat {
-                    guard url.pathExtension.caseInsensitiveCompare("ncx") == .orderedSame else { throw JDBCError("请选择 Navicat 导出的 .ncx 文件。") }
+                    guard url.pathExtension.caseInsensitiveCompare("ncx") == .orderedSame else { throw ProfileValidation(message: WorkbenchLocalization.string("请选择 Navicat 导出的 .ncx 文件。", locale: locale)) }
                     let entries = try await Task.detached(priority: .userInitiated) {
                         try NavicatConfigImport.parse(readSelectedConnectionFile(url, cap: NavicatConfigImport.maxBytes))
                     }.value
@@ -267,7 +282,7 @@ struct ConnectionMigrationPanel: View {
                 case .fastShell: archive = try ConnectionArchive.decode(data)
                 case .navicat: break
                 }
-            } catch { message = (error as? LocalizedError)?.errorDescription ?? "无法读取配置文件。" }
+            } catch { message = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("无法读取配置文件。", locale: locale) }
         }
     }
 
@@ -281,7 +296,7 @@ struct ConnectionMigrationPanel: View {
                 _ = try await store.importConnections(input)
                 didImport()
                 dismiss()
-            } catch { message = (error as? LocalizedError)?.errorDescription ?? "未能导入。没有修改现有配置。" }
+            } catch { message = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("未能导入。没有修改现有配置。", locale: locale) }
         }
     }
 
@@ -303,10 +318,10 @@ struct ConnectionMigrationPanel: View {
                 selectedNCX = []
                 importSummary = "已导入 \(prepared.connections.count) 个数据库连接；已加密保存 \(prepared.savedPasswords) 个密码。"
                 if prepared.failedPasswords > 0 {
-                    message = "其中 \(prepared.failedPasswords) 个密码无法解密，连接已导入，请重新输入密码。"
+                    message = WorkbenchLocalization.string("其中 \(prepared.failedPasswords) 个密码无法解密，连接已导入，请重新输入密码。", locale: locale)
                 }
                 didImportDatabases(group)
-            } catch { message = (error as? LocalizedError)?.errorDescription ?? "未能导入。没有修改现有配置。" }
+            } catch { message = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("未能导入。没有修改现有配置。", locale: locale) }
         }
     }
 
@@ -319,7 +334,7 @@ struct ConnectionMigrationPanel: View {
                 let data = try await store.exportConnections().encodeFile()
                 document = ConnectionsDocument(data)
                 exporting = true
-            } catch { message = (error as? LocalizedError)?.errorDescription ?? "未能导出连接配置。" }
+            } catch { message = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("未能导出连接配置。", locale: locale) }
         }
     }
 }
@@ -327,7 +342,7 @@ struct ConnectionMigrationPanel: View {
 func readSelectedConnectionFile(_ url: URL, cap: Int) throws -> Data {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-    let problem = ProfileValidation(message: "请选择大小合适的本机普通文件。不跟随符号链接。")
+    let problem = ProfileValidation(message: WorkbenchLocalization.string("请选择大小合适的本机普通文件。不跟随符号链接。"))
     guard url.isFileURL else { throw problem }
     let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
     guard fd >= 0 else { throw problem }

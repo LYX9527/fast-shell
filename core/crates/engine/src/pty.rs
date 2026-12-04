@@ -65,18 +65,45 @@ fn account() -> io::Result<Account> {
     }
 }
 
+/// Explicit overrides are executables listed by the OS administrator, not command lines.
+/// Validate in native code as well as in the settings UI before accepting a PTY request.
+pub(crate) fn allowed_shell(shell: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !shell.starts_with('/') || shell.len() > 4096 || shell.chars().any(char::is_control) {
+        return false;
+    }
+    let Ok(file) = File::open("/etc/shells") else { return false };
+    let mut entries = String::new();
+    if file.take(65_537).read_to_string(&mut entries).is_err() || entries.len() > 65_536 {
+        return false;
+    }
+    let listed = entries
+        .lines()
+        .any(|line| line.split('#').next().is_some_and(|part| part.trim() == shell));
+    listed && std::fs::metadata(shell).is_ok_and(|info| {
+        info.is_file() && info.permissions().mode() & 0o111 != 0
+    })
+}
+
 pub(crate) fn login_shell() -> io::Result<Command> {
+    login_shell_with(None)
+}
+
+pub(crate) fn login_shell_with(override_path: Option<PathBuf>) -> io::Result<Command> {
     let account = account()?;
     let fallback = if cfg!(target_os = "macos") {
         "/bin/zsh"
     } else {
         "/bin/sh"
     };
-    let shell = if account.shell.is_absolute() && account.shell.is_file() {
-        account.shell
-    } else {
-        PathBuf::from(fallback)
-    };
+    let shell = override_path.unwrap_or_else(|| {
+        if account.shell.is_absolute() && account.shell.is_file() {
+            account.shell
+        } else {
+            PathBuf::from(fallback)
+        }
+    });
     let home = if account.home.is_dir() {
         account.home
     } else {

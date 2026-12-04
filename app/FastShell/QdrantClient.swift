@@ -1,4 +1,5 @@
 import Foundation
+import WorkbenchCore
 
 /// Native Swift client for Qdrant REST API, supporting both self-hosted Qdrant
 /// and Qdrant Cloud (HTTP / HTTPS with optional custom CA and `api-key` authentication).
@@ -45,7 +46,7 @@ actor QdrantClient: VectorDBClient {
     func listCollections(in database: String) async throws -> [String] {
         let (result, _) = try await request(method: "GET", path: "/collections")
         guard let items = result.objectValue?["collections"]?.arrayValue else {
-            throw VectorDBError("响应缺少 Qdrant Collection 列表，请检查 REST 接口地址。")
+            throw VectorDBError(WorkbenchLocalization.string("响应缺少 Qdrant Collection 列表，请检查 REST 接口地址。"))
         }
         let names = items.compactMap { $0.objectValue?["name"]?.stringValue }
         return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -55,7 +56,7 @@ actor QdrantClient: VectorDBClient {
         let encoded = try Self.encodePathSegment(name)
         let (result, _) = try await request(method: "GET", path: "/collections/\(encoded)")
         guard let obj = result.objectValue else {
-            throw VectorDBError("无法解析 Qdrant Collection「\(name)」的元数据。")
+            throw VectorDBError(WorkbenchLocalization.string("无法解析 Qdrant Collection「\(name)」的元数据。"))
         }
 
         let status = obj["status"]?.stringValue ?? "green"
@@ -74,7 +75,7 @@ actor QdrantClient: VectorDBClient {
                 isVector: false,
                 dimension: nil,
                 maxLength: nil,
-                description: "Qdrant Point ID"
+                description: WorkbenchLocalization.string("Qdrant Point ID")
             ),
         ]
         var indexes: [VectorIndexInfo] = []
@@ -95,7 +96,7 @@ actor QdrantClient: VectorDBClient {
                     isVector: true,
                     dimension: Int(size),
                     maxLength: nil,
-                    description: "默认未命名向量"
+                    description: WorkbenchLocalization.string("默认未命名向量")
                 ))
                 indexes.append(VectorIndexInfo(
                     indexName: "hnsw",
@@ -118,7 +119,7 @@ actor QdrantClient: VectorDBClient {
                         isVector: true,
                         dimension: size,
                         maxLength: nil,
-                        description: "命名向量"
+                        description: WorkbenchLocalization.string("命名向量")
                     ))
                     indexes.append(VectorIndexInfo(
                         indexName: "hnsw_\(vecName)",
@@ -141,7 +142,7 @@ actor QdrantClient: VectorDBClient {
                     isVector: true,
                     dimension: nil,
                     maxLength: nil,
-                    description: "稀疏向量"
+                    description: WorkbenchLocalization.string("稀疏向量")
                 ))
             }
         }
@@ -159,7 +160,7 @@ actor QdrantClient: VectorDBClient {
                     isVector: false,
                     dimension: nil,
                     maxLength: nil,
-                    description: indexedPoints.map { "Payload 索引 · \($0) 点" } ?? "Payload 索引字段"
+                    description: indexedPoints.map { WorkbenchLocalization.string("Payload 索引 · \($0) 点") } ?? WorkbenchLocalization.string("Payload 索引字段")
                 ))
                 var idxParams: [String: String] = [:]
                 if let pts = indexedPoints { idxParams["points"] = String(pts) }
@@ -178,8 +179,8 @@ actor QdrantClient: VectorDBClient {
             ?? ""
         let segmentsCount = obj["segments_count"]?.int64Value
         let descriptionParts = [
-            segmentsCount.map { "分段数：\($0)" },
-            optimizerNote.isEmpty ? nil : "优化器：\(optimizerNote)",
+            segmentsCount.map { WorkbenchLocalization.string("分段数：\($0)") },
+            optimizerNote.isEmpty ? nil : WorkbenchLocalization.string("优化器：\(optimizerNote)"),
         ].compactMap { $0 }
 
         return VectorCollectionDetail(
@@ -207,9 +208,9 @@ actor QdrantClient: VectorDBClient {
 
     func createCollection(_ request: VectorCreateCollectionRequest) async throws {
         let name = request.collectionName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { throw VectorDBError("请输入 Collection 名称。") }
+        guard !name.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("请输入 Collection 名称。")) }
         guard (1...32_768).contains(request.dimension) else {
-            throw VectorDBError("向量维度必须在 1 到 32768 之间。")
+            throw VectorDBError(WorkbenchLocalization.string("向量维度必须在 1 到 32768 之间。"))
         }
         let encoded = try Self.encodePathSegment(name)
         let vecField = request.vectorFieldName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -266,7 +267,7 @@ actor QdrantClient: VectorDBClient {
     func searchVectors(in database: String, request: VectorSearchRequest,
                        detail: VectorCollectionDetail?) async throws -> VectorQueryResult {
         let collection = request.collection.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !collection.isEmpty else { throw VectorDBError("请选择要检索的 Collection。") }
+        guard !collection.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("请选择要检索的 Collection。")) }
         let encoded = try Self.encodePathSegment(collection)
 
         let targetField = request.vectorField.isEmpty
@@ -297,7 +298,7 @@ actor QdrantClient: VectorDBClient {
         let latencyMs = Self.elapsedMs(since: start)
 
         guard let points = result.objectValue?["points"]?.arrayValue else {
-            throw VectorDBError("无法解析 Qdrant 向量查询结果（需要 Qdrant 1.10+）。")
+            throw VectorDBError(WorkbenchLocalization.string("无法解析 Qdrant 向量查询结果（需要 Qdrant 1.10+）。"))
         }
         return Self.buildResult(points: points, includeScore: true, nextCursor: nil,
                                 includeVectors: request.includeVectors, latencyMs: latencyMs, preview: preview)
@@ -305,7 +306,7 @@ actor QdrantClient: VectorDBClient {
 
     func insertEntities(collection: String, in database: String,
                         rows: [[String: VectorJSONValue]], detail: VectorCollectionDetail?) async throws -> Int {
-        guard !rows.isEmpty else { throw VectorDBError("没有可插入的记录。") }
+        guard !rows.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("没有可插入的记录。")) }
         let encoded = try Self.encodePathSegment(collection)
 
         let namedSingleVector: String? = {
@@ -318,7 +319,7 @@ actor QdrantClient: VectorDBClient {
         let points: [VectorJSONValue] = try rows.map { row in
             let idVal = row["id"] ?? .string(UUID().uuidString.lowercased())
             guard let rawVec = row["vector"] ?? namedSingleVector.flatMap({ row[$0] }) else {
-                throw VectorDBError("每条 Qdrant Point 记录都需要包含 `vector` 字段。")
+                throw VectorDBError(WorkbenchLocalization.string("每条 Qdrant Point 记录都需要包含 `vector` 字段。"))
             }
             let normalizedVec: VectorJSONValue
             if case .array = rawVec, let namedSingleVector {
@@ -354,7 +355,7 @@ actor QdrantClient: VectorDBClient {
 
     func deleteEntities(collection: String, in database: String,
                         primaryKeys: [VectorPrimaryKey], detail: VectorCollectionDetail?) async throws -> Int {
-        guard !primaryKeys.isEmpty else { throw VectorDBError("没有可删除的 Point ID。") }
+        guard !primaryKeys.isEmpty else { throw VectorDBError(WorkbenchLocalization.string("没有可删除的 Point ID。")) }
         let encoded = try Self.encodePathSegment(collection)
         let ids: [VectorJSONValue] = primaryKeys.map { key in
             switch key {
@@ -374,7 +375,7 @@ actor QdrantClient: VectorDBClient {
     private func request(method: String, path: String,
                          body: [String: VectorJSONValue]? = nil) async throws -> (result: VectorJSONValue, preview: String) {
         guard let url = URL(string: path, relativeTo: profile.baseURL)?.absoluteURL else {
-            throw VectorDBError("无效的 Qdrant 请求地址。")
+            throw VectorDBError(WorkbenchLocalization.string("无效的 Qdrant 请求地址。"))
         }
 
         var req = URLRequest(url: url)
@@ -390,7 +391,7 @@ actor QdrantClient: VectorDBClient {
             do {
                 req.httpBody = try JSONSerialization.data(withJSONObject: bodyValue.foundationObject, options: [.sortedKeys])
             } catch {
-                throw VectorDBError("无法编码请求 JSON。")
+                throw VectorDBError(WorkbenchLocalization.string("无法编码请求 JSON。"))
             }
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             preview = "\(method) \(path)\n\(bodyValue.prettyJSON())"
@@ -410,7 +411,7 @@ actor QdrantClient: VectorDBClient {
             if error.code == .cancelled { throw CancellationError() }
             throw VectorDBError(Self.describeURLError(error))
         } catch {
-            throw VectorDBError("请求 Qdrant 失败：\(error.localizedDescription)")
+            throw VectorDBError(WorkbenchLocalization.string("请求 Qdrant 失败：\(error.localizedDescription)"))
         }
 
         let parsedEnvelope: [String: VectorJSONValue]? = {
@@ -420,19 +421,19 @@ actor QdrantClient: VectorDBClient {
 
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             if let errorMsg = Self.extractStatusError(parsedEnvelope) {
-                throw VectorDBError("Qdrant HTTP \(http.statusCode)：\(errorMsg)")
+                throw VectorDBError(WorkbenchLocalization.string("Qdrant HTTP \(http.statusCode)：\(errorMsg)"))
             }
             let snippet = String(data: responseData.prefix(240), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let suffix = snippet.isEmpty ? "" : "（\(snippet)）"
-            throw VectorDBError("Qdrant 返回 HTTP \(http.statusCode)\(suffix)。请确认地址、端口（默认 6333）和 API Key。")
+            let suffix = snippet.isEmpty ? "" : WorkbenchLocalization.string("（\(snippet)）")
+            throw VectorDBError(WorkbenchLocalization.string("Qdrant 返回 HTTP \(http.statusCode)\(suffix)。请确认地址、端口（默认 6333）和 API Key。"))
         }
 
         guard let obj = parsedEnvelope else {
-            throw VectorDBError("Qdrant 响应不是有效的 JSON（请确认连接的是 Qdrant REST 端口，默认 6333）。")
+            throw VectorDBError(WorkbenchLocalization.string("Qdrant 响应不是有效的 JSON（请确认连接的是 Qdrant REST 端口，默认 6333）。"))
         }
 
         if let errorMsg = Self.extractStatusError(obj) {
-            throw VectorDBError("Qdrant 错误：\(errorMsg)")
+            throw VectorDBError(WorkbenchLocalization.string("Qdrant 错误：\(errorMsg)"))
         }
 
         return (obj["result"] ?? .null, preview)
@@ -451,7 +452,7 @@ actor QdrantClient: VectorDBClient {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/?#")
         guard let encoded = raw.addingPercentEncoding(withAllowedCharacters: allowed), !encoded.isEmpty else {
-            throw VectorDBError("Collection 名称包含无效字符。")
+            throw VectorDBError(WorkbenchLocalization.string("Collection 名称包含无效字符。"))
         }
         return encoded
     }
@@ -460,13 +461,13 @@ actor QdrantClient: VectorDBClient {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         guard let data = trimmed.data(using: .utf8) else {
-            throw VectorDBError("Qdrant Filter 必须是有效的 JSON 对象。")
+            throw VectorDBError(WorkbenchLocalization.string("Qdrant Filter 必须是有效的 JSON 对象。"))
         }
         let parsed: Any
         do { parsed = try JSONSerialization.jsonObject(with: data) }
-        catch { throw VectorDBError("Qdrant Filter JSON 格式错误：\(error.localizedDescription)") }
+        catch { throw VectorDBError(WorkbenchLocalization.string("Qdrant Filter JSON 格式错误：\(error.localizedDescription)")) }
         guard let dict = parsed as? [String: Any] else {
-            throw VectorDBError("Qdrant Filter 必须是 JSON 对象，例如 {\"must\":[...]}。")
+            throw VectorDBError(WorkbenchLocalization.string("Qdrant Filter 必须是 JSON 对象，例如 {\"must\":[...]}。"))
         }
         return VectorJSONValue(foundation: dict)
     }
@@ -533,17 +534,17 @@ actor QdrantClient: VectorDBClient {
             orderedColumns.append("vector")
         }
 
-        let gridRows: [[JDBCCell]] = entityRows.map { row in
+        let gridRows: [[TabularCell]] = entityRows.map { row in
             orderedColumns.map { col in
-                guard let value = row.fields[col] else { return JDBCCell(kind: .null, value: "") }
+                guard let value = row.fields[col] else { return TabularCell(kind: .null, value: "") }
                 if col == "score", let s = value.doubleValue {
-                    return JDBCCell(kind: .number, value: String(format: "%.6f", s))
+                    return TabularCell(kind: .number, value: String(format: "%.6f", s))
                 }
                 return value.toGridCell()
             }
         }
 
-        let gridResult = JDBCResult(
+        let gridResult = TabularResult(
             columns: orderedColumns,
             rows: gridRows,
             truncated: nextCursor != nil,
@@ -571,16 +572,16 @@ actor QdrantClient: VectorDBClient {
     private static func describeURLError(_ error: URLError) -> String {
         switch error.code {
         case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
-            return "无法连接到 Qdrant 服务器，请检查主机地址、端口（默认 6333）和网络状态。"
+            return WorkbenchLocalization.string("无法连接到 Qdrant 服务器，请检查主机地址、端口（默认 6333）和网络状态。")
         case .timedOut:
-            return "连接或查询超时，请检查 Qdrant 服务响应或缩小返回条数。"
+            return WorkbenchLocalization.string("连接或查询超时，请检查 Qdrant 服务响应或缩小返回条数。")
         case .serverCertificateUntrusted, .serverCertificateHasBadDate,
              .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .secureConnectionFailed:
-            return "TLS 证书校验失败。如使用自签名证书，请在高级设置中导入 CA 证书或切换为忽略证书校验。"
+            return WorkbenchLocalization.string("TLS 证书校验失败。如使用自签名证书，请在高级设置中导入 CA 证书或切换为忽略证书校验。")
         case .cancelled:
-            return "操作已取消。"
+            return WorkbenchLocalization.string("操作已取消。")
         default:
-            return "网络错误：\(error.localizedDescription)"
+            return WorkbenchLocalization.string("网络错误：\(error.localizedDescription)")
         }
     }
 }

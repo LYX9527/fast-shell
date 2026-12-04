@@ -19,22 +19,22 @@ enum RedisFailure: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .malformed: "Redis 返回了无效的 RESP2 响应，连接已关闭。"
-        case .limit: "Redis 请求或响应超过大小限制。若响应过大，需重新连接。"
-        case .timeout: "等待 Redis 响应超时。连接已关闭。"
-        case .disconnected: "Redis 连接不可用。请检查连接设置后重连。"
-        case .busy: "正在等待上一条 Redis 请求完成。"
-        case .shape: "Redis 响应与所请求的操作不匹配。"
-        case .auth: "Redis 认证失败。请检查 ACL 用户名和密码。"
-        case .selection: "无法选择此 Redis 数据库。请检查编号与 SELECT 权限。"
-        case .database: "Redis 数据库编号必须是 0 到 65535 之间的整数。"
-        case .topology: "仅支持独立 Redis；不会跟随 Cluster 重定向或发现 Sentinel 主节点。"
-        case .transport: "Redis 仅支持 TCP 和 TLS。"
+        case .malformed: WorkbenchLocalization.string("Redis 返回了无效的 RESP2 响应，连接已关闭。")
+        case .limit: WorkbenchLocalization.string("Redis 请求或响应超过大小限制。若响应过大，需重新连接。")
+        case .timeout: WorkbenchLocalization.string("等待 Redis 响应超时。连接已关闭。")
+        case .disconnected: WorkbenchLocalization.string("Redis 连接不可用。请检查连接设置后重连。")
+        case .busy: WorkbenchLocalization.string("正在等待上一条 Redis 请求完成。")
+        case .shape: WorkbenchLocalization.string("Redis 响应与所请求的操作不匹配。")
+        case .auth: WorkbenchLocalization.string("Redis 认证失败。请检查 ACL 用户名和密码。")
+        case .selection: WorkbenchLocalization.string("无法选择此 Redis 数据库。请检查编号与 SELECT 权限。")
+        case .database: WorkbenchLocalization.string("Redis 数据库编号必须是 0 到 65535 之间的整数。")
+        case .topology: WorkbenchLocalization.string("仅支持独立 Redis；不会跟随 Cluster 重定向或发现 Sentinel 主节点。")
+        case .transport: WorkbenchLocalization.string("Redis 仅支持 TCP 和 TLS。")
 
         case .invalidInput(let reason): reason
-        case .server(let code): "Redis 拒绝了操作（\(code)）。请检查权限、版本或键状态。"
-        case .changed: "目标键的状态已变化。请重新读取后再操作；没有重试。"
-        case .exists: "目标键已存在，不会覆盖。"
+        case .server(let code): WorkbenchLocalization.string("Redis 拒绝了操作（\(code)）。请检查权限、版本或键状态。")
+        case .changed: WorkbenchLocalization.string("目标键的状态已变化。请重新读取后再操作；没有重试。")
+        case .exists: WorkbenchLocalization.string("目标键已存在，不会覆盖。")
         }
     }
 }
@@ -273,13 +273,13 @@ enum RedisMutation: Equatable, Sendable {
     }
 
     private static func streamRemoval(key: Data, id: String) throws -> Plan {
-        guard redisStreamID(Data(id.utf8)) != nil else { throw RedisFailure.invalidInput("无效的 Stream 条目 ID。") }
+        guard redisStreamID(Data(id.utf8)) != nil else { throw RedisFailure.invalidInput(WorkbenchLocalization.string("无效的 Stream 条目 ID。")) }
         return .init(key: key, type: "stream", command: redisArgs("XDEL") + [key] + redisArgs(id))
     }
 
     private static func expiration(key: Data, type: String, seconds: Int64?) throws -> Plan {
         if let seconds {
-            guard (1...31_536_000).contains(seconds) else { throw RedisFailure.invalidInput("有效期须为 1 至 31,536,000 秒。") }
+            guard (1...31_536_000).contains(seconds) else { throw RedisFailure.invalidInput(WorkbenchLocalization.string("有效期须为 1 至 31,536,000 秒。")) }
             return .init(key: key, type: type, command: redisArgs("EXPIRE") + [key] + redisArgs(String(seconds)))
         }
         return .init(key: key, type: type, command: redisArgs("PERSIST") + [key])
@@ -290,7 +290,7 @@ func redisArgs(_ strings: String...) -> [Data] { strings.map { Data($0.utf8) } }
 
 private func redisScore(_ input: String) throws -> String {
     guard input.utf8.count <= 64, let score = Double(input), score.isFinite else {
-        throw RedisFailure.invalidInput("分数须为有限数字。")
+        throw RedisFailure.invalidInput(WorkbenchLocalization.string("分数须为有限数字。"))
     }
     return String(score)
 }
@@ -364,27 +364,27 @@ struct RedisConsoleCommand: Sendable {
     init(_ input: String) throws {
         guard input.utf8.count <= 8_192 else { throw RedisFailure.limit }
         guard !input.utf8.contains(where: { ($0 < 32 && $0 != 9) || $0 == 127 }) else {
-            throw RedisFailure.invalidInput("一次只能发送一行命令。参数里的换行请写成 \\n。")
+            throw RedisFailure.invalidInput(WorkbenchLocalization.string("一次只能发送一行命令。参数里的换行请写成 \\n。"))
         }
         let line = input.trimmingCharacters(in: .whitespaces)
         let tokens: [String]
         if line.hasPrefix("[") {
             guard let parsed = try? JSONDecoder().decode([String].self, from: Data(line.utf8)) else {
-                throw RedisFailure.invalidInput("命令数组只能包含 JSON 字符串。")
+                throw RedisFailure.invalidInput(WorkbenchLocalization.string("命令数组只能包含 JSON 字符串。"))
             }
             tokens = parsed
         } else {
             tokens = try Self.inlineArguments(line)
         }
-        guard let first = tokens.first, !first.isEmpty else { throw RedisFailure.invalidInput("请输入 Redis 命令。") }
+        guard let first = tokens.first, !first.isEmpty else { throw RedisFailure.invalidInput(WorkbenchLocalization.string("请输入 Redis 命令。")) }
         guard tokens.count <= 128 else { throw RedisFailure.limit }
         guard first.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) }) else {
-            throw RedisFailure.invalidInput("请输入有效的 Redis 命令名称。")
+            throw RedisFailure.invalidInput(WorkbenchLocalization.string("请输入有效的 Redis 命令名称。"))
         }
         let name = first.uppercased()
         writesData = Self.writes.contains(name)
         guard writesData || Self.reads.contains(name) else {
-            throw RedisFailure.invalidInput("不支持此命令。控制台仅运行单条数据命令和只读诊断；请在工作台切换数据库。")
+            throw RedisFailure.invalidInput(WorkbenchLocalization.string("不支持此命令。控制台仅运行单条数据命令和只读诊断；请在工作台切换数据库。"))
         }
         arguments = [Data(name.utf8)] + tokens.dropFirst().map { Data($0.utf8) }
         source = line
@@ -394,7 +394,7 @@ struct RedisConsoleCommand: Sendable {
         let bytes = Array(line.utf8)
         var tokens: [String] = [], i = 0
         func separator(_ byte: UInt8) -> Bool { byte == 32 || byte == 9 }
-        let badQuote = RedisFailure.invalidInput("含空格或转义的参数请使用双引号（JSON 字符串格式）。")
+        let badQuote = RedisFailure.invalidInput(WorkbenchLocalization.string("含空格或转义的参数请使用双引号（JSON 字符串格式）。"))
         while i < bytes.count {
             if separator(bytes[i]) { i += 1; continue }
             guard tokens.count < 128 else { throw RedisFailure.limit }

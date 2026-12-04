@@ -1,0 +1,706 @@
+//! Streaming downloads and staged upload, copy, and edit transactions.
+
+use super::wire::{Attrs, FXF_CREAT, FXF_EXCL, FXF_READ, FXF_WRITE, FX_UNSUPPORTED, WINDOW};
+use super::{local, safe_file_path, Client, Error, Result, MAX_PATH};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{File, Metadata},
+    io::{ErrorKind, Read as _},
+    os::unix::fs::{FileExt, MetadataExt},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    time::Instant,
+};
+
+pub(super) const SNIFF_PREFIX: u64 = 64 * 1024;
+pub(super) const CHUNK: usize = 32 * 1024;
+
+pub(super) type Report<'a> = &'a mut (dyn FnMut(u64, Option<u64>) + Send);
+
+struct Progress<'a> {
+    report: Report<'a>,
+    total: Option<u64>,
+    last: Instant,
+}
+
+impl<'a> Progress<'a> {
+    fn new(report: Report<'a>, total: Option<u64>) -> Self {
+        Self::starting_at(report, 0, total)
+    }
+
+    fn starting_at(report: Report<'a>, offset: u64, total: Option<u64>) -> Self {
+        report(offset, total);
+        Self {
+            report,
+            total,
+            last: Instant::now(),
+        }
+    }
+
+    fn copied(&mut self, bytes: u64) {
+        // The size is a snapshot. Do not claim a percentage if the file grows.
+        self.total = self.total.filter(|total| bytes <= *total);
+        if self.last.elapsed() >= Duration::from_millis(100) {
+            (self.report)(bytes, self.total);
+            self.last = Instant::now();
+        }
+    }
+
+    fn eof(&mut self, bytes: u64) {
+        (self.report)(bytes, Some(bytes));
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
+    async fn regular_attrs(&mut self, handle: &[u8]) -> Result<Attrs> {
+        let attrs = self.fstat(handle).await?;
+        attrs.require(b'f')?;
+        Ok(attrs)
+    }
+
+    pub(super) async fn download(
+        &mut self,
+        path: &str,
+        file: File,
+        report: Report<'_>,
+        prefix: Option<u64>,
+    ) -> Result<()> {
+        let handle = self.open_read(path).await?;
+        let result = self.download_body(&handle, file, report, prefix).await;
+        let file = self.close_after(&handle, result).await?;
+        local(move || file.sync_all()).await
+    }
+
+    async fn download_body(
+        &mut self,
+        handle: &[u8],
+        mut file: File,
+        report: Report<'_>,
+        prefix: Option<u64>,
+    ) -> Result<File> {
+        let attrs = self.regular_attrs(handle).await?;
+        let total = attrs.size.map(|size| size.min(prefix.unwrap_or(size)));
+        let mut progress = Progress::new(report, total);
+        let mut offset = 0u64;
+        loop {
+            let count = prefix.map_or(CHUNK, |end| (end - offset).min(CHUNK as u64) as usize);
+            if count == 0 {
+                break;
+            }
+            let Some(chunk) = self.read_chunk(handle, offset, count).await? else {
+                break;
+            };
+            let next = offset
+                .checked_add(chunk.len() as u64)
+                .ok_or(Error::Invalid)?;
+            file = local(move || {
+                file.write_all_at(&chunk, offset)?;
+                Ok(file)
+            })
+            .await?;
+            offset = next;
+            progress.copied(offset);
+        }
+        progress.eof(offset);
+        Ok(file)
+    }
+
+    pub(super) async fn download_snapshot(&mut self, path: &str) -> Result<Vec<u8>> {
+        let attrs = self.lstat(path).await?;
+        attrs.require(b'f')?;
+        // Empty response permits only a fresh transfer. Never resume a source
+        // whose identity cannot be reconstructed from complete v3 attributes.
+        Ok(snapshot(path, &attrs).map_or_else(Vec::new, |id| id.to_vec()))
+    }
+
+    pub(super) async fn download_checked(
+        &mut self,
+        path: &str,
+        file: File,
+        expected: Option<[u8; 32]>,
+        resume: bool,
+        report: Report<'_>,
+    ) -> Result<()> {
+        let original = self.lstat(path).await?;
+        if let Some(expected) = expected {
+            if snapshot(path, &original) != Some(expected) {
+                return Err(Error::SourceChanged);
+            }
+        } else {
+            original.require(b'f')?;
+        }
+        let size = original.size;
+        if size.is_some_and(|size| i64::try_from(size).is_err()) {
+            return Err(Error::Refused);
+        }
+        let file = Arc::new(file);
+        let offset = local({
+            let file = file.clone();
+            move || Ok(file.metadata()?.len())
+        })
+        .await?;
+        if resume != (offset > 0)
+            || (resume && (expected.is_none() || size.is_none_or(|size| offset > size)))
+        {
+            return Err(Error::SourceChanged);
+        }
+        let handle = self.open(path, FXF_READ, None).await?;
+        let result = async {
+            if self.fstat(&handle).await? != original {
+                return Err(Error::SourceChanged);
+            }
+            let mut parallel = true;
+            let mut verified = 0;
+            while verified < offset {
+                let data = self
+                    .read_window(&handle, verified, offset, &mut parallel)
+                    .await?;
+                let file = file.clone();
+                let length = data.len() as u64;
+                let matches = local(move || {
+                    let mut retained = vec![0; data.len()];
+                    file.read_exact_at(&mut retained, verified)?;
+                    Ok(data == retained)
+                })
+                .await?;
+                if !matches {
+                    return Err(Error::SourceChanged);
+                }
+                verified += length;
+            }
+            let mut progress = Progress::starting_at(report, offset, size);
+            let mut copied = offset;
+            loop {
+                let data = match size {
+                    Some(size) if copied == size => break,
+                    Some(size) => {
+                        self.read_window(&handle, copied, size, &mut parallel)
+                            .await?
+                    }
+                    None => match self.read_chunk(&handle, copied, CHUNK).await? {
+                        Some(data) => data,
+                        None => break,
+                    },
+                };
+                let next = copied
+                    .checked_add(data.len() as u64)
+                    .filter(|&end| i64::try_from(end).is_ok())
+                    .ok_or(Error::Refused)?;
+                // Write only contiguous windows. This bounded positional write must
+                // finish before cancellation can release the lane or hand off the FD.
+                // spawn_blocking jobs can outlive their cancelled caller.
+                let write = || file.write_all_at(&data, copied);
+                let result = match tokio::runtime::Handle::current().runtime_flavor() {
+                    tokio::runtime::RuntimeFlavor::MultiThread => {
+                        tokio::task::block_in_place(write)
+                    }
+                    _ => write(),
+                };
+                result.map_err(|_| Error::LocalIo)?;
+                copied = next;
+                progress.copied(copied);
+            }
+            if (size.is_some() && self.read_chunk(&handle, copied, 1).await?.is_some())
+                || self.fstat(&handle).await? != original
+            {
+                return Err(Error::SourceChanged);
+            }
+            Ok((progress, copied))
+        }
+        .await;
+        let (mut progress, copied) = self.close_after(&handle, result).await?;
+        if self.lstat(path).await? != original {
+            return Err(Error::SourceChanged);
+        }
+        let actual = local(move || {
+            file.sync_all()?;
+            Ok(file.metadata()?.len())
+        })
+        .await?;
+        if actual != copied {
+            return Err(Error::SourceChanged);
+        }
+        progress.eof(copied);
+        Ok(())
+    }
+
+    async fn read_window(
+        &mut self,
+        handle: &[u8],
+        start: u64,
+        end: u64,
+        parallel: &mut bool,
+    ) -> Result<Vec<u8>> {
+        let mut ranges = Vec::with_capacity(WINDOW);
+        let mut offset = start;
+        for _ in 0..if *parallel { WINDOW } else { 1 } {
+            if offset == end {
+                break;
+            }
+            let count = (end - offset).min(CHUNK as u64) as usize;
+            ranges.push((offset, count));
+            offset += count as u64;
+        }
+        let chunks = if ranges.len() > 1 {
+            let replies = self.read_batch(handle, &ranges).await?;
+            let fallback = needs_serial(&replies)?;
+            if replies.iter().any(|reply| matches!(reply, Ok(None))) {
+                return Err(Error::SourceChanged);
+            }
+            if fallback {
+                *parallel = false;
+                ranges.truncate(1);
+                vec![None]
+            } else {
+                replies.into_iter().collect::<Result<Vec<_>>>()?
+            }
+        } else {
+            vec![None]
+        };
+        let mut result = Vec::with_capacity(ranges.iter().map(|&(_, count)| count).sum());
+        for ((offset, count), chunk) in ranges.into_iter().zip(chunks) {
+            let start = result.len();
+            result.extend(chunk.unwrap_or_default());
+            while result.len() - start < count {
+                let done = result.len() - start;
+                let data = self
+                    .read_chunk(handle, offset + done as u64, count - done)
+                    .await?
+                    .ok_or(Error::SourceChanged)?;
+                result.extend(data);
+            }
+        }
+        Ok(result)
+    }
+
+    async fn open_staging(&mut self, dest: &str, label: &'static str) -> Result<(String, Vec<u8>)> {
+        let split = dest.rfind('/').map_or(0, |i| i + 1);
+        let (prefix, _) = dest.split_at(split);
+        let random = local(move || {
+            // A fixed local OS RNG, never a server- or user-supplied pathname.
+            let mut random = [0u8; 16];
+            File::open("/dev/urandom")?.read_exact(&mut random)?;
+            Ok(u128::from_be_bytes(random))
+        })
+        .await?;
+        let temp = format!("{prefix}.fastshell-{label}-{random:032x}");
+        if temp.len() > MAX_PATH || temp == dest {
+            return Err(Error::Invalid);
+        }
+
+        // Only unlink an acknowledged exclusively created name. Never clean up
+        // an OPEN that failed or whose reply was lost, nor the final pathname.
+        let handle = self
+            .open(&temp, FXF_WRITE | FXF_CREAT | FXF_EXCL, Some(0o600))
+            .await?;
+        Ok((temp, handle))
+    }
+
+    async fn finish_staging(
+        &mut self,
+        temp: &str,
+        dest: &str,
+        result: Result<()>,
+        published: &mut bool,
+    ) -> Result<()> {
+        if let Err(err) = result {
+            if err.can_continue() {
+                let _ = self.remove(temp).await;
+            }
+            return Err(err);
+        }
+        // Publish only the new file, never a link to the copy's source. link(2)
+        // atomically refuses existing destinations, unlike some v3 RENAMEs.
+        let result = self.hardlink(temp, dest).await;
+        *published = result.is_ok();
+        if result.as_ref().is_err_and(|err| !err.can_continue()) {
+            return result;
+        }
+        // After a successful publish, a cleanup failure is not a publish
+        // failure. Dropping/canceling this future cannot guarantee cleanup.
+        let cleanup = self.remove(temp).await;
+        if cleanup.as_ref().is_err_and(|err| !err.can_continue()) {
+            return result;
+        }
+        self.destination_status(result, dest).await
+    }
+
+    pub(super) async fn upload(
+        &mut self,
+        dest: &str,
+        file: File,
+        report: Report<'_>,
+        published: &mut bool,
+        parallel: bool,
+    ) -> Result<()> {
+        if !safe_file_path(dest) {
+            return Err(Error::Invalid);
+        }
+        if !self.supports_hardlink() {
+            return Err(Error::Refused);
+        }
+        let (temp, handle) = self.open_staging(dest, "upload").await?;
+        let result = if parallel {
+            self.upload_pipelined(&handle, file, report).await.map(Some)
+        } else {
+            self.upload_body(&handle, file, report, None)
+                .await
+                .map(|_| None)
+        };
+        let result = self.close_after(&handle, result).await;
+        if let Ok(Some(ref staged)) = result {
+            // The private path still has to name the validated staged file. V3
+            // cannot exclude another writer between this check and HARDLINK.
+            if &self.lstat(&temp).await? != staged {
+                return Err(Error::SourceChanged);
+            }
+        }
+        self.finish_staging(&temp, dest, result.map(|_| ()), published)
+            .await
+    }
+
+    async fn upload_pipelined(
+        &mut self,
+        handle: &[u8],
+        file: File,
+        report: Report<'_>,
+    ) -> Result<Attrs> {
+        let (original, mut file) = local(move || Ok((file.metadata()?, file))).await?;
+        let size = original.len();
+        let mut progress = Progress::new(report, Some(size));
+        let mut parallel = true;
+        let mut offset = 0;
+        let mut data = Vec::new();
+        while offset < size {
+            let count =
+                (size - offset).min((CHUNK * if parallel { WINDOW } else { 1 }) as u64) as usize;
+            let read;
+            (file, data, read) = local(move || {
+                data.resize(count, 0);
+                let result = file.read_exact_at(&mut data, offset);
+                Ok((file, data, result))
+            })
+            .await?;
+            match read {
+                Ok(()) => {}
+                Err(err) if err.kind() == ErrorKind::UnexpectedEof => {
+                    return Err(Error::SourceChanged)
+                }
+                Err(_) => return Err(Error::LocalIo),
+            }
+            if parallel && data.len() > CHUNK {
+                let replies = self.write_batch(handle, offset, &data, CHUNK).await?;
+                parallel = !needs_serial(&replies)?;
+                // Only explicit unsupported statuses qualify. Drain every reply,
+                // then rewrite the same offsets/bytes into the unpublished stage.
+                if parallel {
+                    offset += data.len() as u64;
+                    progress.copied(offset);
+                    continue;
+                }
+            }
+            for chunk in data.chunks(CHUNK) {
+                self.write_chunk(handle, offset, chunk).await?;
+                offset += chunk.len() as u64;
+                progress.copied(offset);
+            }
+        }
+        let staged = self.regular_attrs(handle).await?;
+        let current = local(move || file.metadata()).await?;
+        if !same_local_source(&original, &current) {
+            return Err(Error::SourceChanged);
+        }
+        if staged.size != Some(size) {
+            return Err(Error::Refused);
+        }
+        progress.eof(size);
+        Ok(staged)
+    }
+
+    pub(super) async fn replace_edited(
+        &mut self,
+        path: &str,
+        expected: [u8; 32],
+        file: File,
+        report: Report<'_>,
+        published: &mut bool,
+    ) -> Result<()> {
+        if !self.supports_posix_rename() {
+            return Err(Error::Refused);
+        }
+        let original = self.lstat(path).await?;
+        original.require(b'f')?;
+        let size = original.size.ok_or(Error::Refused)?;
+        let (uid, gid) = original.owner.ok_or(Error::Refused)?;
+        let mode = original.mode & 0o7777;
+        if mode & 0o7000 != 0 || original.modified.is_none() {
+            return Err(Error::Refused);
+        }
+        if mode & 0o222 == 0 {
+            return Err(Error::Status(3));
+        }
+        // A writable directory alone must not let editing bypass permissions on the file.
+        // Open for writing without TRUNC or CREAT and never write to this descriptor.
+        let target = self.open(path, FXF_WRITE, None).await?;
+        let verified = self.regular_attrs(&target).await.and_then(|attrs| {
+            if attrs == original {
+                Ok(())
+            } else {
+                Err(Error::EditConflict)
+            }
+        });
+        self.close_after(&target, verified).await?;
+
+        let (temp, handle) = self.open_staging(path, "edit").await?;
+        let mut digest = Sha256::new();
+        let upload = async {
+            let size = self
+                .upload_body(&handle, file, report, Some(&mut digest))
+                .await?;
+            let staged = self.regular_attrs(&handle).await?;
+            if staged.owner != original.owner {
+                // Set UID/GID before applying the final permissions.
+                self.set_owner(&handle, uid, gid).await?;
+            }
+            self.set_mode(&handle, mode).await?;
+            let staged = self.regular_attrs(&handle).await?;
+            if staged.owner != original.owner
+                || staged.mode != original.mode
+                || staged.size != Some(size)
+            {
+                return Err(Error::Refused);
+            }
+            Ok(())
+        }
+        .await;
+        let ready = self.close_after(&handle, upload).await;
+        let commit = async {
+            ready?;
+            let current = self.hash_edit_target(path, &original, size).await?;
+            let edited_digest: [u8; 32] = digest.finalize().into();
+            if current == edited_digest {
+                // A previous rename may have succeeded even though its reply was lost.
+                *published = true;
+                let _ = self.remove(&temp).await;
+                return Ok(());
+            }
+            if current != expected {
+                return Err(Error::EditConflict);
+            }
+            // SFTP v3 has no compare-and-swap rename. The bounded re-read and LSTAT
+            // narrow, but cannot eliminate, the race with an independent writer.
+            self.posix_rename(&temp, path).await?;
+            *published = true;
+            Ok(())
+        }
+        .await;
+        if commit.as_ref().is_err_and(|err| err.can_continue()) {
+            let _ = self.remove(&temp).await;
+        }
+        commit
+    }
+
+    async fn hash_edit_target(
+        &mut self,
+        path: &str,
+        expected: &Attrs,
+        size: u64,
+    ) -> Result<[u8; 32]> {
+        if &self.lstat(path).await? != expected {
+            return Err(Error::EditConflict);
+        }
+        let handle = self.open_read(path).await?;
+        let result = async {
+            if &self.regular_attrs(&handle).await? != expected {
+                return Err(Error::EditConflict);
+            }
+            let mut digest = Sha256::new();
+            let mut offset = 0;
+            while offset < size {
+                let count = (size - offset).min(CHUNK as u64) as usize;
+                let chunk = self
+                    .read_chunk(&handle, offset, count)
+                    .await?
+                    .ok_or(Error::EditConflict)?;
+                offset += chunk.len() as u64;
+                digest.update(&chunk);
+            }
+            // A one-byte probe detects growth even when the reported size is stale.
+            if self.read_chunk(&handle, size, 1).await?.is_some()
+                || &self.regular_attrs(&handle).await? != expected
+            {
+                return Err(Error::EditConflict);
+            }
+            Ok(digest.finalize().into())
+        }
+        .await;
+        let digest = self.close_after(&handle, result).await?;
+        if &self.lstat(path).await? != expected {
+            return Err(Error::EditConflict);
+        }
+        Ok(digest)
+    }
+
+    pub(super) async fn copy_file(
+        &mut self,
+        source: &str,
+        dest: &str,
+        report: Report<'_>,
+        published: &mut bool,
+    ) -> Result<()> {
+        if !safe_file_path(source) || !safe_file_path(dest) {
+            return Err(Error::Invalid);
+        }
+        if source == dest {
+            return Err(Error::Conflict);
+        }
+        if !self.supports_hardlink() {
+            return Err(Error::Refused);
+        }
+        let input = self.open_read(source).await?;
+        let target = async {
+            let attrs = self.regular_attrs(&input).await?;
+            let (temp, output) = self.open_staging(dest, "copy").await?;
+            Ok((attrs, temp, output))
+        }
+        .await;
+        let (attrs, temp, output) = match target {
+            Ok(target) => target,
+            Err(err) => return self.close_after(&input, Err(err)).await,
+        };
+        let result = self.copy_body(&input, &output, attrs.size, report).await;
+        let result = self.close_after(&output, result).await;
+        let result = self.close_after(&input, result).await;
+        self.finish_staging(&temp, dest, result, published).await
+    }
+
+    async fn copy_body(
+        &mut self,
+        input: &[u8],
+        output: &[u8],
+        total: Option<u64>,
+        report: Report<'_>,
+    ) -> Result<()> {
+        let mut progress = Progress::new(report, total);
+        let mut offset = 0u64;
+        while let Some(chunk) = self.read_chunk(input, offset, CHUNK).await? {
+            let next = offset
+                .checked_add(chunk.len() as u64)
+                .ok_or(Error::Invalid)?;
+            self.write_chunk(output, offset, &chunk).await?;
+            offset = next;
+            progress.copied(offset);
+        }
+        progress.eof(offset);
+        Ok(())
+    }
+
+    async fn upload_body(
+        &mut self,
+        handle: &[u8],
+        file: File,
+        report: Report<'_>,
+        mut digest: Option<&mut Sha256>,
+    ) -> Result<u64> {
+        let (mut file, total) = local(move || {
+            let total = file.metadata()?.len();
+            Ok((file, total))
+        })
+        .await?;
+        let mut progress = Progress::new(report, Some(total));
+        let mut buf = vec![0; CHUNK];
+        let mut offset = 0u64;
+        loop {
+            let count;
+            (file, buf, count) = local(move || loop {
+                match file.read_at(&mut buf, offset) {
+                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                    result => return Ok((file, buf, result?)),
+                }
+            })
+            .await?;
+            if count == 0 {
+                progress.eof(offset);
+                return Ok(offset);
+            }
+            let next = offset.checked_add(count as u64).ok_or(Error::Invalid)?;
+            self.write_chunk(handle, offset, &buf[..count]).await?;
+            if let Some(digest) = digest.as_deref_mut() {
+                digest.update(&buf[..count]);
+            }
+            offset = next;
+            progress.copied(offset);
+        }
+    }
+}
+
+// A v3 identity describes what the server actually exposes; v3 has no inode
+// or subsecond mtime. A resumed transfer additionally verifies its entire
+// retained prefix rather than blindly trusting size or the pathname.
+fn snapshot(path: &str, attrs: &Attrs) -> Option<[u8; 32]> {
+    if attrs.kind() != b'f' {
+        return None;
+    }
+    let size = attrs.size.filter(|&size| i64::try_from(size).is_ok())?;
+    let modified = attrs.modified?;
+    let (uid, gid) = attrs.owner?;
+    let mut hash = Sha256::new();
+    hash.update(b"fastshell-sftp-v1\0");
+    hash.update(path.as_bytes());
+    hash.update(size.to_be_bytes());
+    hash.update(modified.to_be_bytes());
+    hash.update(uid.to_be_bytes());
+    hash.update(gid.to_be_bytes());
+    hash.update(attrs.mode.to_be_bytes());
+    Some(hash.finalize().into())
+}
+
+fn same_local_source(a: &Metadata, b: &Metadata) -> bool {
+    a.dev() == b.dev()
+        && a.ino() == b.ino()
+        && a.len() == b.len()
+        && a.mode() == b.mode()
+        && a.mtime() == b.mtime()
+        && a.mtime_nsec() == b.mtime_nsec()
+        && a.ctime() == b.ctime()
+        && a.ctime_nsec() == b.ctime_nsec()
+}
+
+fn needs_serial<T>(replies: &[Result<T>]) -> Result<bool> {
+    let mut unsupported = false;
+    let mut error = None;
+    for reply in replies {
+        if let Err(err) = *reply {
+            if !err.can_continue() {
+                return Err(err);
+            }
+            if err == Error::Status(FX_UNSUPPORTED) {
+                unsupported = true;
+            } else {
+                error.get_or_insert(err);
+            }
+        }
+    }
+    error.map_or(Ok(unsupported), Err)
+}
+
+pub(super) fn parse_digest(hex: &str) -> Result<[u8; 32]> {
+    fn digit(byte: u8) -> Result<u8> {
+        match byte {
+            b'0'..=b'9' => Ok(byte - b'0'),
+            b'a'..=b'f' => Ok(byte - b'a' + 10),
+            _ => Err(Error::Invalid),
+        }
+    }
+    if hex.len() != 64 {
+        return Err(Error::Invalid);
+    }
+    let mut result = [0; 32];
+    for (index, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
+        result[index] = (digit(pair[0])? << 4) | digit(pair[1])?;
+    }
+    Ok(result)
+}

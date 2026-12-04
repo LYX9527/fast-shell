@@ -1,7 +1,9 @@
 import AppKit
+import Combine
 import os
 import SwiftTerm
 import SwiftUI
+import WorkbenchUI
 
 @MainActor
 final class WorkbenchFindBar: NSView, TerminalFindBar, NSTextFieldDelegate {
@@ -21,6 +23,7 @@ final class WorkbenchFindBar: NSView, TerminalFindBar, NSTextFieldDelegate {
     private let wholeWord = NSButton()
     private let result = NSTextField(labelWithString: "")
     private var navigating = false
+    private var language: WorkbenchLanguage
 
     var searchText: String {
         get { field.stringValue }
@@ -31,7 +34,8 @@ final class WorkbenchFindBar: NSView, TerminalFindBar, NSTextFieldDelegate {
         SearchOptions(caseSensitive: matchCase.state == .on, regex: regex.state == .on, wholeWord: wholeWord.state == .on)
     }
 
-    override init(frame: NSRect) {
+    init(frame: NSRect, language: WorkbenchLanguage) {
+        self.language = language
         super.init(frame: frame)
         let color = WorkbenchSearchAppearance.color
         wantsLayer = true
@@ -52,9 +56,7 @@ final class WorkbenchFindBar: NSView, TerminalFindBar, NSTextFieldDelegate {
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 13)
         field.textColor = color(0xece9ee)
-        field.placeholderAttributedString = NSAttributedString(string: "查找终端输出…", attributes: [.foregroundColor: color(0xa9a3b0)])
         field.delegate = self
-        field.setAccessibilityLabel("查找终端输出")
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let searchIcon = NSImageView()
         searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
@@ -74,16 +76,16 @@ final class WorkbenchFindBar: NSView, TerminalFindBar, NSTextFieldDelegate {
             field.widthAnchor.constraint(greaterThanOrEqualToConstant: 8),
         ])
 
-        button(previous, "chevron.up", "上一处（⇧↩）", #selector(previousMatch))
-        button(next, "chevron.down", "下一处（↩）", #selector(nextMatch))
-        button(close, "xmark", "关闭查找（Esc）", #selector(dismiss))
+        button(previous, "chevron.up", #selector(previousMatch))
+        button(next, "chevron.down", #selector(nextMatch))
+        button(close, "xmark", #selector(dismiss))
         let top = NSStackView(views: [input, previous, next, close])
         top.spacing = 4
         top.alignment = .centerY
 
-        option(matchCase, "Aa", "区分大小写")
-        option(regex, ".*", "正则表达式")
-        option(wholeWord, "全词", "仅匹配全词")
+        option(matchCase, "Aa")
+        option(regex, ".*")
+        option(wholeWord, "")
         result.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         result.lineBreakMode = .byTruncatingTail
         let spacer = NSView()
@@ -105,11 +107,35 @@ final class WorkbenchFindBar: NSView, TerminalFindBar, NSTextFieldDelegate {
             body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
         ])
-        syncOptions()
+        applyLanguage(language)
         setFindStatus(.none)
     }
 
     required init?(coder: NSCoder) { nil }
+
+    fileprivate func applyLanguage(_ language: WorkbenchLanguage) {
+        self.language = language
+        let placeholder = WorkbenchLocalization.string("查找终端输出…", language: language)
+        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+            .foregroundColor: WorkbenchSearchAppearance.color(0xa9a3b0),
+        ])
+        field.setAccessibilityLabel(WorkbenchLocalization.string("查找终端输出", language: language))
+        label(previous, "上一处（⇧↩）")
+        label(next, "下一处（↩）")
+        label(close, "关闭查找（Esc）")
+        label(matchCase, "区分大小写")
+        label(regex, "正则表达式")
+        label(wholeWord, "仅匹配全词")
+        wholeWord.title = WorkbenchLocalization.string("全词", language: language)
+        syncOptions()
+        updateResultText()
+    }
+
+    private func label(_ button: NSButton, _ resource: LocalizedStringResource) {
+        let label = WorkbenchLocalization.string(resource, language: language)
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+    }
 
     func focusSearchField() {
         guard window?.makeFirstResponder(field) == true else { return }
@@ -122,44 +148,57 @@ final class WorkbenchFindBar: NSView, TerminalFindBar, NSTextFieldDelegate {
         let hasMatches: Bool
         let selection: Bool?
         switch status {
-        case .none: result.stringValue = ""; hasMatches = false; selection = false
-        case .found: result.stringValue = "已找到"; hasMatches = true; selection = true
-        case let .matches(current, total, capped):
-            let count = "\(total)" + (capped ? "+" : "")
-            result.stringValue = current > 0 ? "\(current) / \(count)" : "\(count) 处匹配"
+        case .none, .notFound, .message: hasMatches = false; selection = false
+        case .found: hasMatches = true; selection = true
+        case let .matches(current, _, _):
             hasMatches = true
             selection = navigating ? true : (current == 0 ? false : nil)
-        case .notFound: result.stringValue = "未找到"; hasMatches = false; selection = false
-        case .message: result.stringValue = "正则无效"; hasMatches = false; selection = false
         }
+        updateResultText()
         result.textColor = status == .none || hasMatches ? WorkbenchSearchAppearance.color(0xcfc2df) : WorkbenchSearchAppearance.hit
         previous.isEnabled = hasMatches
         next.isEnabled = hasMatches
         if let selection { onMatch?(selection) }
     }
 
+    private func updateResultText() {
+        result.stringValue = switch status {
+        case .none: ""
+        case .found: WorkbenchLocalization.string("已找到", language: language)
+        case let .matches(current, total, capped):
+            formattedMatches(current: current, total: total, capped: capped)
+        case .notFound: WorkbenchLocalization.string("未找到", language: language)
+        case .message: WorkbenchLocalization.string("正则无效", language: language)
+        }
+    }
+
+    private func formattedMatches(current: Int, total: Int, capped: Bool) -> String {
+        let format = IntegerFormatStyle<Int>.number.locale(language.locale)
+        let count = total.formatted(format) + (capped ? "+" : "")
+        if current > 0 { return "\(current.formatted(format)) / \(count)" }
+        return WorkbenchLocalization.string("\(count) 处匹配", language: language)
+    }
+
     private func styleInput(focused: Bool) {
         input.layer?.borderColor = WorkbenchSearchAppearance.color(focused ? 0xb8a7d9 : 0x504659).cgColor
     }
 
-    private func button(_ button: NSButton, _ symbol: String, _ label: String, _ action: Selector) {
+    private func button(_ button: NSButton, _ symbol: String, _ action: Selector) {
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         button.contentTintColor = WorkbenchSearchAppearance.color(0xd5c9e7)
         button.setButtonType(.momentaryLight)
-        configure(button, label, action, width: 28, height: 28)
+        configure(button, action, width: 28, height: 28)
     }
 
-    private func option(_ button: NSButton, _ title: String, _ label: String) {
+    private func option(_ button: NSButton, _ title: String) {
         button.title = title
         button.font = .systemFont(ofSize: 11, weight: .medium)
         button.setButtonType(.toggle)
-        configure(button, label, #selector(changeOptions), width: 34, height: 23)
+        configure(button, #selector(changeOptions), width: 34, height: 23)
     }
 
-    private func configure(_ button: NSButton, _ label: String, _ action: Selector, width: CGFloat, height: CGFloat) {
+    private func configure(_ button: NSButton, _ action: Selector, width: CGFloat, height: CGFloat) {
         button.isBordered = false
-        button.toolTip = label
-        button.setAccessibilityLabel(label)
         button.target = self
         button.action = action
         button.wantsLayer = true
@@ -235,13 +274,22 @@ final class ShellTerminalView: TerminalView {
     private var forwardedRightPress = false
     private weak var workbenchFindBar: WorkbenchFindBar?
     private var ordinarySelection: (fill: NSColor, ink: NSColor)?
+    private var language: WorkbenchLanguage = .system
+
+    fileprivate func applyLanguage(_ language: WorkbenchLanguage, remoteAddress: String?) {
+        self.language = language
+        workbenchFindBar?.applyLanguage(language)
+        setAccessibilityLabel(remoteAddress.map {
+            WorkbenchLocalization.string("SSH 终端：\($0)", language: language)
+        } ?? WorkbenchLocalization.string("本地 Shell 终端", language: language))
+    }
 
     func configureFind() {
         highlightsAllSearchMatches = true
         searchMatchBackgroundColor = WorkbenchSearchAppearance.color(0x665381)
         searchMatchForegroundColor = WorkbenchSearchAppearance.color(0xfff4ff)
         findBarProvider = { [weak self] in
-            let bar = WorkbenchFindBar(frame: .zero)
+            let bar = WorkbenchFindBar(frame: .zero, language: self?.language ?? .system)
             self?.workbenchFindBar = bar
             bar.onMatch = { [weak self] active in self?.useFindSelection(active) }
             bar.onDismiss = { [weak self] in self?.finishFind() }
@@ -259,6 +307,30 @@ final class ShellTerminalView: TerminalView {
             ordinarySelection = nil
             selectedTextBackgroundColor = saved.fill
             selectedTextForegroundColor = saved.ink
+        }
+    }
+
+    fileprivate func applyColors(_ settings: TerminalSettings, comparedTo previous: TerminalSettings? = nil) {
+        let background = settings[.background].nsColor
+        nativeBackgroundColor = background
+        nativeForegroundColor = settings[.foreground].nsColor
+        caretColor = settings[.cursor].nsColor
+        caretTextColor = settings[.cursorText].nsColor
+        let selection = (fill: settings[.selection].nsColor, ink: settings[.selectionText].nsColor)
+        if ordinarySelection != nil { ordinarySelection = selection }
+        else {
+            selectedTextBackgroundColor = selection.fill
+            selectedTextForegroundColor = selection.ink
+        }
+        (superview as? TerminalContainer)?.matchCanvas(to: self)
+
+        if previous == nil || TerminalColorRole.ansi.contains(where: { settings[$0] != previous?[$0] }) {
+            // Do not rewrite explicit xterm 256-color or truecolor values.
+            installColors(TerminalColorRole.ansi.map { role in
+                let color = settings[role]
+                return SwiftTerm.Color(red: UInt16(color.red) * 257, green: UInt16(color.green) * 257,
+                                       blue: UInt16(color.blue) * 257)
+            })
         }
     }
 
@@ -371,12 +443,14 @@ final class ShellTerminalView: TerminalView {
         let canPaste = acceptsShellInput && workbenchClipboard.availableType(from: [.string]) != nil
         guard canCopy || canPaste else { return }
         terminalPopup.anchor = self
-        terminalPopup.show(title: "终端", items: [
-            WorkbenchPopupItem("复制", icon: "doc.on.doc", enabled: canCopy, shortcutHint: "⌘C") { [weak self] in
+        terminalPopup.show(title: WorkbenchLocalization.string("终端", language: language), items: [
+            WorkbenchPopupItem(WorkbenchLocalization.string("复制", language: language), icon: "doc.on.doc",
+                               enabled: canCopy, shortcutHint: "⌘C") { [weak self] in
                 guard let self, self.window != nil, self.getSelection()?.isEmpty == false else { return }
                 self.copy(self)
             },
-            WorkbenchPopupItem("粘贴", icon: "clipboard", enabled: canPaste, shortcutHint: "⌘V") { [weak self] in
+            WorkbenchPopupItem(WorkbenchLocalization.string("粘贴", language: language), icon: "clipboard",
+                               enabled: canPaste, shortcutHint: "⌘V") { [weak self] in
                 guard let self, self.window != nil else { return }
                 self.paste(self)
             },
@@ -398,18 +472,18 @@ final class ShellTerminalView: TerminalView {
         guard acceptsShellInput, let text = workbenchClipboard.string(forType: .string), !text.isEmpty else { return }
         switch TerminalPastePolicy.decision(for: text) {
         case .rejected:
-            onNotice?("未粘贴：文本过长或含终端控制字符。")
+            onNotice?(WorkbenchLocalization.string("未粘贴：文本过长或含终端控制字符。", language: language))
         case .direct:
             pasteAndNotify(text)
         case .confirm:
             guard let window, window.attachedSheet == nil else { return }
             let alert = NSAlert()
-            alert.messageText = "粘贴多行文本？"
+            alert.messageText = WorkbenchLocalization.string("粘贴多行文本？", language: language)
             let preview = String(text.prefix(320))
             let suffix = preview.count < text.count ? "\n…" : ""
-            alert.informativeText = "Shell 可能逐行执行。请核对后再粘贴。\n\n\(preview)\(suffix)"
-            alert.addButton(withTitle: "粘贴")
-            alert.addButton(withTitle: "取消").keyEquivalent = "\r"
+            alert.informativeText = WorkbenchLocalization.string("Shell 可能逐行执行。请核对后再粘贴。\n\n\(preview + suffix)", language: language)
+            alert.addButton(withTitle: WorkbenchLocalization.string("粘贴", language: language))
+            alert.addButton(withTitle: WorkbenchLocalization.string("取消", language: language)).keyEquivalent = "\r"
             alert.buttons.first?.keyEquivalent = ""
             alert.beginSheetModal(for: window) { [weak self] choice in
                 guard choice == .alertFirstButtonReturn else { return }
@@ -430,24 +504,12 @@ struct TerminalDirectoryReport: Equatable {
 
 @MainActor
 final class TerminalSurface: TerminalViewDelegate {
-    static let canvas = color(0x212125)
-    private static let ink = color(0xece9ee)
-    private static let lilac = color(0xd2bef2)
-    private static let selection = color(0x423653)
-
-    // The first eight entries and the bright variants retain their ANSI roles.
-    // A remote program's explicit 256-color and truecolor values are not rewritten.
-    private static let ansi: [UInt32] = [
-        0x26242c, 0xe6989b, 0x9acbb6, 0xe6bd93, 0x9db6df, 0xc4abe4, 0x9ccacb, 0xd9d3df,
-        0xa39bab, 0xffb1b3, 0xb2dec9, 0xffd3a6, 0xb5ccf3, 0xdcc7f6, 0xb8e0df, 0xf2edf4,
-    ]
-
-    private static func color(_ hex: UInt32) -> NSColor {
-        .init(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,
-              blue: CGFloat(hex & 255) / 255, alpha: 1)
-    }
+    static let canvas = TerminalColorRole.background.defaultColor.nsColor
 
     let view: ShellTerminalView
+    private var appliedSettings: TerminalSettings
+    private let remoteAddress: String?
+    private var settingsSubscription: AnyCancellable?
     var onInput: (([UInt8]) -> Void)?
     var onSize: ((TerminalSize) -> Void)?
     var onDirectory: (() -> Void)?
@@ -514,9 +576,13 @@ final class TerminalSurface: TerminalViewDelegate {
         return TerminalPromptDirectory.absolutePath(beforeCursor: prefix.map(\.text).joined(), user: user)
     }
 
-    init() {
+    init(settingsStore: TerminalSettingsStore = .shared, remoteAddress: String? = nil) {
+        let settings = settingsStore.current
+        appliedSettings = settings
+        self.remoteAddress = remoteAddress
         var options = TerminalOptions.default
-        options.scrollback = 5_000
+        // The startup limit is intentional: lowering it must not trim existing terminal history.
+        options.scrollback = settings.scrollback
         options.cursorStyle = .steadyBar
         options.ansi256PaletteStrategy = .xterm
         options.enableSixelReported = false
@@ -525,25 +591,32 @@ final class TerminalSurface: TerminalViewDelegate {
         options.enableRectangularAreaChecksum = false
         options.maximumOscBytes = 4 * 1024
         view = ShellTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 400),
-                                 font: .monospacedSystemFont(ofSize: 13, weight: .regular), options: options)
+                                 font: settings.resolvedFont, options: options)
         view.terminalDelegate = self
         view.linkReporting = .none
         view.bellStyle = .none
         view.copyOnSelect = .off
-        view.nativeBackgroundColor = Self.canvas
-        view.nativeForegroundColor = Self.ink
-        view.caretColor = Self.lilac
-        view.caretTextColor = Self.canvas
-        view.selectedTextBackgroundColor = Self.selection
-        view.selectedTextForegroundColor = Self.ink
         view.configureFind()
         view.collapseBrightColorsToBase = false
-        view.installColors(Self.ansi.map { hex in
-            SwiftTerm.Color(red: UInt16((hex >> 16) & 255) * 257,
-                            green: UInt16((hex >> 8) & 255) * 257,
-                            blue: UInt16(hex & 255) * 257)
-        })
-        view.setAccessibilityLabel("本地 Shell 终端")
+        view.applyColors(settings)
+        view.applyLanguage(settings.language, remoteAddress: remoteAddress)
+        settingsSubscription = settingsStore.$current.dropFirst().sink { [weak self] settings in
+            self?.updateSettings(settings)
+        }
+    }
+
+    private func updateSettings(_ settings: TerminalSettings) {
+        if settings.language != appliedSettings.language {
+            view.applyLanguage(settings.language, remoteAddress: remoteAddress)
+        }
+        if settings.fontSize != appliedSettings.fontSize || settings.fontFamily != appliedSettings.fontFamily {
+            let font = settings.resolvedFont
+            if font != view.font { view.font = font }
+        }
+        if TerminalColorRole.allCases.contains(where: { settings[$0] != appliedSettings[$0] }) {
+            view.applyColors(settings, comparedTo: appliedSettings)
+        }
+        appliedSettings = settings
     }
 
     func feed(_ bytes: [UInt8]) {
@@ -615,12 +688,17 @@ final class TerminalContainer: NSView {
         }
     }
 
+    fileprivate func matchCanvas(to view: ShellTerminalView) {
+        layer?.backgroundColor = view.nativeBackgroundColor.cgColor
+    }
+
     private func mount(_ view: ShellTerminalView) {
         guard mounted !== view || view.superview !== self else { return }
         unmount()
         view.removeFromSuperview()
         view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(view)
+        matchCanvas(to: view)
         NSLayoutConstraint.activate([
             view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
             view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),

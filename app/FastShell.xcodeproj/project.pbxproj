@@ -5,6 +5,18 @@
 	objectVersion = 56;
 	objects = {
 /* Begin PBXBuildFile section */
+		D512DC52000000000000002A /* WorkbenchShortcutRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC52000000000000003A; };
+		D512DC520000000000000029 /* WorkbenchPanelWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000039; };
+		D512DC520000000000000027 /* WorkbenchPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000037; };
+		D512DC520000000000000028 /* WorkbenchLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000038; };
+		D512DC520000000000000026 /* TerminalSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000036; };
+		D512DC520000000000000025 /* TerminalSettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000035; };
+		D512DC520000000000000024 /* TerminalSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000034; };
+		D512DC520000000000000011 /* WorkbenchCore in Frameworks */ = {isa = PBXBuildFile; productRef = D512DC520000000000000003; };
+		D512DC520000000000000012 /* WorkbenchConnectors in Frameworks */ = {isa = PBXBuildFile; productRef = D512DC520000000000000004; };
+		D512DC520000000000000013 /* WorkbenchUI in Frameworks */ = {isa = PBXBuildFile; productRef = D512DC520000000000000005; };
+		D512DC520000000000000021 /* WorkbenchConnectorCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000031; };
+		D512DC520000000000000022 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000032; };
 		15FAA0000000000000000011 /* FastShellApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000021; };
 		15FAA0000000000000000012 /* CoreBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000022; };
 		15FAA0000000000000000013 /* TerminalPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000023; };
@@ -28,7 +40,6 @@
 		15FAA000000000000000007D /* TransferCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000007E; };
 		15FAA0000000000000000091 /* SFTPDragDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000092; };
 		15FAA00000000000000000A1 /* JDBCDrivers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B1; };
-		15FAA00000000000000000A2 /* JDBCSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B2; };
 		15FAA00000000000000000A3 /* DatabaseWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B3; };
 		15FAA00000000000000000A4 /* NavicatConfigImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B4; };
 		15FAA00000000000000000A5 /* DatabaseSessionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B5; };
@@ -74,9 +85,95 @@
 		15FAA00000000000000000FB /* WeaviateClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000FC; };
 		15FAA00000000000000000FD /* PGVectorClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000FE; };
 		15FAA00000000000000000FF /* ElasticsearchClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000100; };
+		15FAA9220000000000000101 /* WorkbenchTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA9220000000000000001; };
+		15FAA9220000000000000102 /* WorkbenchSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA9220000000000000002; };
+		15FAA9220000000000000103 /* WorkbenchConnectionRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA9220000000000000003; };
+		15FAA9220000000000000104 /* WorkbenchCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA9220000000000000004; };
+		15FAA9220000000000000105 /* WorkbenchRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA9220000000000000005; };
+		15FAA9220000000000000106 /* WorkbenchSplit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA9220000000000000006; };
+		15FAA9220000000000000107 /* WorkbenchTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA9220000000000000007; };
+		15FAA9220000000000000108 /* WorkbenchInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA9220000000000000008; };
+		15FAA9220000000000000109 /* WorkbenchConnectionEditors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA9220000000000000009; };
+		56835B4161B804D8C12F86A1 /* APICurlAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E4E5D653A50AC0206D5DD05; };
+		7FB4DFD058E50C0D3980BBE1 /* APIInterchangePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F17F7891248C15343D6FFEE; };
+		F5531427DC822B2B7F84C0A6 /* APIPostmanAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15DDF6A1A1245161F640616; };
+		AA45AF38E7CBF71B50EC6E7B /* APIPowerShellAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F71FC62867374D66D0532AD2; };
+		12CAA0C323FECAC66893E82B /* APIWorkbenchEditors.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8CD67EAB60361AEA460C4AF; };
+		05303A4298887504450A20C3 /* ConnectionArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = CED40B541E325CF312285097; };
+		FC2CCE410EA6ACB8CFC07047 /* ConnectionGroups.swift in Sources */ = {isa = PBXBuildFile; fileRef = A961AE00983D224BE4F3837D; };
+		106A18E7DDC2E33240C6F20C /* DatabaseConnectionEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A7A2722849FAC5665C8455; };
+		8835A0A38918F1A8271A6BE0 /* DatabaseObjectInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = B91A2BE87E26CFDC5DA5EA7A; };
+		DA0CFA3307576F7B325DAF8C /* DatabaseSQLKeywordCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDDF9C04E4A52915A61A34E9; };
+		BFC7DB6A6256615D7583BD03 /* DatabaseSQLSyntax.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D9CC7B8E6C7912C139F07BB; };
+		3F61AD7D162DB98CA77702B9 /* DatabaseSessionDocuments.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC61AB86580B5220CD1E9451; };
+		ACD20C6D9D9E0E75D18B518A /* DriverCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98DC31484054C0E21BA2ABC6; };
+		F43F752B1430C3535F385061 /* FastShellBrand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C51AFBD8F4EBE8EAD6DC1CE; };
+		1879714F0F5CB59A6B293AE9 /* JDBCProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8214498D28AFD8B3B94E659D; };
+		F08FA9E0437C9667CBFE5A67 /* KafkaPayloadJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CA9725A19EB66BF30B98594; };
+		4F64A21686B805614C51D4D2 /* KafkaRecordInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = D364B53C2BA1679A6646E52A; };
+		CA9E7E374D63513D5BDA66D5 /* KafkaWorkbenchCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB4180828C933627E4780EE7; };
+		BDEE99A21BBCF37765A61ADC /* KafkaWorkbenchSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BE2BD6ECAAAAF48009EFAE9; };
+		0C3C3499E42307D75559EEEE /* KafkaWriteSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B23FFD6BA9B7212435FDE051; };
+		79CE61F84A01A1E9D6C5FE32 /* LocalSFTPBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21215DA13D126D593421CF70; };
+		1D3826165EF517FD49256D14 /* LocalSFTPFilePane.swift in Sources */ = {isa = PBXBuildFile; fileRef = B226DFDAF7911BFB0EEB4BEA; };
+		236919174DAC63000CF7914A /* MQTTWorkbenchSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F2FF7F1EF326720CC4F3E24; };
+		CF800959D595FDAFA9C522E1 /* PGSCRAMState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FDEF5D0C00581367C06AEC6; };
+		1CD2805AC14F428991BCEF3F /* PGWireConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C1E44B2AB518F732863BF4B; };
+		1328A63827F4246D6154699B /* PGWireTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDB2E79EF1A43BD493C140FB; };
+		6B44DE856442D11F257E9C88 /* ProfileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84C73D2815FE94D26AAEDCF3; };
+		748430182FA19CBA07472DCC /* RDPBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BC5DDF67D0EC96ED962BB73; };
+		4E7EC634082AAC6F39A14598 /* RDPClipboardBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BBA1C4B54BFEE2AC92CC0BD; };
+		DB379C45666DAFC40BD42027 /* RDPDesktopWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A2AE192C0E5B47A908C8C51; };
+		43D723E6CFA84D9FE5FEF0F5 /* RDPWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1680BEF0DFC5089324AA32DB; };
+		466154B8FC48D41F27CA830F /* RedisDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FD3586B770E56866D2D53BA; };
+		A9429A48BAE2E3A6F3301C65 /* RedisWorkbenchSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5E8ED421A6507A7E8028D46; };
+		63292F6893DB07E2D1394BC5 /* RemoteFilesSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739846D521870A88467F6636; };
+		E87A471097BBC54311AC6E3F /* RemotePanelControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 179916D0293DABABF6E4F617; };
+		10B14E11AEB8769C328FABEC /* RemoteResourceSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847F8D5217446E79DEC4C00A; };
+		EDB42DB6C4EDE2A077325D3A /* SFTPDirectoryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7E6DBF78027157741B1D306; };
+		D99D99E30CFE40CD1A21346A /* SFTPDirectoryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AF138FC988486BF182D0CB4; };
+		ACF5FADB5B7339CBB1CBA927 /* SFTPFileActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61043CAB13E11DEB45A7956F; };
+		10C079FA1318C29B918AEE71 /* SFTPFileManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B16A00A955FC59971E6C946; };
+		0B83AFEF084719E571903351 /* SFTPFileOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81E78E025A238FC8EAEBDFAA; };
+		9344FF1333D20E225C7C4A57 /* SFTPTerminalDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE5F21CE5BF3473290FEBE13; };
+		1077773200486003B4C72111 /* SFTPTextEditorSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = F360E5721CA035848E1D5D86; };
+		8108CA28CBA1672BDFB9862C /* SSHHostTrust.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEE4D8F8A0F0D688613428C3; };
+		BA014B2C38259DBAA0D4A55C /* SavedPasswordClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A74105A93BA97A6311B4B86; };
+		420CE6D3F41CE91BE28B60E4 /* SavedWorkspaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = D605A317DD2B0868D75940CA; };
+		152724F879B07805581AE9D3 /* ServerIconPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05CF4B99EABA04C5C9E11DE5; };
+		D4C6F15E874DA38941ACA6E9 /* ServerResourcesPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D12869783BA1D30184C4549; };
+		2AAB22040ADCA20D5F9EBFE3 /* SessionPanelCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CE76FE78C662BF46B941649; };
+		741BFB4581CAD30CCB4A0A53 /* VectorDBClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A1859D1EA15764CDB09E9D; };
+		A94C5B87D8C6E871300E4A7A /* VectorDBConnectionDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71E8B10248B3E58AC7B83EE7; };
+		53053BAF83DD58F220DD2C76 /* VectorDBConnectionTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB9A3C563D042DBC9DA9B396; };
+		44F947CCE38D51AD4681A17C /* VectorDBForms.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5F7014193A64124C9DDC71F; };
+		74EC9AFA06A9616C34B1FAD6 /* VectorDBHTTP.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64AC5A02E92D5C4EA5E77BF6; };
+		5E9AF6699460DBA98EB4C746 /* VectorDBInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C6E5CBEF8D9B90665A07B8; };
+		48E60A9AC3BDC5E86F8A114B /* VectorDBQueryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D0F6A8070EBF12F4CC9AD49; };
+		164D9220E140B0D8233B059C /* VectorDBResultViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30633EE7E1038D49BC864AA7; };
+		E23773FA561954C81B02F25D /* WeaviateResultMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DBBC99227E1E6785C8B3C8C; };
+		5E176D92FC4DAEFC61CA1CEB /* WorkbenchFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5BBBB4F0E57B033261A5537; };
+		4C8391A09F85083287542655 /* WorkbenchLineGutter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51E60F1F3ACCC79F2791924A; };
+		37D44ED98F8B89687740E29F /* WorkbenchMenus.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE0CCE655D99B7FA7EFD5C64; };
+		72FB146EA0DF623FA3061E48 /* WorkspaceCoreSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A0B673F09CF9918E42ECF1A; };
+		0A77522203022E01C13539BF /* WorkspaceLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2374FF1152B5546AAD1B0782; };
+		ED48F268100CD4D9A1EE0153 /* WorkspaceRemoteOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48DE1C0233483F7F3FE0B69E; };
+		68618854472245E9AB5C1610 /* WorkspaceSSHAuthentication.swift in Sources */ = {isa = PBXBuildFile; fileRef = 914298280C27908C5541A6BE; };
+		D6C9F5F9560C4BE4958B3465 /* WorkspaceSessionTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F372E8319D3AFE712EA247A; };
+		EBFF3E2E1DB5528E706570D0 /* SFTPPathSafety.swift in Sources */ = {isa = PBXBuildFile; fileRef = F589A20658EF1D795F37C134; };
+		E7035C905F818DA3556ACEBF /* SSHTransferProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA4F5C9DC20AFA2CAD2A2BD0; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		D512DC52000000000000003A /* WorkbenchShortcutRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchShortcutRecorder.swift; sourceTree = "<group>"; };
+		D512DC520000000000000039 /* WorkbenchPanelWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchPanelWindow.swift; sourceTree = "<group>"; };
+		D512DC520000000000000037 /* WorkbenchPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchPreferences.swift; sourceTree = "<group>"; };
+		D512DC520000000000000038 /* WorkbenchLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchLocalization.swift; sourceTree = "<group>"; };
+		D512DC520000000000000036 /* TerminalSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSettingsView.swift; sourceTree = "<group>"; };
+		D512DC520000000000000035 /* TerminalSettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSettingsStore.swift; sourceTree = "<group>"; };
+		D512DC520000000000000034 /* TerminalSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSettings.swift; sourceTree = "<group>"; };
+		D512DC520000000000000031 /* WorkbenchConnectorCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchConnectorCatalog.swift; sourceTree = "<group>"; };
+		D512DC520000000000000032 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		15FAA0000000000000000021 /* FastShellApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastShellApp.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000022 /* CoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreBridge.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000023 /* TerminalPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPolicy.swift; sourceTree = "<group>"; };
@@ -100,7 +197,6 @@
 		15FAA000000000000000007E /* TransferCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferCenter.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000092 /* SFTPDragDrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPDragDrop.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B1 /* JDBCDrivers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JDBCDrivers.swift; sourceTree = "<group>"; };
-		15FAA00000000000000000B2 /* JDBCSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JDBCSession.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B3 /* DatabaseWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseWorkbench.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B4 /* NavicatConfigImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavicatConfigImport.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B5 /* DatabaseSessionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSessionModel.swift; sourceTree = "<group>"; };
@@ -147,13 +243,90 @@
 		15FAA00000000000000000FC /* WeaviateClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeaviateClient.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000FE /* PGVectorClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PGVectorClient.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000100 /* ElasticsearchClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElasticsearchClient.swift; sourceTree = "<group>"; };
+		15FAA9220000000000000001 /* WorkbenchTabs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchTabs.swift; sourceTree = "<group>"; };
+		15FAA9220000000000000002 /* WorkbenchSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchSidebar.swift; sourceTree = "<group>"; };
+		15FAA9220000000000000003 /* WorkbenchConnectionRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchConnectionRows.swift; sourceTree = "<group>"; };
+		15FAA9220000000000000004 /* WorkbenchCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchCommands.swift; sourceTree = "<group>"; };
+		15FAA9220000000000000005 /* WorkbenchRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchRouting.swift; sourceTree = "<group>"; };
+		15FAA9220000000000000006 /* WorkbenchSplit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchSplit.swift; sourceTree = "<group>"; };
+		15FAA9220000000000000007 /* WorkbenchTerminal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchTerminal.swift; sourceTree = "<group>"; };
+		15FAA9220000000000000008 /* WorkbenchInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchInspector.swift; sourceTree = "<group>"; };
+		15FAA9220000000000000009 /* WorkbenchConnectionEditors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchConnectionEditors.swift; sourceTree = "<group>"; };
+		0E4E5D653A50AC0206D5DD05 /* APICurlAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APICurlAdapter.swift; sourceTree = "<group>"; };
+		7F17F7891248C15343D6FFEE /* APIInterchangePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIInterchangePolicy.swift; sourceTree = "<group>"; };
+		C15DDF6A1A1245161F640616 /* APIPostmanAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIPostmanAdapter.swift; sourceTree = "<group>"; };
+		F71FC62867374D66D0532AD2 /* APIPowerShellAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIPowerShellAdapter.swift; sourceTree = "<group>"; };
+		B8CD67EAB60361AEA460C4AF /* APIWorkbenchEditors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIWorkbenchEditors.swift; sourceTree = "<group>"; };
+		CED40B541E325CF312285097 /* ConnectionArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionArchive.swift; sourceTree = "<group>"; };
+		A961AE00983D224BE4F3837D /* ConnectionGroups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionGroups.swift; sourceTree = "<group>"; };
+		E0A7A2722849FAC5665C8455 /* DatabaseConnectionEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseConnectionEditor.swift; sourceTree = "<group>"; };
+		B91A2BE87E26CFDC5DA5EA7A /* DatabaseObjectInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseObjectInspector.swift; sourceTree = "<group>"; };
+		DDDF9C04E4A52915A61A34E9 /* DatabaseSQLKeywordCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSQLKeywordCatalog.swift; sourceTree = "<group>"; };
+		8D9CC7B8E6C7912C139F07BB /* DatabaseSQLSyntax.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSQLSyntax.swift; sourceTree = "<group>"; };
+		AC61AB86580B5220CD1E9451 /* DatabaseSessionDocuments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSessionDocuments.swift; sourceTree = "<group>"; };
+		98DC31484054C0E21BA2ABC6 /* DriverCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriverCenter.swift; sourceTree = "<group>"; };
+		1C51AFBD8F4EBE8EAD6DC1CE /* FastShellBrand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastShellBrand.swift; sourceTree = "<group>"; };
+		8214498D28AFD8B3B94E659D /* JDBCProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JDBCProfiles.swift; sourceTree = "<group>"; };
+		0CA9725A19EB66BF30B98594 /* KafkaPayloadJSON.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaPayloadJSON.swift; sourceTree = "<group>"; };
+		D364B53C2BA1679A6646E52A /* KafkaRecordInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaRecordInspector.swift; sourceTree = "<group>"; };
+		EB4180828C933627E4780EE7 /* KafkaWorkbenchCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaWorkbenchCommands.swift; sourceTree = "<group>"; };
+		2BE2BD6ECAAAAF48009EFAE9 /* KafkaWorkbenchSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaWorkbenchSession.swift; sourceTree = "<group>"; };
+		B23FFD6BA9B7212435FDE051 /* KafkaWriteSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaWriteSheet.swift; sourceTree = "<group>"; };
+		21215DA13D126D593421CF70 /* LocalSFTPBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalSFTPBrowser.swift; sourceTree = "<group>"; };
+		B226DFDAF7911BFB0EEB4BEA /* LocalSFTPFilePane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalSFTPFilePane.swift; sourceTree = "<group>"; };
+		3F2FF7F1EF326720CC4F3E24 /* MQTTWorkbenchSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MQTTWorkbenchSession.swift; sourceTree = "<group>"; };
+		0FDEF5D0C00581367C06AEC6 /* PGSCRAMState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PGSCRAMState.swift; sourceTree = "<group>"; };
+		6C1E44B2AB518F732863BF4B /* PGWireConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PGWireConnection.swift; sourceTree = "<group>"; };
+		CDB2E79EF1A43BD493C140FB /* PGWireTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PGWireTransport.swift; sourceTree = "<group>"; };
+		84C73D2815FE94D26AAEDCF3 /* ProfileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileStore.swift; sourceTree = "<group>"; };
+		9BC5DDF67D0EC96ED962BB73 /* RDPBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RDPBridge.swift; sourceTree = "<group>"; };
+		0BBA1C4B54BFEE2AC92CC0BD /* RDPClipboardBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RDPClipboardBridge.swift; sourceTree = "<group>"; };
+		3A2AE192C0E5B47A908C8C51 /* RDPDesktopWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RDPDesktopWindow.swift; sourceTree = "<group>"; };
+		1680BEF0DFC5089324AA32DB /* RDPWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RDPWorkbench.swift; sourceTree = "<group>"; };
+		7FD3586B770E56866D2D53BA /* RedisDisplay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedisDisplay.swift; sourceTree = "<group>"; };
+		C5E8ED421A6507A7E8028D46 /* RedisWorkbenchSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedisWorkbenchSession.swift; sourceTree = "<group>"; };
+		739846D521870A88467F6636 /* RemoteFilesSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteFilesSession.swift; sourceTree = "<group>"; };
+		179916D0293DABABF6E4F617 /* RemotePanelControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePanelControls.swift; sourceTree = "<group>"; };
+		847F8D5217446E79DEC4C00A /* RemoteResourceSampler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteResourceSampler.swift; sourceTree = "<group>"; };
+		C7E6DBF78027157741B1D306 /* SFTPDirectoryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPDirectoryModel.swift; sourceTree = "<group>"; };
+		2AF138FC988486BF182D0CB4 /* SFTPDirectoryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPDirectoryService.swift; sourceTree = "<group>"; };
+		61043CAB13E11DEB45A7956F /* SFTPFileActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPFileActions.swift; sourceTree = "<group>"; };
+		5B16A00A955FC59971E6C946 /* SFTPFileManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPFileManager.swift; sourceTree = "<group>"; };
+		81E78E025A238FC8EAEBDFAA /* SFTPFileOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPFileOperations.swift; sourceTree = "<group>"; };
+		BE5F21CE5BF3473290FEBE13 /* SFTPTerminalDirectory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTerminalDirectory.swift; sourceTree = "<group>"; };
+		F360E5721CA035848E1D5D86 /* SFTPTextEditorSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTextEditorSurface.swift; sourceTree = "<group>"; };
+		BEE4D8F8A0F0D688613428C3 /* SSHHostTrust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHHostTrust.swift; sourceTree = "<group>"; };
+		4A74105A93BA97A6311B4B86 /* SavedPasswordClipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedPasswordClipboard.swift; sourceTree = "<group>"; };
+		D605A317DD2B0868D75940CA /* SavedWorkspaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedWorkspaces.swift; sourceTree = "<group>"; };
+		05CF4B99EABA04C5C9E11DE5 /* ServerIconPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerIconPicker.swift; sourceTree = "<group>"; };
+		9D12869783BA1D30184C4549 /* ServerResourcesPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerResourcesPanel.swift; sourceTree = "<group>"; };
+		3CE76FE78C662BF46B941649 /* SessionPanelCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionPanelCache.swift; sourceTree = "<group>"; };
+		51A1859D1EA15764CDB09E9D /* VectorDBClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBClient.swift; sourceTree = "<group>"; };
+		71E8B10248B3E58AC7B83EE7 /* VectorDBConnectionDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBConnectionDialog.swift; sourceTree = "<group>"; };
+		EB9A3C563D042DBC9DA9B396 /* VectorDBConnectionTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBConnectionTree.swift; sourceTree = "<group>"; };
+		C5F7014193A64124C9DDC71F /* VectorDBForms.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBForms.swift; sourceTree = "<group>"; };
+		64AC5A02E92D5C4EA5E77BF6 /* VectorDBHTTP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBHTTP.swift; sourceTree = "<group>"; };
+		50C6E5CBEF8D9B90665A07B8 /* VectorDBInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBInspector.swift; sourceTree = "<group>"; };
+		1D0F6A8070EBF12F4CC9AD49 /* VectorDBQueryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBQueryViews.swift; sourceTree = "<group>"; };
+		30633EE7E1038D49BC864AA7 /* VectorDBResultViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBResultViews.swift; sourceTree = "<group>"; };
+		9DBBC99227E1E6785C8B3C8C /* WeaviateResultMapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeaviateResultMapping.swift; sourceTree = "<group>"; };
+		C5BBBB4F0E57B033261A5537 /* WorkbenchFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchFeedback.swift; sourceTree = "<group>"; };
+		51E60F1F3ACCC79F2791924A /* WorkbenchLineGutter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchLineGutter.swift; sourceTree = "<group>"; };
+		DE0CCE655D99B7FA7EFD5C64 /* WorkbenchMenus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchMenus.swift; sourceTree = "<group>"; };
+		9A0B673F09CF9918E42ECF1A /* WorkspaceCoreSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceCoreSession.swift; sourceTree = "<group>"; };
+		2374FF1152B5546AAD1B0782 /* WorkspaceLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceLayout.swift; sourceTree = "<group>"; };
+		48DE1C0233483F7F3FE0B69E /* WorkspaceRemoteOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceRemoteOperations.swift; sourceTree = "<group>"; };
+		914298280C27908C5541A6BE /* WorkspaceSSHAuthentication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSSHAuthentication.swift; sourceTree = "<group>"; };
+		4F372E8319D3AFE712EA247A /* WorkspaceSessionTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSessionTypes.swift; sourceTree = "<group>"; };
+		F589A20658EF1D795F37C134 /* SFTPPathSafety.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPPathSafety.swift; sourceTree = "<group>"; };
+		AA4F5C9DC20AFA2CAD2A2BD0 /* SSHTransferProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTransferProgress.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		15FAA0000000000000000031 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
-			files = (15FAA0000000000000000017, 15FAA0000000000000000018,);
+			files = (15FAA0000000000000000017, 15FAA0000000000000000018, D512DC520000000000000011, D512DC520000000000000012, D512DC520000000000000013,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -173,13 +346,99 @@
 				15FAA000000000000000002E /* Assets.xcassets */, 15FAA000000000000000002F /* WorkbenchControls.swift */,
 				15FAA0000000000000000074 /* ServerFacts.swift */,
 				15FAA0000000000000000076, 15FAA0000000000000000078, 15FAA000000000000000007A, 15FAA000000000000000007E, 15FAA0000000000000000092, 15FAA000000000000000007C,
-				15FAA00000000000000000B1, 15FAA00000000000000000B2, 15FAA00000000000000000B3, 15FAA00000000000000000B4,
+				15FAA00000000000000000B1, 15FAA00000000000000000B3, 15FAA00000000000000000B4,
 				15FAA00000000000000000B5, 15FAA00000000000000000B6, 15FAA00000000000000000B7, 15FAA00000000000000000B8, 15FAA00000000000000000B9, 15FAAABC0000000000000067,
 				15FAA00000000000000000E1, 15FAA00000000000000000E2, 15FAA00000000000000000E3, 15FAA00000000000000000E5, 15FAA00000000000000000E6, 15FAA00000000000000000E7, 15FAA00000000000000000E8, 15FAA00000000000000000E9,
 				15FAA0000000000000000F00, 15FAA0000000000000000F01, 15FAA0000000000000000F02, 15FAA0000000000000000F03, 15FAA0000000000000000F04, 15FAA0000000000000000F05, 15FAA0000000000000000F06, 15FAA0000000000000000F07,
 				15FAA0000000000000000F08, 15FAA0000000000000000F09, 15FAA0000000000000000F0A, 15FAA0000000000000000F0B,
 				15FAA0000000000000000E40, 15FAA0000000000000000E41, 15FAA0000000000000000E42, 15FAA0000000000000000E43, 15FAA0000000000000000E44, 15FAA0000000000000000E45, 15FAA0000000000000000E46, 15FAA0000000000000000E47, 15FAA0000000000000000E48,
 				15FAA00000000000000000F5, 15FAA00000000000000000F6, 15FAA00000000000000000F7, 15FAA00000000000000000F8, 15FAA00000000000000000FA, 15FAA00000000000000000FC, 15FAA00000000000000000FE, 15FAA0000000000000000100,
+				15FAA9220000000000000001 /* WorkbenchTabs.swift */,
+				15FAA9220000000000000002 /* WorkbenchSidebar.swift */,
+				15FAA9220000000000000003 /* WorkbenchConnectionRows.swift */,
+				15FAA9220000000000000004 /* WorkbenchCommands.swift */,
+				15FAA9220000000000000005 /* WorkbenchRouting.swift */,
+				15FAA9220000000000000006 /* WorkbenchSplit.swift */,
+				15FAA9220000000000000007 /* WorkbenchTerminal.swift */,
+				15FAA9220000000000000008 /* WorkbenchInspector.swift */,
+				15FAA9220000000000000009 /* WorkbenchConnectionEditors.swift */,
+				0E4E5D653A50AC0206D5DD05 /* APICurlAdapter.swift */,
+				7F17F7891248C15343D6FFEE /* APIInterchangePolicy.swift */,
+				C15DDF6A1A1245161F640616 /* APIPostmanAdapter.swift */,
+				F71FC62867374D66D0532AD2 /* APIPowerShellAdapter.swift */,
+				B8CD67EAB60361AEA460C4AF /* APIWorkbenchEditors.swift */,
+				CED40B541E325CF312285097 /* ConnectionArchive.swift */,
+				A961AE00983D224BE4F3837D /* ConnectionGroups.swift */,
+				E0A7A2722849FAC5665C8455 /* DatabaseConnectionEditor.swift */,
+				B91A2BE87E26CFDC5DA5EA7A /* DatabaseObjectInspector.swift */,
+				DDDF9C04E4A52915A61A34E9 /* DatabaseSQLKeywordCatalog.swift */,
+				8D9CC7B8E6C7912C139F07BB /* DatabaseSQLSyntax.swift */,
+				AC61AB86580B5220CD1E9451 /* DatabaseSessionDocuments.swift */,
+				98DC31484054C0E21BA2ABC6 /* DriverCenter.swift */,
+				1C51AFBD8F4EBE8EAD6DC1CE /* FastShellBrand.swift */,
+				8214498D28AFD8B3B94E659D /* JDBCProfiles.swift */,
+				D512DC520000000000000031 /* WorkbenchConnectorCatalog.swift */,
+				D512DC520000000000000037 /* WorkbenchPreferences.swift */,
+				D512DC520000000000000038 /* WorkbenchLocalization.swift */,
+				D512DC52000000000000003A /* WorkbenchShortcutRecorder.swift */,
+				D512DC520000000000000039 /* WorkbenchPanelWindow.swift */,
+				D512DC520000000000000036 /* TerminalSettingsView.swift */,
+				D512DC520000000000000035 /* TerminalSettingsStore.swift */,
+				D512DC520000000000000034 /* TerminalSettings.swift */,
+				D512DC520000000000000032 /* Localizable.xcstrings */,
+				0CA9725A19EB66BF30B98594 /* KafkaPayloadJSON.swift */,
+				D364B53C2BA1679A6646E52A /* KafkaRecordInspector.swift */,
+				EB4180828C933627E4780EE7 /* KafkaWorkbenchCommands.swift */,
+				2BE2BD6ECAAAAF48009EFAE9 /* KafkaWorkbenchSession.swift */,
+				B23FFD6BA9B7212435FDE051 /* KafkaWriteSheet.swift */,
+				21215DA13D126D593421CF70 /* LocalSFTPBrowser.swift */,
+				B226DFDAF7911BFB0EEB4BEA /* LocalSFTPFilePane.swift */,
+				3F2FF7F1EF326720CC4F3E24 /* MQTTWorkbenchSession.swift */,
+				0FDEF5D0C00581367C06AEC6 /* PGSCRAMState.swift */,
+				6C1E44B2AB518F732863BF4B /* PGWireConnection.swift */,
+				CDB2E79EF1A43BD493C140FB /* PGWireTransport.swift */,
+				84C73D2815FE94D26AAEDCF3 /* ProfileStore.swift */,
+				9BC5DDF67D0EC96ED962BB73 /* RDPBridge.swift */,
+				0BBA1C4B54BFEE2AC92CC0BD /* RDPClipboardBridge.swift */,
+				3A2AE192C0E5B47A908C8C51 /* RDPDesktopWindow.swift */,
+				1680BEF0DFC5089324AA32DB /* RDPWorkbench.swift */,
+				7FD3586B770E56866D2D53BA /* RedisDisplay.swift */,
+				C5E8ED421A6507A7E8028D46 /* RedisWorkbenchSession.swift */,
+				739846D521870A88467F6636 /* RemoteFilesSession.swift */,
+				179916D0293DABABF6E4F617 /* RemotePanelControls.swift */,
+				847F8D5217446E79DEC4C00A /* RemoteResourceSampler.swift */,
+				C7E6DBF78027157741B1D306 /* SFTPDirectoryModel.swift */,
+				2AF138FC988486BF182D0CB4 /* SFTPDirectoryService.swift */,
+				61043CAB13E11DEB45A7956F /* SFTPFileActions.swift */,
+				5B16A00A955FC59971E6C946 /* SFTPFileManager.swift */,
+				81E78E025A238FC8EAEBDFAA /* SFTPFileOperations.swift */,
+				BE5F21CE5BF3473290FEBE13 /* SFTPTerminalDirectory.swift */,
+				F360E5721CA035848E1D5D86 /* SFTPTextEditorSurface.swift */,
+				BEE4D8F8A0F0D688613428C3 /* SSHHostTrust.swift */,
+				4A74105A93BA97A6311B4B86 /* SavedPasswordClipboard.swift */,
+				D605A317DD2B0868D75940CA /* SavedWorkspaces.swift */,
+				05CF4B99EABA04C5C9E11DE5 /* ServerIconPicker.swift */,
+				9D12869783BA1D30184C4549 /* ServerResourcesPanel.swift */,
+				3CE76FE78C662BF46B941649 /* SessionPanelCache.swift */,
+				51A1859D1EA15764CDB09E9D /* VectorDBClient.swift */,
+				71E8B10248B3E58AC7B83EE7 /* VectorDBConnectionDialog.swift */,
+				EB9A3C563D042DBC9DA9B396 /* VectorDBConnectionTree.swift */,
+				C5F7014193A64124C9DDC71F /* VectorDBForms.swift */,
+				64AC5A02E92D5C4EA5E77BF6 /* VectorDBHTTP.swift */,
+				50C6E5CBEF8D9B90665A07B8 /* VectorDBInspector.swift */,
+				1D0F6A8070EBF12F4CC9AD49 /* VectorDBQueryViews.swift */,
+				30633EE7E1038D49BC864AA7 /* VectorDBResultViews.swift */,
+				9DBBC99227E1E6785C8B3C8C /* WeaviateResultMapping.swift */,
+				C5BBBB4F0E57B033261A5537 /* WorkbenchFeedback.swift */,
+				51E60F1F3ACCC79F2791924A /* WorkbenchLineGutter.swift */,
+				DE0CCE655D99B7FA7EFD5C64 /* WorkbenchMenus.swift */,
+				9A0B673F09CF9918E42ECF1A /* WorkspaceCoreSession.swift */,
+				2374FF1152B5546AAD1B0782 /* WorkspaceLayout.swift */,
+				48DE1C0233483F7F3FE0B69E /* WorkspaceRemoteOperations.swift */,
+				914298280C27908C5541A6BE /* WorkspaceSSHAuthentication.swift */,
+				4F372E8319D3AFE712EA247A /* WorkspaceSessionTypes.swift */,
+				F589A20658EF1D795F37C134 /* SFTPPathSafety.swift */,
+				AA4F5C9DC20AFA2CAD2A2BD0 /* SSHTransferProgress.swift */,
 			);
 			path = FastShell;
 			sourceTree = "<group>";
@@ -200,7 +459,7 @@
 			buildRules = ();
 			dependencies = ();
 			name = FastShell;
-			packageProductDependencies = (15FAA0000000000000000072,);
+			packageProductDependencies = (15FAA0000000000000000072, D512DC520000000000000003, D512DC520000000000000004, D512DC520000000000000005,);
 			productName = FastShell;
 			productReference = 15FAA0000000000000000027;
 			productType = "com.apple.product-type.application";
@@ -217,7 +476,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = ("zh-Hans", en, Base,);
 			mainGroup = 15FAA0000000000000000041;
-			packageReferences = (15FAA0000000000000000071,);
+			packageReferences = (15FAA0000000000000000071, D512DC520000000000000002,);
 			productRefGroup = 15FAA0000000000000000043;
 			projectDirPath = "";
 			projectRoot = "";
@@ -229,7 +488,7 @@
 		15FAA0000000000000000053 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (15FAA000000000000000001E /* Assets.xcassets in Resources */,);
+			files = (15FAA000000000000000001E /* Assets.xcassets in Resources */, D512DC520000000000000022 /* Localizable.xcstrings in Resources */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
@@ -245,13 +504,14 @@
 			outputPaths = ("$(BUILT_PRODUCTS_DIR)/libfastshell_core.a",);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
-			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-rust-macos.sh\" --app\n";
+			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-rust-macos.sh\"\n";
 		};
 		15FAA00000000000000000C1 /* Build JDBC worker */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = ();
-			inputPaths = ("$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Worker.java", "$(SRCROOT)/../scripts/build-jdbc-macos.sh",);
+			inputFileListPaths = ("$(SRCROOT)/../database/jdbc/Sources.xcfilelist",);
+			inputPaths = ("$(SRCROOT)/../scripts/build-jdbc-macos.sh",);
 			name = "Build JDBC worker";
 			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FastShellJDBC.jar",);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -274,7 +534,8 @@
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = ();
-			inputPaths = ("$(SRCROOT)/../database/kafka/src/main/java/fastshell/kafka/Worker.java", "$(SRCROOT)/../scripts/build-kafka-macos.sh",);
+			inputFileListPaths = ("$(SRCROOT)/../database/kafka/Sources.xcfilelist",);
+			inputPaths = ("$(SRCROOT)/../scripts/build-kafka-macos.sh",);
 			name = "Build Kafka worker";
 			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FastShellKafka.jar",);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -294,13 +555,98 @@
 				15FAA000000000000000001F /* WorkbenchControls.swift in Sources */,
 				15FAA0000000000000000073 /* ServerFacts.swift in Sources */,
 				15FAA0000000000000000075, 15FAA0000000000000000077, 15FAA0000000000000000079, 15FAA000000000000000007D, 15FAA0000000000000000091, 15FAA000000000000000007B,
-				15FAA00000000000000000A1, 15FAA00000000000000000A2, 15FAA00000000000000000A3, 15FAA00000000000000000A4,
+				15FAA00000000000000000A1, 15FAA00000000000000000A3, 15FAA00000000000000000A4,
 				15FAA00000000000000000A5, 15FAA00000000000000000A6, 15FAA00000000000000000A7, 15FAA00000000000000000A8, 15FAA00000000000000000A9, 15FAAABC0000000000000066,
 				15FAA00000000000000000D1, 15FAA00000000000000000D2, 15FAA00000000000000000D3, 15FAA00000000000000000D4, 15FAA00000000000000000D5, 15FAA00000000000000000D6, 15FAA00000000000000000D7, 15FAA00000000000000000D8,
 				15FAA0000000000000000F10, 15FAA0000000000000000F11, 15FAA0000000000000000F12, 15FAA0000000000000000F13, 15FAA0000000000000000F14, 15FAA0000000000000000F15, 15FAA0000000000000000F16, 15FAA0000000000000000F17,
 				15FAA0000000000000000F18, 15FAA0000000000000000F19, 15FAA0000000000000000F1A, 15FAA0000000000000000F1B,
 				15FAA0000000000000000E50, 15FAA0000000000000000E51, 15FAA0000000000000000E52, 15FAA0000000000000000E53, 15FAA0000000000000000E54, 15FAA0000000000000000E55, 15FAA0000000000000000E56, 15FAA0000000000000000E57, 15FAA0000000000000000E58,
 				15FAA00000000000000000F1, 15FAA00000000000000000F2, 15FAA00000000000000000F3, 15FAA00000000000000000F4, 15FAA00000000000000000F9, 15FAA00000000000000000FB, 15FAA00000000000000000FD, 15FAA00000000000000000FF,
+				15FAA9220000000000000101 /* WorkbenchTabs.swift in Sources */,
+				15FAA9220000000000000102 /* WorkbenchSidebar.swift in Sources */,
+				15FAA9220000000000000103 /* WorkbenchConnectionRows.swift in Sources */,
+				15FAA9220000000000000104 /* WorkbenchCommands.swift in Sources */,
+				15FAA9220000000000000105 /* WorkbenchRouting.swift in Sources */,
+				15FAA9220000000000000106 /* WorkbenchSplit.swift in Sources */,
+				15FAA9220000000000000107 /* WorkbenchTerminal.swift in Sources */,
+				15FAA9220000000000000108 /* WorkbenchInspector.swift in Sources */,
+				15FAA9220000000000000109 /* WorkbenchConnectionEditors.swift in Sources */,
+				56835B4161B804D8C12F86A1 /* APICurlAdapter.swift in Sources */,
+				7FB4DFD058E50C0D3980BBE1 /* APIInterchangePolicy.swift in Sources */,
+				F5531427DC822B2B7F84C0A6 /* APIPostmanAdapter.swift in Sources */,
+				AA45AF38E7CBF71B50EC6E7B /* APIPowerShellAdapter.swift in Sources */,
+				12CAA0C323FECAC66893E82B /* APIWorkbenchEditors.swift in Sources */,
+				05303A4298887504450A20C3 /* ConnectionArchive.swift in Sources */,
+				FC2CCE410EA6ACB8CFC07047 /* ConnectionGroups.swift in Sources */,
+				106A18E7DDC2E33240C6F20C /* DatabaseConnectionEditor.swift in Sources */,
+				8835A0A38918F1A8271A6BE0 /* DatabaseObjectInspector.swift in Sources */,
+				DA0CFA3307576F7B325DAF8C /* DatabaseSQLKeywordCatalog.swift in Sources */,
+				BFC7DB6A6256615D7583BD03 /* DatabaseSQLSyntax.swift in Sources */,
+				3F61AD7D162DB98CA77702B9 /* DatabaseSessionDocuments.swift in Sources */,
+				ACD20C6D9D9E0E75D18B518A /* DriverCenter.swift in Sources */,
+				F43F752B1430C3535F385061 /* FastShellBrand.swift in Sources */,
+				1879714F0F5CB59A6B293AE9 /* JDBCProfiles.swift in Sources */,
+				D512DC520000000000000021 /* WorkbenchConnectorCatalog.swift in Sources */,
+				D512DC520000000000000027 /* WorkbenchPreferences.swift in Sources */,
+				D512DC520000000000000028 /* WorkbenchLocalization.swift in Sources */,
+				D512DC52000000000000002A /* WorkbenchShortcutRecorder.swift in Sources */,
+				D512DC520000000000000029 /* WorkbenchPanelWindow.swift in Sources */,
+				D512DC520000000000000026 /* TerminalSettingsView.swift in Sources */,
+				D512DC520000000000000025 /* TerminalSettingsStore.swift in Sources */,
+				D512DC520000000000000024 /* TerminalSettings.swift in Sources */,
+				F08FA9E0437C9667CBFE5A67 /* KafkaPayloadJSON.swift in Sources */,
+				4F64A21686B805614C51D4D2 /* KafkaRecordInspector.swift in Sources */,
+				CA9E7E374D63513D5BDA66D5 /* KafkaWorkbenchCommands.swift in Sources */,
+				BDEE99A21BBCF37765A61ADC /* KafkaWorkbenchSession.swift in Sources */,
+				0C3C3499E42307D75559EEEE /* KafkaWriteSheet.swift in Sources */,
+				79CE61F84A01A1E9D6C5FE32 /* LocalSFTPBrowser.swift in Sources */,
+				1D3826165EF517FD49256D14 /* LocalSFTPFilePane.swift in Sources */,
+				236919174DAC63000CF7914A /* MQTTWorkbenchSession.swift in Sources */,
+				CF800959D595FDAFA9C522E1 /* PGSCRAMState.swift in Sources */,
+				1CD2805AC14F428991BCEF3F /* PGWireConnection.swift in Sources */,
+				1328A63827F4246D6154699B /* PGWireTransport.swift in Sources */,
+				6B44DE856442D11F257E9C88 /* ProfileStore.swift in Sources */,
+				748430182FA19CBA07472DCC /* RDPBridge.swift in Sources */,
+				4E7EC634082AAC6F39A14598 /* RDPClipboardBridge.swift in Sources */,
+				DB379C45666DAFC40BD42027 /* RDPDesktopWindow.swift in Sources */,
+				43D723E6CFA84D9FE5FEF0F5 /* RDPWorkbench.swift in Sources */,
+				466154B8FC48D41F27CA830F /* RedisDisplay.swift in Sources */,
+				A9429A48BAE2E3A6F3301C65 /* RedisWorkbenchSession.swift in Sources */,
+				63292F6893DB07E2D1394BC5 /* RemoteFilesSession.swift in Sources */,
+				E87A471097BBC54311AC6E3F /* RemotePanelControls.swift in Sources */,
+				10B14E11AEB8769C328FABEC /* RemoteResourceSampler.swift in Sources */,
+				EDB42DB6C4EDE2A077325D3A /* SFTPDirectoryModel.swift in Sources */,
+				D99D99E30CFE40CD1A21346A /* SFTPDirectoryService.swift in Sources */,
+				ACF5FADB5B7339CBB1CBA927 /* SFTPFileActions.swift in Sources */,
+				10C079FA1318C29B918AEE71 /* SFTPFileManager.swift in Sources */,
+				0B83AFEF084719E571903351 /* SFTPFileOperations.swift in Sources */,
+				9344FF1333D20E225C7C4A57 /* SFTPTerminalDirectory.swift in Sources */,
+				1077773200486003B4C72111 /* SFTPTextEditorSurface.swift in Sources */,
+				8108CA28CBA1672BDFB9862C /* SSHHostTrust.swift in Sources */,
+				BA014B2C38259DBAA0D4A55C /* SavedPasswordClipboard.swift in Sources */,
+				420CE6D3F41CE91BE28B60E4 /* SavedWorkspaces.swift in Sources */,
+				152724F879B07805581AE9D3 /* ServerIconPicker.swift in Sources */,
+				D4C6F15E874DA38941ACA6E9 /* ServerResourcesPanel.swift in Sources */,
+				2AAB22040ADCA20D5F9EBFE3 /* SessionPanelCache.swift in Sources */,
+				741BFB4581CAD30CCB4A0A53 /* VectorDBClient.swift in Sources */,
+				A94C5B87D8C6E871300E4A7A /* VectorDBConnectionDialog.swift in Sources */,
+				53053BAF83DD58F220DD2C76 /* VectorDBConnectionTree.swift in Sources */,
+				44F947CCE38D51AD4681A17C /* VectorDBForms.swift in Sources */,
+				74EC9AFA06A9616C34B1FAD6 /* VectorDBHTTP.swift in Sources */,
+				5E9AF6699460DBA98EB4C746 /* VectorDBInspector.swift in Sources */,
+				48E60A9AC3BDC5E86F8A114B /* VectorDBQueryViews.swift in Sources */,
+				164D9220E140B0D8233B059C /* VectorDBResultViews.swift in Sources */,
+				E23773FA561954C81B02F25D /* WeaviateResultMapping.swift in Sources */,
+				5E176D92FC4DAEFC61CA1CEB /* WorkbenchFeedback.swift in Sources */,
+				4C8391A09F85083287542655 /* WorkbenchLineGutter.swift in Sources */,
+				37D44ED98F8B89687740E29F /* WorkbenchMenus.swift in Sources */,
+				72FB146EA0DF623FA3061E48 /* WorkspaceCoreSession.swift in Sources */,
+				0A77522203022E01C13539BF /* WorkspaceLayout.swift in Sources */,
+				ED48F268100CD4D9A1EE0153 /* WorkspaceRemoteOperations.swift in Sources */,
+				68618854472245E9AB5C1610 /* WorkspaceSSHAuthentication.swift in Sources */,
+				D6C9F5F9560C4BE4958B3465 /* WorkspaceSessionTypes.swift in Sources */,
+				EBFF3E2E1DB5528E706570D0 /* SFTPPathSafety.swift in Sources */,
+				E7035C905F818DA3556ACEBF /* SSHTransferProgress.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -326,10 +672,12 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = FastShell/Info.plist;
+				STRINGS_FILE_OUTPUT_ENCODING = binary;
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 23;
-				MARKETING_VERSION = 0.6.6;
+				CURRENT_PROJECT_VERSION = 27;
+				MARKETING_VERSION = 0.8.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
@@ -349,10 +697,12 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = FastShell/Info.plist;
+				STRINGS_FILE_OUTPUT_ENCODING = binary;
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 23;
-				MARKETING_VERSION = 0.6.6;
+				CURRENT_PROJECT_VERSION = 27;
+				MARKETING_VERSION = 0.8.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
@@ -377,6 +727,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		D512DC520000000000000002 /* WorkbenchKit */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/WorkbenchKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		15FAA0000000000000000071 /* SwiftTerm */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -386,6 +743,9 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		D512DC520000000000000003 /* WorkbenchCore */ = {isa = XCSwiftPackageProductDependency; package = D512DC520000000000000002; productName = WorkbenchCore; };
+		D512DC520000000000000004 /* WorkbenchConnectors */ = {isa = XCSwiftPackageProductDependency; package = D512DC520000000000000002; productName = WorkbenchConnectors; };
+		D512DC520000000000000005 /* WorkbenchUI */ = {isa = XCSwiftPackageProductDependency; package = D512DC520000000000000002; productName = WorkbenchUI; };
 		15FAA0000000000000000072 /* SwiftTerm */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 15FAA0000000000000000071;

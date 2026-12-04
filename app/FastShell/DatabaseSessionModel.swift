@@ -1,113 +1,7 @@
 import Foundation
 import SwiftUI
-
-struct DatabaseObjectKey: Hashable, Sendable {
-    let catalog: String
-    let schema: String
-    let name: String
-    let type: String
-
-    init(_ object: JDBCObject) {
-        (catalog, schema, name, type) = (object.catalog, object.schema, object.name, object.type)
-    }
-}
-
-struct DatabaseTreeBranch {
-    let items: [JDBCObject]
-    let limited: Bool
-}
-
-struct DatabaseTableDocument {
-    let object: DatabaseObjectKey
-    var page: JDBCTablePage?
-    var request = JDBCTableRequest()
-    var previousOffsets: [Int] = []
-}
-
-struct DatabaseQueryDocument {
-    let number: Int
-    var sql = ""
-    var executedSQL: String?
-    var result: JDBCResult?
-}
-
-struct DatabaseDocument: Identifiable {
-    enum Content {
-        case table(DatabaseTableDocument)
-        case query(DatabaseQueryDocument)
-    }
-
-    let id = UUID()
-    let database: String
-    var content: Content
-
-    var title: String {
-        switch content {
-        case let .table(table): table.object.name
-        case let .query(query): "查询 \(query.number)"
-        }
-    }
-
-    var icon: String {
-        switch content {
-        case let .table(table): table.object.type.contains("VIEW") ? "eye" : "tablecells"
-        case .query: "chevron.left.forwardslash.chevron.right"
-        }
-    }
-}
-
-struct DatabaseEditDraft: Identifiable, Equatable {
-    let id = UUID()
-    let document: UUID
-    let snapshot: UInt32
-    let row: Int
-    let column: Int
-    let field: String
-    let original: String?
-    var value: String
-    var isNull: Bool
-    var needsRefresh = false
-    let canWrite: Bool
-    var replacement: String? { isNull ? nil : value }
-    // Swift String equality treats canonically equivalent Unicode as equal; a database value may not.
-    var hasChanges: Bool {
-        switch (original, replacement) {
-        case (nil, nil): false
-        case let (old?, new?): !old.utf8.elementsEqual(new.utf8)
-        default: true
-        }
-    }
-}
-
-enum DatabaseInsertMode: String, Hashable {
-    case databaseDefault, value, null
-
-    var title: String {
-        switch self {
-        case .databaseDefault: "默认值"
-        case .value: "输入值"
-        case .null: "NULL"
-        }
-    }
-}
-
-struct DatabaseInsertField {
-    var mode: DatabaseInsertMode
-    var value = ""
-}
-
-struct DatabaseRowDraft: Identifiable {
-    enum Action {
-        case insert([DatabaseInsertField])
-        case delete(snapshot: UInt32, rows: [Int])
-    }
-
-    let id = UUID()
-    let document: UUID
-    var action: Action
-    var statement: String?
-    var needsRefresh = false
-}
+import WorkbenchConnectors
+import WorkbenchCore
 
 /// A window owns its connection tree and documents. Each open database gets a dedicated
 /// browsing worker; handwritten SQL gets a separate worker so its transaction state cannot
@@ -124,12 +18,12 @@ struct DatabaseRowDraft: Identifiable {
     @Published private(set) var activeDocumentID: UUID?
     @Published private(set) var object: JDBCObject?
     @Published private(set) var inspectedDatabase: String?
-    @Published private(set) var columns: JDBCResult?
+    @Published private(set) var columns: TabularResult?
     @Published private(set) var definition: JDBCDDL?
     @Published private(set) var detailFailure: String?
     @Published private(set) var editDraft: DatabaseEditDraft?
     @Published private(set) var rowDraft: DatabaseRowDraft?
-    @Published private(set) var operation: String?
+    @Published private(set) var operation: LocalizedStringResource?
     @Published private(set) var failure: String?
     @Published private(set) var notice: String?
 
@@ -144,7 +38,7 @@ struct DatabaseRowDraft: Identifiable {
     private let useID = UUID()
     private let branchLimit = 6
     private let documentLimit = 20
-    private var completionFields: [String: [DatabaseObjectKey: [String]]] = [:]
+    private var completionFields: [String: [JDBCRelationIdentity: [String]]] = [:]
     private var metadataEpochs: [String: UUID] = [:]
 
     var hasWriteDraft: Bool { editDraft != nil || rowDraft != nil }
@@ -168,10 +62,9 @@ struct DatabaseRowDraft: Identifiable {
         guard let profile, let catalog, !connected, job == nil else { return }
         catalog.setInUse(useID, true)
         work("正在连接") {
-            let next = try await catalog.makeWorker(for: profile)
             let password = try await catalog.resolvePassword(profile, entered: enteredPassword)
+            let next = try await catalog.openWorker(for: profile, password: password)
             do {
-                try await next.connect(profile, password: password)
                 if profile.isServer {
                     let (names, limited) = try await next.databases()
                     try Task.checkCancellation()
@@ -220,7 +113,7 @@ struct DatabaseRowDraft: Identifiable {
             return
         }
         guard browseWorkers.count < branchLimit else {
-            failure = "最多同时打开 \(branchLimit) 个数据库。可右键关闭不使用的库。"
+            failure = WorkbenchLocalization.string("最多同时打开 \(branchLimit) 个数据库。可右键关闭不使用的库。")
             return
         }
         work("正在打开数据库") {
@@ -273,7 +166,7 @@ struct DatabaseRowDraft: Identifiable {
     func completionRevision(in database: String) -> UUID? { metadataEpochs[database] }
 
     func sqlColumns(for object: JDBCObject, in database: String) async -> [String] {
-        let key = DatabaseObjectKey(object)
+        let key = object.identity
         if let cached = completionFields[database]?[key] { return cached }
         guard !Task.isCancelled, !hasWriteDraft, let worker = browseWorkers[database],
               let live = liveObject(key, in: database) else { return [] }
@@ -310,32 +203,32 @@ struct DatabaseRowDraft: Identifiable {
               (schema.dialect == .mysql ? (object.catalog.isEmpty ? name : object.catalog) : object.schema) == schema.namespace,
               let definition, !definition.truncated, schema.matches(definition.text),
               let statements = schema.statements(for: column) else { return }
-        let key = DatabaseObjectKey(object)
+        let key = object.identity
         work("正在变更表结构") {
             let executor = try await self.connect(to: name)
             var submitted = false
             var stale = false
             do {
                 if schema.dialect == .postgres {
-                    _ = try await executor.query("BEGIN")
-                    _ = try await executor.query("LOCK TABLE \(schema.relation) IN ACCESS EXCLUSIVE MODE")
+                    _ = try await executor.executeQuery("BEGIN")
+                    _ = try await executor.executeQuery("LOCK TABLE \(schema.relation) IN ACCESS EXCLUSIVE MODE")
                 } else {
                     // Non-strict MySQL can silently truncate data when changing a column type.
-                    _ = try await executor.query("""
+                    _ = try await executor.executeQuery("""
                         SET SESSION sql_mode = IF(FIND_IN_SET('STRICT_ALL_TABLES', @@SESSION.sql_mode) > 0,
                             @@SESSION.sql_mode, CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_ALL_TABLES'))
                         """)
-                    do { _ = try await executor.query("LOCK TABLES \(schema.relation) WRITE") }
-                    catch { throw JDBCError("无法锁定目标表。结构编辑需要 LOCK TABLES 权限，请核对权限和连接状态。") }
+                    do { _ = try await executor.executeQuery("LOCK TABLES \(schema.relation) WRITE") }
+                    catch { throw JDBCError(localizing: "无法锁定目标表。结构编辑需要 LOCK TABLES 权限，请核对权限和连接状态。") }
                 }
                 let (objects, _) = try await executor.objects()
-                guard let live = objects.first(where: { DatabaseObjectKey($0) == key }) else {
-                    throw JDBCError("目标表已不可用，请刷新对象后重试。")
+                guard let live = objects.first(where: { $0.identity == key }) else {
+                    throw JDBCError(localizing: "目标表已不可用，请刷新对象后重试。")
                 }
                 let current = try await executor.definition(of: live.id)
                 guard !current.truncated, schema.matches(current.text) else {
                     stale = true
-                    throw JDBCError("表结构已变化。请在左侧刷新对象，再重新编辑字段。")
+                    throw JDBCError(localizing: "表结构已变化。请在左侧刷新对象，再重新编辑字段。")
                 }
                 if schema.dialect == .postgres, let original = schema.original,
                    !original.comment.utf8.elementsEqual(column.comment.utf8) {
@@ -344,13 +237,13 @@ struct DatabaseRowDraft: Identifiable {
                     guard let row, row.count > 4, row[4].kind != .oversized,
                           row[4].value.utf8.elementsEqual(original.comment.utf8) else {
                         stale = true
-                        throw JDBCError("字段备注已变化。请刷新对象后重新编辑。")
+                        throw JDBCError(localizing: "字段备注已变化。请刷新对象后重新编辑。")
                     }
                 }
                 try Task.checkCancellation()
                 submitted = true
-                for sql in statements { _ = try await executor.query(sql) }
-                if schema.dialect == .postgres { _ = try await executor.query("COMMIT") }
+                for sql in statements { _ = try await executor.executeQuery(sql) }
+                if schema.dialect == .postgres { _ = try await executor.executeQuery("COMMIT") }
             } catch {
                 await executor.close() // An uncommitted PostgreSQL transaction rolls back on close.
                 try Task.checkCancellation()
@@ -360,8 +253,8 @@ struct DatabaseRowDraft: Identifiable {
                     self.invalidatePages(in: name, resetRules: true)
                 }
                 if submitted {
-                    let detail = (error as? JDBCError)?.localizedDescription ?? "执行失败。"
-                    throw JDBCError("未能确认表结构变更，请刷新后核对，不要直接重试。\(detail)")
+                    let detail = (error as? JDBCError)?.workbenchDescription() ?? WorkbenchLocalization.string("执行失败。")
+                    throw JDBCError(localizing: "未能确认表结构变更，请刷新后核对，不要直接重试。\(detail)")
                 }
                 throw error
             }
@@ -370,7 +263,7 @@ struct DatabaseRowDraft: Identifiable {
             self.invalidateCompletion(in: name)
             self.invalidatePages(in: name, resetRules: true)
             self.clearInspection()
-            self.notice = "表结构已更新。"
+            self.notice = WorkbenchLocalization.string("表结构已更新。")
             do {
                 let (items, limited) = try await browse.objects()
                 try Task.checkCancellation()
@@ -381,14 +274,14 @@ struct DatabaseRowDraft: Identifiable {
                 }
             } catch {
                 try Task.checkCancellation()
-                self.failure = "表结构已更新，但读取新结构或数据失败。请刷新对象。"
+                self.failure = WorkbenchLocalization.string("表结构已更新，但读取新结构或数据失败。请刷新对象。")
             }
         }
     }
 
     func openTable(_ item: JDBCObject, in name: String) {
         guard branches[name]?.items.contains(item) == true, job == nil, !hasWriteDraft else { return }
-        let key = DatabaseObjectKey(item)
+        let key = item.identity
         if let existing = documents.first(where: { document in
             guard document.database == name, case let .table(table) = document.content else { return false }
             return table.object == key
@@ -396,7 +289,7 @@ struct DatabaseRowDraft: Identifiable {
             activateDocument(existing.id)
             return
         }
-        guard documents.count < documentLimit else { failure = "请先关闭一个标签（最多 \(documentLimit) 个）。"; return }
+        guard documents.count < documentLimit else { failure = WorkbenchLocalization.string("请先关闭一个标签（最多 \(documentLimit) 个）。"); return }
         let document = DatabaseDocument(database: name, content: .table(DatabaseTableDocument(object: key)))
         documents.append(document)
         activateDocument(document.id)
@@ -404,7 +297,7 @@ struct DatabaseRowDraft: Identifiable {
 
     func createQuery(in database: String? = nil) {
         guard job == nil, !hasWriteDraft, let name = database ?? activeDatabase, branches[name] != nil else { return }
-        guard documents.count < documentLimit else { failure = "请先关闭一个标签（最多 \(documentLimit) 个）。"; return }
+        guard documents.count < documentLimit else { failure = WorkbenchLocalization.string("请先关闭一个标签（最多 \(documentLimit) 个）。"); return }
         queryNumber += 1
         let document = DatabaseDocument(database: name, content: .query(DatabaseQueryDocument(number: queryNumber)))
         documents.append(document)
@@ -422,7 +315,7 @@ struct DatabaseRowDraft: Identifiable {
         case .query: clearInspection()
         case let .table(table):
             guard let item = liveObject(table.object, in: document.database), let worker = browseWorkers[document.database] else {
-                failure = "该对象不再可用。请在左侧刷新后重新打开。"
+                failure = WorkbenchLocalization.string("该对象不再可用。请在左侧刷新后重新打开。")
                 clearInspection()
                 return
             }
@@ -467,7 +360,7 @@ struct DatabaseRowDraft: Identifiable {
                 try Task.checkCancellation()
                 self.queryWorkers[name] = worker
             }
-            let result = try await worker.query(sql)
+            let result = try await worker.executeQuery(sql)
             try Task.checkCancellation()
             self.update(id) { content in
                 guard case var .query(query) = content else { return }
@@ -525,7 +418,7 @@ struct DatabaseRowDraft: Identifiable {
         editDraft = DatabaseEditDraft(document: id, snapshot: page.snapshot, row: row, column: column,
                                      field: page.result.columns[column], original: old, value: old ?? "", isNull: old == nil,
                                      canWrite: page.canEdit(row: row, column: column) && cell.kind != .blob && cell.kind != .oversized)
-        failure = cell.kind == .oversized ? "原值超过读取上限，未载入编辑格。" : nil
+        failure = cell.kind == .oversized ? WorkbenchLocalization.string("原值超过读取上限，未载入编辑格。") : nil
         notice = nil
     }
 
@@ -547,18 +440,18 @@ struct DatabaseRowDraft: Identifiable {
         guard job == nil, let draft = editDraft else { return }
         guard draft.hasChanges else { cancelEdit(); return }
         guard !draft.needsRefresh else {
-            failure = "请先复制修改，按 Esc 刷新，再编辑后保存。"
+            failure = WorkbenchLocalization.string("请先复制修改，按 Esc 刷新，再编辑后保存。")
             return
         }
         guard draft.canWrite,
               let document = documents.first(where: { $0.id == draft.document }), case let .table(table) = document.content,
               let worker = browseWorkers[document.database] else {
-            failure = "未写入数据库：无法确认可更新的原始行。可以复制编辑后的值。"
+            failure = WorkbenchLocalization.string("未写入数据库：无法确认可更新的原始行。可以复制编辑后的值。")
             return
         }
         work("正在保存单元格") {
             do {
-                try await worker.applyEdit(snapshot: draft.snapshot, row: draft.row, column: draft.column, value: draft.replacement)
+                try await worker.performOperation(.edit(snapshot: draft.snapshot, row: draft.row, column: draft.column, value: draft.replacement))
                 try Task.checkCancellation()
             } catch {
                 try Task.checkCancellation()
@@ -570,7 +463,7 @@ struct DatabaseRowDraft: Identifiable {
                 throw error
             }
             self.editDraft = nil
-            self.notice = "已更新 1 行。"
+            self.notice = WorkbenchLocalization.string("已更新 1 行。")
             do {
                 try await self.readPage(document.id, database: document.database, table: table)
                 self.invalidatePages(in: document.database, except: document.id)
@@ -641,17 +534,17 @@ struct DatabaseRowDraft: Identifiable {
                         return JDBCInsertValue(column: index, value: field.mode == .null ? nil : field.value)
                     }
                     if apply {
-                        try await worker.applyInsert(object: item.id, values: values)
+                        try await worker.performOperation(.insert(object: item.id, values: values))
                         statement = nil
-                    } else { statement = try await worker.planInsert(object: item.id, values: values) }
-                    confirmation = "已新增 1 行。"
+                    } else { statement = try await worker.previewOperation(.insert(object: item.id, values: values)) }
+                    confirmation = WorkbenchLocalization.string("已新增 1 行。")
                     deleting = false
                 case let .delete(snapshot, rows):
                     if apply {
-                        try await worker.applyDelete(snapshot: snapshot, rows: rows)
+                        try await worker.performOperation(.delete(snapshot: snapshot, rows: rows))
                         statement = nil
-                    } else { statement = try await worker.planDelete(snapshot: snapshot, rows: rows) }
-                    confirmation = "已删除 \(rows.count) 行。"
+                    } else { statement = try await worker.previewOperation(.delete(snapshot: snapshot, rows: rows)) }
+                    confirmation = WorkbenchLocalization.string("已删除 \(rows.count) 行。")
                     deleting = true
                 }
                 try Task.checkCancellation()
@@ -709,27 +602,19 @@ struct DatabaseRowDraft: Identifiable {
 
     func cancel() {
         disconnect()
-        failure = "已取消并关闭连接。已提交到数据库的操作不会自动回滚。"
+        failure = WorkbenchLocalization.string("已取消并关闭连接。已提交到数据库的操作不会自动回滚。")
     }
 
     func close() { disconnect(); profile = nil }
 
     private func connect(to database: String) async throws -> JDBCSession {
-        guard let profile, let catalog, let password = sessionPassword else { throw JDBCError("数据库连接已关闭。") }
+        guard let profile, let catalog, let password = sessionPassword else { throw JDBCError(WorkbenchLocalization.string("数据库连接已关闭。")) }
         let target = profile.isServer ? profile.using(database: database) : profile
-        let next = try await catalog.makeWorker(for: target)
-        do {
-            try await next.connect(target, password: password)
-            try Task.checkCancellation()
-            return next
-        } catch {
-            await next.close()
-            throw error
-        }
+        return try await catalog.openWorker(for: target, password: password)
     }
 
-    private func liveObject(_ key: DatabaseObjectKey, in database: String) -> JDBCObject? {
-        branches[database]?.items.first { DatabaseObjectKey($0) == key }
+    private func liveObject(_ key: JDBCRelationIdentity, in database: String) -> JDBCObject? {
+        branches[database]?.items.first { $0.identity == key }
     }
 
     private func clearInspection() {
@@ -751,7 +636,7 @@ struct DatabaseRowDraft: Identifiable {
 
     private func readPage(_ id: UUID, database: String, table: DatabaseTableDocument) async throws {
         guard let worker = browseWorkers[database], let item = liveObject(table.object, in: database) else {
-            throw JDBCError("该表或视图不再可用。请刷新左侧对象树。")
+            throw JDBCError(localizing: "该表或视图不再可用。请刷新左侧对象树。")
         }
         let page = try await worker.browse(item.id, table.request)
         try Task.checkCancellation()
@@ -804,7 +689,7 @@ struct DatabaseRowDraft: Identifiable {
         if let query { Task { await query.close() } }
     }
 
-    private func work(_ label: String, inspection: Bool = false, perform: @escaping @MainActor () async throws -> Void) {
+    private func work(_ label: LocalizedStringResource, inspection: Bool = false, perform: @escaping @MainActor () async throws -> Void) {
         guard job == nil else { return }
         operation = label
         failure = nil
@@ -815,7 +700,7 @@ struct DatabaseRowDraft: Identifiable {
             do { try await perform() }
             catch {
                 guard self.generation == generation else { return }
-                let message = (error as? JDBCError)?.localizedDescription ?? "数据库操作未完成。"
+                let message = (error as? JDBCError)?.workbenchDescription() ?? WorkbenchLocalization.string("数据库操作未完成。")
                 for (name, worker) in browseWorkers where await worker.closed {
                     guard self.generation == generation else { return }
                     releaseDatabase(name)

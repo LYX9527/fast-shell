@@ -16,7 +16,7 @@ if [[ "${CONFIGURATION:-Debug}" == Release ]]; then
   args+=(--release)
   profile=release
 fi
-cargo +1.100.0 build "${args[@]}"
+cargo build "${args[@]}"
 # Static linking keeps the app's Hardened Runtime library validation enabled even
 # when using a local ad-hoc signature, which does not carry an Apple Team ID.
 archive="$CARGO_TARGET_DIR/aarch64-apple-darwin/$profile/libfastshell_rdp.a"

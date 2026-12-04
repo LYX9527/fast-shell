@@ -3,7 +3,8 @@
 
 use fastshell_engine::{
     Batch, Engine, EventKind, Failure, Problem, Size, SshAuth, SshEndpoint, SshKeyError, SshPrompt,
-    SshTool, MAX_KEY_PASSPHRASE, MAX_PRIVATE_KEY, MAX_WRITE,
+    SshTool, MAX_KEY_PASSPHRASE, MAX_PRIVATE_KEY, MAX_SSH_AGENT_PATH, MAX_SSH_AUTH_PAYLOAD,
+    MAX_WRITE,
 };
 use std::os::fd::BorrowedFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -139,6 +140,35 @@ pub unsafe extern "C" fn fs_open_local(engine: *mut FsEngine, size: FsSize, out:
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn fs_open_local_with_shell(
+    engine: *mut FsEngine,
+    size: FsSize,
+    shell: *const u8,
+    shell_len: usize,
+    out: *mut u64,
+) -> i32 {
+    if out.is_null() {
+        return INVALID;
+    }
+    // SAFETY: caller supplies a live handle, readable UTF-8 bytes and writable output.
+    unsafe {
+        out.write(0);
+        use_engine(engine, |engine| {
+            let Ok(shell) = copy_utf8(shell, shell_len, 4096) else {
+                return INVALID;
+            };
+            match engine.open_local_with_shell(size.into(), shell) {
+                Ok(session) => {
+                    out.write(session);
+                    OK
+                }
+                Err(problem) => code(problem),
+            }
+        })
+    }
+}
+
 /// Nonzero only in a build that includes the patched SSH transport.
 #[no_mangle]
 pub extern "C" fn fs_ssh_available() -> i32 {
@@ -215,6 +245,8 @@ pub unsafe extern "C" fn fs_open_ssh_route(
                 let auth = match fields.next() {
                     None => SshAuth::Password,
                     Some("key") => SshAuth::PrivateKey,
+                    Some("interactive") => SshAuth::KeyboardInteractive,
+                    Some("agent") => SshAuth::Agent,
                     _ => return INVALID,
                 };
                 let Ok(port) = port.parse() else { return INVALID; };
@@ -383,6 +415,46 @@ unsafe fn key_inputs<'a>(
         unsafe { slice::from_raw_parts(passphrase, passphrase_length) }
     };
     Some((unsafe { slice::from_raw_parts(key, length) }, passphrase))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fs_ssh_keyboard_response(
+    engine: *mut FsEngine,
+    session: u64,
+    challenge: i32,
+    bytes: *const u8,
+    length: usize,
+) -> i32 {
+    if challenge <= 0 || length > MAX_SSH_AUTH_PAYLOAD || (length != 0 && bytes.is_null()) {
+        return INVALID;
+    }
+    // SAFETY: caller lends initialized secret bytes until return.
+    let responses = if length == 0 { &[] } else { unsafe { slice::from_raw_parts(bytes, length) } };
+    unsafe {
+        use_engine(engine, |engine| {
+            engine.ssh_keyboard_response(session, challenge, responses).map_or_else(code, |_| OK)
+        })
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fs_ssh_agent(
+    engine: *mut FsEngine,
+    session: u64,
+    challenge: i32,
+    path: *const u8,
+    length: usize,
+) -> i32 {
+    if challenge <= 0 {
+        return INVALID;
+    }
+    // SAFETY: caller lends the optional socket path and live engine for this call.
+    unsafe {
+        use_engine(engine, |engine| {
+            let Ok(path) = copy_utf8(path, length, MAX_SSH_AGENT_PATH) else { return INVALID; };
+            engine.ssh_agent(session, challenge, path).map_or_else(code, |_| OK)
+        })
+    }
 }
 
 #[no_mangle]
@@ -561,6 +633,7 @@ pub unsafe extern "C" fn fs_batch_at(
                 Failure::SshHostChanged => 14,
                 Failure::SshAlgorithm => 15,
                 Failure::SshKey(error) => 16 + key_error_offset(*error),
+                Failure::SshAgentUnavailable => 20,
             };
             6
         }
@@ -571,6 +644,8 @@ pub unsafe extern "C" fn fs_batch_at(
                 SshPrompt::HostKey => 1,
                 SshPrompt::Password => 2,
                 SshPrompt::PrivateKey => 3,
+                SshPrompt::KeyboardInteractive => 4,
+                SshPrompt::Agent => 5,
             };
             if !bytes.is_empty() {
                 view.bytes = bytes.as_ptr();

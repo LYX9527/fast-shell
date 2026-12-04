@@ -1,39 +1,28 @@
 //! Explicit, connection-local MS-RDPECLIP clipboard. IronRDP supplies the codecs and SVC framing.
+
+mod codec;
+mod files;
+
+pub use codec::{ChunkLimit, MAX_FILES, MAX_TEXT_BYTES};
+
+use codec::{decode_text, encode_text};
+use files::{Download, LocalFiles, PrivateDirectory};
 use ironrdp::{
-    cliprdr::{is_windows_device_name, pdu::*},
+    cliprdr::pdu::*,
     core::{decode, AsAny},
-    pdu::{
-        gcc::ChannelName,
-        rdp::vc::{ChannelControlFlags, ChannelPduHeader},
-        PduResult,
-    },
+    pdu::{gcc::ChannelName, PduResult},
     svc::{ChannelFlags, SvcClientProcessor, SvcMessage, SvcProcessor},
 };
 use std::{
-    collections::HashSet,
-    ffi::{CStr, CString, OsStr},
-    fs::{File, OpenOptions},
-    io::Write,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{FileExt, OpenOptionsExt},
-    },
-    path::{Path, PathBuf},
+    ffi::CString,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 use ClipboardGeneralCapabilityFlags as Caps;
 
-pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
-pub const MAX_FILES: usize = 16;
-const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_WIRE_BYTES: usize = 2 * MAX_TEXT_BYTES + 16;
-const MAX_UPLOAD_RANGE: usize = 1024 * 1024;
-const DOWNLOAD_RANGE: usize = 64 * 1024;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
-const FILES_FORMAT: ClipboardFormatId = ClipboardFormatId(0xc0fe);
-const DROP_FORMAT: ClipboardFormatId = ClipboardFormatId(0xc0fd);
 
 pub enum Command {
     Text(String, bool),
@@ -158,109 +147,16 @@ impl Bridge {
     }
 }
 
-// Guard the complete SVC reassembly before handing a chunk to IronRDP, whose generic
-// channel collector does not check advertised length or cap an unfinished message.
-#[derive(Default)]
-pub struct ChunkLimit(Option<(usize, usize)>);
-impl ChunkLimit {
-    pub fn accept(&mut self, data: &[u8]) -> bool {
-        let Some((header, payload)) = data.split_at_checked(8) else {
-            return false;
-        };
-        let Ok(header) = decode::<ChannelPduHeader>(header) else {
-            return false;
-        };
-        let total = header.length as usize;
-        let first = header.flags.contains(ChannelControlFlags::FLAG_FIRST);
-        let last = header.flags.contains(ChannelControlFlags::FLAG_LAST);
-        if !(8..=MAX_WIRE_BYTES).contains(&total) || payload.is_empty() {
-            return false;
-        }
-        let seen = match (first, self.0) {
-            (true, None) => 0,
-            (false, Some((length, seen))) if length == total => seen,
-            _ => return false,
-        } + payload.len();
-        if seen > total || last != (seen == total) {
-            return false;
-        }
-        self.0 = (!last).then_some((total, seen));
-        true
-    }
-}
-
-struct LocalFile {
-    descriptor: FileDescriptor,
-    data: File,
-    size: u64,
-}
-
 enum LocalOffer {
     Text(Vec<u8>),
-    Files(Vec<LocalFile>),
+    Files(LocalFiles),
 }
 
 impl LocalOffer {
-    fn text(text: String) -> Option<Self> {
-        if text.len() > MAX_TEXT_BYTES || text.contains('\0') {
-            return None;
-        }
-        let text = text
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\n', "\r\n");
-        let response = FormatDataResponse::new_unicode_string(&text);
-        (response.data().len() <= MAX_WIRE_BYTES - 8)
-            .then(|| Self::Text(response.into_data().into_owned()))
-    }
-
-    fn files(paths: Vec<PathBuf>) -> Option<Self> {
-        if paths.is_empty() || paths.len() > MAX_FILES {
-            return None;
-        }
-        let mut names = HashSet::new();
-        let mut total = 0;
-        let files = paths
-            .iter()
-            .map(|path| {
-                let name = path.file_name()?.to_str()?;
-                if !basename(name) || !names.insert(name.to_lowercase()) {
-                    return None;
-                }
-                // O_NONBLOCK avoids waiting on a FIFO even if it was swapped in; O_NOFOLLOW
-                // excludes a leaf symlink. Keep the exact opened inode, not a path to reopen later.
-                let data = OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(path)
-                    .ok()?;
-                let metadata = data.metadata().ok()?;
-                if !metadata.is_file() {
-                    return None;
-                }
-                let size = metadata.len();
-                total = bounded_sum(total, size)?;
-                let descriptor = FileDescriptor::new(name)
-                    .with_attributes(ClipboardFileAttributes::NORMAL)
-                    .with_file_size(size);
-                Some(LocalFile {
-                    descriptor,
-                    data,
-                    size,
-                })
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self::Files(files))
-    }
-
     fn formats(&self) -> Vec<ClipboardFormat> {
         match self {
             Self::Text(_) => vec![ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)],
-            Self::Files(_) => vec![
-                ClipboardFormat::new(FILES_FORMAT).with_name(ClipboardFormatName::FILE_LIST),
-                ClipboardFormat::new(DROP_FORMAT)
-                    .with_name(ClipboardFormatName::PREFERRED_DROP_EFFECT),
-            ],
+            Self::Files(_) => LocalFiles::formats(),
         }
     }
 
@@ -269,114 +165,17 @@ impl LocalOffer {
             Self::Text(data) if format == ClipboardFormatId::CF_UNICODETEXT => {
                 Some(FormatDataResponse::new_data(data.clone()))
             }
-            Self::Files(files) if format == FILES_FORMAT => {
-                FormatDataResponse::new_file_list(&PackedFileList {
-                    files: files.iter().map(|file| file.descriptor.clone()).collect(),
-                })
-                .ok()
-            }
-            Self::Files(_) if format == DROP_FORMAT => {
-                Some(FormatDataResponse::new_data(1u32.to_le_bytes().to_vec()))
-            }
+            Self::Files(files) => files.format_data(format),
             _ => None,
         }
     }
 
     fn file_data(&self, request: &FileContentsRequest) -> Option<OwnedFileContentsResponse> {
-        let Self::Files(files) = self else {
-            return None;
-        };
-        if request.data_id.is_some() {
-            return None;
-        } // No clipboard locking capability advertised.
-        let file = files.get(usize::try_from(request.index).ok()?)?;
-        let id = request.stream_id;
-        if request.flags == FileContentsFlags::SIZE {
-            return Some(FileContentsResponse::new_size_response(id, file.size));
-        }
-        let requested = request.requested_size as usize;
-        if request.flags != FileContentsFlags::RANGE || !(1..=MAX_UPLOAD_RANGE).contains(&requested)
-        {
-            return None;
-        }
-        let count = requested.min(usize::try_from(file.size.checked_sub(request.position)?).ok()?);
-        let mut bytes = vec![0; count];
-        file.data.read_exact_at(&mut bytes, request.position).ok()?;
-        Some(FileContentsResponse::new_data_response(id, bytes))
-    }
-}
-
-fn basename(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 255
-        && name.encode_utf16().count() <= 259
-        && !name.starts_with('.')
-        && !name.ends_with([' ', '.'])
-        && !name
-            .chars()
-            .any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
-        && !is_windows_device_name(name)
-}
-
-fn bounded_sum(total: u64, size: u64) -> Option<u64> {
-    total
-        .checked_add(size)
-        .filter(|total| *total <= MAX_FILE_BYTES)
-}
-
-struct PrivateDirectory(PathBuf);
-
-impl PrivateDirectory {
-    fn create() -> Option<Self> {
-        let template = std::env::temp_dir().join("FastShell-RDP-XXXXXX");
-        let mut bytes = CString::new(template.as_os_str().as_bytes())
-            .ok()?
-            .into_bytes_with_nul();
-        let path = unsafe { libc::mkdtemp(bytes.as_mut_ptr().cast()) };
-        if path.is_null() {
-            return None;
-        }
-        Some(Self(PathBuf::from(OsStr::from_bytes(
-            unsafe { CStr::from_ptr(path) }.to_bytes(),
-        ))))
-    }
-}
-
-impl Drop for PrivateDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn downloaded_file(directory: &Path, name: &str) -> Option<(File, CString)> {
-    let path = directory.join(name); // Name was validated before any filesystem access.
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .ok()?;
-    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd;
-        // Keep Gatekeeper's normal handling when a remotely-supplied file is later opened.
-        let quarantine = b"0081;0;FastShell;";
-        if unsafe {
-            libc::fsetxattr(
-                file.as_raw_fd(),
-                c"com.apple.quarantine".as_ptr(),
-                quarantine.as_ptr().cast(),
-                quarantine.len(),
-                0,
-                0,
-            )
-        } != 0
-        {
-            return None;
+        match self {
+            Self::Files(files) => files.file_data(request),
+            Self::Text(_) => None,
         }
     }
-    Some((file, path))
 }
 
 #[derive(Clone, Copy)]
@@ -409,130 +208,6 @@ impl<T> Awaiting<T> {
     }
     fn expire(&mut self) -> bool {
         self.since.elapsed() >= RESPONSE_TIMEOUT && self.value.take().is_some()
-    }
-}
-
-struct Download {
-    directory: PrivateDirectory,
-    descriptors: Vec<FileDescriptor>,
-    paths: Vec<CString>,
-    index: usize,
-    file: Option<File>,
-    size: u64,
-    offset: u64,
-    total: u64,
-    started: Instant,
-    requested: Instant,
-    stream: u32,
-    count: u32,
-}
-
-impl Download {
-    fn start(response: &FormatDataResponse<'_>) -> Option<Self> {
-        let data = response.data();
-        if response.is_error() {
-            return None;
-        }
-        let count = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
-        if !(1..=MAX_FILES).contains(&count) || data.len() != 4 + count * 592 {
-            return None;
-        }
-        let descriptors = response.to_file_list().ok()?.files;
-        let mut names = HashSet::new();
-        let mut total = 0;
-        for file in &descriptors {
-            // Reject the entire group on paths/traversal, aliases, directory or reparse attributes.
-            if !basename(&file.name)
-                || !names.insert(file.name.to_lowercase())
-                || file
-                    .attributes
-                    .is_some_and(|attrs| attrs.bits() & (0x10 | 0x40 | 0x400) != 0)
-            {
-                return None;
-            }
-            total = bounded_sum(total, file.file_size.unwrap_or(0))?;
-        }
-        let directory = PrivateDirectory::create()?;
-        let now = Instant::now();
-        Some(Self {
-            directory,
-            descriptors,
-            paths: Vec::with_capacity(count),
-            index: 0,
-            file: None,
-            size: 0,
-            offset: 0,
-            total: 0,
-            started: now,
-            requested: now,
-            stream: 0,
-            count: 0,
-        })
-    }
-
-    fn request(&mut self, stream: u32) -> ClipboardPdu<'static> {
-        let (flags, position, count) = if self.file.is_none() {
-            (FileContentsFlags::SIZE, 0, 8)
-        } else {
-            (
-                FileContentsFlags::RANGE,
-                self.offset,
-                ((self.size - self.offset) as usize).min(DOWNLOAD_RANGE) as u32,
-            )
-        };
-        self.stream = stream;
-        self.count = count;
-        self.requested = Instant::now();
-        ClipboardPdu::FileContentsRequest(FileContentsRequest {
-            stream_id: stream,
-            index: self.index as i32,
-            flags,
-            position,
-            requested_size: count,
-            data_id: None,
-        })
-    }
-
-    // Return whether the entire group is complete. No partial batch is published.
-    fn receive(&mut self, response: &FileContentsResponse<'_>) -> Option<bool> {
-        if response.is_error() {
-            return None;
-        }
-        if let Some(file) = &mut self.file {
-            if response.data().len() != self.count as usize {
-                return None;
-            }
-            file.write_all(response.data()).ok()?;
-            self.offset += u64::from(self.count);
-        } else {
-            let size = response.data_as_size().ok()?;
-            let descriptor = self.descriptors.get(self.index)?;
-            if descriptor
-                .file_size
-                .is_some_and(|advertised| size != advertised)
-            {
-                return None;
-            }
-            self.total = bounded_sum(self.total, size)?;
-            let (file, path) = downloaded_file(&self.directory.0, &descriptor.name)?;
-            self.paths.push(path);
-            self.file = Some(file);
-            self.size = size;
-            self.offset = 0;
-        }
-        if self.offset == self.size {
-            self.file = None;
-            self.index += 1;
-        }
-        Some(self.index == self.descriptors.len())
-    }
-
-    fn result(self) -> ResultData {
-        ResultData {
-            paths: self.paths,
-            _directory: Some(self.directory),
-            ..ResultData::new(Kind::Files)
-        }
     }
 }
 
@@ -665,10 +340,7 @@ impl Channel {
         if self.fetch.as_mut().is_some_and(Awaiting::expire) {
             self.finish(Kind::Timeout);
         }
-        if self.download.as_ref().is_some_and(|data| {
-            data.requested.elapsed() >= RESPONSE_TIMEOUT
-                || data.started.elapsed() >= TRANSFER_TIMEOUT
-        }) {
+        if self.download.as_ref().is_some_and(Download::expired) {
             self.download = None;
             self.finish(Kind::Timeout);
         }
@@ -696,8 +368,10 @@ impl Channel {
                     },
                 ))];
             }
-            Command::Text(text, paste) => (LocalOffer::text(text), paste),
-            Command::Files(paths, paste) if self.streaming() => (LocalOffer::files(paths), paste),
+            Command::Text(text, paste) => (encode_text(text).map(LocalOffer::Text), paste),
+            Command::Files(paths, paste) if self.streaming() => {
+                (LocalFiles::open(paths).map(LocalOffer::Files), paste)
+            }
             Command::Files(..) => {
                 self.finish(Kind::Unavailable);
                 return Vec::new();
@@ -849,7 +523,7 @@ impl Channel {
                 if let Some(download) = self
                     .download
                     .as_mut()
-                    .filter(|download| download.stream == response.stream_id())
+                    .filter(|download| download.stream_id() == response.stream_id())
                 {
                     match download.receive(&response) {
                         Some(true) => {
@@ -868,33 +542,6 @@ impl Channel {
             _ => Vec::new(),
         })
     }
-}
-
-fn decode_text(response: &FormatDataResponse<'_>) -> Option<CString> {
-    let data = response.data();
-    if response.is_error()
-        || data.len() < 2
-        || data.len() % 2 != 0
-        || data.len() > 2 * MAX_TEXT_BYTES + 2
-    {
-        return None;
-    }
-    let mut units: Vec<u16> = data
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .collect();
-    let end = units.iter().position(|&unit| unit == 0)?;
-    if units[end..].iter().any(|&unit| unit != 0) {
-        return None;
-    }
-    units.truncate(end);
-    let text = String::from_utf16(&units)
-        .ok()?
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    (text.len() <= MAX_TEXT_BYTES)
-        .then(|| CString::new(text).ok())
-        .flatten()
 }
 
 fn message(pdu: ClipboardPdu<'static>) -> SvcMessage {

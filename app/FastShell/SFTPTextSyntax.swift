@@ -48,7 +48,7 @@ enum SFTPTextSyntax: Sendable {
         }
     }
 
-    var label: String {
+    var label: LocalizedStringResource {
         switch self {
         case .plain: "纯文本"
         case .yaml: "YAML"

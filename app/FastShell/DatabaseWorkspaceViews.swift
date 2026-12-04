@@ -1,6 +1,9 @@
 import SwiftUI
+import WorkbenchConnectors
+import WorkbenchCore
 
 struct JDBCWorkspace: View {
+    @Environment(\.locale) private var locale
     @EnvironmentObject private var catalog: DatabaseWorkbenchModel
     @ObservedObject var session: DatabaseSessionModel
     let showDrivers: @MainActor () -> Void
@@ -51,7 +54,9 @@ struct JDBCWorkspace: View {
 
     private func disconnected(_ profile: JDBCProfile) -> some View {
         VStack(alignment: .leading, spacing: 11) {
-            if let operation = session.operation { Label(operation, systemImage: "ellipsis.circle") }
+            if let operation = session.operation {
+                Label { Text(operation) } icon: { Image(systemName: "ellipsis.circle") }
+            }
             else if !catalog.ready(profile.engine) {
                 Label("安装 Java 运行时和 \(profile.engine.title) 驱动后即可连接。", systemImage: "arrow.down.circle")
                     .fixedSize(horizontal: false, vertical: true)
@@ -59,8 +64,8 @@ struct JDBCWorkspace: View {
             } else {
                 Label(session.failure == nil ? "未连接" : "连接未就绪", systemImage: "bolt.slash")
                 if profile.engine != .sqlite {
-                    WorkbenchField(label: "密码", text: $password,
-                                   placeholder: hasStoredPassword ? "已保存，留空继续使用" : "输入数据库密码", secure: true)
+                    WorkbenchField(label: WorkbenchLocalization.string("密码", locale: locale), text: $password,
+                                   placeholder: hasStoredPassword ? WorkbenchLocalization.string("已保存，留空继续使用", locale: locale) : WorkbenchLocalization.string("输入数据库密码", locale: locale), secure: true)
                 }
                 WorkbenchAction("打开连接", primary: true, shortcut: .defaultAction) {
                     session.open(enteredPassword: password)
@@ -110,12 +115,12 @@ struct JDBCWorkspace: View {
         let selected = session.activeDocumentID == document.id
         return HStack(spacing: 1) {
             Button { session.activateDocument(document.id) } label: {
-                Label(document.title, systemImage: document.icon).font(.system(size: 11, weight: .medium))
+                Label(document.displayTitle(locale: locale), systemImage: document.icon).font(.system(size: 11, weight: .medium))
                     .lineLimit(1).truncationMode(.middle).frame(maxWidth: 145).padding(.leading, 8).padding(.trailing, 4).frame(height: 28)
             }.buttonStyle(WorkbenchButton(ink: selected ? PanelPalette.ink : PanelPalette.muted))
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .help("\(session.databaseLabel(document.database)) · \(document.title)")
-            DatabaseIconButton("xmark", "关闭 \(document.title)") { session.closeDocument(document.id) }
+                .help("\(session.databaseLabel(document.database)) · \(document.displayTitle(locale: locale))")
+            DatabaseIconButton("xmark", "关闭 \(document.displayTitle(locale: locale))") { session.closeDocument(document.id) }
         }
         .background(selected ? PanelPalette.listing : .clear, in: RoundedRectangle(cornerRadius: 4))
         .overlay(alignment: .bottom) {
@@ -127,7 +132,7 @@ struct JDBCWorkspace: View {
     private var emptyWorkbench: some View {
         VStack(spacing: 9) {
             Image(systemName: session.databases.isEmpty ? "cylinder" : "tablecells").font(.system(size: 26, weight: .light)).foregroundStyle(PanelPalette.accent)
-            Text(session.activeDatabase.map(session.databaseLabel) ?? "数据库工作区")
+            Text(session.activeDatabase.map(session.databaseLabel) ?? WorkbenchLocalization.string("数据库工作区", locale: locale))
                 .font(.system(size: 16, weight: .semibold)).lineLimit(1)
             Text(session.databases.isEmpty ? "此连接没有可打开的数据库。" : session.activeDatabase == nil ? "在左侧展开一个数据库。" : "双击左侧表或视图查看数据，或者新建查询。")
                 .font(.system(size: 12)).foregroundStyle(PanelPalette.muted).multilineTextAlignment(.center)
@@ -193,6 +198,7 @@ struct DatabaseSidebarSections: PreferenceKey {
 }
 
 struct DatabaseConnectionBranches: View {
+    @Environment(\.locale) private var locale
     @ObservedObject var session: DatabaseSessionModel
     let showWorkspace: () -> Void
     let showInspector: () -> Void
@@ -241,10 +247,10 @@ struct DatabaseConnectionBranches: View {
                 .help(session.databaseLabel(name))
         }.padding(.leading, 18).padding(.trailing, 2)
             .workbenchContextMenu(session.databaseLabel(name)) {
-                [WorkbenchPopupItem("打开数据库", icon: "cylinder") { showWorkspace(); session.chooseDatabase(name) },
-                 WorkbenchPopupItem("新建查询", icon: "plus", enabled: session.branches[name] != nil) { showWorkspace(); session.createQuery(in: name) },
-                 WorkbenchPopupItem("刷新对象", icon: "arrow.clockwise", enabled: session.branches[name] != nil) { session.reloadObjects(in: name) },
-                 WorkbenchPopupItem("关闭此库和标签", icon: "xmark", enabled: session.profile?.isServer == true && session.branches[name] != nil,
+                [WorkbenchPopupItem(WorkbenchLocalization.string("打开数据库", locale: locale), icon: "cylinder") { showWorkspace(); session.chooseDatabase(name) },
+                 WorkbenchPopupItem(WorkbenchLocalization.string("新建查询", locale: locale), icon: "plus", enabled: session.branches[name] != nil) { showWorkspace(); session.createQuery(in: name) },
+                 WorkbenchPopupItem(WorkbenchLocalization.string("刷新对象", locale: locale), icon: "arrow.clockwise", enabled: session.branches[name] != nil) { session.reloadObjects(in: name) },
+                 WorkbenchPopupItem(WorkbenchLocalization.string("关闭此库和标签", locale: locale), icon: "xmark", enabled: session.profile?.isServer == true && session.branches[name] != nil,
                                     separator: true) { session.closeDatabase(name) }]
             }
     }
@@ -285,8 +291,8 @@ struct DatabaseConnectionBranches: View {
             .accessibilityAction { open() }
             .help(item.comment.isEmpty ? title : "\(title)\n\(item.comment)")
             .workbenchContextMenu(title) {
-                [WorkbenchPopupItem("打开数据", icon: "tablecells", action: open),
-                 WorkbenchPopupItem("查看列结构", icon: "list.bullet", action: inspect)]
+                [WorkbenchPopupItem(WorkbenchLocalization.string("打开数据", locale: locale), icon: "tablecells", action: open),
+                 WorkbenchPopupItem(WorkbenchLocalization.string("查看列结构", locale: locale), icon: "list.bullet", action: inspect)]
             }
     }
 
@@ -302,17 +308,17 @@ struct DatabaseConnectionBranches: View {
         }.padding(.leading, indent).padding(.trailing, 4).frame(height: 24).contentShape(Rectangle())
     }
 
-    private func hint(_ title: String, depth: Int) -> some View {
+    private func hint(_ title: LocalizedStringResource, depth: Int) -> some View {
         Text(title).font(.system(size: 10)).foregroundStyle(PanelPalette.muted).padding(.leading, CGFloat(17 + depth * 12)).padding(.vertical, 3)
     }
 }
 
 struct DatabaseIconButton: View {
     let symbol: String
-    let title: String
+    let title: LocalizedStringResource
     let action: () -> Void
 
-    init(_ symbol: String, _ title: String, action: @escaping () -> Void) {
+    init(_ symbol: String, _ title: LocalizedStringResource, action: @escaping () -> Void) {
         self.symbol = symbol
         self.title = title
         self.action = action
@@ -321,7 +327,7 @@ struct DatabaseIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 10, weight: .medium)).frame(width: 23, height: 23).contentShape(Rectangle())
-        }.buttonStyle(WorkbenchButton(ink: PanelPalette.muted)).help(title).accessibilityLabel(title)
+        }.buttonStyle(WorkbenchButton(ink: PanelPalette.muted)).help(Text(title)).accessibilityLabel(Text(title))
     }
 }
 
@@ -362,7 +368,7 @@ struct DatabaseSQLPreview: View {
 }
 
 private struct DatabaseQueryResults: View {
-    let result: JDBCResult?
+    let result: TabularResult?
     @State private var resizedWidths: [Int: CGFloat] = [:]
 
     var body: some View {

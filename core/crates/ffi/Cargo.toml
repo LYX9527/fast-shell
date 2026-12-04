@@ -8,5 +8,8 @@ publish = false
 [lib]
 crate-type = ["staticlib", "rlib"]
 
+[features]
+ssh = ["fastshell-engine/ssh"]
+
 [dependencies]
 fastshell-engine.workspace = true

@@ -1,240 +1,15 @@
 import Foundation
-import Observation
 import SwiftUI
-
-@Observable @MainActor final class RedisWorkbenchSession {
-    private(set) var profile: ServiceProfile?
-    private(set) var context = UUID()
-    private(set) var ready = false
-    private(set) var busy = false
-    private(set) var error: String?
-    private(set) var message: String?
-    private(set) var page: RedisScanPage?
-    private(set) var scanPattern: Data?
-    private(set) var selectedKey: Data?
-    private(set) var inspection: RedisInspection?
-    private(set) var inspectionRevision = UUID()
-    private(set) var consoleOutput: String?
-    private(set) var database = 0
-    private(set) var overview: RedisOverview?
-    private var recentDatabases: [Int] = []
-    @ObservationIgnored private var client: RedisClient?
-
-    var databaseIDs: [Int] {
-        let common = 0..<min(32, overview?.databaseCount ?? 1)
-        let reported = (overview?.keyCounts?.keys.sorted() ?? []).prefix(64)
-        return Set(common).union(reported).union(recentDatabases).union([database]).sorted()
-    }
-
-    func keyCount(in id: Int) -> Int64? {
-        if let count = overview?.keyCounts?[id] { return count }
-        if overview?.countedDatabase == id { return overview?.activeKeyCount }
-        if let overview, overview.keyCounts != nil,
-           id == database || recentDatabases.contains(id) || overview.databaseCount.map({ id < $0 }) == true { return 0 }
-        return nil
-    }
-
-    func connect(_ profile: ServiceProfile, password: String?) async {
-        disconnect()
-        let client = RedisClient(profile)
-        self.client = client
-        self.profile = profile
-        await perform(requiresReady: false) { client in
-            try await client.open(user: profile.user, password: password)
-            try Task.checkCancellation()
-            guard self.client === client else { return }
-            self.ready = true
-        }
-        guard self.client === client, ready, !Task.isCancelled else { return }
-        await refresh()
-    }
-
-    func disconnect() {
-        client?.cancel()
-        client = nil
-        profile = nil
-        ready = false
-        busy = false
-        error = nil
-        message = nil
-        database = 0
-        overview = nil
-        recentDatabases = []
-        clearDatabaseContext()
-    }
-
-    func selectDatabase(_ id: Int) async {
-        guard id != database else { return }
-        await perform { client in
-            try await client.selectDatabase(id)
-            guard self.client === client else { return }
-            self.database = id
-            self.recentDatabases.removeAll { $0 == id }
-            self.recentDatabases.insert(id, at: 0)
-            if self.recentDatabases.count > 16 { self.recentDatabases.removeLast() }
-            self.clearDatabaseContext()
-        }
-    }
-
-    func refresh() async {
-        await perform { client in
-            let overview = try await client.overview()
-            guard self.client === client else { return }
-            self.overview = overview
-        }
-    }
-
-    func scan(_ pattern: Data?, next: Bool) async {
-        let cursor: UInt64
-        if next {
-            guard let page, page.cursor != 0, pattern == scanPattern else { return }
-            cursor = page.cursor
-        } else { cursor = 0 }
-        await perform { client in
-            let page = try await client.scan(cursor: cursor, pattern: pattern)
-            guard self.client === client else { return }
-            self.page = page
-            self.scanPattern = pattern
-        }
-    }
-
-    func inspect(_ key: Data, next: Bool = false) async {
-        let position: UInt64
-        let streamID: String?
-        let expectedType: String?
-        if next {
-            guard key == selectedKey, let inspection, inspection.next != nil || inspection.nextStreamID != nil else { return }
-            position = inspection.next ?? 0
-            streamID = inspection.nextStreamID
-            expectedType = inspection.type
-        } else {
-            position = 0
-            streamID = nil
-            expectedType = nil
-        }
-        await perform { client in
-            self.selectedKey = key
-            if !next { self.clearInspection() }
-            do {
-                let inspection = try await client.inspect(key, position: position, afterStreamID: streamID, expectedType: expectedType)
-                guard self.client === client else { return }
-                self.inspection = inspection
-                self.inspectionRevision = UUID()
-            } catch {
-                if self.client === client { self.clearInspection() }
-                throw error
-            }
-        }
-    }
-
-    func run(_ command: RedisConsoleCommand, in context: UUID, confirmed: Bool = false) async {
-        guard context == self.context, !command.writesData || confirmed else { return }
-        await perform(writing: command.writesData) { client in
-            self.consoleOutput = nil
-            if command.writesData { self.clearBrowser() }
-            let reply = try await client.run(command)
-            guard self.client === client else { return }
-            let line = RedisByteDisplay.text(Data(command.source.utf8), limit: 8_192, multiline: true)
-            self.consoleOutput = "> \(line)\n\(Self.formatConsole(reply))"
-        }
-    }
-
-    func apply(_ mutation: RedisMutation, in context: UUID, revision: UUID?) async {
-        guard context == self.context, ready else { return }
-        guard revision == nil || revision == inspectionRevision else { inputError(RedisFailure.changed); return }
-        await perform(writing: true) { client in
-            self.clearInspection()
-            let reply = try await client.mutate(mutation)
-            guard self.client === client else { return }
-            // SCAN is not a snapshot; restart after changing the keyspace or content.
-            self.page = nil
-            switch mutation {
-            case .delete: self.selectedKey = nil
-            case .rename(_, _, let key), .create(let key, _): self.selectedKey = key
-            default: break
-            }
-            if let count = reply.integer { self.message = "Redis 已执行操作，返回整数 \(count)。请重新读取以确认当前状态。" }
-            else if reply == .bulk(nil) { self.message = "Redis 没有返回可移除的值。请重新读取。" }
-            else { self.message = "Redis 已执行操作。请重新读取以确认当前状态。" }
-        }
-    }
-
-    func inputError(_ error: Error) { self.error = error.localizedDescription; message = nil }
-
-    private func clearInspection() {
-        inspection = nil
-        inspectionRevision = UUID()
-    }
-
-    private func clearBrowser() {
-        page = nil
-        scanPattern = nil
-        selectedKey = nil
-        clearInspection()
-    }
-
-    private func clearDatabaseContext() {
-        context = UUID()
-        clearBrowser()
-        consoleOutput = nil
-    }
-
-    private func perform(writing: Bool = false, requiresReady: Bool = true, _ action: (RedisClient) async throws -> Void) async {
-        guard !busy, !requiresReady || ready, let client else { return }
-        busy = true
-        error = nil
-        message = nil
-        defer { if self.client === client { busy = false } }
-        do { try await action(client) }
-        catch {
-            guard self.client === client else { return }
-            let connected = await client.isConnected
-            guard self.client === client else { return }
-            ready = connected
-            if !connected {
-                overview = nil
-                database = 0
-                recentDatabases = []
-                clearDatabaseContext()
-            }
-            let description = error is CancellationError ? "Redis 操作已取消。" : error.localizedDescription
-            self.error = writing && !connected ? description + " 写入结果可能未知；重连后先检查数据，不要直接重试。" : description
-        }
-    }
-
-    private static func formatConsole(_ reply: RedisReply) -> String {
-        var output = "", remaining = 12_288, abbreviated = false
-        func append(_ text: String) {
-            let prefix = text.prefix(remaining)
-            remaining -= prefix.count
-            abbreviated = abbreviated || prefix.endIndex != text.endIndex
-            output += prefix
-        }
-        func format(_ value: RedisReply, indent: String) {
-            guard remaining > 0 else { abbreviated = true; return }
-            switch value {
-            case let .integer(count): append(String(count))
-            case let .simple(line): append(RedisByteDisplay.text(line, limit: 4_096, multiline: true))
-            case let .bulk(.some(bytes)):
-                append(RedisByteDisplay.text(bytes, limit: 12_288, multiline: indent.isEmpty))
-            case .bulk(nil), .array(nil): append("(nil)")
-            case .error: append("（Redis 返回错误）")
-            case let .array(.some(items)):
-                if items.isEmpty { append("（空数组）") }
-                for (index, item) in items.enumerated() {
-                    guard remaining > 0 else { abbreviated = true; break }
-                    append("\(index == 0 ? "" : "\n" + indent)\(index + 1)) ")
-                    format(item, indent: indent + "   ")
-                }
-            }
-        }
-        format(reply, indent: "")
-        return output + (abbreviated ? "\n…（显示已截断）" : "")
-    }
-}
 
 private enum RedisInputMode: String, CaseIterable, Identifiable {
     case utf8 = "UTF-8", base64 = "Base64"
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .utf8: "UTF-8"
+        case .base64: "Base64"
+        }
+    }
     var id: Self { self }
 
     func decode(_ input: String) throws -> Data {
@@ -246,7 +21,7 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
         case .base64:
             guard input.utf8.count <= 4 * ((RedisLimits.argument + 2) / 3),
                   let decoded = Data(base64Encoded: input) else {
-                throw RedisFailure.invalidInput("请输入有效的 Base64（不要包含空格或换行）。")
+                throw RedisFailure.invalidInput(WorkbenchLocalization.string("请输入有效的 Base64（不要包含空格或换行）。"))
             }
             bytes = decoded
         }
@@ -255,35 +30,13 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
     }
 }
 
-private enum RedisByteDisplay {
-    static func text(_ bytes: Data, limit: Int, multiline: Bool = false) -> String {
-        let prefix = Data(bytes.prefix(limit))
-        let source = String(data: prefix, encoding: .utf8)
-        let result: String
-        if let source {
-            var escaped = ""
-            for scalar in source.unicodeScalars {
-                switch scalar.value {
-                case 10: escaped += multiline ? "\n" : "\\n"
-                case 13: if !multiline { escaped += "\\r" }
-                case 9: escaped += multiline ? "\t" : "\\t"
-                case 92: escaped += "\\\\"
-                case 34: escaped += multiline ? "\"" : "\\\""
-                default:
-                    if [.control, .format, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory) {
-                        escaped += "\\u{\(String(scalar.value, radix: 16))}"
-                    } else { escaped.unicodeScalars.append(scalar) }
-                }
-            }
-            result = multiline ? escaped : "\"\(escaped)\""
-        } else {
-            result = "Base64: \(prefix.base64EncodedString())"
-        }
-        return result + (prefix.count < bytes.count ? " …（\(bytes.count) 字节）" : "")
-    }
-}
-
 @MainActor struct RedisWorkbench: View {
+    @Environment(\.locale) private var locale
+
+    private func localized(_ resource: LocalizedStringResource) -> String {
+        WorkbenchLocalization.string(resource, locale: locale)
+    }
+
     let session: RedisWorkbenchSession
     @State private var pattern = ""
     @State private var patternMode = RedisInputMode.utf8
@@ -364,15 +117,15 @@ private enum RedisByteDisplay {
                 Task { await session.run(request.command, in: request.context, confirmed: true) }
             }
         } message: { request in
-            Text(verbatim: "目标：\(request.destination)\n命令：\(RedisByteDisplay.text(Data(request.command.source.utf8), limit: 500, multiline: true))\n此命令会更改数据，执行后不会自动撤销或重试。")
+            Text(verbatim: localized("目标：\(request.destination)\n命令：\(RedisDisplay.text(Data(request.command.source.utf8), limit: 500, multiline: true))\n此命令会更改数据，执行后不会自动撤销或重试。"))
         }
     }
 
     private var databaseToolbar: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                heading("数据库")
-                WorkbenchDropdown("当前 Redis 数据库", selection: Binding(get: { session.database }, set: { switchDatabase($0) }),
+                heading(localized("数据库"))
+                WorkbenchDropdown(localized("当前 Redis 数据库"), selection: Binding(get: { session.database }, set: { switchDatabase($0) }),
                                   choices: session.databaseIDs.map { ($0, databaseCaption($0)) })
                     .frame(minWidth: 110, idealWidth: 158, maxWidth: 170)
                     .disabled(session.busy)
@@ -383,7 +136,7 @@ private enum RedisByteDisplay {
             }
             if showDatabaseInput {
                 HStack {
-                    WorkbenchField(label: "Redis 数据库编号", text: $databaseInput, placeholder: "数据库编号，例如 2",
+                    WorkbenchField(label: localized("Redis 数据库编号"), text: $databaseInput, placeholder: localized("数据库编号，例如 2"),
                                    onSubmit: selectEnteredDatabase)
                         .frame(maxWidth: 205)
                     WorkbenchAction("切换", compact: true, action: selectEnteredDatabase).fixedSize()
@@ -398,8 +151,8 @@ private enum RedisByteDisplay {
     }
 
     private func databaseCaption(_ id: Int) -> String {
-        let count = session.keyCount(in: id).map { "\($0.formatted()) 个键" } ?? "键数未知"
-        return "DB \(id)   \(count)"
+        let count = session.keyCount(in: id).map { localized("\($0.formatted()) 个键") } ?? localized("键数未知")
+        return localized("DB \(id)   \(count)")
     }
 
     private func selectEnteredDatabase() {
@@ -420,36 +173,36 @@ private enum RedisByteDisplay {
     private var browser: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                heading("键浏览")
+                heading(localized("键浏览"))
                 Spacer()
                 WorkbenchAction("新建键", compact: true) { begin(.create) }.disabled(session.busy)
             }
             HStack {
-                WorkbenchField(label: "键名或 MATCH 模式", text: $pattern, placeholder: "键名或 MATCH 模式（如 cache:*）",
+                WorkbenchField(label: localized("键名或 MATCH 模式"), text: $pattern, placeholder: localized("键名或 MATCH 模式（如 cache:*）"),
                                onSubmit: { startScan(next: false) })
-                WorkbenchDropdown("键编码", selection: $patternMode, choices: RedisInputMode.allCases.map { ($0, $0.rawValue) })
+                WorkbenchDropdown(localized("键编码"), selection: $patternMode, choices: RedisInputMode.allCases.map { ($0, localized($0.title)) })
                     .frame(width: 94)
             }
             HStack {
                 WorkbenchAction("开始扫描", primary: true, compact: true) { startScan(next: false) }
                 WorkbenchAction("读取确切键", compact: true) { openExactKey() }
-                if let page = session.page, page.cursor != 0 {
+                if session.page?.next != nil {
                     WorkbenchAction("下一批", compact: true) { startScan(next: true) }
                         .disabled((try? scanFilter()) != session.scanPattern)
                 }
             }.disabled(session.busy)
             if let page = session.page {
-                Text(page.cursor == 0 ? "\(page.keys.count) 个键 · 游标归零" : "\(page.keys.count) 个键 · 游标 \(page.cursor)")
+                Text(page.next == nil ? "\(page.items.count) 个键 · 游标归零" : "\(page.items.count) 个键 · 游标 \(page.next?.position ?? 0)")
                     .font(.system(size: 11, design: .monospaced)).foregroundStyle(PanelPalette.muted)
-                if page.keys.isEmpty {
-                    Text(page.cursor == 0 ? "本批没有匹配键。" : "本批为空；可继续下一批。")
+                if page.items.isEmpty {
+                    Text(page.next == nil ? "本批没有匹配键。" : "本批为空；可继续下一批。")
                         .foregroundStyle(PanelPalette.muted)
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 1) {
-                            ForEach(page.keys, id: \.self) { key in
+                            ForEach(page.items, id: \.self) { key in
                                 Button { Task { await session.inspect(key) } } label: {
-                                    Text(verbatim: RedisByteDisplay.text(key, limit: 96))
+                                    Text(verbatim: RedisDisplay.text(key, limit: 96))
                                         .font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                                         .padding(.horizontal, 8).frame(minHeight: 25)
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -459,7 +212,7 @@ private enum RedisByteDisplay {
                                 .accessibilityAddTraits(session.selectedKey == key ? .isSelected : [])
                             }
                         }.padding(4)
-                    }.frame(height: min(262, CGFloat(page.keys.count) * 26 + 8))
+                    }.frame(height: min(262, CGFloat(page.items.count) * 26 + 8))
                         .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
                         .disabled(session.busy)
                 }
@@ -475,7 +228,7 @@ private enum RedisByteDisplay {
     private var inspector: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                heading("键检查")
+                heading(localized("键检查"))
                 Spacer()
                 if let key = session.selectedKey {
                     WorkbenchAction("重新读取", compact: true) { Task { await session.inspect(key) } }
@@ -483,7 +236,7 @@ private enum RedisByteDisplay {
                 }
             }
             if let key = session.selectedKey {
-                Text(verbatim: RedisByteDisplay.text(key, limit: 192))
+                Text(verbatim: RedisDisplay.text(key, limit: 192))
                     .font(.system(size: 12, weight: .medium, design: .monospaced)).textSelection(.enabled)
                 if let value = session.inspection {
                     if value.type == "none" {
@@ -522,7 +275,7 @@ private enum RedisByteDisplay {
                 }
                 Menu("管理键…") {
                     if let type {
-                        Button(RedisEditAction.put.title(for: type) + "…") { begin(.put) }
+                        Button(localized("\(localized(RedisEditAction.put.title(for: type)))…")) { begin(.put) }
                     }
                     if type == .list {
                         Button("替换所选位置…") { begin(.replaceListItem) }.disabled(selected?.index == nil)
@@ -565,7 +318,7 @@ private enum RedisByteDisplay {
                     Button { entryIndex = index; resetViewer() } label: {
                         HStack(spacing: 7) {
                             if let offset = entry.index { Text("[\(offset)]").foregroundStyle(PanelPalette.accent) }
-                            Text(verbatim: entry.streamID ?? RedisByteDisplay.text(entry.field ?? entry.value, limit: 72)).lineLimit(1)
+                            Text(verbatim: entry.streamID ?? RedisDisplay.text(entry.field ?? entry.value, limit: 72)).lineLimit(1)
                             Spacer(minLength: 3)
                             if let score = entry.score { Text(verbatim: score).foregroundStyle(PanelPalette.accent) }
                         }.font(.system(size: 11, design: .monospaced)).padding(5)
@@ -586,7 +339,7 @@ private enum RedisByteDisplay {
 
     @ViewBuilder private func entryDetails(_ entry: RedisEntry) -> some View {
         if let id = entry.streamID {
-            Text(verbatim: "ID: \(id)").font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+            Text("ID: \(id)").font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
             HStack {
                 WorkbenchAction("上一字段", compact: true) { streamFieldIndex -= 1 }.disabled(streamFieldIndex == 0)
                 Text("字段 \(streamFieldIndex + 1) / \(entry.streamFields.count)")
@@ -609,7 +362,7 @@ private enum RedisByteDisplay {
         let page = Data(bytes.dropFirst(start).prefix(RedisLimits.stringPreview))
         let length = total ?? Int64(bytes.count)
         let label = length > page.count
-            ? "偏移 \(offset + UInt64(start))，本批 \(page.count) / \(length) 字节" : "\(page.count) 字节"
+            ? localized("偏移 \(offset + UInt64(start))，本批 \(page.count) / \(length) 字节") : localized("\(page.count) 字节")
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(verbatim: label)
@@ -625,7 +378,7 @@ private enum RedisByteDisplay {
                 }
             }
             ScrollView {
-                Text(verbatim: entryBase64 ? page.base64EncodedString() : RedisByteDisplay.text(page, limit: page.count))
+                Text(verbatim: entryBase64 ? page.base64EncodedString() : RedisDisplay.text(page, limit: page.count))
                     .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }.frame(height: page.count > 180 ? 114 : 43)
@@ -635,7 +388,7 @@ private enum RedisByteDisplay {
     private var overviewPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                DisclosureGroup(isExpanded: $showOverview) { EmptyView() } label: { heading("实例概览") }
+                DisclosureGroup(isExpanded: $showOverview) { EmptyView() } label: { heading(localized("实例概览")) }
                     .fixedSize()
                 Spacer(minLength: 5)
                 if let overview = session.overview {
@@ -649,23 +402,23 @@ private enum RedisByteDisplay {
             if showOverview {
                 if let details = session.overview {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 225), spacing: 12, alignment: .topLeading)], spacing: 12) {
-                        metrics("服务器", [
-                            ("Redis 版本", details.server["redis_version"]), ("操作系统", details.server["os"]),
-                            ("架构位数", details.server["arch_bits"]), ("进程 ID", details.server["process_id"]),
-                            ("运行时间", number(details.server["uptime_in_seconds"]).map { "\($0) 秒" })
+                        metrics(localized("服务器"), [
+                            (localized("Redis 版本"), details.server["redis_version"]), (localized("操作系统"), details.server["os"]),
+                            (localized("架构位数"), details.server["arch_bits"]), (localized("进程 ID"), details.server["process_id"]),
+                            (localized("运行时间"), number(details.server["uptime_in_seconds"]).map { localized("\($0) 秒") })
                         ])
-                        metrics("内存", [
-                            ("当前使用", details.memory["used_memory_human"]), ("峰值", details.memory["used_memory_peak_human"]),
-                            ("常驻内存", details.memory["used_memory_rss_human"]),
-                            ("Lua 内存", details.memory["used_memory_lua_human"] ??
+                        metrics(localized("内存"), [
+                            (localized("当前使用"), details.memory["used_memory_human"]), (localized("峰值"), details.memory["used_memory_peak_human"]),
+                            (localized("常驻内存"), details.memory["used_memory_rss_human"]),
+                            (localized("Lua 内存"), details.memory["used_memory_lua_human"] ??
                              bytes(details.memory["used_memory_vm_eval"] ?? details.memory["used_memory_lua"]))
                         ])
-                        metrics("状态", [
-                            ("当前客户端", number(details.status["connected_clients"])),
-                            ("累计连接", number(details.status["total_connections_received"])),
-                            ("累计命令", number(details.status["total_commands_processed"])),
-                            ("每秒命令", number(details.status["instantaneous_ops_per_sec"])),
-                            ("拒绝连接", number(details.status["rejected_connections"]))
+                        metrics(localized("状态"), [
+                            (localized("当前客户端"), number(details.status["connected_clients"])),
+                            (localized("累计连接"), number(details.status["total_connections_received"])),
+                            (localized("累计命令"), number(details.status["total_commands_processed"])),
+                            (localized("每秒命令"), number(details.status["instantaneous_ops_per_sec"])),
+                            (localized("拒绝连接"), number(details.status["rejected_connections"]))
                         ])
                     }
                     if details.server.isEmpty || details.memory.isEmpty || details.status.isEmpty {
@@ -689,9 +442,9 @@ private enum RedisByteDisplay {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(title).foregroundStyle(PanelPalette.muted).fixedSize()
                     Spacer(minLength: 0)
-                    Text(verbatim: value.map { RedisByteDisplay.text(Data($0.utf8), limit: 250, multiline: true) } ?? "—")
+                    Text(verbatim: value.map { RedisDisplay.text(Data($0.utf8), limit: 250, multiline: true) } ?? "—")
                         .font(.system(size: 11, design: .monospaced)).multilineTextAlignment(.trailing)
-                        .lineLimit(2).textSelection(.enabled).help(value ?? "未返回")
+                        .lineLimit(2).textSelection(.enabled).help(value ?? localized("未返回"))
                 }
             }
         }.padding(10).frame(maxWidth: .infinity, alignment: .topLeading)
@@ -708,7 +461,7 @@ private enum RedisByteDisplay {
         DisclosureGroup("命令控制台", isExpanded: $showConsole) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    WorkbenchField(label: "Redis 命令", text: $commandLine, placeholder: "例如 GET \"demo key\"",
+                    WorkbenchField(label: localized("Redis 命令"), text: $commandLine, placeholder: localized("例如 GET \"demo key\""),
                                    onSubmit: runConsoleCommand)
                     WorkbenchAction("运行", compact: true, action: runConsoleCommand).fixedSize()
                 }.disabled(session.busy)
@@ -775,7 +528,7 @@ private enum RedisByteDisplay {
 private enum RedisEditAction {
     case create, put, replaceListItem, removeEntry, pop, delete, rename, expire, persist
 
-    func title(for type: RedisKeyType?) -> String {
+    func title(for type: RedisKeyType?) -> LocalizedStringResource {
         switch self {
         case .create: "新建键"
         case .put:
@@ -810,6 +563,12 @@ private struct RedisEditContext: Identifiable {
 }
 
 private struct RedisEditSheet: View {
+    @Environment(\.locale) private var locale
+
+    private func localized(_ resource: LocalizedStringResource) -> String {
+        WorkbenchLocalization.string(resource, locale: locale)
+    }
+
     let target: RedisEditContext
     let execute: @MainActor (RedisMutation) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -826,7 +585,7 @@ private struct RedisEditSheet: View {
 
     private var existingType: RedisKeyType? { target.type.flatMap(RedisKeyType.init(rawValue:)) }
     private var editType: RedisKeyType? { target.action == .create ? type : existingType }
-    private var title: String { target.action.title(for: existingType) }
+    private var title: String { localized(target.action.title(for: existingType)) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -867,36 +626,36 @@ private struct RedisEditSheet: View {
 
     @ViewBuilder private var editor: some View {
         if target.action != .create, let key = target.key {
-            Text(verbatim: "目标键：" + RedisByteDisplay.text(key, limit: 128)).textSelection(.enabled)
+            Text("目标键：\(RedisDisplay.text(key, limit: 128))").textSelection(.enabled)
         }
         if target.action == .create || target.action == .put || target.action == .replaceListItem || target.action == .rename {
             Picker("输入编码", selection: $mode) {
-                ForEach(RedisInputMode.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(RedisInputMode.allCases) { Text(verbatim: localized($0.title)).tag($0) }
             }.fixedSize()
         }
         if target.action == .create {
-            WorkbenchField(label: "键名", text: $keyText, placeholder: "键名（可为空）")
+            WorkbenchField(label: localized("键名"), text: $keyText, placeholder: localized("键名（可为空）"))
             Picker("键类型", selection: $type) { ForEach(RedisKeyType.allCases) { Text($0.rawValue).tag($0) } }.fixedSize()
         }
         switch target.action {
         case .create, .put, .replaceListItem:
-            if editType == .hash || editType == .stream { WorkbenchField(label: "字段", text: $field, placeholder: "字段（可为空）") }
+            if editType == .hash || editType == .stream { WorkbenchField(label: localized("字段"), text: $field, placeholder: localized("字段（可为空）")) }
             if editType == .stream { Text("追加一个字段和值，由 Redis 生成条目 ID；已有条目不可编辑。").foregroundStyle(PanelPalette.muted) }
             if let index = target.entry?.index, target.action == .replaceListItem { Text("列表位置：\(index)") }
             Text(editType == .set || editType == .zset ? "成员（可为空）" : "值（可为空）")
             TextEditor(text: $value).font(.system(size: 12, design: .monospaced)).frame(height: 72)
                 .accessibilityLabel(editType == .set || editType == .zset ? "成员" : "值")
-            if editType == .zset { WorkbenchField(label: "分数", text: $score, placeholder: "分数（如 1.5）") }
+            if editType == .zset { WorkbenchField(label: localized("分数"), text: $score, placeholder: localized("分数（如 1.5）")) }
             if target.action == .put, let entry = target.entry, editType == .hash || editType == .zset || editType == .set {
                 WorkbenchAction("载入所选条目的 Base64", compact: true) { load(entry) }
             }
         case .rename:
-            WorkbenchField(label: "新键名", text: $keyText, placeholder: "新键名（不覆盖现有键）")
+            WorkbenchField(label: localized("新键名"), text: $keyText, placeholder: localized("新键名（不覆盖现有键）"))
         case .expire:
-            WorkbenchField(label: "有效期", text: $ttl, placeholder: "有效期（秒，最多一年）")
+            WorkbenchField(label: localized("有效期"), text: $ttl, placeholder: localized("有效期（秒，最多一年）"))
         case .removeEntry:
             if let entry = target.entry {
-                Text(verbatim: "将移除 " + (entry.streamID ?? RedisByteDisplay.text(entry.field ?? entry.value, limit: 128)))
+                Text("将移除 \(entry.streamID ?? RedisDisplay.text(entry.field ?? entry.value, limit: 128))")
             }
         case .pop:
             Text("将移除执行时列表的最后一项。移除最后一项会删除此键。")
@@ -909,7 +668,7 @@ private struct RedisEditSheet: View {
 
     private func load(_ entry: RedisEntry) {
         guard entry.value.count <= RedisLimits.argument, (entry.field?.count ?? 0) <= RedisLimits.argument else {
-            error = "所选条目太大，无法载入编辑器。"
+            error = localized("所选条目太大，无法载入编辑器。")
             return
         }
         error = nil
@@ -924,10 +683,10 @@ private struct RedisEditSheet: View {
             let mutation = try makeMutation()
             let plan = try mutation.plan()
             _ = try RedisRESPDecoder.request(plan.command)
-            let key = RedisByteDisplay.text(plan.key, limit: 128)
-            let args = plan.command.dropFirst(2).map { RedisByteDisplay.text($0, limit: 96) }
+            let key = RedisDisplay.text(plan.key, limit: 128)
+            let args = plan.command.dropFirst(2).map { RedisDisplay.text($0, limit: 96) }
             let command = String(decoding: plan.command[0], as: UTF8.self)
-            summary = "\(title)\n目标键：\(key)\n命令：\(command)" + (args.isEmpty ? "" : "  " + args.joined(separator: "  "))
+            summary = localized("\(title)\n目标键：\(key)\n命令：\(command)") + (args.isEmpty ? "" : "  " + args.joined(separator: "  "))
             pending = mutation
             error = nil
         } catch { self.error = error.localizedDescription }
@@ -961,10 +720,10 @@ private struct RedisEditSheet: View {
         case .delete: return .delete(key, type)
         case .rename:
             let destination = try mode.decode(keyText)
-            guard destination != key else { throw RedisFailure.invalidInput("新键名不能与当前键名相同。") }
+            guard destination != key else { throw RedisFailure.invalidInput(localized("新键名不能与当前键名相同。")) }
             return .rename(key, type, destination)
         case .expire:
-            guard ttl.utf8.count <= 8, let seconds = Int64(ttl) else { throw RedisFailure.invalidInput("请输入整数秒。") }
+            guard ttl.utf8.count <= 8, let seconds = Int64(ttl) else { throw RedisFailure.invalidInput(localized("请输入整数秒。")) }
             return .expire(key, type, seconds)
         case .persist: return .expire(key, type, nil)
         }

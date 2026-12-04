@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import WorkbenchConnectors
 
 @MainActor @Observable
 final class APITabs {
@@ -21,7 +22,7 @@ final class APISession {
     private(set) var response: APITransport.Response?
     private(set) var verdicts: [APIVerdict] = []
     private(set) var extractedKeys: [String] = []
-    var notice: String?
+    var notice: LocalizedStringResource?
     var useCookies = false { didSet { if !useCookies { clearCookies() } } }
     private(set) var clientIdentity: APITransport.ClientIdentity?
     private var identityOrigin: Origin?
@@ -43,7 +44,7 @@ final class APISession {
         var draft = APIRequest(url: request.url)
         draft.auth = .init()
         let prepared = try APITransport.prepare(draft, environment: library.environment(environmentID)?.resolved() ?? [:])
-        guard let origin = Origin(prepared.urlRequest.url) else { throw APIProblem("先填写一个 HTTPS 请求地址，再选择证书。") }
+        guard let origin = Origin(prepared.urlRequest.url) else { throw APIProblem(localized: "先填写一个 HTTPS 请求地址，再选择证书。") }
         clientIdentity = identity
         identityOrigin = origin
     }
@@ -79,10 +80,10 @@ final class APISession {
                 response = result
                 verdicts = Self.check(request, result)
                 do { extractedKeys = try Self.extract(request, result).keys.sorted() }
-                catch { notice = Self.message(error) }
+                catch { notice = Self.messageResource(error) }
                 do { try library.record(request, status: result.statusCode) }
                 catch { if notice == nil { notice = "已收到响应，但未能写入本地历史。" } }
-            } catch { if generation == id && !Task.isCancelled { notice = Self.message(error) } }
+            } catch { if generation == id && !Task.isCancelled { notice = Self.messageResource(error) } }
         }
     }
 
@@ -118,7 +119,7 @@ final class APISession {
                         break
                     }
                 }
-            } catch { if generation == id && !Task.isCancelled { notice = Self.message(error) } }
+            } catch { if generation == id && !Task.isCancelled { notice = Self.messageResource(error) } }
         }
     }
 
@@ -132,7 +133,7 @@ final class APISession {
         let secret = try resolved.auth.secretID.flatMap(APISecrets.read)
         let prepared = try APITransport.prepare(resolved, environment: variables, authSecret: secret)
         if clientIdentity != nil, Origin(prepared.urlRequest.url) != identityOrigin {
-            throw APIProblem("请求来源已改变，请移除客户端证书或重新为此来源选择证书。")
+            throw APIProblem(localized: "请求来源已改变，请移除客户端证书或重新为此来源选择证书。")
         }
         return try await APITransport.send(prepared, cookieSession: useCookies ? cookies : nil, clientIdentity: clientIdentity)
     }
@@ -143,7 +144,17 @@ final class APISession {
     private static func extract(_ request: APIRequest, _ response: APITransport.Response) throws -> [String: String] {
         try APIAssertions.extract(request.extractions, body: response.body)
     }
-    static func message(_ error: Error) -> String { (error as? APIProblem)?.text ?? "操作未完成，请检查设置、文件或连接。" }
+    private static let genericError: LocalizedStringResource = "操作未完成，请检查设置、文件或连接。"
+
+    private static func messageResource(_ error: Error) -> LocalizedStringResource {
+        (error as? APIProblem)?.resource ?? genericError
+    }
+
+    static func message(_ error: Error, locale: Locale? = nil) -> String {
+        if let problem = error as? APIProblem, problem.resource == nil { return problem.text }
+        let resource = messageResource(error)
+        return locale.map { WorkbenchLocalization.string(resource, locale: $0) } ?? WorkbenchLocalization.string(resource)
+    }
 }
 
 struct APIRunRow: Identifiable {

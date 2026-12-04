@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import os
+import WorkbenchConnectors
 
 struct KafkaRow: Sendable {
     let kind: String
@@ -231,8 +232,9 @@ struct KafkaLaunch: Sendable {
 }
 
 private struct KafkaClientError: LocalizedError {
-    let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
+    private let message: LocalizedStringResource
+    var errorDescription: String? { WorkbenchLocalization.string(message) }
+    init(_ message: LocalizedStringResource) { self.message = message }
 
     static let requestLimit = Self("Kafka 请求无效或超过大小上限。")
     static let responseLimit = Self("Kafka 结果超过大小上限。请缩小查询范围；如果这是写入操作，请先刷新确认结果。")

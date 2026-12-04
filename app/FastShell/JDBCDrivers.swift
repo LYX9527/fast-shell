@@ -2,15 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import Security
-
-struct JDBCError: LocalizedError, Sendable {
-    let errorDescription: String?
-    let requiresEditRefresh: Bool
-    init(_ message: String, requiresEditRefresh: Bool = false) {
-        errorDescription = message
-        self.requiresEditRefresh = requiresEditRefresh
-    }
-}
+import WorkbenchConnectors
 
 struct JDBCArtifact: Sendable {
     let url: URL
@@ -42,10 +34,7 @@ struct JDBCArtifact: Sendable {
     }
 }
 
-/// Only engines verified against isolated databases appear in the product registry.
-enum JDBCEngine: String, Identifiable, CaseIterable, Codable, Sendable {
-    case postgres = "POSTGRES", mysql = "MYSQL", mariadb = "MARIADB", sqlite = "SQLITE"
-    var id: Self { self }
+extension JDBCEngine {
     var title: String { switch self { case .postgres: "PostgreSQL"; case .mysql: "MySQL"; case .mariadb: "MariaDB"; case .sqlite: "SQLite" } }
     var symbol: String { switch self { case .postgres: "cylinder.split.1x2"; case .mysql: "cylinder"; case .mariadb: "externaldrive"; case .sqlite: "cylinder.fill" } }
     var port: UInt16? { switch self { case .postgres: 5432; case .mysql, .mariadb: 3306; case .sqlite: nil } }
@@ -89,7 +78,7 @@ enum JDBCEngine: String, Identifiable, CaseIterable, Codable, Sendable {
 actor JDBCDriverStore {
     enum Status: Equatable, Sendable {
         case missing, ready, invalid
-        var title: String { switch self { case .missing: "未安装"; case .ready: "已安装"; case .invalid: "校验失败" } }
+        var title: String { switch self { case .missing: WorkbenchLocalization.string("未安装"); case .ready: WorkbenchLocalization.string("已安装"); case .invalid: WorkbenchLocalization.string("校验失败") } }
     }
 
     static let runtimeName = "Temurin 21.0.13.1+2"
@@ -159,7 +148,7 @@ actor JDBCDriverStore {
     }
 
     func install(_ engine: JDBCEngine?) async throws {
-        guard !installing else { throw JDBCError("已有驱动正在下载。") }
+        guard !installing else { throw JDBCError(localizing: "已有驱动正在下载。") }
         installing = true
         defer { installing = false }
         guard try status(engine) != .ready else { return }
@@ -189,10 +178,10 @@ actor JDBCDriverStore {
                 process.environment = ["PATH": "/usr/bin:/bin", "COPYFILE_DISABLE": "1"]
                 try process.run()
                 process.waitUntilExit()
-                guard process.terminationStatus == 0 else { throw JDBCError("无法解压已校验的 Java 运行时。") }
+                guard process.terminationStatus == 0 else { throw JDBCError(localizing: "无法解压已校验的 Java 运行时。") }
             }.value
             install = stage.url.appendingPathComponent(Self.runtimeFolder, isDirectory: true)
-            guard Self.verifyRuntime(install) else { throw JDBCError("Java 运行时签名或版本不符。") }
+            guard Self.verifyRuntime(install) else { throw JDBCError(localizing: "Java 运行时签名或版本不符。") }
         }
         try Task.checkCancellation()
         if try status(engine) == .missing { try FileManager.default.moveItem(at: install, to: target) }
@@ -200,44 +189,29 @@ actor JDBCDriverStore {
     }
 
     func remove(_ engine: JDBCEngine?) throws {
-        guard !installing else { throw JDBCError("请等待安装完成。") }
+        guard !installing else { throw JDBCError(localizing: "请等待安装完成。") }
         if try status(engine) != .missing { try FileManager.default.removeItem(at: location(engine)) }
     }
 
     func executable(for engine: JDBCEngine, bridge: URL? = nil) throws -> JDBCLaunch {
         guard try status(nil) == .ready, try status(engine) == .ready else {
-            throw JDBCError("Java 运行时或此数据库的 JDBC 驱动未安装或校验失败。请打开「驱动管理」。")
+            throw JDBCError(localizing: "Java 运行时或此数据库的 JDBC 驱动未安装或校验失败。请打开「驱动管理」。")
         }
         guard let bridge = bridge ?? Bundle.main.url(forResource: "FastShellJDBC", withExtension: "jar") else {
-            throw JDBCError("缺少 FastShell JDBC 工作进程。请重新安装应用。")
+            throw JDBCError(localizing: "缺少 FastShell JDBC 工作进程。请重新安装应用。")
         }
         let directory = try location(engine)
         let jars = [bridge] + engine.artifacts.map { directory.appendingPathComponent($0.filename) }
-        guard jars.allSatisfy({ !$0.path.contains(":") }) else { throw JDBCError("JDBC 工作进程路径不能包含冒号。") }
+        guard jars.allSatisfy({ !$0.path.contains(":") }) else { throw JDBCError(localizing: "JDBC 工作进程路径不能包含冒号。") }
         return JDBCLaunch(java: try location(nil).appendingPathComponent("Contents/Home/bin/java"),
                           classpath: jars.map(\.path).joined(separator: ":"), engine: engine)
     }
 }
 
-struct JDBCLaunch: Sendable {
-    let java: URL
-    let classpath: String
-    let engine: JDBCEngine
-}
-
-final class JDBCScratch: @unchecked Sendable {
-    let url: URL
-    init(parent: URL = FileManager.default.temporaryDirectory, prefix: String = "fastshell-jdbc") throws {
-        var bytes = Array(parent.appendingPathComponent(prefix + ".XXXXXX").path.utf8CString)
-        guard let path = mkdtemp(&bytes) else { throw JDBCError("无法建立私有临时目录。") }
-        url = URL(fileURLWithPath: String(cString: path), isDirectory: true)
-    }
-    deinit { try? FileManager.default.removeItem(at: url) }
-}
 
 enum JDBCDownload {
     static func get(_ artifact: JDBCArtifact, into file: URL) async throws {
-        guard artifact.url.scheme == "https" else { throw JDBCError("驱动下载只允许 HTTPS。") }
+        guard artifact.url.scheme == "https" else { throw JDBCError(localizing: "驱动下载只允许 HTTPS。") }
         let config = URLSessionConfiguration.ephemeral
         config.tlsMinimumSupportedProtocolVersion = .TLSv12
         config.httpShouldSetCookies = false
@@ -252,7 +226,7 @@ enum JDBCDownload {
         let (temp, response) = try await session.download(from: artifact.url)
         defer { try? FileManager.default.removeItem(at: temp) }
         guard (response as? HTTPURLResponse)?.statusCode == 200, artifact.valid(at: temp) else {
-            throw JDBCError("下载文件与发布清单不一致，未安装任何内容。")
+            throw JDBCError(localizing: "下载文件与发布清单不一致，未安装任何内容。")
         }
         try FileManager.default.moveItem(at: temp, to: file)
     }

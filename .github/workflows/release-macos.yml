@@ -46,7 +46,12 @@ jobs:
           architecture: arm64
 
       - name: Install pinned Rust toolchain
-        run: rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-darwin
+        run: rustup toolchain install --profile minimal --target aarch64-apple-darwin --no-self-update
+
+      - name: Build the local-only Rust core
+        env:
+          FASTSHELL_EXPERIMENTAL_SSH: '0'
+        run: bash scripts/build-rust-macos.sh
 
       - name: Build FastShell
         env:

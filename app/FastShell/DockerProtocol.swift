@@ -2,13 +2,14 @@ import Darwin
 import Foundation
 
 struct DockerProblem: LocalizedError {
-    let message: String
+    private let resource: LocalizedStringResource
+    var message: String { WorkbenchLocalization.string(resource) }
     var errorDescription: String? { message }
-    init(_ message: String) { self.message = message }
+    init(_ resource: LocalizedStringResource) { self.resource = resource }
     static let invalid = Self("Docker 响应无效、过大，或当前账户无法读取容器。")
 }
 
-enum DockerSocket: String {
+enum DockerSocket: String, Sendable {
     case system, rootless
 
     init(_ bytes: [UInt8]) throws {
@@ -19,12 +20,12 @@ enum DockerSocket: String {
     }
 }
 
-enum DockerState: String {
+enum DockerState: String, Sendable {
     case created, running, paused, restarting, removing, exited, dead, unknown
 
     init(_ raw: String) { self = Self(rawValue: raw) ?? .unknown }
 
-    var caption: String {
+    var caption: LocalizedStringResource {
         switch self {
         case .created: "未启动"
         case .running: "运行中"
@@ -46,12 +47,12 @@ enum DockerState: String {
     }
 }
 
-enum DockerChange: Equatable {
+enum DockerChange: Equatable, Sendable {
     case start, stop
-    var title: String { self == .start ? "启动" : "停止" }
+    var title: LocalizedStringResource { self == .start ? "启动" : "停止" }
 }
 
-struct DockerContainer: Identifiable {
+struct DockerContainer: Identifiable, Sendable {
     let id: String
     let name: String
     private(set) var state: DockerState
@@ -110,7 +111,7 @@ struct DockerPage {
 }
 
 /// A source recorded by Docker Compose, used only as a path on the SFTP channel.
-struct DockerComposePath: Identifiable, Equatable {
+struct DockerComposePath: Identifiable, Equatable, Sendable {
     let path: String
     let directory: String
     let name: String
@@ -182,19 +183,35 @@ struct DockerDetailCache {
     }
 }
 
-struct DockerDetails {
+struct DockerDetails: Sendable {
     struct Port: Identifiable {
         let id: String
         let containerPort: UInt16
         let proto: String
-        let bindings: [String]
+        fileprivate let bindings: [Endpoint]
         var label: String { "\(containerPort)/\(proto)" }
-        var displayLines: [String] {
-            if bindings.isEmpty { return ["\(label) 未发布"] }
+
+        var displayLines: [String] { displayLines(locale: nil) }
+
+        func displayLines(locale: Locale?) -> [String] {
+            func localized(_ resource: LocalizedStringResource) -> String {
+                if let locale { return WorkbenchLocalization.string(resource, locale: locale) }
+                return WorkbenchLocalization.string(resource)
+            }
+            if bindings.isEmpty { return [localized("\(label) 未发布")] }
             let destination = proto == "tcp" ? String(containerPort) : label
-            return bindings.map { "\($0):\(destination)" }
+            return bindings.map { endpoint in
+                let port = endpoint.port ?? localized("自动分配")
+                let address = endpoint.host.map { "\($0):\(port)" } ?? port
+                return "\(address):\(destination)"
+            }
         }
     }
+    fileprivate struct Endpoint: Hashable {
+        let host: String?
+        let port: String?
+    }
+
     private struct Wire: Decodable {
         struct Binding: Decodable {
             let hostIP: String
@@ -228,7 +245,7 @@ struct DockerDetails {
             let fields = key.split(separator: "/", omittingEmptySubsequences: false)
             guard fields.count == 2, let port = Self.portNumber(fields[0]), ["tcp", "udp", "sctp"].contains(fields[1]),
                   (bindings?.count ?? 0) <= 32 else { throw DockerProblem.invalid }
-            var seen = Set<String>()
+            var seen = Set<Endpoint>()
             let endpoints = try (bindings ?? []).map(Self.binding).filter { seen.insert($0).inserted }
             return Port(id: key, containerPort: port, proto: String(fields[1]), bindings: endpoints)
         }.sorted { $0.containerPort == $1.containerPort ? $0.proto < $1.proto : $0.containerPort < $1.containerPort }
@@ -240,15 +257,15 @@ struct DockerDetails {
         return port
     }
 
-    private static func binding(_ item: Wire.Binding) throws -> String {
+    private static func binding(_ item: Wire.Binding) throws -> Endpoint {
         var ipv4 = in_addr(), ipv6 = in6_addr()
         let host = item.hostIP
         let v6 = host.utf8.count < 46 && !host.utf8.contains(0) && inet_pton(AF_INET6, host, &ipv6) == 1
         guard host.isEmpty || v6 || (host.utf8.count < 16 && !host.utf8.contains(0) && inet_pton(AF_INET, host, &ipv4) == 1) else {
             throw DockerProblem.invalid
         }
-        let port: String
-        if item.hostPort.isEmpty || item.hostPort == "0" { port = "自动分配" }
+        let port: String?
+        if item.hostPort.isEmpty || item.hostPort == "0" { port = nil }
         else {
             let values = item.hostPort.split(separator: "-", omittingEmptySubsequences: false)
             guard (1...2).contains(values.count), let first = portNumber(values[0]),
@@ -256,7 +273,7 @@ struct DockerDetails {
             port = item.hostPort
         }
         let wildcardV6 = v6 && withUnsafeBytes(of: &ipv6) { $0.allSatisfy { $0 == 0 } }
-        if host.isEmpty || host == "0.0.0.0" || wildcardV6 { return port }
-        return v6 ? "[\(host)]:\(port)" : "\(host):\(port)"
+        if host.isEmpty || host == "0.0.0.0" || wildcardV6 { return Endpoint(host: nil, port: port) }
+        return Endpoint(host: v6 ? "[\(host)]" : host, port: port)
     }
 }

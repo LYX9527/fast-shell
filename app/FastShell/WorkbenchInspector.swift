@@ -1,0 +1,429 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+import WorkbenchUI
+
+extension WorkbenchView {
+    func setInspector(_ open: Bool) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { inspectorOpen = open }
+    }
+
+    func setTerminalInspector(tools: Bool? = nil, sftp: Bool? = nil) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+            if let tools { terminalToolsEnabled = tools }
+            if let sftp { terminalSFTPEnabled = sftp }
+            if tools == true || sftp == true { inspectorOpen = true }
+        }
+    }
+
+    var terminalInspectorMenu: some View {
+        WorkbenchMenuButton(label: localized("右栏布局"), items: {
+            [WorkbenchPopupItem(localized("连接工具"), icon: "info.circle", checked: terminalToolsEnabled) {
+                setTerminalInspector(tools: !terminalToolsEnabled)
+            }, WorkbenchPopupItem(localized("SFTP 文件区"), icon: "folder", checked: terminalSFTPEnabled) {
+                setTerminalInspector(sftp: !terminalSFTPEnabled)
+            }, WorkbenchPopupItem(localized("恢复默认布局"), icon: "arrow.counterclockwise", separator: true) {
+                setTerminalInspector(tools: true, sftp: true)
+            }]
+        }) {
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                .frame(width: 19, height: 27)
+        }
+        .buttonStyle(WorkbenchButton(ink: muted))
+    }
+    var canToggleInspector: Bool {
+        activePage == .database || activePage == .vectorDB ||
+            (activePage == .terminal && (terminalToolsEnabled || terminalSFTPEnabled))
+    }
+
+    var showsInspector: Bool { inspectorOpen && canToggleInspector }
+    private var showsTerminalTools: Bool { activePage == .terminal && inspectorOpen && terminalToolsEnabled }
+    private var showsTerminalSFTP: Bool { activePage == .terminal && inspectorOpen && terminalSFTPEnabled }
+
+    @ViewBuilder var workInspector: some View {
+        if activePage == .database {
+            JDBCObjectInspector(session: databaseSession)
+        } else if activePage == .vectorDB {
+            VectorDBInspector(session: vectorDBSession)
+        } else if activePage == .terminal { inspector }
+    }
+    var inspector: some View {
+        GeometryReader { proxy in
+            let remote = selected.flatMap { $0.phase == .active ? $0.profile : nil }
+            let remoteID = remote == nil ? nil : selectedID
+            let docker = terminalToolsEnabled ? remoteID.map { panels.docker(for: $0) } : nil
+            let fraction: CGFloat = remote == nil ? 0.50 : 0.64
+            let detailsLimit: CGFloat = remote == nil || forwarding ? 475 : 540
+            let detailsHeight = min(proxy.size.height - 126, min(detailsLimit, proxy.size.height * fraction))
+            VStack(spacing: 0) {
+                if terminalToolsEnabled {
+                    terminalTools(remote: remote, remoteID: remoteID, docker: docker,
+                                  compactTabs: docker?.socket != nil && proxy.size.width < 284)
+                        .frame(height: terminalSFTPEnabled ? max(100, detailsHeight) : nil)
+                }
+                if terminalToolsEnabled && terminalSFTPEnabled { rule }
+                // Keep this view in the same slot so resizing or hiding the tools doesn't reset the browser UI.
+                terminalFiles(remote: remote, remoteID: remoteID)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .frame(height: terminalSFTPEnabled ? nil : 0, alignment: .top)
+                    .clipped().allowsHitTesting(showsTerminalSFTP).accessibilityHidden(!showsTerminalSFTP)
+            }
+            .task(id: showsTerminalTools ? remoteID : nil) {
+                if showsTerminalTools, let remoteID, let docker {
+                    docker.detect(model: model, session: remoteID)
+                }
+            }
+        }
+        .font(.system(size: 11)).background(surface)
+        .accessibilityElement(children: .contain).accessibilityLabel("终端右栏")
+    }
+
+    private func terminalTools(remote: ConnectionProfile?, remoteID: UInt64?, docker: DockerInspectorSession?,
+                               compactTabs: Bool) -> some View {
+        let showsDocker = remoteID != nil && dockerInspectorSession == remoteID && docker?.socket != nil
+        return VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                inspectorTab(localized("连接详情"), symbol: "info.circle", selected: !forwarding && !showsDocker, compact: compactTabs) {
+                    forwarding = false; dockerInspectorSession = nil
+                }
+                inspectorTab(localized("端口转发"), symbol: "arrow.left.arrow.right", selected: forwarding, compact: compactTabs) {
+                    forwarding = true; dockerInspectorSession = nil
+                }
+                if let remoteID, docker?.socket != nil {
+                    inspectorTab(localized("Docker 容器"), symbol: "shippingbox", selected: showsDocker) {
+                        forwarding = false; dockerInspectorSession = remoteID
+                    }
+                }
+                Spacer(minLength: 0)
+                iconButton("xmark", localized("隐藏连接工具"), size: 24) { setTerminalInspector(tools: false) }
+            }.padding(.horizontal, 7).frame(height: 35)
+            rule
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    if showsDocker, let docker, let session = remoteID, let remote {
+                        DockerInspector(model: model, session: session, host: remote.name, docker: docker,
+                                        isCurrent: { showsTerminalTools && model.selected(in: windowID)?.id == session && model.hasRemoteSession(session) },
+                                        locate: { file in
+                                            guard model.selected(in: windowID)?.id == session, model.hasRemoteSession(session) else { return }
+                                            setTerminalInspector(sftp: true)
+                                            panels.files(for: session).locateComposeFile(file)
+                                        }).id(session)
+                    } else if forwarding {
+                        if let tab = selected, let profile = tab.profile {
+                            ForwardingPanel(model: model, session: tab.id, profile: profile, visible: showsTerminalTools)
+                                .id(tab.id)
+                        } else {
+                            Text("端口转发只用于 SSH 会话。").foregroundStyle(muted)
+                        }
+                    } else if let profile = previewedProfile {
+                        SavedProfileDetails(profile: profile, groupName: groupName(for: .ssh(profile)),
+                                            visible: showsTerminalTools, credentialVersion: model.passwordChange,
+                                            canConnect: model.sshAvailable && model.controlsEnabled && !busy,
+                                            plan: { try await store.connectionPlan(for: profile) },
+                                            checkPassword: {
+                                                let via = try await Array(store.connectionPlan(for: profile).dropLast())
+                                                return try await store.containsPassword(for: profile, via: via)
+                                            }, readPassword: {
+                                                let via = try await Array(store.connectionPlan(for: profile).dropLast())
+                                                return try await store.readPassword(for: profile, via: via)
+                                            },
+                                            connect: { connect(profile) },
+                                            edit: { draft = ProfileDraft(profile) },
+                                            forget: { forgetCandidate = profile })
+                            .id(profile.id)
+                    } else if let tab = selected {
+                        sessionDetails(tab)
+                    } else {
+                        Text("连接后在这里查看主机与会话。").foregroundStyle(muted)
+                    }
+                    if !showsDocker, let remote, let session = remoteID {
+                        rule.padding(.vertical, 4)
+                        ServerResourcesPanel(model: model, session: session, hostName: remote.name,
+                                             visible: showsTerminalTools, sampler: panels.sampler(for: session))
+                            .id(session)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(11)
+            }
+        }
+    }
+
+    @ViewBuilder private func terminalFiles(remote: ConnectionProfile?, remoteID: UInt64?) -> some View {
+        if let remote, let session = remoteID {
+            RemoteFilesPanel(model: model, session: session, hostName: remote.name, profileID: remote.id,
+                             visible: showsTerminalSFTP, browser: panels.files(for: session),
+                             terminalReport: selected?.surface.directoryReport,
+                             terminalDirectory: {
+                                 guard let tab = model.selected(in: windowID), tab.id == session else { return nil }
+                                 return tab.surface.directoryHint(for: remote.user)
+                             }, trackTerminalPrompt: { enabled in
+                                 selected?.surface.trackPromptDirectory(for: enabled ? remote.user : nil)
+                             })
+                .id(session)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("SFTP").font(.system(size: 12, weight: .semibold)).padding(.horizontal, 9).frame(height: 35)
+                rule
+                Text("连接 SSH 后可浏览远端文件。").foregroundStyle(muted).padding(10)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    @ViewBuilder private func sessionDetails(_ tab: SessionTab) -> some View {
+        let hop = inspectedHop.flatMap { $0.session == tab.id && tab.route.indices.contains($0.index) ? $0.index : nil }
+            ?? tab.route.indices.last
+        let endpoint = hop.map { tab.route[$0] }
+        HStack(spacing: 7) {
+            ServerIconBadge(preset: endpoint?.icon)
+            Text(endpoint?.name ?? tab.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+            Spacer(minLength: 0)
+            if tab.profile != nil, tab.phase == .active || !tab.phase.canStop && tab.phase != .closing {
+                iconButton("arrow.clockwise", localized("重新连接"), size: 24) {
+                    if tab.phase == .active { reconnectCandidate = tab.id }
+                    else { model.reconnect(tab.id) }
+                }.disabled(!model.controlsEnabled)
+            }
+            if tab.phase.canStop {
+                iconButton("stop.circle", tab.profile == nil ? localized("结束 Shell") : (tab.shellOpened ? localized("断开连接") : localized("取消连接")), size: 24) {
+                    model.stop(tab.id)
+                }.disabled(!model.controlsEnabled)
+            }
+        }
+        let location = endpoint?.address ?? (tab.restoredEntry?.profileID == nil ? localized("此 Mac") : localized("已保存的连接"))
+        Text(verbatim: location).font(.system(size: 11, design: .monospaced)).foregroundStyle(muted)
+            .lineLimit(1).truncationMode(.middle).help(location)
+        rule.padding(.vertical, 3)
+        VStack(alignment: .leading, spacing: 7) {
+            if let hop {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    inspectorField(localized("角色")) { Text(hop == tab.route.count - 1 ? localized("最终主机") : localized("跳板 \(hop + 1)")) }
+                    inspectorField(localized("主机信任")) {
+                        if hop == tab.hop && tab.rejectedKey != nil { Text("密钥不符") }
+                        else if tab.hopKeys[hop] != nil { Label("已核对", systemImage: "checkmark").foregroundStyle(good) }
+                        else { Text("尚未核对") }
+                    }
+                }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                inspectorField(localized("会话")) { Text(tab.phase.caption) }
+                inspectorField(localized("编码")) { Text("UTF-8").monospaced() }
+            }
+            if let failure = tab.failure {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: "\(failure.stage) · \(failure.hop)").foregroundStyle(PanelPalette.warning)
+                    Text(verbatim: failure.reason).foregroundStyle(muted)
+                    if tab.shellOpened { Text("终端中的输出仍可查看。").foregroundStyle(muted) }
+                }.fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                if tab.previousTerminal != nil {
+                    WorkbenchAction("上次输出", compact: true) { previousOutput = tab }
+                }
+                if tab.profile != nil, tab.phase == .active {
+                    WorkbenchAction("复制 tmux 附着命令", compact: true) {
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.clearContents()
+                        if pasteboard.setString("tmux attach-session", forType: .string) {
+                            toasts.show(.copied(localized("已复制 tmux 附着命令")))
+                        }
+                    }.help("粘贴到远端 Shell 后可附着已有 tmux 会话。FastShell 不会代你执行。")
+                }
+            }
+        }
+    }
+
+    private func inspectorField<Content: View>(_ label: String, @ViewBuilder value: () -> Content) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(label).foregroundStyle(muted).fixedSize()
+            value().lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func inspectorTab(_ title: String, symbol: String, selected: Bool, compact: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Group {
+                if compact { Image(systemName: symbol).frame(minWidth: 14) }
+                else { Label(title, systemImage: symbol) }
+            }.font(.system(size: 11)).lineLimit(1).padding(.horizontal, 7).frame(height: 25)
+        }
+        .buttonStyle(WorkbenchButton(ink: selected ? Color(rgb: 0xedc6b4) : muted,
+                                     fill: selected ? Color(rgb: 0x3d322e) : .clear))
+        .help(title).accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct SavedProfileDetails: View {
+    @Environment(\.workbenchToast) private var toasts
+    let profile: ConnectionProfile
+    let groupName: String
+    let visible: Bool
+    let credentialVersion: UUID
+    let canConnect: Bool
+    let plan: () async throws -> [ConnectionProfile]
+    let checkPassword: () async throws -> Bool
+    let readPassword: () async throws -> String?
+    let connect: () -> Void
+    let edit: () -> Void
+    let forget: () -> Void
+    @Environment(\.locale) private var locale
+    @State private var passwordStatus: Bool?
+    @State private var routeLabel: String?
+    @State private var passwordMessage: String?
+    @State private var revealedPassword: String?
+    @State private var revealRequest: UUID?
+    @State private var copyRequest: UUID?
+
+    private struct CredentialIdentity: Equatable {
+        let profile: ConnectionProfile
+        let version: UUID
+    }
+
+    private var credentialIdentity: CredentialIdentity { .init(profile: profile, version: credentialVersion) }
+    private let muted = Color(rgb: 0xb9b5bf)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label { Text(profile.name) } icon: { ServerIconBadge(preset: profile.icon) }
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(Color(rgb: 0xece9ee))
+            Text("已保存的连接配置").foregroundStyle(Color(rgb: 0xb9b5bf))
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                field(WorkbenchLocalization.string("分组"), groupName)
+                field(WorkbenchLocalization.string("主机"), profile.host, monospaced: true)
+                field(WorkbenchLocalization.string("端口"), String(profile.port), monospaced: true)
+                field(WorkbenchLocalization.string("用户名"), profile.user, monospaced: true)
+                field(WorkbenchLocalization.string("认证方式", locale: locale),
+                      WorkbenchLocalization.string(profile.authentication.title, locale: locale))
+                if let routeLabel { field(WorkbenchLocalization.string("路线"), routeLabel) }
+            }
+            if profile.authentication == .password {
+                credentialRow
+            }
+            HStack(spacing: 6) {
+                WorkbenchAction("连接", primary: true, action: connect).disabled(!canConnect)
+                WorkbenchAction("编辑", action: edit)
+                if passwordStatus == true {
+                    WorkbenchAction("移除密码", action: forget).help("移除此连接已保存的密码")
+                }
+            }
+        }
+        .onChange(of: credentialIdentity) { _, _ in resetCredential() }
+        .onChange(of: visible) { _, visible in if !visible { hideSecret() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in hideSecret() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in hideSecret() }
+        .onDisappear { resetCredential() }
+        .task(id: credentialIdentity) { await refreshPasswordStatus() }
+        .task(id: revealRequest) { if let revealRequest { await revealPassword(revealRequest) } }
+        .task(id: copyRequest) { if let copyRequest { await copyPassword(copyRequest) } }
+    }
+
+    private var credentialRow: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("密码").foregroundStyle(muted)
+            if passwordStatus == true {
+                HStack(spacing: 5) {
+                    if let revealedPassword {
+                        ScrollView(.horizontal) {
+                            Text(verbatim: revealedPassword).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        }.scrollIndicators(.hidden).privacySensitive()
+                    } else {
+                        Text("••••••••").frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityLabel("已隐藏的密码")
+                    }
+                    credentialButton(revealRequest == nil ? "eye" : "eye.slash",
+                                     revealRequest == nil ? WorkbenchLocalization.string("显示密码") : WorkbenchLocalization.string("隐藏密码")) {
+                        passwordMessage = nil
+                        if revealRequest == nil { revealRequest = UUID() }
+                        else { hideSecret() }
+                    }
+                    credentialButton("doc.on.doc", WorkbenchLocalization.string("复制密码")) { copyRequest = UUID() }
+                }
+                .font(.system(size: 11, design: .monospaced))
+                .padding(.leading, 8).padding(.trailing, 3).frame(height: 30)
+                .background(Color(rgb: 0x212123), in: RoundedRectangle(cornerRadius: 5))
+                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Color(rgb: 0x4c4854)).allowsHitTesting(false) }
+            } else if passwordMessage == nil {
+                Text(passwordStatus == false ? WorkbenchLocalization.string("未保存") : WorkbenchLocalization.string("正在读取…")).foregroundStyle(muted)
+            }
+            if let passwordMessage {
+                Text(passwordMessage).foregroundStyle(muted)
+            }
+        }
+    }
+
+    private func credentialButton(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 11)).frame(width: 24, height: 24)
+        }
+        .buttonStyle(WorkbenchButton(ink: Color(rgb: 0xb8a7d9)))
+        .tint(Color(rgb: 0xb8a7d9)).help(title).accessibilityLabel(title)
+    }
+
+    private func refreshPasswordStatus() async {
+        do {
+            let route = try await plan()
+            guard !Task.isCancelled else { return }
+            routeLabel = route.count > 1 ? route.map(\.name).joined(separator: " → ") : nil
+            guard profile.authentication == .password else { return }
+            let exists = try await checkPassword()
+            guard !Task.isCancelled else { return }
+            passwordStatus = exists
+        } catch {
+            guard !Task.isCancelled else { return }
+            passwordMessage = WorkbenchLocalization.string("无法读取密码记录。")
+        }
+    }
+
+    private func revealPassword(_ request: UUID) async {
+        let password = try? await readPassword()
+        guard !Task.isCancelled, revealRequest == request else { return }
+        guard let password else {
+            passwordMessage = WorkbenchLocalization.string("无法解密密码。请重新登录并保存。")
+            revealRequest = nil
+            return
+        }
+        revealedPassword = password
+        try? await Task.sleep(for: .seconds(30))
+        guard !Task.isCancelled, revealRequest == request else { return }
+        revealedPassword = nil
+        revealRequest = nil
+    }
+
+    private func copyPassword(_ request: UUID) async {
+        let password = try? await readPassword()
+        guard !Task.isCancelled, copyRequest == request else { return }
+        copyRequest = nil
+        guard let password else {
+            passwordMessage = WorkbenchLocalization.string("无法解密密码。请重新登录并保存。")
+            return
+        }
+        guard SavedPasswordClipboard.copy(password) else {
+            passwordMessage = WorkbenchLocalization.string("未能写入剪贴板。")
+            return
+        }
+        passwordMessage = nil
+        toasts?.show(.copied(WorkbenchLocalization.string("已复制密码")))
+    }
+
+    private func hideSecret() {
+        revealedPassword = nil
+        revealRequest = nil
+        copyRequest = nil
+    }
+
+    private func resetCredential() {
+        hideSecret()
+        passwordStatus = nil
+        passwordMessage = nil
+    }
+
+    private func field(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
+        GridRow(alignment: .top) {
+            Text(label).foregroundStyle(Color(rgb: 0xb9b5bf)).fixedSize()
+            Text(value).font(.system(size: 11, design: monospaced ? .monospaced : .default))
+                .textSelection(.enabled)
+        }
+    }
+}

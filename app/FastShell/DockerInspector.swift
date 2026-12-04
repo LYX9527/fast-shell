@@ -1,9 +1,12 @@
 import FastShellCore
 import SwiftUI
+import WorkbenchCore
 
 @MainActor @Observable
 final class DockerInspectorSession {
-    private(set) var socket: DockerSocket?
+    private var connection: DockerConnectorSession?
+    private var cursor: DockerConnectorSession.Cursor?
+    var socket: DockerSocket? { connection?.socket }
     private(set) var busy = false
     private(set) var rows: [DockerContainer] = []
     private(set) var hasMore = false
@@ -32,9 +35,10 @@ final class DockerInspectorSession {
         // Admission failures aren't evidence Docker is missing. Briefly retry read-only detection.
         for _ in 0..<4 {
             do {
-                let bytes = try await model.sshTool(session, operation: FS_SSH_DOCKER_PROBE)
-                try Task.checkCancellation()
-                socket = try DockerSocket(bytes)
+                let connector = try WorkbenchConnectorCatalog.require(DockerConnector.self)
+                let connection = try await connector.connect((model, session), credential: ())
+                guard !Task.isCancelled else { connection.close(); throw CancellationError() }
+                self.connection = connection
                 return
             } catch let error as WorkspaceModel.ToolFailure where error.admissionStatus == FS_LIMIT || error.admissionStatus == FS_BUSY {
                 guard (try? await Task.sleep(for: .milliseconds(350))) != nil else { break }
@@ -51,23 +55,22 @@ final class DockerInspectorSession {
     }
 
     func refresh(model: WorkspaceModel, session: UInt64) {
-        run(model: model, session: session) { socket in
-            try await self.refreshPage(model: model, session: session, socket: socket)
+        run(model: model, session: session) { connection in
+            try await self.refreshPage(connection)
         }
     }
 
     func more(model: WorkspaceModel, session: UInt64) {
-        guard hasMore, rows.count < DockerPage.limit, let last = rows.last?.id else { return }
-        run(model: model, session: session) { socket in
-            let bytes = try await model.sshTool(session, operation: FS_SSH_DOCKER_LIST, path: String(self.rows.count), other: socket.rawValue)
-            try Task.checkCancellation()
-            let page = try DockerPage(bytes, after: last)
+        guard let cursor else { return }
+        run(model: model, session: session) { connection in
+            let page = try await connection.listObjects((), after: cursor)
             let ids = Set(self.rows.map(\.id))
             guard !page.items.isEmpty, !page.items.contains(where: { ids.contains($0.id) }) else {
                 throw DockerProblem("容器列表已变化，请刷新后继续。")
             }
             self.rows += page.items
-            self.hasMore = page.hasMore
+            self.cursor = page.next
+            self.hasMore = page.next != nil || page.limited
         }
     }
 
@@ -80,42 +83,49 @@ final class DockerInspectorSession {
     private func readSelected(model: WorkspaceModel, session: UInt64) {
         guard let id = cache.needsRead else { return }
         if busy { queuedRead = true; return }
-        run(model: model, session: session) { socket in
-            try await self.inspect(id, model: model, session: session, socket: socket)
+        run(model: model, session: session) { connection in
+            try await self.inspect(id, connection: connection)
         }
     }
 
     func change(_ change: DockerChange, id: String, model: WorkspaceModel, session: UInt64) {
         guard id == selectedID, details?.state.change == change else { return }
-        run(model: model, session: session) { socket in
+        run(model: model, session: session) { connection in
             self.cache.invalidate(id) // Don't offer the old action after an unconfirmed outcome.
-            let result: [UInt8]
+            let result: DockerConnectorSession.ChangeResult
             do {
-                result = try await model.sshTool(session, operation: change == .start ? FS_SSH_DOCKER_START : FS_SSH_DOCKER_STOP,
-                                                 path: id, other: socket.rawValue)
+                result = try await connection.performOperation(.init(change: change, id: id))
             } catch is CancellationError { throw CancellationError() }
             catch {
-                throw DockerProblem("无法确认容器已\(change.title)。请先刷新，核对远端状态后再试。")
+                throw DockerProblem(change == .start
+                    ? "无法确认容器已启动。请先刷新，核对远端状态后再试。"
+                    : "无法确认容器已停止。请先刷新，核对远端状态后再试。")
             }
             try Task.checkCancellation()
-            switch String(decoding: result, as: UTF8.self) {
-            case "ok\n": self.note = "已\(change.title)容器。"
-            case "stale\n": self.note = "容器状态已变化，没有执行\(change.title)。"
-            default: throw DockerProblem("Docker 未返回有效结果。请刷新后核对状态。")
+            switch result {
+            case .applied:
+                self.note = WorkbenchLocalization.string(change == .start ? "已启动容器。" : "已停止容器。")
+            case .stale:
+                self.note = WorkbenchLocalization.string(change == .start
+                    ? "容器状态已变化，没有执行启动。" : "容器状态已变化，没有执行停止。")
+            case .invalidReply: throw DockerProblem("Docker 未返回有效结果。请刷新后核对状态。")
             }
             // Keep the selection even on later pages. A refresh failure must not
             // turn an acknowledged change into an apparent mutation failure.
-            try await self.inspect(id, model: model, session: session, socket: socket)
+            try await self.inspect(id, connection: connection)
         }
     }
 
     func stop() {
         probe?.cancel()
         task?.cancel()
+        connection?.close()
+        connection = nil
+        cursor = nil
     }
 
-    private func run(model: WorkspaceModel, session: UInt64, _ body: @escaping @MainActor (DockerSocket) async throws -> Void) {
-        guard !busy, model.hasRemoteSession(session), let socket else { return }
+    private func run(model: WorkspaceModel, session: UInt64, _ body: @escaping @MainActor (DockerConnectorSession) async throws -> Void) {
+        guard !busy, model.hasRemoteSession(session), let connection else { return }
         busy = true
         issue = nil
         note = nil
@@ -130,7 +140,7 @@ final class DockerInspectorSession {
             }
             do {
                 try Task.checkCancellation()
-                try await body(socket)
+                try await body(connection)
             } catch {
                 guard !Task.isCancelled, model.hasRemoteSession(session) else { return }
                 issue = (error as? DockerProblem)?.message ?? (error as? WorkspaceModel.ToolFailure)?.message ?? DockerProblem.invalid.message
@@ -138,21 +148,18 @@ final class DockerInspectorSession {
         }
     }
 
-    private func refreshPage(model: WorkspaceModel, session: UInt64, socket: DockerSocket) async throws {
-        let bytes = try await model.sshTool(session, operation: FS_SSH_DOCKER_LIST, path: "0", other: socket.rawValue)
-        try Task.checkCancellation()
-        let page = try DockerPage(bytes, after: nil)
+    private func refreshPage(_ connection: DockerConnectorSession) async throws {
+        let page = try await connection.listObjects((), after: nil)
         rows = page.items
-        hasMore = page.hasMore
+        cursor = page.next
+        hasMore = page.next != nil || page.limited
         loaded = true
         cache.refreshed(rows)
-        if let id = selectedID { try await inspect(id, model: model, session: session, socket: socket) }
+        if let id = selectedID { try await inspect(id, connection: connection) }
     }
 
-    private func inspect(_ id: String, model: WorkspaceModel, session: UInt64, socket: DockerSocket) async throws {
-        let bytes = try await model.sshTool(session, operation: FS_SSH_DOCKER_INSPECT, path: id, other: socket.rawValue)
-        try Task.checkCancellation()
-        let inspected = try DockerDetails(bytes, id: id)
+    private func inspect(_ id: String, connection: DockerConnectorSession) async throws {
+        let inspected = try await connection.readDetail(id)
         cache.store(inspected, for: id)
         if let row = rows.firstIndex(where: { $0.id == id }) { rows[row].updateState(inspected.state) }
     }
@@ -160,6 +167,12 @@ final class DockerInspectorSession {
 
 @MainActor
 struct DockerInspector: View {
+    @Environment(\.locale) private var locale
+
+    private func localized(_ resource: LocalizedStringResource) -> String {
+        WorkbenchLocalization.string(resource, locale: locale)
+    }
+
     let model: WorkspaceModel
     let session: UInt64
     let host: String
@@ -218,20 +231,23 @@ struct DockerInspector: View {
         .onAppear { docker.appear(model: model, session: session) }
         .alert("更改容器状态？", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                presenting: pending) { request in
-            Button(request.change.title, role: request.change == .stop ? .destructive : nil) {
+            Button(localized(request.change.title), role: request.change == .stop ? .destructive : nil) {
                 guard isCurrent() else { return }
                 docker.change(request.change, id: request.container.id, model: model, session: session)
             }
             Button("取消", role: .cancel) {}
         } message: { request in
-            Text("在「\(host)」上\(request.change.title)容器「\(request.container.name)」（\(request.container.id.prefix(12))）？" +
-                 (request.change == .stop ? " Docker 将按此容器的配置等待退出，超时后可能强制停止。" : ""))
+            let name = request.container.name
+            let id = String(request.container.id.prefix(12))
+            Text(request.change == .start
+                 ? "在「\(host)」上启动容器「\(name)」（\(id)）？"
+                 : "在「\(host)」上停止容器「\(name)」（\(id)）？Docker 将按此容器的配置等待退出，超时后可能强制停止。")
         }
     }
 
     private func row(_ container: DockerContainer) -> some View {
         let selected = docker.selectedID == container.id
-        let status = container.status.isEmpty ? container.state.caption : container.status
+        let status = container.status.isEmpty ? localized(container.state.caption) : container.status
         return Button { docker.toggle(container.id, model: model, session: session) } label: {
             HStack(alignment: .top, spacing: 7) {
                 Image(systemName: selected ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold))
@@ -262,7 +278,7 @@ struct DockerInspector: View {
                     .help(container.id).textSelection(.enabled)
                 Spacer()
                 if let change = details.state.change {
-                    WorkbenchAction(change.title + "…", compact: true) { pending = Pending(container: container, change: change) }
+                    WorkbenchAction(change == .start ? "启动…" : "停止…", compact: true) { pending = Pending(container: container, change: change) }
                         .disabled(docker.busy)
                 }
             }
@@ -271,7 +287,7 @@ struct DockerInspector: View {
                 if details.ports.isEmpty { Text("没有端口映射。").foregroundStyle(PanelPalette.muted) }
                 else {
                     Text("SSH 主机端口:容器端口").font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
-                    Text(verbatim: details.ports.flatMap(\.displayLines).joined(separator: "\n"))
+                    Text(verbatim: details.ports.flatMap { $0.displayLines(locale: locale) }.joined(separator: "\n"))
                         .monospaced().textSelection(.enabled)
                 }
             }
@@ -296,5 +312,80 @@ struct DockerInspector: View {
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+
+struct DockerConnector: Connector {
+    static let id = ConnectorID(rawValue: "docker.ssh")
+    typealias Configuration = (model: WorkspaceModel, sshSession: UInt64)
+
+    @MainActor func connect(_ configuration: Configuration, credential: Void) async throws -> DockerConnectorSession {
+        let bytes = try await configuration.model.sshTool(configuration.sshSession, operation: FS_SSH_DOCKER_PROBE)
+        try Task.checkCancellation()
+        return DockerConnectorSession(model: configuration.model, session: configuration.sshSession, socket: try DockerSocket(bytes))
+    }
+}
+
+@MainActor final class DockerConnectorSession: ObjectTreeSession, ObjectDetailSession, OperationSession {
+    struct Cursor: Sendable {
+        fileprivate let scope: UUID
+        fileprivate let offset: Int
+        fileprivate let previous: String
+    }
+    struct Operation: ConnectorOperation {
+        let change: DockerChange
+        let id: String
+        var effect: ConnectorOperationEffect { .modifies }
+    }
+
+    enum ChangeResult: Sendable { case applied, stale, invalidReply }
+
+    private let scope = UUID()
+    private weak var model: WorkspaceModel?
+    private let session: UInt64
+    let socket: DockerSocket
+
+    init(model: WorkspaceModel, session: UInt64, socket: DockerSocket) {
+        self.model = model
+        self.session = session
+        self.socket = socket
+    }
+
+    func close() { model = nil } // Borrowed SSH transport; do not close the terminal.
+
+    func listObjects(_: Void, after cursor: Cursor?) async throws -> ConnectorPage<DockerContainer, Cursor> {
+        if let cursor, cursor.scope != scope { throw DockerProblem("容器列表已变化，请刷新后继续。") }
+        let offset = cursor?.offset ?? 0
+        let bytes = try await request(FS_SSH_DOCKER_LIST, path: String(offset))
+        let page = try DockerPage(bytes, after: cursor?.previous)
+        let nextOffset = offset + page.items.count
+        let limited = page.hasMore && nextOffset >= DockerPage.limit
+        let next = page.hasMore && !limited ? page.items.last.map {
+            Cursor(scope: scope, offset: nextOffset, previous: $0.id)
+        } : nil
+        return .init(items: page.items, next: next, limited: limited)
+    }
+
+    func readDetail(_ id: String) async throws -> DockerDetails {
+        let bytes = try await request(FS_SSH_DOCKER_INSPECT, path: id)
+        return try DockerDetails(bytes, id: id)
+    }
+
+    func performOperation(_ operation: Operation) async throws -> ChangeResult {
+        let bytes = try await request(operation.change == .start ? FS_SSH_DOCKER_START : FS_SSH_DOCKER_STOP, path: operation.id)
+        return switch String(decoding: bytes, as: UTF8.self) {
+        case "ok\n": .applied
+        case "stale\n": .stale
+        default: .invalidReply
+        }
+    }
+
+    private func request(_ operation: Int32, path: String) async throws -> [UInt8] {
+        guard let model else { throw ConnectorSessionError.closed }
+        let bytes = try await model.sshTool(session, operation: operation, path: path, other: socket.rawValue)
+        try Task.checkCancellation()
+        guard self.model != nil else { throw ConnectorSessionError.closed }
+        return bytes
     }
 }

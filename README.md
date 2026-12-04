@@ -15,6 +15,8 @@
 
 FastShell 是为 Apple Silicon 打造的 macOS 原生工具。把本地终端和 SSH 放在左右分屏，一边运行命令，一边用 SFTP 编辑远程配置；需要核对应用行为时，用 SQL 查询、查看 Kafka 消费积压，或直接重放一条 HTTP 请求。
 
+**0.8.2（Build 27）**带来可即时切换的中英文界面、独立设置窗口与快捷键录制、SSH Agent 和键盘交互登录，以及 SFTP 单文件下载续传。数据库表头的列宽分隔线现在更容易抓取。详见[中英文更新说明](docs/release-notes/0.8.2-build27.md)。
+
 ## 功能
 
 ### 终端与远程主机
@@ -22,8 +24,8 @@ FastShell 是为 Apple Silicon 打造的 macOS 原生工具。把本地终端和
 | 功能 | 可以做什么 |
 | :--- | :--- |
 | **本地终端** | 打开多个标签和窗口，左右分屏，跨窗格移动标签，在终端内容中搜索。用 `⌘T` 新建本地终端，不需要配置服务器。 |
-| **SSH** | 使用密码或 Ed25519 / ECDSA 私钥登录，支持最多三跳并可核对主机指纹。查看 Linux 主机的实时 CPU、内存、磁盘和网络指标；将本机回环端口转发到目标主机的 `localhost`，或把转发设置存为模板。 |
-| **SFTP** | 在双栏拖放上传或下载文件，通过传输中心查看进度；不递归传输目录。支持打开、编辑和回传远程文本。如果检测到远端原文件已变更，则阻止覆盖并保留本地草稿。 |
+| **SSH** | 核对主机指纹后，可使用密码、Ed25519 / ECDSA / RSA-SHA2 私钥、本机 SSH Agent 或键盘交互登录。键盘交互支持多轮提示（含 OTP）；Agent 可使用 `SSH_AUTH_SOCK` 或 1Password / Secretive 提供的套接字路径，不转发 Agent。支持最多三跳、Linux 主机指标和本机回环端口转发。 |
+| **SFTP** | 拖放上传或下载文件和目录，在传输中心跟踪进度。单文件传输支持并行分块；单文件下载中断时，可在原 SSH 会话内校验后续传。上传、目录任务和重连后的下载不支持续传。支持编辑和回传远程文本；检测到远端原文件变化时会阻止覆盖并保留本地草稿。 |
 | **Docker** | SSH 主机上的 Docker 可访问时，查看容器和端口映射，启动或停止容器。容器记录了 Compose 文件路径时，可从详情跳到 SFTP 定位该文件。 |
 | **Windows 远程桌面** | 通过支持 NLA 的 RDP 主机打开 Windows 桌面，可从工作台分离为全屏窗口。远端允许相应的剪贴板重定向时，可在 Mac 与 Windows 之间复制粘贴纯文本和普通文件。 |
 
@@ -31,7 +33,7 @@ FastShell 是为 Apple Silicon 打造的 macOS 原生工具。把本地终端和
 
 | 工作台 | 可以做什么 |
 | :--- | :--- |
-| **SQL** | 连接 PostgreSQL、MySQL、MariaDB，或打开已有的本地 SQLite 文件。浏览表和视图、查看列与 DDL、分页筛选和排序。SQL 编辑器支持补全与执行选区或当前语句。符合条件的服务器表可在表浏览器内编辑、插入或删除行；SQLite 始终只读。 |
+| **SQL** | 连接 PostgreSQL、MySQL、MariaDB，或打开已有的本地 SQLite 文件。浏览表和视图、查看列与 DDL、分页筛选和排序。将鼠标移到表头分隔线附近，出现横向调整光标后即可拖动列宽；点击列名仍可排序。SQL 编辑器支持补全与执行选区或当前语句。符合条件的服务器表可在表浏览器内编辑、插入或删除行；SQLite 始终只读。 |
 | **向量数据库** | 支持 Milvus、Qdrant、Weaviate、pgvector 和 Elasticsearch。查看集合、表或索引及其元数据，分页浏览记录，输入数值向量执行 Top-K 相似度查询。按后端支持的范围创建集合、写入 JSON 或按 ID 删除记录；不会把文本自动转换为向量。 |
 | **Redis** | 按模式扫描键或直达指定键，切换逻辑库，检查并编辑常见数据类型和 TTL，查看实例与键空间信息。控制台支持一组常用命令；仅支持独立实例，不支持 Cluster 或 Sentinel。 |
 | **MQTT** | 通过 TCP、TLS、WS 或 WSS 使用 MQTT 3.1、3.1.1 或 5.0。发布与订阅 QoS 0–2 消息，配置保留消息或遗嘱，并过滤最近的收发记录。订阅筛选器保存于本地；不会恢复 Broker 上旧会话的订阅或在途 QoS 状态。 |
@@ -51,6 +53,12 @@ FastShell 是为 Apple Silicon 打造的 macOS 原生工具。把本地终端和
 - **查找连接：** 按类型筛选，拖放到多级分组，或用 `⌘⇧K` 按名称、地址或分组查找保存的连接。
 - **迁移配置：** 导入受支持的 OpenSSH 主机配置与 Navicat `.ncx` 数据库连接。FastShell JSON 用于迁移 **SSH 连接、分组和端口转发模板**，不包含凭据、主机信任记录或其他类型的连接，不是完整备份。
 - **保存布局：** 保留本地与 SSH 终端的窗口、分屏、标签顺序及最近的 SFTP 目录。恢复后按需启动或连接；不会恢复终端输出、运行中的进程或数据库/API 等工作台标签。
+
+### 工作台设置
+
+按 `⌘,` 打开独立「设置」窗口。在「常规」选择界面语言（跟随系统、简体中文或 English）和默认本地 Shell；在「快捷键」点击按键区后直接按下组合键，或用菜单恢复默认和停用。保存后，已翻译的界面即时更新，不会断开会话；macOS 标准菜单可能需要重启应用。Shell 只影响新建的本地终端，不改变系统或远程主机的登录 Shell。
+
+通过「打开 JSON」可以编辑同一份设置文件。版本 `2` 使用 `workbench.language`（`system`、`zh-Hans` 或 `en`）、`terminal.integrated.shell.osx`（`system` 或 `/etc/shells` 中的路径）和 `workbench.keybindings`（例如 `{"newLocalTerminal":"cmd+shift+t","findInTerminal":"none"}`）。版本 `1` 仍可读取；无效文件不会覆盖上次有效的设置。JSON 不包含连接密码或私钥。
 
 ## 快速开始
 
@@ -96,9 +104,26 @@ FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release
 | 源码入口 | 内容 |
 | :--- | :--- |
 | [`WorkbenchView.swift`](app/FastShell/WorkbenchView.swift) | 连接侧栏、标签、窗格与工作台入口 |
+| [`WorkbenchKit`](app/Packages/WorkbenchKit/) · [`WorkbenchConnectorCatalog.swift`](app/FastShell/WorkbenchConnectorCatalog.swift) | `WorkbenchCore` 定义连接器协议，`WorkbenchConnectors` 提供连接与传输实现，`WorkbenchUI` 提供共用界面组件；应用内注册 11 类工作台，暂不加载第三方插件 |
 | [`DatabaseWorkbench.swift`](app/FastShell/DatabaseWorkbench.swift) · [`VectorDBWorkspaceViews.swift`](app/FastShell/VectorDBWorkspaceViews.swift) · [`ServiceWorkbenchTab.swift`](app/FastShell/ServiceWorkbenchTab.swift) | SQL、向量库和消息服务的工作台 |
 | [`APIWorkbench.swift`](app/FastShell/APIWorkbench.swift) | 请求编辑器、响应查看和流模式 |
 | [`core/`](core/) · [`database/`](database/) | Rust 终端和远程协议核心、JDBC 与 Kafka Java 工作进程 |
+
+## 贡献翻译
+
+[字符串目录](app/FastShell/Localizable.xcstrings)是界面译文的唯一来源。无需打开 Xcode 就能导出某个功能区的一份 JSON；例如为 SFTP 翻译日语（省略 `--area` 则导出整个应用）：
+
+```bash
+python3 scripts/localize-catalog.py export --area sftp --language ja > sftp-ja.json
+```
+
+只改 `strings` 中的值，保留键和 `%@`、`%lld` 等占位符。贡献时提交这一份 JSON 即可。维护者导入时会校验占位符；去掉 `--apply` 可预检，不写文件：
+
+```bash
+python3 scripts/localize-catalog.py import sftp-ja.json --apply
+```
+
+编译入应用的语言会出现在设置中，未翻译的词条回退到源文案。新增界面时用 SwiftUI 可抽取的字面量或 `LocalizedStringResource`；模型和 AppKit 文案用 `WorkbenchLocalization.string`（内部调用 `String(localized:)`），不要翻译协议值和用户数据。构建后可用 `localize-catalog.py index --build-dir` 指向编译器的 `.stringsdata` 目录，刷新功能区索引。
 
 ## 发布与反馈
 

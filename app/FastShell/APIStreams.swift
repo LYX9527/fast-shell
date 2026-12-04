@@ -4,7 +4,7 @@ import SwiftUI
 private enum APIStreamKind: CaseIterable, Sendable {
     case webSocket, sse
 
-    var title: String { self == .webSocket ? "WebSocket" : "SSE" }
+    var title: LocalizedStringResource { self == .webSocket ? "WebSocket" : "SSE" }
     var placeholder: String { self == .webSocket ? "wss://host/path" : "https://host/events" }
 
     func allows(_ scheme: String) -> Bool {
@@ -24,7 +24,7 @@ private enum APIStreamFailure: Error {
     case invalidURL, wrongScheme(APIStreamKind), userInfo, redirect, httpStatus(Int)
     case unexpectedResponse, wrongContentType, messageLimit, eventLimit, unsupportedMessage
 
-    var message: String {
+    var message: LocalizedStringResource {
         switch self {
         case .invalidURL: "请输入含主机名的完整地址，不要包含片段（#）。"
         case let .wrongScheme(kind): kind == .webSocket ? "WebSocket 地址须以 ws:// 或 wss:// 开头。"
@@ -40,7 +40,7 @@ private enum APIStreamFailure: Error {
         }
     }
 
-    static func safeMessage(for error: any Error) -> String {
+    static func safeMessage(for error: any Error) -> LocalizedStringResource {
         if let failure = error as? Self { return failure.message }
         // Foundation descriptions and userInfo may include the full URL, headers or peer-supplied text.
         switch (error as? URLError)?.code {
@@ -183,12 +183,13 @@ private struct APIStreamEntry: Identifiable {
     let text: String
     var eventName = ""
     var eventID = ""
+    var binaryByteCount: Int?
 
-    var byteCount: Int { text.utf8.count + eventName.utf8.count + eventID.utf8.count }
-    var title: String {
+    var byteCount: Int { text.utf8.count + eventName.utf8.count + eventID.utf8.count + (binaryByteCount == nil ? 0 : MemoryLayout<Int>.size) }
+    func title(locale: Locale) -> String {
         switch kind {
-        case .received: "接收"
-        case .sent: "发送"
+        case .received: WorkbenchLocalization.string("接收", locale: locale)
+        case .sent: WorkbenchLocalization.string("已发送", locale: locale)
         case .event: eventName
         }
     }
@@ -197,10 +198,10 @@ private struct APIStreamEntry: Identifiable {
 @MainActor @Observable
 private final class APIStreamsModel {
     enum Phase: Equatable {
-        case idle, connecting, connected, ended, failed(String)
+        case idle, connecting, connected, ended, failed(LocalizedStringResource)
 
         var active: Bool { self == .connecting || self == .connected }
-        var title: String {
+        var title: LocalizedStringResource {
             switch self {
             case .idle: "未连接"
             case .connecting: "连接中"
@@ -215,7 +216,7 @@ private final class APIStreamsModel {
     private(set) var address = ""
     private(set) var draft = ""
     private(set) var phase = Phase.idle
-    private(set) var inputError: String?
+    private(set) var inputError: LocalizedStringResource?
     private(set) var entries: [APIStreamEntry] = []
     private(set) var sending = false
     @ObservationIgnored private var inactiveAddress = ""
@@ -300,7 +301,7 @@ private final class APIStreamsModel {
                             entry = APIStreamEntry(kind: .received, text: text)
                         case let .data(bytes):
                             guard bytes.count <= APIStreamLimit.messageBytes else { throw APIStreamFailure.messageLimit }
-                            entry = APIStreamEntry(kind: .received, text: "二进制消息（\(bytes.count) 字节）")
+                            entry = APIStreamEntry(kind: .received, text: "", binaryByteCount: bytes.count)
                         @unknown default:
                             throw APIStreamFailure.unsupportedMessage
                         }
@@ -419,16 +420,17 @@ private final class APIStreamsModel {
 
 /// Mount inside the API workbench. Only an explicit connection action opens a network request.
 struct APIStreamsPage: View {
+    @APIViewLocalization private var localized
     @State private var model = APIStreamsModel()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 7) {
                 // Explicit setters avoid a Swift 6.3 IR generation crash for actor-isolated method references.
-                WorkbenchDropdown("流协议", selection: Binding(get: { model.kind }, set: { model.select($0) }),
-                                  choices: APIStreamKind.allCases.map { ($0, $0.title) })
+                WorkbenchDropdown(localized("流协议"), selection: Binding(get: { model.kind }, set: { model.select($0) }),
+                                  choices: APIStreamKind.allCases.map { ($0, localized($0.title)) })
                     .frame(width: 112).disabled(model.phase.active)
-                WorkbenchField(label: "流地址", text: Binding(get: { model.address }, set: { model.setAddress($0) }),
+                WorkbenchField(label: localized("流地址"), text: Binding(get: { model.address }, set: { model.setAddress($0) }),
                                placeholder: model.kind.placeholder, icon: "link", onSubmit: model.connect)
                     .disabled(model.phase.active)
                 WorkbenchAction("连接", primary: true, action: model.connect)
@@ -438,7 +440,7 @@ struct APIStreamsPage: View {
             HStack(spacing: 6) {
                 Circle().fill(statusColor).frame(width: 6, height: 6).accessibilityHidden(true)
                 Text(model.phase.title).fontWeight(.semibold).foregroundStyle(statusColor)
-                    .accessibilityLabel("连接状态：\(model.phase.title)")
+                    .accessibilityLabel("连接状态：\(localized(model.phase.title))")
                 Spacer(minLength: 4)
                 Text("记录仅保留在内存，不自动重连").foregroundStyle(PanelPalette.muted)
             }.font(.system(size: 11))
@@ -449,8 +451,8 @@ struct APIStreamsPage: View {
             }
             if model.kind == .webSocket {
                 HStack(spacing: 7) {
-                    WorkbenchField(label: "WebSocket 文本消息", text: Binding(get: { model.draft }, set: { model.setDraft($0) }),
-                                   placeholder: "输入文本消息", onSubmit: model.send)
+                    WorkbenchField(label: localized("WebSocket 文本消息"), text: Binding(get: { model.draft }, set: { model.setDraft($0) }),
+                                   placeholder: localized("输入文本消息"), onSubmit: model.send)
                         .disabled(model.phase != .connected || model.sending)
                     WorkbenchAction(model.sending ? "发送中…" : "发送", action: model.send).disabled(!model.canSend)
                 }
@@ -470,8 +472,8 @@ struct APIStreamsPage: View {
         }
     }
 
-    private func errorLabel(_ error: String) -> some View {
-        Text(verbatim: error).font(.system(size: 11)).foregroundStyle(PanelPalette.error)
+    private func errorLabel(_ error: LocalizedStringResource) -> some View {
+        Text(error).font(.system(size: 11)).foregroundStyle(PanelPalette.error)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -504,6 +506,7 @@ struct APIStreamsPage: View {
 }
 
 private struct APIStreamEntryRow: View {
+    @APIViewLocalization private var localized
     let entry: APIStreamEntry
     @State private var expanded = false
 
@@ -512,7 +515,8 @@ private struct APIStreamEntryRow: View {
     }
 
     private var text: String {
-        if entry.text.isEmpty { return "（空文本）" }
+        if let count = entry.binaryByteCount { return localized("二进制消息（\(count) 字节）") }
+        if entry.text.isEmpty { return localized("（空文本）") }
         if !expanded, entry.text.utf8.count > 240 {
             return String(decoding: entry.text.utf8.prefix(240), as: UTF8.self) + "…"
         }
@@ -523,10 +527,10 @@ private struct APIStreamEntryRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 7) {
                 Text(entry.time, format: .dateTime.hour().minute().second()).foregroundStyle(PanelPalette.muted)
-                Text(verbatim: entry.title).fontWeight(.semibold)
+                Text(verbatim: entry.title(locale: localized.locale)).fontWeight(.semibold)
                     .foregroundStyle(entry.kind == .sent ? PanelPalette.accent : PanelPalette.good).lineLimit(1)
                 if !entry.eventID.isEmpty {
-                    Text(verbatim: "ID: \(entry.eventID)").foregroundStyle(PanelPalette.muted).lineLimit(1)
+                    Text("ID: \(entry.eventID)").foregroundStyle(PanelPalette.muted).lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 if expandable {

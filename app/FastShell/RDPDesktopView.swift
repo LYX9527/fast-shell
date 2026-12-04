@@ -24,13 +24,14 @@ struct RDPDesktopView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> DesktopView {
         let view = DesktopView(frame: .zero)
-        view.setAccessibilityLabel("远程桌面")
+        view.setAccessibilityLabel(WorkbenchLocalization.string("远程桌面", locale: context.environment.locale))
         view.bind(currentFrame: currentFrame, send: send, clipboard: clipboard,
                   scopeChanged: scopeChanged, focusOnAttach: focusOnAttach)
         return view
     }
 
     func updateNSView(_ view: DesktopView, context: Context) {
+        view.setAccessibilityLabel(WorkbenchLocalization.string("远程桌面", locale: context.environment.locale))
         view.bind(currentFrame: currentFrame, send: send, clipboard: clipboard,
                   scopeChanged: scopeChanged, focusOnAttach: focusOnAttach)
     }

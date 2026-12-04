@@ -275,7 +275,7 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
             let sslmode = components.queryItems?.first(where: { $0.name.lowercased() == "sslmode" })?.value?.lowercased()
             switch sslmode {
             case "verify-ca", "verify-full": scheme = .https
-            case "require", "prefer": scheme = .httpsInsecure
+            case "require", "prefer": scheme = .https
             case "disable": scheme = .http
             default: scheme = nil
             }

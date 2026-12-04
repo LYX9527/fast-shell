@@ -119,7 +119,13 @@ private actor NWPGWireTransport: PGWireTransport {
     func connect() async throws {
         let conn = connection
         let q = queue
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(20))
+            conn.cancel()
+        }
+        defer { timeout.cancel() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             final class Once: @unchecked Sendable {
                 private let lock = NSLock()
                 private var fired = false
@@ -136,8 +142,9 @@ private actor NWPGWireTransport: PGWireTransport {
                 switch state {
                 case .ready:
                     once.run { continuation.resume() }
-                case let .failed(error):
+                case let .failed(error), let .waiting(error):
                     once.run { continuation.resume(throwing: Self.describeNetworkError(error)) }
+                    conn.cancel()
                 case .cancelled:
                     once.run { continuation.resume(throwing: CancellationError()) }
                 default:
@@ -145,6 +152,9 @@ private actor NWPGWireTransport: PGWireTransport {
                 }
             }
             conn.start(queue: q)
+            }
+        } onCancel: {
+            conn.cancel()
         }
     }
 
@@ -181,7 +191,6 @@ private actor NWPGWireTransport: PGWireTransport {
     func close() async {
         guard !closed else { return }
         closed = true
-        connection.stateUpdateHandler = nil
         connection.cancel()
         buffer.removeAll(keepingCapacity: false)
     }
@@ -243,6 +252,7 @@ struct PGQueryResult: Sendable {
 actor PGWireConnection {
     private let transport: any PGWireTransport
     private let maxMessageBytes = 32 * 1024 * 1024
+    private var querying = false
     private var closed = false
 
     init(transport: any PGWireTransport) {
@@ -250,6 +260,10 @@ actor PGWireConnection {
     }
 
     func startup(user: String, database: String, password: String) async throws {
+        try await withDeadline { try await self.authenticate(user: user, database: database, password: password) }
+    }
+
+    private func authenticate(user: String, database: String, password: String) async throws {
         var payload = Data()
         payload.appendBigEndian(UInt32(196_608)) // Protocol 3.0
         payload.appendCString("user")
@@ -318,18 +332,75 @@ actor PGWireConnection {
     }
 
     func query(_ sql: String) async throws -> PGQueryResult {
-        guard !closed else { throw VectorDBError("PostgreSQL 连接已关闭。") }
-        var body = Data()
-        body.appendCString(sql)
-        try await sendFrontendMessage(tag: 0x51, body: body) // 'Q' Simple Query
+        try await execute(sql, readOnly: false)
+    }
+
+    func queryReadOnly(_ sql: String) async throws -> PGQueryResult {
+        try await execute(sql, readOnly: true)
+    }
+
+    private func execute(_ sql: String, readOnly: Bool) async throws -> PGQueryResult {
+        guard !closed, !querying else { throw VectorDBError("PostgreSQL 连接已关闭或正忙。") }
+        guard !sql.utf8.contains(0) else { throw VectorDBError("SQL 包含不支持的空字符。") }
+        querying = true
+        defer { querying = false }
+        return try await withDeadline {
+            if !readOnly { return try await self.runQuery(sql) }
+            _ = try await self.runQuery("BEGIN READ ONLY")
+            do {
+                let result = try await self.runQuery(sql, singleStatement: true)
+                _ = try await self.runQuery("ROLLBACK")
+                return result
+            } catch {
+                _ = try? await self.runQuery("ROLLBACK")
+                throw error
+            }
+        }
+    }
+
+    private func withDeadline<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
+        let transport = self.transport
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(30))
+            await transport.close()
+        }
+        defer { timeout.cancel() }
+        return try await withTaskCancellationHandler(operation: operation, onCancel: {
+            Task { await transport.close() }
+        })
+    }
+
+    private func runQuery(_ sql: String, singleStatement: Bool = false) async throws -> PGQueryResult {
+        if singleStatement {
+            // Extended query protocol permits only one statement per Parse message.
+            var parse = Data([0]) // unnamed statement
+            parse.appendCString(sql)
+            parse.append(contentsOf: [0, 0]) // infer parameter types
+            var wire = Self.frontendMessage(tag: 0x50, body: parse) // Parse
+            wire.append(Self.frontendMessage(tag: 0x42, body: Data(repeating: 0, count: 8))) // Bind
+            wire.append(Self.frontendMessage(tag: 0x44, body: Data([0x50, 0]))) // Describe portal
+            wire.append(Self.frontendMessage(tag: 0x45, body: Data(repeating: 0, count: 5))) // Execute
+            wire.append(Self.frontendMessage(tag: 0x53, body: Data())) // Sync
+            try await transport.send(wire)
+        } else {
+            var body = Data()
+            body.appendCString(sql)
+            try await sendFrontendMessage(tag: 0x51, body: body)
+        }
 
         var columns: [PGColumnMeta] = []
         var rows: [[String?]] = []
         var commandTag = ""
         var serverError: VectorDBError?
+        var receivedBytes = 0
 
         while true {
             let (tag, msg) = try await readMessage()
+            receivedBytes += msg.count + 5
+            guard receivedBytes <= maxMessageBytes else {
+                await close()
+                throw VectorDBError("PostgreSQL 响应超过 32 MiB，请缩小返回条数或关闭向量列。")
+            }
             switch tag {
             case 0x54: // 'T' RowDescription
                 columns = Self.parseRowDescription(msg)
@@ -353,7 +424,6 @@ actor PGWireConnection {
     func close() async {
         guard !closed else { return }
         closed = true
-        try? await sendFrontendMessage(tag: 0x58, body: Data()) // 'X' Terminate
         await transport.close()
     }
 
@@ -379,11 +449,15 @@ actor PGWireConnection {
     }
 
     private func sendFrontendMessage(tag: UInt8, body: Data) async throws {
+        try await transport.send(Self.frontendMessage(tag: tag, body: body))
+    }
+
+    private static func frontendMessage(tag: UInt8, body: Data) -> Data {
         var packet = Data(capacity: 5 + body.count)
         packet.append(tag)
         packet.appendBigEndian(UInt32(body.count + 4))
         packet.append(body)
-        try await transport.send(packet)
+        return packet
     }
 
     private func readMessage() async throws -> (UInt8, Data) {
@@ -605,6 +679,7 @@ actor PGVectorClient: VectorDBClient {
     private let password: String
     private let transportFactory: TransportFactory
     private var connections: [String: PGWireConnection] = [:]
+    private var closed = false
 
     init(profile: VectorDBProfile, secret: String, transportFactory: TransportFactory? = nil) {
         self.profile = profile
@@ -618,6 +693,7 @@ actor PGVectorClient: VectorDBClient {
     }
 
     func close() async {
+        closed = true
         let all = Array(connections.values)
         connections = [:]
         for conn in all { await conn.close() }
@@ -648,11 +724,11 @@ actor PGVectorClient: VectorDBClient {
     func listCollections(in database: String) async throws -> [String] {
         let conn = try await connection(for: database)
         let res = try await conn.query("""
-            SELECT CASE WHEN n.nspname = 'public' THEN c.relname ELSE n.nspname || '.' || c.relname END AS table_name
+            SELECT CASE WHEN n.nspname = 'public' AND strpos(c.relname, '.') = 0 THEN c.relname ELSE n.nspname || '.' || c.relname END AS table_name
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('r', 'p')
-              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND strpos(n.nspname, '.') = 0
               AND EXISTS (
                 SELECT 1 FROM pg_attribute a
                 JOIN pg_type t ON t.oid = a.atttypid
@@ -683,8 +759,9 @@ actor PGVectorClient: VectorDBClient {
             JOIN pg_type t ON t.oid = a.atttypid
             LEFT JOIN pg_attrdef ad ON ad.adrelid = c.oid AND ad.adnum = a.attnum
             LEFT JOIN (
-              SELECT i.indrelid, unnest(i.indkey) AS attnum, true AS is_pk
-              FROM pg_index i WHERE i.indisprimary
+              SELECT i.indrelid, key.attnum, true AS is_pk
+              FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS key(attnum, pos)
+              WHERE i.indisprimary AND key.pos <= i.indnkeyatts
             ) pk ON pk.indrelid = c.oid AND pk.attnum = a.attnum
             WHERE n.nspname = \(sLit) AND c.relname = \(tLit)
               AND a.attnum > 0 AND NOT a.attisdropped
@@ -745,11 +822,6 @@ actor PGVectorClient: VectorDBClient {
         }
 
         let qualified = Self.quoteQualified(schema: schema, table: table)
-        let rowCount: Int64? = {
-            // Will be fetched below
-            return nil
-        }()
-        _ = rowCount
         let countRes = try? await conn.query("""
             SELECT CASE
               WHEN c.reltuples > 100000 THEN c.reltuples::bigint
@@ -868,7 +940,7 @@ actor PGVectorClient: VectorDBClient {
         var sql = "SELECT \(selectedCols) FROM \(qualified)"
         let filter = request.filter.trimmingCharacters(in: .whitespacesAndNewlines)
         if !filter.isEmpty {
-            sql += " WHERE \(filter)"
+            sql += " WHERE (\(filter)\n)"
         }
         if let pk = detail?.primaryKeyField?.name {
             sql += " ORDER BY \(Self.quoteIdent(pk)) ASC"
@@ -876,7 +948,7 @@ actor PGVectorClient: VectorDBClient {
         sql += " LIMIT \(limit) OFFSET \(offset)"
 
         let start = ContinuousClock.now
-        let res = try await conn.query(sql)
+        let res = try await conn.queryReadOnly(sql)
         let latencyMs = Self.elapsedMs(since: start)
         return Self.buildResult(pgResult: res, detail: detail, includeDistance: false,
                                 requestedLimit: limit, latencyMs: latencyMs, sql: sql)
@@ -921,12 +993,12 @@ actor PGVectorClient: VectorDBClient {
         var sql = "SELECT \(colExprs.joined(separator: ", ")) FROM \(qualified)"
         let filter = request.filter.trimmingCharacters(in: .whitespacesAndNewlines)
         if !filter.isEmpty {
-            sql += " WHERE \(filter)"
+            sql += " WHERE (\(filter)\n)"
         }
         sql += " ORDER BY \(vecCol) \(op) \(vecLiteral) LIMIT \(limit) OFFSET \(offset)"
 
         let start = ContinuousClock.now
-        let res = try await conn.query(sql)
+        let res = try await conn.queryReadOnly(sql)
         let latencyMs = Self.elapsedMs(since: start)
         return Self.buildResult(pgResult: res, detail: detail, includeDistance: true,
                                 requestedLimit: limit, latencyMs: latencyMs, sql: sql)
@@ -968,8 +1040,8 @@ actor PGVectorClient: VectorDBClient {
 
     func deleteEntities(collection: String, in database: String,
                         primaryKeys: [VectorPrimaryKey], detail: VectorCollectionDetail?) async throws -> Int {
-        guard let pkName = detail?.primaryKeyField?.name else {
-            throw VectorDBError("无法识别主键列，未能执行删除。")
+        guard let detail, let pkName = detail.primaryKeyField?.name else {
+            throw VectorDBError("删除需要单列主键；不支持复合主键。")
         }
         guard !primaryKeys.isEmpty else { throw VectorDBError("没有可删除的主键值。") }
         let conn = try await connection(for: database)
@@ -978,10 +1050,20 @@ actor PGVectorClient: VectorDBClient {
         let literals = primaryKeys.map { key -> String in
             switch key {
             case let .int64(v): return String(v)
+            case let .uint64(v): return String(v)
             case let .string(v): return Self.sqlLiteral(v)
             }
         }.joined(separator: ", ")
-        let sql = "DELETE FROM \(qualified) WHERE \(Self.quoteIdent(pkName)) IN (\(literals))"
+        // Recheck the primary key on the server in case cached metadata has changed.
+        let relation = Self.sqlLiteral(qualified)
+        let keyName = Self.sqlLiteral(pkName)
+        let sql = """
+            DELETE FROM \(qualified) WHERE \(Self.quoteIdent(pkName)) IN (\(literals))
+              AND EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a
+                            ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+                          WHERE i.indrelid = \(relation)::regclass AND i.indisprimary
+                            AND i.indnkeyatts = 1 AND a.attname = \(keyName))
+            """
         let res = try await conn.query(sql)
         return res.affectedRows
     }
@@ -989,6 +1071,7 @@ actor PGVectorClient: VectorDBClient {
     // MARK: - Connection Pool & SQL Helpers
 
     private func connection(for database: String) async throws -> PGWireConnection {
+        guard !closed else { throw CancellationError() }
         let db = database.isEmpty ? profile.engine.defaultDatabase : database
         if let existing = connections[db] {
             return existing
@@ -998,6 +1081,8 @@ actor PGVectorClient: VectorDBClient {
         let conn = PGWireConnection(transport: transport)
         do {
             try await conn.startup(user: user, database: db, password: password)
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
             connections[db] = conn
             return conn
         } catch {
@@ -1024,7 +1109,7 @@ actor PGVectorClient: VectorDBClient {
     }
 
     static func sqlLiteral(_ text: String) -> String {
-        "'\(text.replacingOccurrences(of: "'", with: "''"))'"
+        "E'\(text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''"))'"
     }
 
     static func extractVectorDimension(_ fullType: String) -> Int? {
@@ -1083,6 +1168,8 @@ actor PGVectorClient: VectorDBClient {
             return b ? "TRUE" : "FALSE"
         case let .int(v):
             return String(v)
+        case let .uint(v):
+            return String(v)
         case let .double(v):
             return v.isFinite ? String(v) : "NULL"
         case let .string(s):
@@ -1128,7 +1215,7 @@ actor PGVectorClient: VectorDBClient {
                     continue
                 }
 
-                if colName == "distance", let d = Double(rawVal) {
+                if includeDistance, colIdx == (pkName == nil ? 0 : 1), let d = Double(rawVal), d.isFinite {
                     distance = d
                     fieldDict[colName] = .double(d)
                     cells.append(JDBCCell(kind: .number, value: String(format: "%.6f", d)))
@@ -1136,8 +1223,12 @@ actor PGVectorClient: VectorDBClient {
                 }
 
                 if colName == pkName {
-                    if let intVal = Int64(rawVal) { pkValue = .int64(intVal) }
-                    else { pkValue = .string(rawVal) }
+                    let integerOIDs: Set<UInt32> = [20, 21, 23]
+                    if integerOIDs.contains(pgResult.columns[colIdx].typeOID) {
+                        pkValue = Int64(rawVal).map(VectorPrimaryKey.int64)
+                    } else {
+                        pkValue = .string(rawVal)
+                    }
                 }
 
                 if vectorCols.contains(colName), let parsedVec = try? VectorInputParser.parse(rawVal) {

@@ -52,7 +52,7 @@ struct VectorDBConnectionDialog: View {
         _icon = State(initialValue: initial?.icon ?? .layers)
         _scheme = State(initialValue: initial?.scheme ?? .http)
         _host = State(initialValue: initial?.host ?? "")
-        _port = State(initialValue: initial.flatMap { $0.port == $0.engine.defaultPort ? nil : String($0.port) } ?? "")
+        _port = State(initialValue: initial.map { String($0.port) } ?? "")
         _database = State(initialValue: initial?.database ?? "")
         _username = State(initialValue: initial?.username ?? "")
         _trustedCA = State(initialValue: initial?.trustedCA)
@@ -107,6 +107,7 @@ struct VectorDBConnectionDialog: View {
         .onChange(of: host) { _, newValue in
             guard let parsed = VectorDBProfile.parsePastedEndpoint(newValue) else { return }
             if let parsedScheme = parsed.scheme { scheme = parsedScheme }
+            else if engine == .pgvector { scheme = .https }
             host = parsed.host
             if let parsedPort = parsed.port {
                 port = parsedPort
@@ -183,9 +184,9 @@ struct VectorDBConnectionDialog: View {
             if !secret.isEmpty || !usesSavedSecret {
                 field(nil) { Toggle("加密保存凭据", isOn: $remember).toggleStyle(.checkbox) }
             }
-            if scheme == .httpsInsecure {
+            if scheme != .https {
                 field(nil) {
-                    Text("将跳过服务器 TLS 证书校验，存在中间人风险，仅建议用于内网自签名实例。")
+                    Text(scheme == .httpsInsecure ? "不会验证服务器证书。建议导入自定义 CA 并开启校验。" : "当前连接不加密，请勿在不受信的网络发送凭据。")
                         .font(.system(size: 11)).foregroundStyle(PanelPalette.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -308,7 +309,7 @@ struct VectorDBConnectionDialog: View {
     private func save() {
         perform { profile in
             try await model.save(profile, secret: remember && !secret.isEmpty ? secret : nil,
-                                 removeSecret: secret.isEmpty && usesSavedSecret && removeSecret)
+                                 removeSecret: (!secret.isEmpty && !remember) || (secret.isEmpty && usesSavedSecret && removeSecret))
             secret = ""
             didSave(profile)
             dismiss()
@@ -572,7 +573,7 @@ private struct VectorCollectionBrowserView: View {
             }.disabled(session.operation != nil)
             WorkbenchAction("插入 JSON", compact: true) { inserting = true }
                 .disabled(session.operation != nil)
-            if !collection.selectedRows.isEmpty {
+            if canDelete(collection.selectedRows) {
                 WorkbenchAction("删除选中 (\(collection.selectedRows.count))", compact: true) {
                     confirmingDelete = true
                 }.disabled(session.operation != nil)
@@ -600,12 +601,12 @@ private struct VectorCollectionBrowserView: View {
             }
             WorkbenchDropdown("每页条数", selection: Binding(
                 get: { collection.request.limit },
-                set: { limit in session.updateBrowseRequest(document.id, { $0.limit = limit }, reload: true) }
+                set: { limit in session.updateBrowseRequest(document.id, { $0.limit = limit }) }
             ), choices: [20, 50, 100, 200].map { ($0, "\($0) 条") })
                 .frame(width: 88)
             Toggle("向量列", isOn: Binding(
                 get: { collection.request.includeVectors },
-                set: { flag in session.updateBrowseRequest(document.id, { $0.includeVectors = flag }, reload: true) }
+                set: { flag in session.updateBrowseRequest(document.id, { $0.includeVectors = flag }) }
             ))
             .toggleStyle(.checkbox).font(.system(size: 11)).fixedSize()
             .help("开启后会返回完整向量列，高维向量可能降低传输速度")
@@ -624,6 +625,7 @@ private struct VectorCollectionBrowserView: View {
             }
         }
         .padding(.horizontal, 9).padding(.vertical, 6).background(PanelPalette.surface)
+        .disabled(session.operation != nil)
     }
 
     @ViewBuilder private var content: some View {
@@ -635,9 +637,9 @@ private struct VectorCollectionBrowserView: View {
                 onSelectionChange: { rows in session.updateSelectedRows(rows, documentID: document.id) },
                 onDeleteRows: { rows in
                     session.updateSelectedRows(rows, documentID: document.id)
-                    if !rows.isEmpty { confirmingDelete = true }
+                    if canDelete(rows) { confirmingDelete = true }
                 },
-                canDeleteRows: { !$0.isEmpty && detail?.primaryKeyField != nil },
+                canDeleteRows: { canDelete($0) },
                 resizedWidths: $resizedWidths
             )
         } else if let result = collection.result, result.rows.isEmpty {
@@ -645,7 +647,7 @@ private struct VectorCollectionBrowserView: View {
                 Text("没有符合条件的记录。")
                     .font(.system(size: 13, weight: .medium))
                 if detail?.isLoaded == false {
-                    Text("此 Collection 当前未加载到内存，请先点击右上角「加载到内存」。")
+                    Text("此 Collection 尚未就绪。")
                         .font(.system(size: 11)).foregroundStyle(PanelPalette.warning)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -656,8 +658,13 @@ private struct VectorCollectionBrowserView: View {
         }
     }
 
+    private func canDelete(_ rows: [Int]) -> Bool {
+        guard session.operation == nil, !rows.isEmpty, detail?.primaryKeyField != nil, let result = collection.result else { return false }
+        return rows.allSatisfy { result.rows.indices.contains($0) && result.rows[$0].primaryKeyValue != nil }
+    }
+
     private func applyFilter() {
-        session.updateBrowseRequest(document.id, { $0.filter = filterText }, reload: true)
+        session.updateBrowseRequest(document.id, { $0.filter = filterText })
     }
 
     private func badge(_ text: String, color: Color) -> some View {
@@ -805,6 +812,7 @@ private struct VectorSearchPaneView: View {
             }
             .background(PanelPalette.listing)
         }
+        .disabled(session.operation != nil)
     }
 
     @ViewBuilder private var dimensionBadge: some View {
@@ -1466,7 +1474,7 @@ private struct VectorInsertEntitySheet: View {
                     }.disabled(busy)
                 }
             }
-            Text("输入单个 JSON 对象 `{...}` 或对象数组 `[{...}]`。")
+            Text(engine == .qdrant ? "输入 JSON 对象或数组。指定已有 ID 会覆盖对应 Point；省略 ID 则创建新 Point。" : "输入单个 JSON 对象 `{...}` 或对象数组 `[{...}]`。")
                 .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
             TextEditor(text: $jsonText)
                 .font(.system(size: 12, design: .monospaced))
@@ -1547,7 +1555,7 @@ private struct VectorInsertEntitySheet: View {
             } else {
                 vectorFieldLine = "    \"vector\": \(vecStr)"
             }
-            return "[\n  {\n    \"id\": 1,\n\(vectorFieldLine),\n    \"payload\": {\n      \"text\": \"sample\"\n    }\n  }\n]"
+            return "[\n  {\n\(vectorFieldLine),\n    \"payload\": {\n      \"text\": \"sample\"\n    }\n  }\n]"
         }
         guard let detail, !detail.fields.isEmpty else {
             return "[\n  {\n    \"vector\": [0.1, 0.2, 0.3],\n    \"text\": \"sample\"\n  }\n]"

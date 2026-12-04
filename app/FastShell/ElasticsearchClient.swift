@@ -6,7 +6,6 @@ actor ElasticsearchClient: VectorDBClient {
     private let profile: VectorDBProfile
     private let authorizationHeader: String?
     private let session: URLSession
-    private let maxResponseBytes = 16 * 1024 * 1024
 
     init(profile: VectorDBProfile, secret: String, configuration: URLSessionConfiguration? = nil) {
         self.profile = profile
@@ -33,6 +32,7 @@ actor ElasticsearchClient: VectorDBClient {
             ephemeral.requestCachePolicy = .reloadIgnoringLocalCacheData
             ephemeral.timeoutIntervalForRequest = 30
             ephemeral.timeoutIntervalForResource = 90
+            ephemeral.tlsMinimumSupportedProtocolVersion = .TLSv12
             return ephemeral
         }()
         let delegate = VectorDBTLSDelegate(scheme: profile.scheme, trustedCA: profile.trustedCA)
@@ -162,6 +162,7 @@ actor ElasticsearchClient: VectorDBClient {
     }
 
     func dropCollection(_ name: String, in database: String) async throws {
+        guard Self.isValidIndexName(name) else { throw VectorDBError("只能删除单个有效的 Elasticsearch 索引。") }
         let encoded = try Self.encodePathSegment(name)
         _ = try await jsonRequest(method: "DELETE", path: "/\(encoded)")
     }
@@ -250,7 +251,7 @@ actor ElasticsearchClient: VectorDBClient {
             if let explicitID, !explicitID.isEmpty, explicitID != "NULL" {
                 actionMeta["_id"] = .string(explicitID)
             }
-            lines.append(VectorJSONValue.object(["index": .object(actionMeta)]).compactJSON())
+            lines.append(VectorJSONValue.object(["create": .object(actionMeta)]).compactJSON())
             lines.append(VectorJSONValue.object(doc).compactJSON())
         }
         let ndjson = lines.joined(separator: "\n") + "\n"
@@ -317,17 +318,16 @@ actor ElasticsearchClient: VectorDBClient {
         let responseData: Data
         let response: URLResponse
         do {
-            (responseData, response) = try await session.data(for: req)
+            (responseData, response) = try await VectorDBHTTP.receive(session, request: req)
+        } catch let error as VectorDBError {
+            throw error
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError {
+            if error.code == .cancelled { throw CancellationError() }
             throw VectorDBError(Self.describeURLError(error))
         } catch {
             throw VectorDBError("请求 Elasticsearch 失败：\(error.localizedDescription)")
-        }
-
-        guard responseData.count <= maxResponseBytes else {
-            throw VectorDBError("响应数据超过 16 MiB 上限，请减少返回条数或关闭「向量列」。")
         }
 
         let parsed: VectorJSONValue? = {

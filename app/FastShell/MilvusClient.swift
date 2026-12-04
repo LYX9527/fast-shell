@@ -6,6 +6,7 @@ enum VectorJSONValue: Equatable, Sendable {
     case null
     case bool(Bool)
     case int(Int64)
+    case uint(UInt64)
     case double(Double)
     case string(String)
     case array([VectorJSONValue])
@@ -18,15 +19,12 @@ enum VectorJSONValue: Equatable, Sendable {
         case let number as NSNumber:
             if CFGetTypeID(number) == CFBooleanGetTypeID() {
                 self = .bool(number.boolValue)
+            } else if let signed = Int64(number.stringValue) {
+                self = .int(signed)
+            } else if let unsigned = UInt64(number.stringValue) {
+                self = .uint(unsigned)
             } else {
-                let raw = number.doubleValue
-                if raw.isFinite, raw.rounded() == raw,
-                   raw >= Double(Int64.min) / 2, raw <= Double(Int64.max) / 2,
-                   CFNumberIsFloatType(number) == false {
-                    self = .int(number.int64Value)
-                } else {
-                    self = .double(raw)
-                }
+                self = .double(number.doubleValue)
             }
         case let text as String:
             self = .string(text)
@@ -44,6 +42,7 @@ enum VectorJSONValue: Equatable, Sendable {
         case .null: NSNull()
         case let .bool(v): v
         case let .int(v): v
+        case let .uint(v): v
         case let .double(v): v
         case let .string(v): v
         case let .array(items): items.map(\.foundationObject)
@@ -59,7 +58,8 @@ enum VectorJSONValue: Equatable, Sendable {
     var int64Value: Int64? {
         switch self {
         case let .int(v): return v
-        case let .double(v) where v.isFinite: return Int64(v)
+        case let .uint(v): return Int64(exactly: v)
+        case let .double(v): return Int64(exactly: v)
         case let .string(s): return Int64(s)
         default: return nil
         }
@@ -69,6 +69,7 @@ enum VectorJSONValue: Equatable, Sendable {
         switch self {
         case let .double(v): return v
         case let .int(v): return Double(v)
+        case let .uint(v): return Double(v)
         case let .string(s): return Double(s)
         default: return nil
         }
@@ -99,7 +100,7 @@ enum VectorJSONValue: Equatable, Sendable {
         guard JSONSerialization.isValidJSONObject(foundationObject),
               let data = try? JSONSerialization.data(withJSONObject: foundationObject, options: [.prettyPrinted, .sortedKeys]),
               let text = String(data: data, encoding: .utf8) else {
-            return displayText()
+            return arrayValue != nil || objectValue != nil ? "null" : displayText()
         }
         return text
     }
@@ -108,7 +109,7 @@ enum VectorJSONValue: Equatable, Sendable {
         guard JSONSerialization.isValidJSONObject(foundationObject),
               let data = try? JSONSerialization.data(withJSONObject: foundationObject, options: [.sortedKeys]),
               let text = String(data: data, encoding: .utf8) else {
-            return displayText()
+            return arrayValue != nil || objectValue != nil ? "null" : displayText()
         }
         return text
     }
@@ -118,6 +119,7 @@ enum VectorJSONValue: Equatable, Sendable {
         case .null: return "NULL"
         case let .bool(v): return v ? "true" : "false"
         case let .int(v): return String(v)
+        case let .uint(v): return String(v)
         case let .double(v): return String(v)
         case let .string(v): return v
         case let .array(items):
@@ -133,7 +135,7 @@ enum VectorJSONValue: Equatable, Sendable {
 
     private var isNumeric: Bool {
         switch self {
-        case .int, .double: true
+        case .int, .uint, .double: true
         default: false
         }
     }
@@ -141,6 +143,7 @@ enum VectorJSONValue: Equatable, Sendable {
     private var shortNumber: String {
         switch self {
         case let .int(v): String(v)
+        case let .uint(v): String(v)
         case let .double(v): String(format: "%.4g", v)
         default: displayText()
         }
@@ -151,6 +154,8 @@ enum VectorJSONValue: Equatable, Sendable {
         case .null:
             return JDBCCell(kind: .null, value: "")
         case let .int(v):
+            return JDBCCell(kind: .number, value: String(v))
+        case let .uint(v):
             return JDBCCell(kind: .number, value: String(v))
         case let .double(v):
             return JDBCCell(kind: .number, value: String(v))
@@ -170,11 +175,13 @@ enum VectorJSONValue: Equatable, Sendable {
 
 enum VectorPrimaryKey: Equatable, Hashable, Sendable {
     case int64(Int64)
+    case uint64(UInt64)
     case string(String)
 
     var display: String {
         switch self {
         case let .int64(v): String(v)
+        case let .uint64(v): String(v)
         case let .string(v): v
         }
     }
@@ -183,6 +190,8 @@ enum VectorPrimaryKey: Equatable, Hashable, Sendable {
     var milvusLiteral: String {
         switch self {
         case let .int64(v):
+            return String(v)
+        case let .uint64(v):
             return String(v)
         case let .string(v):
             let escaped = v
@@ -227,7 +236,10 @@ struct VectorCollectionDetail: Equatable, Sendable {
     let partitions: [String]
     let rawJSON: String
 
-    var primaryKeyField: VectorFieldSchema? { fields.first(where: \.isPrimary) }
+    var primaryKeyField: VectorFieldSchema? {
+        let keys = fields.filter(\.isPrimary)
+        return keys.count == 1 ? keys.first : nil
+    }
     var vectorFields: [VectorFieldSchema] { fields.filter(\.isVector) }
     var scalarFields: [VectorFieldSchema] { fields.filter { !$0.isVector } }
     var isLoaded: Bool {
@@ -400,13 +412,41 @@ protocol VectorDBClient: Sendable {
 }
 
 /// Custom URLSession delegate enforcing per-profile HTTPS CA pinning or opt-in insecure TLS.
-final class VectorDBTLSDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+enum VectorDBHTTP {
+    static func receive(_ session: URLSession, request: URLRequest) async throws -> (Data, URLResponse) {
+        let (stream, response) = try await session.bytes(for: request)
+        let limit = 16 * 1024 * 1024
+        func tooLarge() -> VectorDBError { .init("响应数据超过 16 MiB 上限，请减少返回条数或关闭「向量列」。") }
+        if response.expectedContentLength > Int64(limit) {
+            stream.task.cancel()
+            throw tooLarge()
+        }
+        var data = Data()
+        if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
+        for try await byte in stream {
+            if data.count == limit {
+                stream.task.cancel()
+                throw tooLarge()
+            }
+            data.append(byte)
+        }
+        return (data, response)
+    }
+}
+
+final class VectorDBTLSDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let scheme: VectorDBProfile.Scheme
     private let trustedCA: Data?
 
     init(scheme: VectorDBProfile.Scheme, trustedCA: Data?) {
         self.scheme = scheme
         self.trustedCA = trustedCA
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        // Never replay auth headers or database writes to a different endpoint/path.
+        completionHandler(nil)
     }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
@@ -450,7 +490,6 @@ actor MilvusClient: VectorDBClient {
     private let profile: VectorDBProfile
     private let authToken: String?
     private let session: URLSession
-    private let maxResponseBytes = 16 * 1024 * 1024
 
     init(profile: VectorDBProfile, secret: String, configuration: URLSessionConfiguration? = nil) {
         self.profile = profile
@@ -470,6 +509,7 @@ actor MilvusClient: VectorDBClient {
             ephemeral.requestCachePolicy = .reloadIgnoringLocalCacheData
             ephemeral.timeoutIntervalForRequest = 30
             ephemeral.timeoutIntervalForResource = 90
+            ephemeral.tlsMinimumSupportedProtocolVersion = .TLSv12
             return ephemeral
         }()
         let delegate = VectorDBTLSDelegate(scheme: profile.scheme, trustedCA: profile.trustedCA)
@@ -771,17 +811,16 @@ actor MilvusClient: VectorDBClient {
         let responseData: Data
         let response: URLResponse
         do {
-            (responseData, response) = try await session.data(for: request)
+            (responseData, response) = try await VectorDBHTTP.receive(session, request: request)
+        } catch let error as VectorDBError {
+            throw error
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError {
+            if error.code == .cancelled { throw CancellationError() }
             throw VectorDBError(Self.describeURLError(error))
         } catch {
             throw VectorDBError("请求 Milvus 失败：\(error.localizedDescription)")
-        }
-
-        guard responseData.count <= maxResponseBytes else {
-            throw VectorDBError("响应数据超过 16 MiB 上限，请减少返回条数或关闭「包含向量列」。")
         }
 
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -806,7 +845,10 @@ actor MilvusClient: VectorDBClient {
             throw VectorDBError("Milvus 响应格式异常。")
         }
 
-        if let code = obj["code"]?.int64Value, code != 0, code != 200 {
+        guard let code = obj["code"]?.int64Value else {
+            throw VectorDBError("响应缺少 Milvus 状态码，请检查 REST v2 接口地址。")
+        }
+        if code != 0 && code != 200 {
             let msg = obj["message"]?.stringValue ?? "错误码 \(code)"
             throw VectorDBError("Milvus 错误（code \(code)）：\(msg)")
         }
@@ -929,9 +971,7 @@ actor MilvusClient: VectorDBClient {
             let pkVal: VectorPrimaryKey? = {
                 let candidate = pkName.flatMap { dict[$0] } ?? dict["id"]
                 guard let candidate else { return nil }
-                if let intVal = candidate.int64Value, candidate.stringValue == nil {
-                    return .int64(intVal)
-                }
+                if case let .int(intVal) = candidate { return .int64(intVal) }
                 if let strVal = candidate.stringValue {
                     return .string(strVal)
                 }

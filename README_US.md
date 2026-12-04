@@ -27,6 +27,10 @@ Requests support HTTP and HTTPS. Choose a name, collection, and environment when
 - **Authenticate and connect.** Use Basic, Bearer, API keys, cookie sessions, client certificates, or OAuth 2.0 PKCE with a provider that accepts `fastshell-api://oauth/callback`. Send GraphQL requests, connect to WebSocket endpoints, or read SSE events. No additional drivers are required.
 - **Run collections manually.** Send requests in order, check status codes, headers, JSON values, or elapsed time, and pass extracted JSON values to later requests in the same run. The run stops at the first failed assertion or request error.
 
+## Vector database workbench (preview)
+
+Choose **New Connection → Vector Database** to configure Milvus, Qdrant (1.10+), Weaviate, pgvector, or Elasticsearch. Opening a saved profile does not send a request. Click **Open Connection** in the workbench to browse collections and vector fields, filter records, or run similarity searches. No additional client driver is required.
+
 ## 0.5.x preview: Redis, MQTT, and Kafka
 
 - **Redis:** Connect to a standalone TCP or TLS instance with ACL credentials, then select a database. View per-database key counts and refresh server, memory, and connection stats; browse or edit keys and run individual data commands in the selected database.

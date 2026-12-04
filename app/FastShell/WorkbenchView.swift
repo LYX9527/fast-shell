@@ -437,7 +437,7 @@ struct WorkbenchView: View {
                     refreshTerminalFocus()
                 }.disabled(!model.controlsEnabled)
                 iconButton("sidebar.right", "显示或隐藏检查栏", active: showsInspector) { setInspector(!inspectorOpen) }
-                    .disabled(activePage != .database && activePage != .terminal)
+                    .disabled(!supportsInspector)
             }
             .padding(.horizontal, 8)
         }
@@ -506,7 +506,8 @@ struct WorkbenchView: View {
         }
     }
 
-    private var showsInspector: Bool { inspectorOpen && (activePage == .terminal || activePage == .database || activePage == .vectorDB) }
+    private var supportsInspector: Bool { activePage == .terminal || activePage == .database || activePage == .vectorDB }
+    private var showsInspector: Bool { inspectorOpen && supportsInspector }
 
     @ViewBuilder private var workInspector: some View {
         if activePage == .database {

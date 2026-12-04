@@ -592,18 +592,44 @@ private struct VectorCollectionBrowserView: View {
     }
 
     private var filterBar: some View {
-        let engine = session.profile?.engine ?? .milvus
-        return HStack(spacing: 8) {
-            WorkbenchField(label: "过滤条件", text: $filterText,
-                           placeholder: engine.filterPlaceholder,
-                           icon: "line.3.horizontal.decrease") {
-                applyFilter()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                filterField.frame(minWidth: 140)
+                browseOptions.fixedSize()
+                pagination.fixedSize()
             }
+            VStack(alignment: .leading, spacing: 6) {
+                filterField
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        browseOptions.fixedSize()
+                        Spacer(minLength: 0)
+                        pagination.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        browseOptions
+                        pagination
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 9).padding(.vertical, 6).background(PanelPalette.surface)
+        .disabled(session.operation != nil)
+    }
+
+    private var filterField: some View {
+        WorkbenchField(label: "过滤条件", text: $filterText,
+                       placeholder: (session.profile?.engine ?? .milvus).filterPlaceholder,
+                       icon: "line.3.horizontal.decrease", onSubmit: applyFilter)
+    }
+
+    private var browseOptions: some View {
+        HStack(spacing: 6) {
             WorkbenchDropdown("每页条数", selection: Binding(
                 get: { collection.request.limit },
                 set: { limit in session.updateBrowseRequest(document.id, { $0.limit = limit }) }
             ), choices: [20, 50, 100, 200].map { ($0, "\($0) 条") })
-                .frame(width: 88)
+                .frame(minWidth: 58, maxWidth: 88)
             Toggle("向量列", isOn: Binding(
                 get: { collection.request.includeVectors },
                 set: { flag in session.updateBrowseRequest(document.id, { $0.includeVectors = flag }) }
@@ -611,21 +637,21 @@ private struct VectorCollectionBrowserView: View {
             .toggleStyle(.checkbox).font(.system(size: 11)).fixedSize()
             .help("开启后会返回完整向量列，高维向量可能降低传输速度")
             WorkbenchAction("查询", primary: true, compact: true, action: applyFilter)
-                .disabled(session.operation != nil)
-            HStack(spacing: 2) {
-                DatabaseIconButton("chevron.left", "上一页") { session.pageCollection(document.id, forward: false) }
-                    .disabled(session.operation != nil || (collection.previousOffsets.isEmpty && collection.previousCursors.isEmpty))
-                Text(collection.request.cursor != nil || collection.result?.nextCursor != nil
-                     ? "第 \(collection.pageIndex) 页"
-                     : "偏移 \(collection.request.offset)")
-                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(PanelPalette.muted)
-                    .frame(minWidth: 52)
-                DatabaseIconButton("chevron.right", "下一页") { session.pageCollection(document.id, forward: true) }
-                    .disabled(session.operation != nil || collection.result?.hasMore != true)
-            }
         }
-        .padding(.horizontal, 9).padding(.vertical, 6).background(PanelPalette.surface)
-        .disabled(session.operation != nil)
+    }
+
+    private var pagination: some View {
+        HStack(spacing: 2) {
+            DatabaseIconButton("chevron.left", "上一页") { session.pageCollection(document.id, forward: false) }
+                .disabled(collection.previousOffsets.isEmpty && collection.previousCursors.isEmpty)
+            Text(collection.request.cursor != nil || collection.result?.nextCursor != nil
+                 ? "第 \(collection.pageIndex) 页"
+                 : "偏移 \(collection.request.offset)")
+                .font(.system(size: 10, design: .monospaced)).foregroundStyle(PanelPalette.muted)
+                .lineLimit(1).frame(minWidth: 52)
+            DatabaseIconButton("chevron.right", "下一页") { session.pageCollection(document.id, forward: true) }
+                .disabled(collection.result?.hasMore != true)
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -715,46 +741,33 @@ private struct VectorSearchPaneView: View {
 
     private var editorArea: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("Collection").foregroundStyle(PanelPalette.muted)
-                WorkbenchDropdown("Collection", selection: Binding(
-                    get: { search.request.collection },
-                    set: { col in session.updateSearchRequest(document.id) { $0.collection = col } }
-                ), choices: availableCollections.map { ($0, $0) })
-                    .frame(minWidth: 130, maxWidth: 220)
-
-                Text("向量字段").foregroundStyle(PanelPalette.muted)
-                WorkbenchDropdown("向量字段", selection: Binding(
-                    get: { search.request.vectorField },
-                    set: { field in session.updateSearchRequest(document.id) { $0.vectorField = field } }
-                ), choices: vectorFields.map { field in
-                    let dimLabel = field.dimension.map { " (\($0)D)" } ?? ""
-                    return (field.name, "\(field.name)\(dimLabel)")
-                })
-                    .frame(minWidth: 110, maxWidth: 185)
-
-                if let field = selectedFieldSchema, let metric = detail?.metricType(for: field.name), !metric.isEmpty {
-                    Text(verbatim: metric)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(PanelPalette.accent)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(PanelPalette.selected, in: RoundedRectangle(cornerRadius: 4))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text("Collection").fixedSize()
+                    collectionPicker.frame(minWidth: 106, maxWidth: 220)
+                    Text("向量字段").fixedSize()
+                    fieldPicker.frame(minWidth: 106, maxWidth: 185)
+                    metricBadge.fixedSize()
+                    Spacer(minLength: 4)
+                    searchOptions.fixedSize()
                 }
-
-                Spacer(minLength: 4)
-
-                Text("Top-K").foregroundStyle(PanelPalette.muted)
-                WorkbenchDropdown("Top-K", selection: Binding(
-                    get: { search.request.limit },
-                    set: { limit in session.updateSearchRequest(document.id) { $0.limit = limit } }
-                ), choices: [5, 10, 20, 50, 100].map { ($0, "\($0)") })
-                    .frame(width: 68)
-
-                Toggle("向量列", isOn: Binding(
-                    get: { search.request.includeVectors },
-                    set: { flag in session.updateSearchRequest(document.id) { $0.includeVectors = flag } }
-                ))
-                .toggleStyle(.checkbox).fixedSize()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Collection").lineLimit(1)
+                            collectionPicker
+                        }.frame(maxWidth: .infinity)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("向量字段").lineLimit(1)
+                            fieldPicker
+                        }.frame(maxWidth: .infinity)
+                    }
+                    HStack(spacing: 6) {
+                        searchOptions.fixedSize()
+                        Spacer(minLength: 0)
+                        metricBadge
+                    }
+                }
             }
             .font(.system(size: 11))
             .padding(.horizontal, 9).padding(.vertical, 6)
@@ -762,30 +775,15 @@ private struct VectorSearchPaneView: View {
 
             DatabaseRule()
 
-            HStack(spacing: 8) {
-                WorkbenchField(
-                    label: "标量过滤条件",
-                    text: Binding(
-                        get: { search.request.filter },
-                        set: { value in session.updateSearchRequest(document.id) { $0.filter = value } }
-                    ),
-                    placeholder: (session.profile?.engine ?? .milvus).filterPlaceholder,
-                    icon: "line.3.horizontal.decrease"
-                )
-                if let expectedDim = selectedFieldSchema?.dimension {
-                    WorkbenchAction("随机 \(expectedDim)D 向量", compact: true) {
-                        let generated = VectorInputParser.randomVector(dimension: expectedDim)
-                        session.updateSearchRequest(document.id) { $0.vectorText = generated }
-                    }
-                    .disabled(session.operation != nil)
-                    .help("生成单位归一化随机向量用于快速测试相似度检索")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    scalarFilter.frame(minWidth: 140)
+                    searchActions.fixedSize()
                 }
-                WorkbenchAction("执行检索", primary: true, compact: true) {
-                    session.runSearch(document.id)
+                VStack(alignment: .trailing, spacing: 6) {
+                    scalarFilter
+                    searchActions
                 }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(session.operation != nil || search.request.collection.isEmpty
-                          || search.request.vectorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .font(.system(size: 11))
             .padding(.horizontal, 9).padding(.vertical, 6)
@@ -796,9 +794,9 @@ private struct VectorSearchPaneView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text("查询向量（JSON 数组或逗号/空格分隔的浮点数）")
-                        .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-                    Spacer()
-                    dimensionBadge
+                        .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).lineLimit(1)
+                    Spacer(minLength: 4)
+                    dimensionBadge.fixedSize()
                 }.padding(.horizontal, 9).padding(.top, 6)
 
                 TextEditor(text: Binding(
@@ -813,6 +811,73 @@ private struct VectorSearchPaneView: View {
             .background(PanelPalette.listing)
         }
         .disabled(session.operation != nil)
+    }
+
+    private var collectionPicker: some View {
+        WorkbenchDropdown("Collection", selection: Binding(
+            get: { search.request.collection },
+            set: { col in session.updateSearchRequest(document.id) { $0.collection = col } }
+        ), choices: availableCollections.map { ($0, $0) })
+    }
+
+    private var fieldPicker: some View {
+        WorkbenchDropdown("向量字段", selection: Binding(
+            get: { search.request.vectorField },
+            set: { field in session.updateSearchRequest(document.id) { $0.vectorField = field } }
+        ), choices: vectorFields.map { field in
+            let dimLabel = field.dimension.map { " (\($0)D)" } ?? ""
+            return (field.name, "\(field.name)\(dimLabel)")
+        })
+    }
+
+    @ViewBuilder private var metricBadge: some View {
+        if let field = selectedFieldSchema, let metric = detail?.metricType(for: field.name), !metric.isEmpty {
+            Text(verbatim: metric).lineLimit(1)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(PanelPalette.accent)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(PanelPalette.selected, in: RoundedRectangle(cornerRadius: 4))
+        }
+    }
+
+    private var searchOptions: some View {
+        HStack(spacing: 6) {
+            Text("Top-K").foregroundStyle(PanelPalette.muted)
+            WorkbenchDropdown("Top-K", selection: Binding(
+                get: { search.request.limit },
+                set: { limit in session.updateSearchRequest(document.id) { $0.limit = limit } }
+            ), choices: [5, 10, 20, 50, 100].map { ($0, "\($0)") })
+                .frame(width: 62)
+            Toggle("向量列", isOn: Binding(
+                get: { search.request.includeVectors },
+                set: { flag in session.updateSearchRequest(document.id) { $0.includeVectors = flag } }
+            )).toggleStyle(.checkbox)
+        }
+    }
+
+    private var scalarFilter: some View {
+        WorkbenchField(label: "标量过滤条件", text: Binding(
+            get: { search.request.filter },
+            set: { value in session.updateSearchRequest(document.id) { $0.filter = value } }
+        ), placeholder: (session.profile?.engine ?? .milvus).filterPlaceholder,
+           icon: "line.3.horizontal.decrease")
+    }
+
+    private var searchActions: some View {
+        HStack(spacing: 8) {
+            if let expectedDim = selectedFieldSchema?.dimension {
+                WorkbenchAction("随机 \(expectedDim)D 向量", compact: true) {
+                    let generated = VectorInputParser.randomVector(dimension: expectedDim)
+                    session.updateSearchRequest(document.id) { $0.vectorText = generated }
+                }
+                .help("生成单位归一化随机向量用于快速测试相似度检索")
+            }
+            WorkbenchAction("执行检索", primary: true, compact: true) {
+                session.runSearch(document.id)
+            }
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(search.request.collection.isEmpty || search.request.vectorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
     }
 
     @ViewBuilder private var dimensionBadge: some View {

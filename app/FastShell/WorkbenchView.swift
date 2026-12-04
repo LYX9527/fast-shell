@@ -25,8 +25,12 @@ struct WorkbenchView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sidebarOpen = true
     @State private var inspectorOpen = true
+    @AppStorage("workbench.terminal.toolsEnabled") private var terminalToolsEnabled = true
+    @AppStorage("workbench.terminal.sftpEnabled") private var terminalSFTPEnabled = true
     @State private var shellInspectorWidth: CGFloat?
-    @State private var inspectorDividerHovered = false
+    @State private var databaseSidebarWidth: CGFloat?
+    @State private var databaseInspectorWidth: CGFloat?
+    @State private var sidebarResizeDrag: CGFloat = 0
     @State private var inspectorDrag: CGFloat = 0
     @State private var panels = SessionPanelCache()
     @State private var toasts = WorkbenchToastCenter()
@@ -142,20 +146,31 @@ struct WorkbenchView: View {
     private var shellLayout: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
-            let left: CGFloat = width <= 850 ? 146 : (width <= 1120 ? 173 : 205)
-            let right: CGFloat = width <= 850 ? 232 : (width <= 1120 ? 271 : 330)
+            let defaultLeft: CGFloat = width <= 850 ? 146 : (width <= 1120 ? 173 : 205)
+            let defaultRight: CGFloat = width <= 850 ? 232 : (width <= 1120 ? 271 : 330)
             let stacked = width <= 668
-            let resizable = activePage == .terminal
-            let inspectorGeometry = ShellInspectorGeometry(availableWidth: width - (sidebarOpen ? left : 0), isSplit: layout.isSplit)
-            let restingWidth = inspectorGeometry.clamp(shellInspectorWidth ?? right)
-            let drawerWidth = resizable ? inspectorGeometry.width(from: restingWidth, draggingBy: inspectorDrag) : right
+            let database = activePage == .database
+            let canResizeRight = database || activePage == .terminal
+            let rightPreference = (database ? databaseInspectorWidth : shellInspectorWidth) ?? defaultRight
+            let leftLimits = ShellInspectorGeometry(availableWidth: width, isSplit: layout.isSplit)
+            let leftMaximum = leftLimits.sidebarMaximum(inspector: showsInspector && !stacked ? rightPreference : 0)
+            let restingLeft = min(leftMaximum, max(146, databaseSidebarWidth ?? defaultLeft))
+            let left = database ? min(leftMaximum, max(146, restingLeft + sidebarResizeDrag)) : defaultLeft
+            let rightLimits = ShellInspectorGeometry(availableWidth: width - (sidebarOpen ? left : 0), isSplit: layout.isSplit)
+            let restingRight = rightLimits.clamp(rightPreference)
+            let drawerWidth = canResizeRight ? rightLimits.width(from: restingRight, draggingBy: inspectorDrag) : defaultRight
             VStack(spacing: 0) {
                 titlebar(left: left, compact: stacked, hostSize: geometry.size)
                 rule
                 HStack(spacing: 0) {
                     drawer(width: left, open: sidebarOpen, alignment: .trailing) {
-                        sidebar.frame(width: left - 1)
-                        separator
+                        sidebar.frame(width: left - (database && sidebarOpen ? ShellInspectorGeometry.divider : 1))
+                        if database && sidebarOpen {
+                            WorkbenchPaneDivider(label: "连接列表分隔线", width: left, growsRight: true, drag: $sidebarResizeDrag,
+                                                 fill: surface, hair: hair, accent: accent, resize: { delta in
+                                databaseSidebarWidth = min(leftMaximum, max(146, restingLeft + delta))
+                            }, reset: { databaseSidebarWidth = nil })
+                        } else { separator }
                     }
                     if stacked {
                         ScrollView {
@@ -172,12 +187,16 @@ struct WorkbenchView: View {
                     } else {
                         workArea.frame(maxWidth: .infinity, maxHeight: .infinity)
                         drawer(width: drawerWidth, open: showsInspector, alignment: .leading) {
-                            if resizable && showsInspector {
-                                inspectorDivider(inspectorGeometry, restingWidth: restingWidth, displayedWidth: drawerWidth)
-                            } else {
-                                separator
-                            }
-                            workInspector.frame(width: drawerWidth - (resizable && showsInspector ? ShellInspectorGeometry.divider : 1))
+                            if canResizeRight && showsInspector {
+                                WorkbenchPaneDivider(label: "右栏分隔线", width: drawerWidth, growsRight: false, drag: $inspectorDrag,
+                                                     fill: terminal, hair: hair, accent: accent, resize: { delta in
+                                    let newWidth = rightLimits.clamp(restingRight + delta)
+                                    if database { databaseInspectorWidth = newWidth } else { shellInspectorWidth = newWidth }
+                                }, reset: {
+                                    if database { databaseInspectorWidth = nil } else { shellInspectorWidth = nil }
+                                }).id(activePage)
+                            } else { separator }
+                            workInspector.frame(width: drawerWidth - (canResizeRight && showsInspector ? ShellInspectorGeometry.divider : 1))
                         }
                     }
                 }
@@ -365,35 +384,32 @@ struct WorkbenchView: View {
             .clipped().allowsHitTesting(open).accessibilityHidden(!open)
     }
 
-    private func inspectorDivider(_ geometry: ShellInspectorGeometry, restingWidth: CGFloat, displayedWidth: CGFloat) -> some View {
-        Rectangle().fill(terminal)
-            .overlay { Rectangle().fill(inspectorDividerHovered || inspectorDrag != 0 ? accent : hair)
-                .frame(width: inspectorDividerHovered || inspectorDrag != 0 ? 2 : 1) }
-            .frame(width: ShellInspectorGeometry.divider).frame(maxHeight: .infinity)
-            .overlay {
-                ShellInspectorMouseHandle(onHover: { inspectorDividerHovered = $0 }, onDrag: { inspectorDrag = $0 },
-                                          onFinish: { translation in
-                    shellInspectorWidth = geometry.width(from: restingWidth, draggingBy: translation)
-                    inspectorDrag = 0
-                }, onReset: { shellInspectorWidth = nil; inspectorDrag = 0 })
-                .accessibilityHidden(true)
-            }
-            .onDisappear { inspectorDividerHovered = false; inspectorDrag = 0 }
-            .accessibilityElement(children: .ignore).accessibilityLabel("检查栏宽度分隔线")
-            .accessibilityValue("\(Int(displayedWidth)) 点")
-            .accessibilityHint("左右拖动调整检查栏宽度，连按两次恢复默认")
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: shellInspectorWidth = geometry.width(from: restingWidth, draggingBy: -24)
-                case .decrement: shellInspectorWidth = geometry.width(from: restingWidth, draggingBy: 24)
-                @unknown default: break
-                }
-            }
-            .accessibilityAction(named: Text("恢复默认宽度")) { shellInspectorWidth = nil }
-    }
-
     private func setInspector(_ open: Bool) {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { inspectorOpen = open }
+    }
+
+    private func setTerminalInspector(tools: Bool? = nil, sftp: Bool? = nil) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+            if let tools { terminalToolsEnabled = tools }
+            if let sftp { terminalSFTPEnabled = sftp }
+            if tools == true || sftp == true { inspectorOpen = true }
+        }
+    }
+
+    private var terminalInspectorMenu: some View {
+        WorkbenchMenuButton(label: "右栏布局", items: {
+            [WorkbenchPopupItem("连接工具", icon: "info.circle", checked: terminalToolsEnabled) {
+                setTerminalInspector(tools: !terminalToolsEnabled)
+            }, WorkbenchPopupItem("SFTP 文件区", icon: "folder", checked: terminalSFTPEnabled) {
+                setTerminalInspector(sftp: !terminalSFTPEnabled)
+            }, WorkbenchPopupItem("恢复默认布局", icon: "arrow.counterclockwise", separator: true) {
+                setTerminalInspector(tools: true, sftp: true)
+            }]
+        }) {
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                .frame(width: 19, height: 27)
+        }
+        .buttonStyle(WorkbenchButton(ink: muted))
     }
 
     private func toggleSidebar() {
@@ -436,8 +452,11 @@ struct WorkbenchView: View {
                     model.toggleSplit(in: windowID)
                     refreshTerminalFocus()
                 }.disabled(!model.controlsEnabled)
-                iconButton("sidebar.right", "显示或隐藏检查栏", active: showsInspector) { setInspector(!inspectorOpen) }
-                    .disabled(!supportsInspector)
+                HStack(spacing: 1) {
+                    iconButton("sidebar.right", "显示或隐藏右栏", active: showsInspector) { setInspector(!inspectorOpen) }
+                        .disabled(!canToggleInspector)
+                    if activePage == .terminal { terminalInspectorMenu }
+                }
             }
             .padding(.horizontal, 8)
         }
@@ -506,8 +525,14 @@ struct WorkbenchView: View {
         }
     }
 
-    private var supportsInspector: Bool { activePage == .terminal || activePage == .database || activePage == .vectorDB }
-    private var showsInspector: Bool { inspectorOpen && supportsInspector }
+    private var canToggleInspector: Bool {
+        activePage == .database || activePage == .vectorDB ||
+            (activePage == .terminal && (terminalToolsEnabled || terminalSFTPEnabled))
+    }
+
+    private var showsInspector: Bool { inspectorOpen && canToggleInspector }
+    private var showsTerminalTools: Bool { activePage == .terminal && inspectorOpen && terminalToolsEnabled }
+    private var showsTerminalSFTP: Bool { activePage == .terminal && inspectorOpen && terminalSFTPEnabled }
 
     @ViewBuilder private var workInspector: some View {
         if activePage == .database {
@@ -857,6 +882,9 @@ struct WorkbenchView: View {
                     }
                 }.font(.system(size: 11)).padding(6)
             }
+            .overlayPreferenceValue(DatabaseSidebarSections.self) { sections in
+                if activePage == .database { stickyDatabasePath(sections) }
+            }
             rule
             HStack(spacing: 6) {
                 Text("\(savedConnectionCount) 个已保存连接").lineLimit(1)
@@ -870,6 +898,34 @@ struct WorkbenchView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("已保存的连接")
+    }
+
+    private func stickyDatabasePath(_ sections: [DatabaseSidebarSections.Section]) -> some View {
+        GeometryReader { proxy in
+            let paths = sections.map { ($0, proxy[$0.bounds]) }
+            if let (section, frame) = paths.last(where: { $0.1.minY < 0 && $0.1.maxY > 0 }) {
+                let height: CGFloat = 27
+                Button {
+                    guard databaseSession.operation == nil, !databaseSession.hasWriteDraft else { return }
+                    databaseSession.chooseDatabase(section.database)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "cylinder").foregroundStyle(good)
+                        Text(verbatim: section.connection).foregroundStyle(muted)
+                        Text("/").foregroundStyle(dim)
+                        Text(verbatim: section.title).fontWeight(.semibold).layoutPriority(1)
+                        Spacer(minLength: 0)
+                    }
+                    .lineLimit(1).truncationMode(.middle).font(.system(size: 11))
+                    .padding(.horizontal, 9).frame(height: height - 1).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkbenchButton(ink: ink, fill: surface))
+                .padding(.bottom, 1).background(hair, alignment: .bottom)
+                .offset(y: min(0, frame.maxY - height))
+                .help("\(section.connection) / \(section.title)")
+                .accessibilityLabel("\(section.connection) / \(section.title)")
+            }
+        }.clipped()
     }
 
     private var connectionFilterButton: some View {
@@ -1371,7 +1427,7 @@ struct WorkbenchView: View {
         guard !showingConnectedSSH else { return }
         previewedProfileID = profile.id
         inspectedHop = nil
-        setInspector(true)
+        if terminalToolsEnabled { setInspector(true) }
         forwarding = false
     }
 
@@ -1385,7 +1441,7 @@ struct WorkbenchView: View {
     private func inspectHop(_ hop: Int, of session: UInt64) {
         showSessionDetails()
         inspectedHop = (session, hop)
-        setInspector(true)
+        setTerminalInspector(tools: true)
     }
 
     private func activate(_ session: UInt64) {
@@ -1899,105 +1955,122 @@ struct WorkbenchView: View {
         GeometryReader { proxy in
             let remote = selected.flatMap { $0.phase == .active ? $0.profile : nil }
             let remoteID = remote == nil ? nil : selectedID
-            let docker = remoteID.map { panels.docker(for: $0) }
-            let showsDocker = remoteID != nil && dockerInspectorSession == remoteID && docker?.socket != nil
+            let docker = terminalToolsEnabled ? remoteID.map { panels.docker(for: $0) } : nil
             let fraction: CGFloat = remote == nil ? 0.50 : 0.64
             let detailsLimit: CGFloat = remote == nil || forwarding ? 475 : 540
             let detailsHeight = min(proxy.size.height - 126, min(detailsLimit, proxy.size.height * fraction))
-            let compactTabs = docker?.socket != nil && proxy.size.width < 284
             VStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    HStack(spacing: 4) {
-                        inspectorTab("连接详情", symbol: "info.circle", selected: !forwarding && !showsDocker, compact: compactTabs) {
-                            forwarding = false; dockerInspectorSession = nil
-                        }
-                        inspectorTab("端口转发", symbol: "arrow.left.arrow.right", selected: forwarding, compact: compactTabs) {
-                            forwarding = true; dockerInspectorSession = nil
-                        }
-                        if let remoteID, docker?.socket != nil {
-                            inspectorTab("Docker 容器", symbol: "shippingbox", selected: showsDocker) {
-                                forwarding = false; dockerInspectorSession = remoteID
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        iconButton("xmark", "收起右栏", size: 24) { setInspector(false) }
-                    }.padding(.horizontal, 7).frame(height: 35)
-                    rule
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if showsDocker, let docker, let session = remoteID, let remote {
-                                DockerInspector(model: model, session: session, host: remote.name, docker: docker,
-                                                isCurrent: { inspectorOpen && activePage == .terminal && model.selected(in: windowID)?.id == session && model.hasRemoteSession(session) },
-                                                locate: { file in
-                                                    guard model.selected(in: windowID)?.id == session, model.hasRemoteSession(session) else { return }
-                                                    panels.files(for: session).locateComposeFile(file)
-                                                }).id(session)
-                            } else if forwarding {
-                                if let tab = selected, let profile = tab.profile {
-                                    ForwardingPanel(model: model, session: tab.id, profile: profile, visible: inspectorOpen)
-                                        .id(tab.id)
-                                } else {
-                                    Text("端口转发只用于 SSH 会话。").foregroundStyle(muted)
-                                }
-                            } else if let profile = previewedProfile {
-                                SavedProfileDetails(profile: profile, groupName: groupName(for: .ssh(profile)),
-                                                    visible: inspectorOpen, credentialVersion: model.passwordChange,
-                                                    canConnect: model.sshAvailable && model.controlsEnabled && !busy,
-                                                    plan: { try await store.connectionPlan(for: profile) },
-                                                    checkPassword: {
-                                                        let via = try await Array(store.connectionPlan(for: profile).dropLast())
-                                                        return try await store.containsPassword(for: profile, via: via)
-                                                    }, readPassword: {
-                                                        let via = try await Array(store.connectionPlan(for: profile).dropLast())
-                                                        return try await store.readPassword(for: profile, via: via)
-                                                    },
-                                                    connect: { connect(profile) },
-                                                    edit: { draft = ProfileDraft(profile) },
-                                                    forget: { forgetCandidate = profile })
-                                    .id(profile.id)
-                            } else if let tab = selected {
-                                sessionDetails(tab)
-                            } else {
-                                Text("连接后在这里查看主机与会话。").foregroundStyle(muted)
-                            }
-                            if !showsDocker, let remote, let session = remoteID {
-                                rule.padding(.vertical, 4)
-                                ServerResourcesPanel(model: model, session: session, hostName: remote.name,
-                                                     visible: inspectorOpen, sampler: panels.sampler(for: session))
-                                    .id(session)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(11)
-                    }
-                }.frame(height: max(100, detailsHeight))
-                rule
-                if let remote, let session = selectedID {
-                    RemoteFilesPanel(model: model, session: session, hostName: remote.name, profileID: remote.id,
-                                     visible: inspectorOpen, browser: panels.files(for: session),
-                                     terminalReport: selected?.surface.directoryReport,
-                                     terminalDirectory: {
-                                         guard let tab = model.selected(in: windowID), tab.id == session else { return nil }
-                                         return tab.surface.directoryHint(for: remote.user)
-                                     }, trackTerminalPrompt: { enabled in
-                                         selected?.surface.trackPromptDirectory(for: enabled ? remote.user : nil)
-                                     })
-                        .id(session).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                } else {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("SFTP").font(.system(size: 12, weight: .semibold)).padding(.horizontal, 9).frame(height: 35)
-                        rule
-                        Text("连接 SSH 后可浏览远端文件。").foregroundStyle(muted).padding(10)
-                        Spacer(minLength: 0)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                if terminalToolsEnabled {
+                    terminalTools(remote: remote, remoteID: remoteID, docker: docker,
+                                  compactTabs: docker?.socket != nil && proxy.size.width < 284)
+                        .frame(height: terminalSFTPEnabled ? max(100, detailsHeight) : nil)
                 }
+                if terminalToolsEnabled && terminalSFTPEnabled { rule }
+                // Keep this view in the same slot so resizing or hiding the tools doesn't reset the browser UI.
+                terminalFiles(remote: remote, remoteID: remoteID)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .frame(height: terminalSFTPEnabled ? nil : 0, alignment: .top)
+                    .clipped().allowsHitTesting(showsTerminalSFTP).accessibilityHidden(!showsTerminalSFTP)
             }
-            .task(id: showsInspector ? remoteID : nil) {
-                if showsInspector, let remoteID, let docker {
+            .task(id: showsTerminalTools ? remoteID : nil) {
+                if showsTerminalTools, let remoteID, let docker {
                     docker.detect(model: model, session: remoteID)
                 }
             }
         }
         .font(.system(size: 11)).background(surface)
-        .accessibilityElement(children: .contain).accessibilityLabel("会话检查栏与 SFTP")
+        .accessibilityElement(children: .contain).accessibilityLabel("终端右栏")
+    }
+
+    private func terminalTools(remote: ConnectionProfile?, remoteID: UInt64?, docker: DockerInspectorSession?,
+                               compactTabs: Bool) -> some View {
+        let showsDocker = remoteID != nil && dockerInspectorSession == remoteID && docker?.socket != nil
+        return VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                inspectorTab("连接详情", symbol: "info.circle", selected: !forwarding && !showsDocker, compact: compactTabs) {
+                    forwarding = false; dockerInspectorSession = nil
+                }
+                inspectorTab("端口转发", symbol: "arrow.left.arrow.right", selected: forwarding, compact: compactTabs) {
+                    forwarding = true; dockerInspectorSession = nil
+                }
+                if let remoteID, docker?.socket != nil {
+                    inspectorTab("Docker 容器", symbol: "shippingbox", selected: showsDocker) {
+                        forwarding = false; dockerInspectorSession = remoteID
+                    }
+                }
+                Spacer(minLength: 0)
+                iconButton("xmark", "隐藏连接工具", size: 24) { setTerminalInspector(tools: false) }
+            }.padding(.horizontal, 7).frame(height: 35)
+            rule
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    if showsDocker, let docker, let session = remoteID, let remote {
+                        DockerInspector(model: model, session: session, host: remote.name, docker: docker,
+                                        isCurrent: { showsTerminalTools && model.selected(in: windowID)?.id == session && model.hasRemoteSession(session) },
+                                        locate: { file in
+                                            guard model.selected(in: windowID)?.id == session, model.hasRemoteSession(session) else { return }
+                                            setTerminalInspector(sftp: true)
+                                            panels.files(for: session).locateComposeFile(file)
+                                        }).id(session)
+                    } else if forwarding {
+                        if let tab = selected, let profile = tab.profile {
+                            ForwardingPanel(model: model, session: tab.id, profile: profile, visible: showsTerminalTools)
+                                .id(tab.id)
+                        } else {
+                            Text("端口转发只用于 SSH 会话。").foregroundStyle(muted)
+                        }
+                    } else if let profile = previewedProfile {
+                        SavedProfileDetails(profile: profile, groupName: groupName(for: .ssh(profile)),
+                                            visible: showsTerminalTools, credentialVersion: model.passwordChange,
+                                            canConnect: model.sshAvailable && model.controlsEnabled && !busy,
+                                            plan: { try await store.connectionPlan(for: profile) },
+                                            checkPassword: {
+                                                let via = try await Array(store.connectionPlan(for: profile).dropLast())
+                                                return try await store.containsPassword(for: profile, via: via)
+                                            }, readPassword: {
+                                                let via = try await Array(store.connectionPlan(for: profile).dropLast())
+                                                return try await store.readPassword(for: profile, via: via)
+                                            },
+                                            connect: { connect(profile) },
+                                            edit: { draft = ProfileDraft(profile) },
+                                            forget: { forgetCandidate = profile })
+                            .id(profile.id)
+                    } else if let tab = selected {
+                        sessionDetails(tab)
+                    } else {
+                        Text("连接后在这里查看主机与会话。").foregroundStyle(muted)
+                    }
+                    if !showsDocker, let remote, let session = remoteID {
+                        rule.padding(.vertical, 4)
+                        ServerResourcesPanel(model: model, session: session, hostName: remote.name,
+                                             visible: showsTerminalTools, sampler: panels.sampler(for: session))
+                            .id(session)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(11)
+            }
+        }
+    }
+
+    @ViewBuilder private func terminalFiles(remote: ConnectionProfile?, remoteID: UInt64?) -> some View {
+        if let remote, let session = remoteID {
+            RemoteFilesPanel(model: model, session: session, hostName: remote.name, profileID: remote.id,
+                             visible: showsTerminalSFTP, browser: panels.files(for: session),
+                             terminalReport: selected?.surface.directoryReport,
+                             terminalDirectory: {
+                                 guard let tab = model.selected(in: windowID), tab.id == session else { return nil }
+                                 return tab.surface.directoryHint(for: remote.user)
+                             }, trackTerminalPrompt: { enabled in
+                                 selected?.surface.trackPromptDirectory(for: enabled ? remote.user : nil)
+                             })
+                .id(session)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("SFTP").font(.system(size: 12, weight: .semibold)).padding(.horizontal, 9).frame(height: 35)
+                rule
+                Text("连接 SSH 后可浏览远端文件。").foregroundStyle(muted).padding(10)
+                Spacer(minLength: 0)
+            }
+        }
     }
 
     @ViewBuilder private func sessionDetails(_ tab: SessionTab) -> some View {
@@ -2631,10 +2704,17 @@ struct ShellInspectorGeometry {
     let availableWidth: CGFloat
     let isSplit: Bool
 
+    private var workAreaReserve: CGFloat { isSplit ? 360 : 290 }
+
     func clamp(_ width: CGFloat) -> CGFloat {
         let minimum: CGFloat = 232
-        let terminalReserve: CGFloat = isSplit ? 360 : 290
-        return min(max(minimum, width), max(minimum, min(650, availableWidth - terminalReserve)))
+        return min(max(minimum, width), max(minimum, min(650, availableWidth - workAreaReserve)))
+    }
+
+    func sidebarMaximum(inspector: CGFloat) -> CGFloat {
+        // Reserve the other pane first, but leave a physical divider even in a narrow window.
+        let right = inspector == 0 ? 0 : min(inspector, max(232, availableWidth - workAreaReserve - 146))
+        return min(560, max(146, availableWidth - workAreaReserve - right))
     }
 
     func width(from current: CGFloat, draggingBy translation: CGFloat) -> CGFloat {
@@ -2642,8 +2722,47 @@ struct ShellInspectorGeometry {
     }
 }
 
-/// Capture the mouse at the separator even while it moves across the native terminal view.
-private struct ShellInspectorMouseHandle: NSViewRepresentable {
+private struct WorkbenchPaneDivider: View {
+    let label: String
+    let width: CGFloat
+    let growsRight: Bool
+    @Binding var drag: CGFloat
+    let fill: Color
+    let hair: Color
+    let accent: Color
+    let resize: (CGFloat) -> Void
+    let reset: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        let highlighted = hovered || drag != 0
+        Rectangle().fill(fill)
+            .overlay { Rectangle().fill(highlighted ? accent : hair).frame(width: highlighted ? 2 : 1) }
+            .frame(width: ShellInspectorGeometry.divider).frame(maxHeight: .infinity)
+            .overlay {
+                WorkbenchPaneMouseHandle(onHover: { hovered = $0 }, onDrag: { drag = $0 }, onFinish: { translation in
+                    resize(growsRight ? translation : -translation)
+                    drag = 0
+                }, onReset: { drag = 0; reset() })
+                .accessibilityHidden(true)
+            }
+            .onDisappear { hovered = false; drag = 0 }
+            .accessibilityElement(children: .ignore).accessibilityLabel(label)
+            .accessibilityValue("\(Int(width)) 点")
+            .accessibilityHint("左右拖动调整宽度，连按两次恢复默认")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: resize(24)
+                case .decrement: resize(-24)
+                @unknown default: break
+                }
+            }
+            .accessibilityAction(named: Text("恢复默认宽度"), reset)
+    }
+}
+
+/// Capture the mouse at the separator even while it moves across a native view.
+private struct WorkbenchPaneMouseHandle: NSViewRepresentable {
     var onHover: (Bool) -> Void
     var onDrag: (CGFloat) -> Void
     var onFinish: (CGFloat) -> Void

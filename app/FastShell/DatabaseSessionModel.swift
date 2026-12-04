@@ -302,6 +302,90 @@ struct DatabaseRowDraft: Identifiable {
         }
     }
 
+    /// Use a fresh worker so this operation cannot commit or roll back a handwritten SQL tab.
+    func applySchema(_ schema: DatabaseSchema, column: DatabaseSchema.Column) {
+        let name = schema.database
+        guard connected, job == nil, !hasWriteDraft, let object, let browse = browseWorkers[name],
+              inspectedDatabase == name, object.name == schema.table,
+              (schema.dialect == .mysql ? (object.catalog.isEmpty ? name : object.catalog) : object.schema) == schema.namespace,
+              let definition, !definition.truncated, schema.matches(definition.text),
+              let statements = schema.statements(for: column) else { return }
+        let key = DatabaseObjectKey(object)
+        work("正在变更表结构") {
+            let executor = try await self.connect(to: name)
+            var submitted = false
+            var stale = false
+            do {
+                if schema.dialect == .postgres {
+                    _ = try await executor.query("BEGIN")
+                    _ = try await executor.query("LOCK TABLE \(schema.relation) IN ACCESS EXCLUSIVE MODE")
+                } else {
+                    // Non-strict MySQL can silently truncate data when changing a column type.
+                    _ = try await executor.query("""
+                        SET SESSION sql_mode = IF(FIND_IN_SET('STRICT_ALL_TABLES', @@SESSION.sql_mode) > 0,
+                            @@SESSION.sql_mode, CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_ALL_TABLES'))
+                        """)
+                    do { _ = try await executor.query("LOCK TABLES \(schema.relation) WRITE") }
+                    catch { throw JDBCError("无法锁定目标表。结构编辑需要 LOCK TABLES 权限，请核对权限和连接状态。") }
+                }
+                let (objects, _) = try await executor.objects()
+                guard let live = objects.first(where: { DatabaseObjectKey($0) == key }) else {
+                    throw JDBCError("目标表已不可用，请刷新对象后重试。")
+                }
+                let current = try await executor.definition(of: live.id)
+                guard !current.truncated, schema.matches(current.text) else {
+                    stale = true
+                    throw JDBCError("表结构已变化。请在左侧刷新对象，再重新编辑字段。")
+                }
+                if schema.dialect == .postgres, let original = schema.original,
+                   !original.comment.utf8.elementsEqual(column.comment.utf8) {
+                    let fields = try await executor.columns(of: live.id)
+                    let row = fields.rows.first { $0.first?.value.utf8.elementsEqual(original.name.utf8) == true }
+                    guard let row, row.count > 4, row[4].kind != .oversized,
+                          row[4].value.utf8.elementsEqual(original.comment.utf8) else {
+                        stale = true
+                        throw JDBCError("字段备注已变化。请刷新对象后重新编辑。")
+                    }
+                }
+                try Task.checkCancellation()
+                submitted = true
+                for sql in statements { _ = try await executor.query(sql) }
+                if schema.dialect == .postgres { _ = try await executor.query("COMMIT") }
+            } catch {
+                await executor.close() // An uncommitted PostgreSQL transaction rolls back on close.
+                try Task.checkCancellation()
+                if submitted || stale {
+                    self.clearInspection()
+                    self.invalidateCompletion(in: name)
+                    self.invalidatePages(in: name, resetRules: true)
+                }
+                if submitted {
+                    let detail = (error as? JDBCError)?.localizedDescription ?? "执行失败。"
+                    throw JDBCError("未能确认表结构变更，请刷新后核对，不要直接重试。\(detail)")
+                }
+                throw error
+            }
+            await executor.close()
+            try Task.checkCancellation()
+            self.invalidateCompletion(in: name)
+            self.invalidatePages(in: name, resetRules: true)
+            self.clearInspection()
+            self.notice = "表结构已更新。"
+            do {
+                let (items, limited) = try await browse.objects()
+                try Task.checkCancellation()
+                self.branches[name] = DatabaseTreeBranch(items: items, limited: limited)
+                if let live = self.liveObject(key, in: name) { try await self.inspect(live, in: name, using: browse) }
+                if let document = self.activeDocument, document.database == name, case let .table(table) = document.content {
+                    try await self.readPage(document.id, database: name, table: table)
+                }
+            } catch {
+                try Task.checkCancellation()
+                self.failure = "表结构已更新，但读取新结构或数据失败。请刷新对象。"
+            }
+        }
+    }
+
     func openTable(_ item: JDBCObject, in name: String) {
         guard branches[name]?.items.contains(item) == true, job == nil, !hasWriteDraft else { return }
         let key = DatabaseObjectKey(item)

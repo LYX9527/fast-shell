@@ -719,7 +719,27 @@ struct DriverCenter: View {
 
 struct JDBCObjectInspector: View {
     @ObservedObject var session: DatabaseSessionModel
+    @Environment(\.workbenchToast) private var toasts
     @State private var showingDDL = false
+    @State private var pendingSchemaAction: DatabaseSchema.Action?
+    @State private var schemaSheet: SchemaSheet?
+    @State private var schemaFailure: String?
+
+    private struct SchemaSheet: Identifiable {
+        let id = UUID()
+        let schema: DatabaseSchema
+    }
+
+    private var schemaDialect: DatabaseSchema.Dialect? {
+        guard let object = session.object, ["TABLE", "BASE TABLE"].contains(object.type) else { return nil }
+        return switch session.profile?.engine {
+        case .mysql, .mariadb: .mysql
+        case .postgres: .postgres
+        default: nil
+        }
+    }
+
+    private var canEditSchema: Bool { session.operation == nil && !session.hasWriteDraft }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -740,18 +760,70 @@ struct JDBCObjectInspector: View {
                             showingDDL = true
                             session.loadDefinition()
                         }.disabled(session.operation != nil && session.definition == nil)
+                        Spacer(minLength: 0)
+                        if showingDDL {
+                            WorkbenchAction("复制 DDL", compact: true, action: copyDefinition)
+                                .disabled(session.definition == nil)
+                        } else if schemaDialect != nil {
+                            DatabaseIconButton("plus", "新增字段") { beginSchemaEdit(.add) }
+                                .disabled(!canEditSchema)
+                        }
                     }
                 }.padding(9)
                 DatabaseRule()
                 if showingDDL { ddlBody }
                 else { columnBody }
-                if let failure = session.detailFailure {
+                if let failure = schemaFailure ?? session.detailFailure {
                     Label(failure, systemImage: "exclamationmark.circle").font(.system(size: 11)).foregroundStyle(PanelPalette.error).padding(9)
                 }
             } else { connectionDetails }
         }.background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
-        .onChange(of: session.object) { showingDDL = false }
+        .onChange(of: session.object) { resetInspector() }
+        .onChange(of: session.inspectedDatabase) { resetInspector() }
+        .onChange(of: session.definition) { _, definition in
+            if let definition, let action = pendingSchemaAction { presentSchema(action, definition: definition) }
+        }
+        .onChange(of: session.detailFailure) { _, failure in if failure != nil { pendingSchemaAction = nil } }
+        .sheet(item: $schemaSheet) { draft in
+            DatabaseSchemaEditor(schema: draft.schema) { column in session.applySchema(draft.schema, column: column) }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func copyDefinition() {
+        guard let ddl = session.definition else { return }
+        let clipboard = NSPasteboard.general
+        clipboard.clearContents()
+        if clipboard.setString(ddl.text, forType: .string) {
+            toasts?.show(.copied(ddl.truncated ? "已复制当前显示的 DDL（已截断）" : "已复制 DDL"))
+        }
+    }
+
+    private func beginSchemaEdit(_ action: DatabaseSchema.Action) {
+        guard schemaDialect != nil, canEditSchema else { return }
+        schemaFailure = nil
+        if let definition = session.definition { presentSchema(action, definition: definition) }
+        else { pendingSchemaAction = action; session.loadDefinition() }
+    }
+
+    private func presentSchema(_ action: DatabaseSchema.Action, definition: JDBCDDL) {
+        pendingSchemaAction = nil
+        guard let dialect = schemaDialect, let object = session.object, let database = session.inspectedDatabase else { return }
+        let namespace = dialect == .postgres ? object.schema : (object.catalog.isEmpty ? database : object.catalog)
+        guard !definition.truncated,
+              let schema = DatabaseSchema(dialect: dialect, namespace: namespace, table: object.name, database: database,
+                                          ddl: definition.text, action: action) else {
+            schemaFailure = "无法安全生成此字段变更。请查看 DDL，并在 SQL 查询中手动处理。"
+            return
+        }
+        schemaSheet = SchemaSheet(schema: schema)
+    }
+
+    private func resetInspector() {
+        showingDDL = false
+        pendingSchemaAction = nil
+        schemaSheet = nil
+        schemaFailure = nil
     }
 
     @ViewBuilder private var ddlBody: some View {
@@ -776,28 +848,49 @@ struct JDBCObjectInspector: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(columns.rows.indices, id: \.self) { index in
-                        let row = columns.rows[index]
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(verbatim: row.count > 3 ? row[3].value : String(index + 1))
-                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(PanelPalette.muted).frame(width: 21, alignment: .trailing)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: row.first?.value ?? "").font(.system(size: 11, weight: .medium, design: .monospaced))
-                                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(row.first?.value ?? "")
-                                Text(verbatim: row.count > 1 ? row[1].value : "").font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(PanelPalette.accent).lineLimit(1)
-                            }
-                            Spacer(minLength: 1)
-                            if row.count > 2, row[2].value == "NO" {
-                                Text("NOT NULL").font(.system(size: 8, weight: .medium, design: .monospaced)).foregroundStyle(PanelPalette.muted)
-                                    .fixedSize().padding(.horizontal, 4).padding(.vertical, 2).background(PanelPalette.track, in: RoundedRectangle(cornerRadius: 3))
-                            }
-                        }.padding(.horizontal, 8).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(index.isMultiple(of: 2) ? PanelPalette.listing : PanelPalette.surface)
+                        columnRow(columns.rows[index], index: index)
                     }
                 }
                 if columns.truncated { Text("只显示部分列").font(.system(size: 11)).foregroundStyle(PanelPalette.warning).padding(7) }
             }.background(PanelPalette.listing)
         } else { inspectorHint(session.operation != nil ? "正在读取列结构…" : "没有可显示的列。") }
+    }
+
+    private func columnRow(_ row: [JDBCCell], index: Int) -> some View {
+        let name = row.first?.value ?? ""
+        let comment = row.count > 4 ? row[4] : nil
+        return HStack(alignment: .top, spacing: 8) {
+            Text(verbatim: row.count > 3 ? row[3].value : String(index + 1))
+                .font(.system(size: 10, design: .monospaced)).foregroundStyle(PanelPalette.muted).frame(width: 21, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: name).font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(name)
+                Text(verbatim: row.count > 1 ? row[1].value : "").font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(PanelPalette.accent).lineLimit(1)
+                if let comment, comment.kind == .text, !comment.value.isEmpty {
+                    Text(verbatim: comment.value).font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
+                        .lineLimit(4).textSelection(.enabled).help(comment.value)
+                } else if comment?.kind == .oversized {
+                    Text("备注过长").font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
+                }
+            }
+            Spacer(minLength: 1)
+            if row.count > 2, row[2].value == "NO" {
+                Text("NOT NULL").font(.system(size: 8, weight: .medium, design: .monospaced)).foregroundStyle(PanelPalette.muted)
+                    .fixedSize().padding(.horizontal, 4).padding(.vertical, 2)
+                    .background(PanelPalette.track, in: RoundedRectangle(cornerRadius: 3))
+            }
+            if schemaDialect != nil, !name.isEmpty {
+                WorkbenchMenuButton(label: "字段操作：\(name)", items: {
+                    [WorkbenchPopupItem("编辑字段…", icon: "pencil", enabled: comment?.kind != .oversized) {
+                        beginSchemaEdit(.edit(name, comment: comment?.value ?? ""))
+                    }, WorkbenchPopupItem("删除字段…", icon: "trash", destructive: true) { beginSchemaEdit(.drop(name)) }]
+                }) {
+                    Image(systemName: "ellipsis").font(.system(size: 10, weight: .semibold)).frame(width: 19, height: 18)
+                }.buttonStyle(WorkbenchButton(ink: PanelPalette.muted)).disabled(!canEditSchema)
+            }
+        }.padding(.horizontal, 8).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
+            .background(index.isMultiple(of: 2) ? PanelPalette.listing : PanelPalette.surface)
     }
 
     private var connectionDetails: some View {
@@ -828,6 +921,73 @@ struct JDBCObjectInspector: View {
     private func inspectorHint(_ message: String) -> some View {
         Text(message).font(.system(size: 12)).foregroundStyle(PanelPalette.muted).padding(9)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct DatabaseSchemaEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let schema: DatabaseSchema
+    let apply: (DatabaseSchema.Column) -> Void
+    @State private var column: DatabaseSchema.Column
+    @State private var reviewing: Bool
+
+    init(schema: DatabaseSchema, apply: @escaping (DatabaseSchema.Column) -> Void) {
+        self.schema = schema
+        self.apply = apply
+        _column = State(initialValue: schema.initialColumn)
+        _reviewing = State(initialValue: schema.action.isDrop)
+    }
+
+    var body: some View {
+        let sql = schema.statements(for: column)?.joined(separator: "\n")
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(schema.action.title).font(.system(size: 15, weight: .semibold))
+                Text(verbatim: "\(schema.namespace).\(schema.table)")
+                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(PanelPalette.muted)
+                    .textSelection(.enabled).lineLimit(2)
+            }
+            if reviewing, let sql {
+                Label(schema.action.isDrop ? "删除字段会永久移除该字段的数据。" : "确认 SQL 和目标表后执行。修改类型或约束可能影响现有数据。",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 11)).foregroundStyle(PanelPalette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    Text(verbatim: sql).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                }.frame(minHeight: 85, idealHeight: 135, maxHeight: 210).background(PanelPalette.listing)
+            } else {
+                field("字段名", $column.name, "例如 status", autofocus: true)
+                field("数据类型", $column.type, "例如 varchar(64)")
+                Toggle("允许 NULL", isOn: $column.nullable).toggleStyle(.checkbox).font(.system(size: 12))
+                field("默认值（SQL）", $column.defaultSQL, "留空 = 无默认值；例如 0、'待处理'、CURRENT_TIMESTAMP")
+                field("字段备注", $column.comment, "留空 = 无备注")
+                if sql == nil {
+                    Text("请填写有效字段名和类型，避免重名。复杂表达式或特殊字段可在 SQL 查询中处理。")
+                        .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                }
+            }
+            WorkbenchFormActions {
+                WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() }
+                if reviewing {
+                    if !schema.action.isDrop { WorkbenchAction("返回编辑") { reviewing = false } }
+                    WorkbenchAction(schema.action.isDrop ? "确认删除字段" : "执行 SQL", primary: true) {
+                        guard sql != nil else { return }
+                        apply(column)
+                        dismiss()
+                    }.disabled(sql == nil)
+                } else {
+                    WorkbenchAction("预览 SQL", primary: true) { reviewing = true }.disabled(sql == nil)
+                }
+            }
+        }.padding(16).frame(width: 520).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+    }
+
+    private func field(_ label: String, _ value: Binding<String>, _ hint: String, autofocus: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+            WorkbenchField(label: label, text: value, placeholder: hint, autofocus: autofocus)
+        }
     }
 }
 

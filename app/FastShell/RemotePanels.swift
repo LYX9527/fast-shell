@@ -700,7 +700,7 @@ struct RemoteFilesPanel: View {
         .onChange(of: fileIdle) { reconcile() }
         .onChange(of: browser.needsTransferRefresh) { reconcile() }
         .onChange(of: terminalReport) { reconcile() }
-        .onChange(of: browser.composeRequest?.token) { locateComposeFile() }
+        .onChange(of: browser.composeRequest?.token) { reconcile() }
         .onChange(of: browser.followsTerminal) { _, enabled in
             trackTerminalPrompt(enabled)
             reconcile()
@@ -1301,6 +1301,8 @@ struct RemoteFilesPanel: View {
 
     private func reconcile() {
         if available {
+            // Docker can reveal SFTP and queue a location in the same update.
+            if browser.composeRequest != nil { locateComposeFile() }
             if case .locateCompose? = work {
                 if browser.followsTerminal { browser.followedReport = terminalReport?.revision }
                 return

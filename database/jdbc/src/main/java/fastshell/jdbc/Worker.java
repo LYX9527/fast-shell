@@ -653,15 +653,22 @@ public final class Worker {
         boolean more = false;
         var metadata = connection.getMetaData();
         String escape = metadata.getSearchStringEscape();
+        var headings = List.of("Name", "Type", "Nullable", "Position", "Comment");
+        int bytes = 6 + 1 + 8 + 4 + 4 + headings.stream().mapToInt(Worker::encodedSize).sum();
         try (var columns = metadata.getColumns(object.catalog, pattern(object.schema, escape), pattern(object.name, escape), "%")) {
             while (columns.next()) {
                 if (!object.name.equals(columns.getString("TABLE_NAME"))) continue;
                 if (rows.size() == ROW_MAX) { more = true; break; }
-                rows.add(List.of(cell(0, columns.getString("COLUMN_NAME")), cell(0, columns.getString("TYPE_NAME")),
-                        cell(0, columns.getString("IS_NULLABLE")), cell(1, columns.getString("ORDINAL_POSITION"))));
+                String comment = columns.getString("REMARKS");
+                var row = List.of(cell(0, columns.getString("COLUMN_NAME")), cell(0, columns.getString("TYPE_NAME")),
+                        cell(0, columns.getString("IS_NULLABLE")), cell(1, columns.getString("ORDINAL_POSITION")),
+                        encodedSize(comment) > VALUE_MAX + 4 ? new Cell(4, "") : cell(0, comment));
+                for (var field : row) bytes += 1 + encodedSize(field.value);
+                if (bytes > REPLY_MAX) { more = true; break; }
+                rows.add(row);
             }
         }
-        writeResult(out, new QueryResult(List.of("Name", "Type", "Nullable", "Position"), rows, more, -1));
+        writeResult(out, new QueryResult(headings, rows, more, -1));
     }
 
     private void writeDDL(DataOutputStream out, ObjectRef object) throws SQLException, IOException, Rejected {
@@ -805,8 +812,12 @@ public final class Worker {
         boolean first = true;
         try (var statement = connection.prepareStatement("""
                 SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull,
-                       pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity, a.attgenerated
+                       pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity, a.attgenerated,
+                       cn.nspname, c.collname
                 FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+                LEFT JOIN pg_catalog.pg_collation c ON c.oid = a.attcollation AND a.attcollation <> t.typcollation
+                LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = c.collnamespace
                 LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
                 WHERE a.attrelid = CAST(? AS pg_catalog.oid) AND a.attnum > 0 AND NOT a.attisdropped
                 ORDER BY a.attnum
@@ -818,6 +829,8 @@ public final class Worker {
                     ddl.append(first ? "\n  " : ",\n  ");
                     first = false;
                     ddl.append(quote(rows.getString(1), "\"") + " " + rows.getString(2));
+                    String collation = rows.getString(8);
+                    if (collation != null) ddl.append(" COLLATE " + quote(rows.getString(7), "\"") + "." + quote(collation, "\""));
                     String expression = rows.getString(4);
                     switch (rows.getString(5)) {
                         case "a" -> ddl.append(" GENERATED ALWAYS AS IDENTITY");

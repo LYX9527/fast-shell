@@ -169,8 +169,16 @@ private struct WorkbenchWindowAnchor: NSViewRepresentable {
 private struct WorkbenchRoot: View {
     @ObservedObject var workspace: WorkspaceModel
     let delegate: FastShellAppDelegate
-    let windowID: UUID
+    @State private var windowID: UUID
     @StateObject private var content = WorkbenchContentRouter()
+
+    init(workspace: WorkspaceModel, delegate: FastShellAppDelegate, windowID: UUID) {
+        self.workspace = workspace
+        self.delegate = delegate
+        // SwiftUI can re-evaluate the scene's default value while the existing window is alive.
+        // Keep its original registration and pane identity for that window's lifetime.
+        _windowID = State(initialValue: windowID)
+    }
 
     var body: some View {
         let rdp = workspace.rdpSession(in: windowID)

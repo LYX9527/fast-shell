@@ -774,7 +774,7 @@ struct KafkaWorkbench: View {
 
     private var browser: some View {
         VStack(spacing: 7) {
-            Picker("Kafka 浏览范围", selection: Binding(get: { session.section }, set: session.show)) {
+            Picker("Kafka 浏览范围", selection: Binding(get: { session.section }, set: { session.show($0) })) {
                 ForEach(KafkaBrowser.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.labelsHidden().pickerStyle(.segmented)
             HStack(spacing: 4) {
@@ -917,7 +917,7 @@ struct KafkaWorkbench: View {
                     WorkbenchAction("发布消息…", compact: true) { openDraft(.publish) }.disabled(session.writing)
                 }
             }
-            Picker("主题详情", selection: Binding(get: { session.page }, set: session.showPage)) {
+            Picker("主题详情", selection: Binding(get: { session.page }, set: { session.showPage($0) })) {
                 ForEach(KafkaTopicPage.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.labelsHidden().pickerStyle(.segmented)
             if session.detailLoading { WorkbenchActivityLine(height: 2) }

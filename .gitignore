@@ -10,7 +10,7 @@
 *.dmg
 /build/
 
-# Local tests and fixtures; keep only user-facing guides and release notes.
+# Local tests and fixtures; keep only README assets and release notes.
 /app/Tests/
 /core/ssh-trust-fixture/
 /core/crates/engine/src/tests.rs
@@ -19,7 +19,7 @@
 /scripts/test-*.sh
 /scripts/*-fixture.py
 /docs/*
-!/docs/service-workbench-0.5.md
+!/docs/assets/
 !/docs/release-notes/
 
 # Local connection state and credentials

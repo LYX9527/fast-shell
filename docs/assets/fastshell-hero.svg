@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="352" viewBox="0 0 1120 352" role="img" aria-labelledby="title desc">
+  <title id="title">FastShell</title>
+  <desc id="desc">FastShell wordmark beside a terminal illustration with SSH, SFTP, SQL, and HTTP workspace tabs.</desc>
+  <defs>
+    <linearGradient id="background" x2="1120" y2="352" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#151429"/>
+      <stop offset="1" stop-color="#111a2b"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#a478ff" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#a478ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="48" x2="430" y1="0" y2="0" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#d7baff"/>
+      <stop offset="1" stop-color="#96e7e4"/>
+    </linearGradient>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M28 0H0V28" fill="none" stroke="#bcafff" stroke-opacity=".11"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1120" height="352" rx="24"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1120" height="352" fill="url(#background)"/>
+    <ellipse cx="830" cy="174" rx="440" ry="275" fill="url(#glow)"/>
+    <path d="M472 0h648v352H472z" fill="url(#grid)"/>
+    <path d="M512 116h54m-95 130h95m484-165h70m-70 178h70" fill="none" stroke="#a291df" stroke-opacity=".5"/>
+    <g fill="#ad9bf2"><circle cx="512" cy="116" r="3"/><circle cx="471" cy="246" r="3"/></g>
+  </g>
+  <rect x=".5" y=".5" width="1119" height="351" rx="23.5" fill="none" stroke="#3b3a55"/>
+
+  <g transform="translate(48 48)">
+    <rect width="48" height="48" rx="13" fill="#292344" stroke="#625382"/>
+    <path d="m13 16 8 5-8 5m10 5q5 6 11 0" fill="none" stroke="#e2ccff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="34" cy="20" r="2.4" fill="#e2ccff"/>
+  </g>
+  <g font-family="ui-sans-serif, system-ui, Helvetica, Arial, sans-serif">
+    <text x="112" y="77" fill="#d7c9ff" font-size="14" font-weight="700" letter-spacing="2.6">NATIVE MACOS WORKBENCH</text>
+    <text x="46" y="182" fill="#fcfaff" font-size="82" font-weight="750" letter-spacing="-4">Fast<tspan fill="url(#accent)">Shell</tspan></text>
+    <text x="50" y="223" fill="#d0cce3" font-size="20">Terminal. Remote access. Data. APIs.</text>
+    <rect x="48" y="266" width="149" height="36" rx="18" fill="#212137" stroke="#54506d"/>
+    <rect x="209" y="266" width="137" height="36" rx="18" fill="#212137" stroke="#54506d"/>
+    <text x="122.5" y="289" fill="#ece6ff" font-size="14" font-weight="600" text-anchor="middle">Apple Silicon</text>
+    <text x="277.5" y="289" fill="#ece6ff" font-size="14" font-weight="600" text-anchor="middle">macOS 14+</text>
+  </g>
+
+  <g transform="translate(543 53)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <rect x="7" y="9" width="522" height="246" rx="16" fill="#0b0d18" opacity=".6"/>
+    <rect width="522" height="246" rx="16" fill="#1b1a2e" stroke="#64588c"/>
+    <path d="M16 1h490a15 15 0 0 1 15 15v28H1V16A15 15 0 0 1 16 1z" fill="#28233f"/>
+    <path d="M1 44h520m-520 154h520" stroke="#48415e"/>
+    <circle cx="21" cy="22" r="4.5" fill="#ed99b2"/>
+    <circle cx="37" cy="22" r="4.5" fill="#e7c38e"/>
+    <circle cx="53" cy="22" r="4.5" fill="#94dccb"/>
+    <text x="261" y="27" text-anchor="middle" fill="#d8ccef" font-size="13" letter-spacing="1.2">WORKSPACE</text>
+    <text x="24" y="79" fill="#9aefdc" font-size="19">$ <tspan fill="#f5efff">ssh dev@workbench.example</tspan></text>
+    <text x="24" y="112" fill="#cbbde8" font-size="15">Connected to workbench</text>
+    <text x="24" y="163" fill="#d6baff" font-size="18">dev@workbench<tspan fill="#f5efff">:~$</tspan></text>
+    <rect x="208" y="147" width="9" height="18" rx="2" fill="#b3f0e0"/>
+    <g font-size="12" font-weight="700" text-anchor="middle">
+      <rect x="20" y="210" width="62" height="24" rx="6" fill="#3d315d"/>
+      <text x="51" y="226" fill="#f1e4ff">SSH</text>
+      <rect x="92" y="210" width="70" height="24" rx="6" fill="#29263e"/>
+      <text x="127" y="226" fill="#d9cef6">SFTP</text>
+      <rect x="172" y="210" width="62" height="24" rx="6" fill="#29263e"/>
+      <text x="203" y="226" fill="#d9cef6">SQL</text>
+      <rect x="244" y="210" width="70" height="24" rx="6" fill="#29263e"/>
+      <text x="279" y="226" fill="#d9cef6">HTTP</text>
+    </g>
+    <circle cx="430" cy="222" r="3.5" fill="#a5e6d5"/>
+    <text x="442" y="226" fill="#cdece5" font-size="11">CONNECTED</text>
+  </g>
+</svg>

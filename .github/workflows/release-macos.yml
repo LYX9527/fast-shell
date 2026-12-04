@@ -1,0 +1,147 @@
+name: Release macOS (Apple Silicon)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选：发布到指定 GitHub Release Tag（例如 v0.5.1），留空则仅生成可下载 Artifact'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS arm64 (.dmg & .zip)
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Xcode and toolchain
+        run: |
+          ls -d /Applications/Xcode*.app
+          xcodebuild -version
+          swift --version
+          uname -a
+
+      - name: Setup ARM64 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          architecture: arm64
+
+      - name: Install Rust 1.100.0 (aarch64-apple-darwin)
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-darwin
+          cargo +1.100.0 --version
+          rustc +1.100.0 --version
+
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-cargo-${{ hashFiles('core/Cargo.lock', 'core/ssh-app/Cargo.lock', 'core/crates/rdp/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Determine version and release tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            tag="${{ github.ref_name }}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            tag="${{ inputs.release_tag }}"
+          else
+            tag=""
+          fi
+
+          if [[ -n "$tag" ]]; then
+            version="${tag#v}"
+          else
+            base_version="$(sed -n 's/.*MARKETING_VERSION = \([^;]*\);.*/\1/p' app/FastShell.xcodeproj/project.pbxproj | head -n 1)"
+            short_sha="$(git rev-parse --short HEAD)"
+            version="${base_version:-0.0.0}-dev-${short_sha}"
+          fi
+
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Build FastShell.app (Release)
+        env:
+          FASTSHELL_EXPERIMENTAL_SSH: '1'
+          FASTSHELL_JDK_HOME: ${{ env.JAVA_HOME }}
+          FASTSHELL_SKIP_PLUGIN_VALIDATION: '1'
+        run: |
+          defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES
+          defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
+          bash scripts/build-macos.sh Release
+
+      - name: Package .dmg, .zip, and SHA256SUMS
+        run: |
+          mkdir -p dist
+          app="build/macos-ssh/Build/Products/Release/FastShell.app"
+          dmg="dist/FastShell-${{ steps.meta.outputs.version }}-macos-arm64.dmg"
+          zip="dist/FastShell-${{ steps.meta.outputs.version }}-macos-arm64.zip"
+
+          bash scripts/package-macos.sh "$app" "$dmg"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+          (cd dist && shasum -a 256 "$(basename "$dmg")" "$(basename "$zip")" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FastShell-${{ steps.meta.outputs.version }}-macos-arm64
+          path: dist/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.meta.outputs.tag }}"
+          version="${{ steps.meta.outputs.version }}"
+          dmg="dist/FastShell-${version}-macos-arm64.dmg"
+          zip="dist/FastShell-${version}-macos-arm64.zip"
+          sums="dist/SHA256SUMS.txt"
+
+          cat > dist/RELEASE_NOTES.md <<'EOF'
+          ## FastShell macOS（Apple Silicon）下载包
+
+          - **系统要求**：Apple Silicon Mac（M1 / M2 / M3 / M4+），macOS 14.0 或更新版本
+
+          ### 安装说明
+          1. 下载下方 `FastShell-*-macos-arm64.dmg`，双击打开并将 `FastShell.app` 拖入「应用程序（Applications）」。
+          2. 本安装包使用开源自动构建的 Ad-hoc 签名，未经过 Apple 付费公证。首次打开如果 macOS 提示“无法验证开发者”或“已损坏”，请打开终端执行以下命令后即可正常启动：
+
+          ```bash
+          xattr -cr /Applications/FastShell.app
+          ```
+
+          ### SHA-256 校验值
+          ```text
+          EOF
+          cat "$sums" >> dist/RELEASE_NOTES.md
+          printf '```\n' >> dist/RELEASE_NOTES.md
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$dmg" "$zip" "$sums" --clobber
+            gh release edit "$tag" --notes-file dist/RELEASE_NOTES.md
+          else
+            gh release create "$tag" "$dmg" "$zip" "$sums" \
+              --title "FastShell ${tag} (macOS Apple Silicon)" \
+              --notes-file dist/RELEASE_NOTES.md
+          fi

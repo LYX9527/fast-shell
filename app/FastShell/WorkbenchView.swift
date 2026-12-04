@@ -127,7 +127,7 @@ struct WorkbenchView: View {
         Binding(get: { databaseRemoval != nil }, set: { if !$0 { databaseRemoval = nil } })
     }
 
-    private var shell: some View {
+    private var shellLayout: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let left: CGFloat = width <= 850 ? 146 : (width <= 1120 ? 173 : 205)
@@ -190,6 +190,10 @@ struct WorkbenchView: View {
         .foregroundStyle(ink)
         .preferredColorScheme(.dark)
         .modifier(WorkbenchToastHost(center: toasts))
+    }
+
+    private var shellLifecycle: some View {
+        shellLayout
         .task { await reload() }
         .task { await databases.load() }
         .onChange(of: model.catalogChange) { _, _ in Task { await reload(force: true) } }
@@ -202,6 +206,10 @@ struct WorkbenchView: View {
         .onChange(of: content.closeRequest) { _, request in
             if let request { closeContent(request.page) }
         }
+    }
+
+    private var shell: some View {
+        shellLifecycle
         .onChange(of: databaseSession.operation) { _, operation in
             guard operation == nil, databaseSession.connected, let name = recentCatalogToOpen else { return }
             recentCatalogToOpen = nil

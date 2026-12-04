@@ -372,7 +372,7 @@ private enum RedisByteDisplay {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 heading("数据库")
-                WorkbenchDropdown("当前 Redis 数据库", selection: Binding(get: { session.database }, set: switchDatabase),
+                WorkbenchDropdown("当前 Redis 数据库", selection: Binding(get: { session.database }, set: { switchDatabase($0) }),
                                   choices: session.databaseIDs.map { ($0, databaseCaption($0)) })
                     .frame(minWidth: 110, idealWidth: 158, maxWidth: 170)
                     .disabled(session.busy)

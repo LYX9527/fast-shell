@@ -21,8 +21,13 @@ ssh="${FASTSHELL_EXPERIMENTAL_SSH:-$ssh_default}"
 if [[ "$ssh" == 1 ]]; then
   derived="$root/build/macos-ssh"
 fi
+extra_flags=()
+if [[ "${FASTSHELL_SKIP_PLUGIN_VALIDATION:-0}" == 1 ]]; then
+  extra_flags+=(-skipPackagePluginValidation -skipMacroValidation)
+fi
 xcodebuild -project "$root/app/FastShell.xcodeproj" -scheme FastShell \
   -configuration "$configuration" -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath "$derived" -onlyUsePackageVersionsFromResolvedFile \
+  ${extra_flags[@]+"${extra_flags[@]}"} \
   "FASTSHELL_EXPERIMENTAL_SSH=$ssh" build
 printf '\nApp: %s\n' "$derived/Build/Products/$configuration/FastShell.app"

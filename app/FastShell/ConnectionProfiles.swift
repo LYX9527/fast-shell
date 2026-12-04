@@ -127,7 +127,7 @@ struct ConnectionGroupTree {
     }
 
     func parentChoices(for groupID: UUID?) -> [(UUID?, String)] {
-        let height = groupID.map { height(of: $0) } ?? 1
+        let height = groupID.map { self.height(of: $0) } ?? 1
         return [(nil, "顶层")] + depthFirst().compactMap { entry in
             guard let line = lineage(entry.group.id), line.count + height <= ConnectionGroup.maxDepth,
                   !line.contains(where: { $0.id == groupID }) else { return nil }

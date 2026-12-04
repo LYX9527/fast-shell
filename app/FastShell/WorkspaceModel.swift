@@ -64,10 +64,10 @@ enum SessionPane { case left, right }
 enum SessionTabCloseScope { case all, left, right, others }
 
 enum WorkbenchContent: Hashable {
-    case terminal, database, drivers, rdp
+    case terminal, database, vectorDB, drivers, rdp
     case service(UUID), api(UUID)
 
-    static let standardAuxiliaryOrder: [Self] = [.database, .rdp, .drivers]
+    static let standardAuxiliaryOrder: [Self] = [.database, .vectorDB, .rdp, .drivers]
     var isDocument: Bool {
         switch self { case .service, .api: true; default: false }
     }
@@ -213,7 +213,7 @@ struct LiveForward: Identifiable, Equatable {
 }
 
 enum RecentWorkspace: Equatable {
-    case local, ssh(UUID), database(UUID, catalog: String? = nil)
+    case local, ssh(UUID), database(UUID, catalog: String? = nil), vectorDB(UUID)
 
     init?(storedValue: String) {
         if storedValue == "local" { self = .local; return }
@@ -224,6 +224,7 @@ enum RecentWorkspace: Equatable {
         case "database":
             let name = parts.count == 3 ? String(parts[2]) : ""
             self = .database(id, catalog: !name.isEmpty && name.utf8.count <= 4096 && !name.utf8.contains(0) ? name : nil)
+        case "vectordb" where parts.count == 2: self = .vectorDB(id)
         default: return nil
         }
     }
@@ -234,6 +235,7 @@ enum RecentWorkspace: Equatable {
         case .local: "local"
         case let .ssh(id): "ssh:\(id.uuidString)"
         case let .database(id, catalog): "database:\(id.uuidString)" + (catalog.map { ":\($0)" } ?? "")
+        case let .vectorDB(id): "vectordb:\(id.uuidString)"
         }
     }
 }

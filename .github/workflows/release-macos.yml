@@ -1,0 +1,139 @@
+name: macOS arm64
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    name: Build and verify macOS packages
+    if: github.ref_type != 'tag' || (github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced)
+    runs-on: macos-26
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      build: ${{ steps.package.outputs.build }}
+      commit: ${{ steps.package.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+
+      - name: Verify release tag and runner
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          [[ $(uname -m) == arm64 ]] || { printf '%s\n' 'An arm64 runner is required' >&2; exit 1; }
+          xcodebuild -version
+          if [[ "$REF_TYPE" == tag ]]; then
+            [[ "$REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+              || { printf 'Invalid release tag: %s\n' "$REF_NAME" >&2; exit 1; }
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main \
+              || { printf '%s\n' 'The tagged commit is not on main' >&2; exit 1; }
+          fi
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          architecture: arm64
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-darwin
+
+      - name: Build FastShell
+        env:
+          FASTSHELL_EXPERIMENTAL_SSH: '1'
+          # SwiftTerm's checked-in, lockfile-pinned build-info plugin needs trust on a clean runner.
+          FASTSHELL_CI_TRUST_SWIFTPM_PLUGINS: '1'
+        run: FASTSHELL_JDK_HOME="$JAVA_HOME" bash scripts/build-macos.sh Release
+
+      - name: Package and verify app versions and assets
+        id: package
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          app=build/macos-ssh/Build/Products/Release/FastShell.app
+          plist="$app/Contents/Info.plist"
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
+          build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+            || { printf 'Invalid bundle version: %s\n' "$version" >&2; exit 1; }
+          [[ "$build" =~ ^[1-9][0-9]*$ ]] || { printf 'Invalid build number: %s\n' "$build" >&2; exit 1; }
+          if [[ "$REF_TYPE" == tag ]]; then
+            if [[ "$REF_NAME" != "v$version" ]]; then
+              printf 'Tag %s does not match bundle version %s\n' "$REF_NAME" "$version" >&2
+              exit 1
+            fi
+            notes="docs/release-notes/$version-build$build.md"
+            [[ -f "$notes" ]] || { printf 'Missing release notes: %s\n' "$notes" >&2; exit 1; }
+            ruby -E UTF-8 -e '# coding: UTF-8
+              expected = ["## 中文", "### feat", "### fix", "## English", "### feat", "### fix"]
+              sections = File.read(ARGV.fetch(0)).lines.map(&:strip).select { |s| s.start_with?("## ", "### ") }
+              abort "Missing or out-of-order bilingual feat/fix notes" unless sections == expected
+            ' "$notes"
+          fi
+          mkdir dist
+          if [[ "$REF_TYPE" == tag ]]; then
+            cp "$notes" dist/RELEASE_NOTES.md
+          fi
+          stem="FastShell-$version-build$build-macos-arm64"
+          bash scripts/package-macos.sh "$app" "dist/$stem.dmg"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "dist/$stem.zip"
+          ditto -x -k "dist/$stem.zip" "$RUNNER_TEMP/fastshell-zip-check"
+          codesign --verify --strict --deep "$RUNNER_TEMP/fastshell-zip-check/FastShell.app"
+          (cd dist && shasum -a 256 "$stem.dmg" "$stem.zip" > SHA256SUMS.txt)
+          printf 'version=%s\nbuild=%s\ncommit=%s\n' "$version" "$build" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fastshell-macos-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish matching version tag
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced
+    needs: build-macos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: macos-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fastshell-macos-arm64
+          path: dist
+
+      - name: Publish without overwriting an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build-macos.outputs.version }}
+          BUILD: ${{ needs.build-macos.outputs.build }}
+          COMMIT: ${{ needs.build-macos.outputs.commit }}
+        run: |
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && "$TAG" == "v$VERSION" ]] \
+            || { printf '%s\n' 'Release tag does not match the built bundle version' >&2; exit 1; }
+          [[ "$BUILD" =~ ^[1-9][0-9]*$ && "$COMMIT" =~ ^[0-9a-f]{40}$ ]] \
+            || { printf '%s\n' 'Invalid build number or commit' >&2; exit 1; }
+          live_commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha) || exit 1
+          [[ "$live_commit" == "$COMMIT" ]] || { printf '%s\n' 'The release tag no longer points to the built commit' >&2; exit 1; }
+          stem="FastShell-$VERSION-build$BUILD-macos-arm64"
+          cd dist
+          sha256sum -c SHA256SUMS.txt || exit 1
+          gh release create "$TAG" "$stem.dmg" "$stem.zip" SHA256SUMS.txt \
+            --verify-tag --title "FastShell $VERSION (Build $BUILD)" --notes-file RELEASE_NOTES.md

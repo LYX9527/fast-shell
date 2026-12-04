@@ -10,6 +10,7 @@ final class WorkbenchContentRouter: ObservableObject {
 
     @Published private(set) var closeRequest: CloseRequest?
     let services = ServiceWorkbenchTabs()
+    let apiTabs = APITabs()
     private let areas = NSMapTable<NSNumber, NSView>(keyOptions: .strongMemory, valueOptions: .weakMemory)
 
     func close(_ page: WorkbenchContent) { closeRequest = CloseRequest(page: page) }
@@ -107,6 +108,7 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               let registration = windows.removeValue(forKey: ObjectIdentifier(window)) else { return }
+        registration.content?.apiTabs.closeAll()
         if let pending = registration.content?.services.closeAll(), !pending.isEmpty {
             let id = registration.id
             retiringServices[id] = Task { [weak self] in

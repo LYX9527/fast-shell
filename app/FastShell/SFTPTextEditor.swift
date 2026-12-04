@@ -558,7 +558,7 @@ private struct SFTPPlainTextInput: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.documentView = text
-        let gutter = SFTPLineGutter(scroll: scroll, text: text)
+        let gutter = WorkbenchLineGutter(scroll: scroll, text: text)
         scroll.verticalRulerView = gutter
         scroll.hasVerticalRuler = true
         scroll.rulersVisible = true
@@ -589,7 +589,7 @@ private final class SFTPTextDecoration: NSObject, NSTextViewDelegate {
     private weak var editor: SFTPTextEditor?
     private weak var text: NSTextView?
     private weak var scroll: NSScrollView?
-    private weak var gutter: SFTPLineGutter?
+    private weak var gutter: WorkbenchLineGutter?
     private var analysis: Task<Void, Never>?
     private var repaint: Task<Void, Never>?
     private var lines = SFTPTextLines("")
@@ -600,7 +600,7 @@ private final class SFTPTextDecoration: NSObject, NSTextViewDelegate {
 
     init(_ editor: SFTPTextEditor) { self.editor = editor }
 
-    func attach(text: NSTextView, scroll: NSScrollView, gutter: SFTPLineGutter) {
+    func attach(text: NSTextView, scroll: NSScrollView, gutter: WorkbenchLineGutter) {
         self.text = text
         self.scroll = scroll
         self.gutter = gutter
@@ -749,11 +749,26 @@ private final class SFTPTextDecoration: NSObject, NSTextViewDelegate {
     private static let comments = NSColor(srgbRed: 0.55, green: 0.56, blue: 0.62, alpha: 1)
 }
 
-private final class SFTPLineGutter: NSRulerView {
+final class WorkbenchLineGutter: NSRulerView {
+    struct Folding {
+        let sourceLineCount: Int
+        let sourceLines: [Int]?
+        let isFolded: (Int) -> Bool?
+        let toggle: (Int) -> Void
+    }
+
     private weak var text: NSTextView?
     private var lines: SFTPTextLines?
     private var firstLine = 1
     private var lastPage = true
+    private var lineCount = 1
+    private let foldLane: CGFloat = 19
+    var folding: Folding? {
+        didSet {
+            updateThickness()
+            needsDisplay = true
+        }
+    }
     private let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     var activeLine = 0 {
         didSet { if oldValue != activeLine { needsDisplay = true } }
@@ -771,14 +786,55 @@ private final class SFTPLineGutter: NSRulerView {
 
     override var isFlipped: Bool { true }
 
+    func clearLines() {
+        lines = nil
+        needsDisplay = true
+    }
+
     func setLines(_ lines: SFTPTextLines, firstLine: Int, total: Int, lastPage: Bool) {
         self.lines = lines
         self.firstLine = firstLine
         self.lastPage = lastPage
-        let digits = max(3, String(total).count)
-        let thickness = ceil(CGFloat(digits) * ("0" as NSString).size(withAttributes: [.font: labelFont]).width) + 20
-        if ruleThickness != thickness { ruleThickness = thickness }
+        self.lineCount = total
+        updateThickness()
         needsDisplay = true
+    }
+
+    private func updateThickness() {
+        let digits = max(3, String(folding?.sourceLineCount ?? lineCount).count)
+        let base = ceil(CGFloat(digits) * ("0" as NSString).size(withAttributes: [.font: labelFont]).width) + 20
+        let width = base + (folding == nil ? 0 : foldLane)
+        if ruleThickness != width { ruleThickness = width }
+    }
+
+    @discardableResult
+    func toggleFold(atCharacter index: Int, collapse: Bool? = nil) -> Bool {
+        guard let lines, lines.length == text?.textStorage?.length, (0..<lines.length).contains(index),
+              let folding else { return false }
+        let line = sourceLine(for: lines.index(at: index))
+        guard let closed = folding.isFolded(line), closed != collapse else { return false }
+        folding.toggle(line)
+        return true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if folding != nil, point.x < bounds.minX + foldLane, let text, let layout = text.layoutManager,
+           let container = text.textContainer, layout.numberOfGlyphs > 0 {
+            let y = text.convert(point, from: self).y - text.textContainerOrigin.y
+            let glyph = layout.glyphIndex(for: NSPoint(x: container.lineFragmentPadding, y: y), in: container,
+                                          fractionOfDistanceThroughGlyph: nil)
+            if glyph < layout.numberOfGlyphs {
+                let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                if (fragment.minY..<fragment.maxY).contains(y), toggleFold(atCharacter: layout.characterIndexForGlyph(at: glyph)) { return }
+            }
+        }
+        super.mouseDown(with: event)
+    }
+
+    private func sourceLine(for line: Int) -> Int {
+        guard let mapped = folding?.sourceLines, mapped.indices.contains(line) else { return line }
+        return mapped[line]
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -827,8 +883,27 @@ private final class SFTPLineGutter: NSRulerView {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: labelFont, .foregroundColor: NSColor(line == activeLine ? PanelPalette.accent : PanelPalette.muted),
         ]
-        let label = String(firstLine + line) as NSString
+        let original = sourceLine(for: line)
+        let label = String(firstLine + original) as NSString
         let size = label.size(withAttributes: attributes)
         label.draw(at: NSPoint(x: row.maxX - 9 - size.width, y: y + (fragment.height - size.height) / 2), withAttributes: attributes)
+        guard let closed = folding?.isFolded(original) else { return }
+        let x = row.minX + foldLane / 2
+        let mid = row.midY
+        let marker = NSBezierPath()
+        marker.lineWidth = 1.35
+        marker.lineCapStyle = .round
+        marker.lineJoinStyle = .round
+        if closed {
+            marker.move(to: NSPoint(x: x - 2, y: mid - 3))
+            marker.line(to: NSPoint(x: x + 1, y: mid))
+            marker.line(to: NSPoint(x: x - 2, y: mid + 3))
+        } else {
+            marker.move(to: NSPoint(x: x - 3, y: mid - 1.5))
+            marker.line(to: NSPoint(x: x, y: mid + 1.5))
+            marker.line(to: NSPoint(x: x + 3, y: mid - 1.5))
+        }
+        NSColor(closed ? PanelPalette.accent : PanelPalette.muted).setStroke()
+        marker.stroke()
     }
 }

@@ -8,7 +8,6 @@ actor WeaviateClient: VectorDBClient {
     private let profile: VectorDBProfile
     private let apiKey: String?
     private let session: URLSession
-    private let maxResponseBytes = 16 * 1024 * 1024
 
     init(profile: VectorDBProfile, secret: String, configuration: URLSessionConfiguration? = nil) {
         self.profile = profile
@@ -22,6 +21,7 @@ actor WeaviateClient: VectorDBClient {
             ephemeral.requestCachePolicy = .reloadIgnoringLocalCacheData
             ephemeral.timeoutIntervalForRequest = 30
             ephemeral.timeoutIntervalForResource = 90
+            ephemeral.tlsMinimumSupportedProtocolVersion = .TLSv12
             return ephemeral
         }()
         let delegate = VectorDBTLSDelegate(scheme: profile.scheme, trustedCA: profile.trustedCA)
@@ -43,7 +43,9 @@ actor WeaviateClient: VectorDBClient {
 
     func listCollections(in database: String) async throws -> [String] {
         let (json, _) = try await restRequest(method: "GET", path: "/v1/schema")
-        let classes = json.objectValue?["classes"]?.arrayValue ?? []
+        guard let classes = json.objectValue?["classes"]?.arrayValue else {
+            throw VectorDBError("响应缺少 Weaviate Schema，请检查 REST 接口地址。")
+        }
         let names = classes.compactMap { $0.objectValue?["class"]?.stringValue }
         return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
@@ -433,17 +435,16 @@ actor WeaviateClient: VectorDBClient {
         let responseData: Data
         let response: URLResponse
         do {
-            (responseData, response) = try await session.data(for: req)
+            (responseData, response) = try await VectorDBHTTP.receive(session, request: req)
+        } catch let error as VectorDBError {
+            throw error
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError {
+            if error.code == .cancelled { throw CancellationError() }
             throw VectorDBError(Self.describeURLError(error))
         } catch {
             throw VectorDBError("请求 Weaviate 失败：\(error.localizedDescription)")
-        }
-
-        guard responseData.count <= maxResponseBytes else {
-            throw VectorDBError("响应数据超过 16 MiB 上限，请减少返回条数或关闭「向量列」。")
         }
 
         if let http = response as? HTTPURLResponse {
@@ -535,6 +536,8 @@ actor WeaviateClient: VectorDBClient {
             return v ? "true" : "false"
         case let .int(v):
             return String(v)
+        case let .uint(v):
+            return String(v)
         case let .double(v):
             return String(v)
         case let .string(s):
@@ -577,7 +580,6 @@ actor WeaviateClient: VectorDBClient {
         var additional = ["id"]
         if includeDistance {
             additional.append("distance")
-            additional.append("certainty")
         }
         if includeVectors {
             let namedVecs = detail?.vectorFields.map(\.name).filter { $0 != unnamedVectorField && isValidGraphQLIdentifier($0) } ?? []

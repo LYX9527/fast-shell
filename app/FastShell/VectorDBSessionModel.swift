@@ -159,46 +159,37 @@ struct VectorDBDocument: Identifiable {
     var activeDocument: VectorDBDocument? { documents.first { $0.id == activeDocumentID } }
     var databaseTitle: String? { activeDocument?.database ?? activeDatabase }
     var inspectedDetail: VectorCollectionDetail? { inspectedCollection.flatMap { collectionDetails[$0] } }
-    var canCreateSearch: Bool { connected && job == nil && activeDatabase != nil }
+    var canCreateSearch: Bool { connected && operation == nil && activeDatabase != nil }
 
     func select(_ profile: VectorDBProfile, catalog: VectorDBWorkbenchModel) {
-        if self.profile == profile && (connected || operation != nil) { return }
+        if self.profile == profile { return }
         disconnect()
         self.catalog = catalog
         self.profile = profile
-        open()
     }
 
     func open(enteredSecret: String = "") {
-        guard let profile, let catalog, !connected, job == nil else { return }
+        guard let profile, let catalog, !connected, operation == nil else { return }
         work("正在连接向量库") {
             let secret = try await catalog.resolveSecret(profile, entered: enteredSecret)
             let next = catalog.makeClient(for: profile, secret: secret)
             do {
-                if profile.isServer {
-                    let dbs = try await next.listDatabases()
-                    try Task.checkCancellation()
-                    self.client = next
-                    self.databases = dbs
-                    self.connected = true
-                    if let first = dbs.first {
-                        let cols = try await next.listCollections(in: first)
-                        try Task.checkCancellation()
-                        self.collectionsByDatabase[first] = cols
-                        self.expandedDatabases.insert(first)
-                        self.activeDatabase = first
-                    }
-                } else {
-                    let db = profile.database.isEmpty ? profile.engine.defaultDatabase : profile.database
-                    let cols = try await next.listCollections(in: db)
-                    try Task.checkCancellation()
-                    self.client = next
-                    self.databases = [db]
-                    self.collectionsByDatabase[db] = cols
-                    self.expandedDatabases.insert(db)
-                    self.activeDatabase = db
-                    self.connected = true
+                let dbs = profile.isServer ? try await next.listDatabases()
+                    : [profile.database.isEmpty ? profile.engine.defaultDatabase : profile.database]
+                try Task.checkCancellation()
+                let first = dbs.first
+                let collections: [String]
+                if let first { collections = try await next.listCollections(in: first) }
+                else { collections = [] }
+                try Task.checkCancellation()
+                self.client = next
+                self.databases = dbs
+                self.activeDatabase = first
+                if let first {
+                    self.collectionsByDatabase[first] = collections
+                    self.expandedDatabases.insert(first)
                 }
+                self.connected = true
             } catch {
                 await next.close()
                 throw error
@@ -207,7 +198,7 @@ struct VectorDBDocument: Identifiable {
     }
 
     func reloadDatabases() {
-        guard let client, connected, job == nil else { return }
+        guard let client, connected, operation == nil else { return }
         work("正在刷新数据库") {
             let dbs: [String]
             if let profile = self.profile, !profile.isServer {
@@ -226,14 +217,14 @@ struct VectorDBDocument: Identifiable {
     }
 
     func toggleDatabase(_ name: String) {
-        guard job == nil else { return }
+        guard operation == nil else { return }
         if expandedDatabases.remove(name) == nil {
             chooseDatabase(name)
         }
     }
 
     func chooseDatabase(_ name: String) {
-        guard connected, job == nil, databases.contains(name) else { return }
+        guard connected, operation == nil, databases.contains(name) else { return }
         if collectionsByDatabase[name] != nil {
             expandedDatabases.insert(name)
             activeDatabase = name
@@ -250,7 +241,7 @@ struct VectorDBDocument: Identifiable {
     }
 
     func reloadCollections(in database: String) {
-        guard let client, connected, job == nil else { return }
+        guard let client, connected, operation == nil else { return }
         work("正在刷新 Collection") {
             let cols = try await client.listCollections(in: database)
             try Task.checkCancellation()
@@ -271,7 +262,7 @@ struct VectorDBDocument: Identifiable {
     }
 
     func inspectCollection(_ name: String, in database: String, forceRefresh: Bool = false) {
-        guard let client, connected, job == nil else { return }
+        guard let client, connected, operation == nil else { return }
         let key = VectorCollectionKey(database: database, name: name)
         inspectedCollection = key
         selectedEntity = nil
@@ -284,7 +275,7 @@ struct VectorDBDocument: Identifiable {
     }
 
     func openCollection(_ name: String, in database: String) {
-        guard connected, job == nil else { return }
+        guard connected, operation == nil else { return }
         if let existing = documents.first(where: { doc in
             guard doc.database == database, case let .collection(col) = doc.content else { return false }
             return col.collection == name
@@ -302,7 +293,7 @@ struct VectorDBDocument: Identifiable {
     }
 
     func createSearch(in database: String? = nil, collection: String? = nil) {
-        guard connected, job == nil, let db = database ?? activeDatabase else { return }
+        guard connected, operation == nil, let db = database ?? activeDatabase else { return }
         guard documents.count < documentLimit else {
             failure = "请先关闭一个标签（最多 \(documentLimit) 个）。"
             return
@@ -322,7 +313,7 @@ struct VectorDBDocument: Identifiable {
     }
 
     func activateDocument(_ id: UUID) {
-        guard job == nil, let doc = documents.first(where: { $0.id == id }) else { return }
+        guard operation == nil, let doc = documents.first(where: { $0.id == id }) else { return }
         activeDocumentID = id
         activeDatabase = doc.database
         expandedDatabases.insert(doc.database)
@@ -350,7 +341,7 @@ struct VectorDBDocument: Identifiable {
     }
 
     func closeDocument(_ id: UUID) {
-        guard job == nil, let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        guard operation == nil, let index = documents.firstIndex(where: { $0.id == id }) else { return }
         documents.remove(at: index)
         guard activeDocumentID == id else { return }
         if let next = documents.indices.contains(index) ? documents[index] : documents.last {
@@ -363,105 +354,80 @@ struct VectorDBDocument: Identifiable {
 
     // MARK: - Browse & Search Actions
 
-    func updateBrowseRequest(_ id: UUID, _ mutate: (inout VectorBrowseRequest) -> Void, reload: Bool = false) {
-        update(id) { content in
-            guard case var .collection(col) = content else { return }
-            mutate(&col.request)
-            if reload {
-                col.request.offset = 0
-                col.request.cursor = nil
-                col.previousOffsets = []
-                col.previousCursors = []
-                col.pageIndex = 1
-                col.selectedRows = []
-            }
-            content = .collection(col)
-        }
-        if reload { loadCollectionPage(documentID: id) }
+    func updateBrowseRequest(_ id: UUID, _ mutate: (inout VectorBrowseRequest) -> Void) {
+        guard operation == nil, let doc = documents.first(where: { $0.id == id }),
+              case var .collection(candidate) = doc.content else { return }
+        mutate(&candidate.request)
+        candidate.request.offset = 0
+        candidate.request.cursor = nil
+        candidate.previousOffsets = []
+        candidate.previousCursors = []
+        candidate.pageIndex = 1
+        loadCollectionPage(doc, candidate: candidate)
     }
 
     func loadCollectionPage(documentID id: UUID) {
-        guard let client, connected, job == nil,
-              let doc = documents.first(where: { $0.id == id }),
-              case let .collection(col) = doc.content else { return }
-        let key = VectorCollectionKey(database: doc.database, name: col.collection)
+        guard operation == nil, let doc = documents.first(where: { $0.id == id }),
+              case let .collection(current) = doc.content else { return }
+        loadCollectionPage(doc, candidate: current)
+    }
+
+    private func loadCollectionPage(_ doc: VectorDBDocument, candidate: VectorCollectionDocument) {
+        guard let client, connected, operation == nil else { return }
+        let key = VectorCollectionKey(database: doc.database, name: candidate.collection)
         work("正在查询数据") {
             let detail: VectorCollectionDetail
             if let cached = self.collectionDetails[key] {
                 detail = cached
             } else {
-                detail = try await client.describeCollection(col.collection, in: doc.database)
+                detail = try await client.describeCollection(candidate.collection, in: doc.database)
                 try Task.checkCancellation()
                 self.collectionDetails[key] = detail
             }
-            let result = try await client.queryEntities(collection: col.collection, in: doc.database,
-                                                        request: col.request, detail: detail)
+            let result = try await client.queryEntities(collection: candidate.collection, in: doc.database,
+                                                        request: candidate.request, detail: detail)
             try Task.checkCancellation()
-            self.update(id) { content in
-                guard case var .collection(updated) = content else { return }
-                updated.result = result
-                updated.selectedRows = []
-                content = .collection(updated)
-            }
+            var completed = candidate
+            completed.result = result
+            completed.selectedRows = []
+            self.update(doc.id) { $0 = .collection(completed) }
             self.selectedEntity = nil
         }
     }
 
     func pageCollection(_ id: UUID, forward: Bool) {
-        guard job == nil, let doc = documents.first(where: { $0.id == id }),
-              case let .collection(col) = doc.content, let result = col.result else { return }
+        guard operation == nil, let doc = documents.first(where: { $0.id == id }),
+              case var .collection(candidate) = doc.content, let result = candidate.result else { return }
         if forward {
-            if let nextCursor = result.nextCursor {
-                update(id) { content in
-                    guard case var .collection(updated) = content else { return }
-                    updated.previousCursors.append(updated.request.cursor)
-                    updated.previousOffsets.append(updated.request.offset)
-                    updated.request.cursor = nextCursor
-                    updated.request.offset += result.rows.count
-                    updated.pageIndex += 1
-                    content = .collection(updated)
-                }
-                loadCollectionPage(documentID: id)
-            } else {
-                let nextOffset = col.request.offset + result.rows.count
-                guard result.hasMore, nextOffset > col.request.offset else { return }
-                update(id) { content in
-                    guard case var .collection(updated) = content else { return }
-                    updated.previousOffsets.append(updated.request.offset)
-                    updated.request.offset = nextOffset
-                    updated.pageIndex += 1
-                    content = .collection(updated)
-                }
-                loadCollectionPage(documentID: id)
-            }
-        } else if !col.previousCursors.isEmpty {
-            update(id) { content in
-                guard case var .collection(updated) = content else { return }
-                updated.request.cursor = updated.previousCursors.removeLast()
-                if !updated.previousOffsets.isEmpty { updated.request.offset = updated.previousOffsets.removeLast() }
-                updated.pageIndex = max(1, updated.pageIndex - 1)
-                content = .collection(updated)
-            }
-            loadCollectionPage(documentID: id)
-        } else if !col.previousOffsets.isEmpty {
-            update(id) { content in
-                guard case var .collection(updated) = content else { return }
-                updated.request.offset = updated.previousOffsets.removeLast()
-                updated.pageIndex = max(1, updated.pageIndex - 1)
-                content = .collection(updated)
-            }
-            loadCollectionPage(documentID: id)
+            guard result.hasMore, !result.rows.isEmpty else { return }
+            if let cursor = result.nextCursor, cursor == candidate.request.cursor { return }
+            candidate.previousOffsets.append(candidate.request.offset)
+            candidate.previousCursors.append(candidate.request.cursor)
+            candidate.request.offset += result.rows.count
+            candidate.request.cursor = result.nextCursor
+            candidate.pageIndex += 1
+        } else {
+            guard let offset = candidate.previousOffsets.popLast() else { return }
+            candidate.request.offset = offset
+            candidate.request.cursor = candidate.previousCursors.removeLast()
+            candidate.pageIndex -= 1
         }
+        loadCollectionPage(doc, candidate: candidate)
     }
 
     func updateSearchRequest(_ id: UUID, _ mutate: (inout VectorSearchRequest) -> Void) {
+        guard operation == nil else { return }
         var changedCollection: (String, String)?
         if let doc = documents.first(where: { $0.id == id }), case let .search(before) = doc.content {
             update(id) { content in
                 guard case var .search(search) = content else { return }
                 mutate(&search.request)
                 if search.request.collection != before.request.collection {
+                    search.result = nil
+                    search.selectedRows = []
+                    selectedEntity = nil
                     let key = VectorCollectionKey(database: doc.database, name: search.request.collection)
+                    inspectedCollection = key
                     if let detail = collectionDetails[key] {
                         search.request.vectorField = detail.vectorFields.first?.name ?? ""
                     } else {
@@ -479,7 +445,7 @@ struct VectorDBDocument: Identifiable {
     }
 
     func runSearch(_ id: UUID) {
-        guard let client, connected, job == nil,
+        guard let client, connected, operation == nil,
               let doc = documents.first(where: { $0.id == id }),
               case let .search(search) = doc.content else { return }
         let collection = search.request.collection
@@ -540,7 +506,7 @@ struct VectorDBDocument: Identifiable {
     // MARK: - Collection & Entity Mutations
 
     func loadCollection(_ name: String, in database: String) {
-        guard let client, connected, job == nil else { return }
+        guard let client, connected, operation == nil else { return }
         work("正在加载 Collection 到内存") {
             try await client.loadCollection(name, in: database)
             try Task.checkCancellation()
@@ -552,7 +518,7 @@ struct VectorDBDocument: Identifiable {
     }
 
     func releaseCollection(_ name: String, in database: String) {
-        guard let client, connected, job == nil else { return }
+        guard let client, connected, operation == nil else { return }
         work("正在释放 Collection 内存") {
             try await client.releaseCollection(name, in: database)
             try Task.checkCancellation()
@@ -564,17 +530,24 @@ struct VectorDBDocument: Identifiable {
     }
 
     func createCollection(_ request: VectorCreateCollectionRequest) async throws {
-        guard let client, connected else { throw VectorDBError("向量数据库连接已关闭。") }
-        try await client.createCollection(request)
-        let cols = try await client.listCollections(in: request.database)
-        collectionsByDatabase[request.database] = cols
-        expandedDatabases.insert(request.database)
-        activeDatabase = request.database
-        notice = "已创建 Collection：\(request.collectionName)。"
+        try await mutation("正在创建 Collection") { client, current in
+            try await client.createCollection(request)
+            try current()
+            if let cols = try? await client.listCollections(in: request.database) {
+                try current()
+                self.collectionsByDatabase[request.database] = cols
+                self.expandedDatabases.insert(request.database)
+                self.activeDatabase = request.database
+                self.notice = "已创建 Collection：\(request.collectionName)。"
+            } else {
+                try current()
+                self.notice = "已创建 Collection：\(request.collectionName)。列表未能刷新，可手动重新读取。"
+            }
+        }
     }
 
     func dropCollection(_ name: String, in database: String) {
-        guard let client, connected, job == nil else { return }
+        guard let client, connected, operation == nil else { return }
         work("正在删除 Collection") {
             try await client.dropCollection(name, in: database)
             try Task.checkCancellation()
@@ -599,18 +572,47 @@ struct VectorDBDocument: Identifiable {
     }
 
     func insertEntities(collection: String, in database: String, jsonText: String, refreshDocumentID: UUID?) async throws {
-        guard let client, connected else { throw VectorDBError("向量数据库连接已关闭。") }
         let rows = try VectorInputParser.parseInsertJSON(jsonText)
         let detail = collectionDetails[VectorCollectionKey(database: database, name: collection)]
-        let inserted = try await client.insertEntities(collection: collection, in: database, rows: rows, detail: detail)
-        notice = "已插入 \(inserted) 条记录。"
-        if let refreshDocumentID {
-            loadCollectionPage(documentID: refreshDocumentID)
+        try await mutation("正在写入记录") { client, current in
+            let inserted = try await client.insertEntities(collection: collection, in: database, rows: rows, detail: detail)
+            try current()
+            self.notice = "已写入 \(inserted) 条记录。"
+            if let id = refreshDocumentID,
+               let doc = self.documents.first(where: { $0.id == id }), case let .collection(col) = doc.content {
+                let refreshed = try? await client.queryEntities(collection: collection, in: database, request: col.request, detail: detail)
+                try current()
+                if let refreshed {
+                    self.update(id) { content in
+                        var updated = col
+                        updated.result = refreshed
+                        updated.selectedRows = []
+                        content = .collection(updated)
+                    }
+                    self.selectedEntity = nil
+                } else {
+                    self.notice = "已写入 \(inserted) 条记录。列表未能刷新，可手动重新查询。"
+                }
+            }
+        }
+    }
+
+    private func mutation(_ label: String,
+                          perform: @MainActor (any VectorDBClient, @MainActor () throws -> Void) async throws -> Void) async throws {
+        guard let client, connected, operation == nil else { throw VectorDBError("向量数据库未连接或正忙。") }
+        let expected = generation
+        operation = label
+        failure = nil
+        notice = nil
+        defer { if generation == expected { operation = nil } }
+        try await perform(client) {
+            try Task.checkCancellation()
+            guard self.generation == expected else { throw CancellationError() }
         }
     }
 
     func deleteSelectedRows(in documentID: UUID) {
-        guard let client, connected, job == nil,
+        guard let client, connected, operation == nil,
               let doc = documents.first(where: { $0.id == documentID }),
               case let .collection(col) = doc.content,
               let result = col.result else { return }
@@ -618,8 +620,8 @@ struct VectorDBDocument: Identifiable {
         let pks = col.selectedRows.compactMap { idx -> VectorPrimaryKey? in
             result.rows.indices.contains(idx) ? result.rows[idx].primaryKeyValue : nil
         }
-        guard !pks.isEmpty else {
-            failure = "选中行缺少主键值，无法删除。"
+        guard !pks.isEmpty, pks.count == col.selectedRows.count else {
+            failure = "部分选中行缺少主键值，未删除任何记录。"
             return
         }
         work("正在删除选中记录") {
@@ -627,6 +629,7 @@ struct VectorDBDocument: Identifiable {
                                                           primaryKeys: pks, detail: self.collectionDetails[key])
             try Task.checkCancellation()
             let detail = try? await client.describeCollection(col.collection, in: doc.database)
+            try Task.checkCancellation()
             if let detail { self.collectionDetails[key] = detail }
             let refreshed = try await client.queryEntities(collection: col.collection, in: doc.database,
                                                            request: col.request, detail: detail ?? self.collectionDetails[key])
@@ -681,7 +684,7 @@ struct VectorDBDocument: Identifiable {
     // MARK: - Private Helpers
 
     private func ensureDetailAndSyncSearch(documentID: UUID, collection: String, in database: String) {
-        guard let client, connected, job == nil else { return }
+        guard let client, connected, operation == nil else { return }
         let key = VectorCollectionKey(database: database, name: collection)
         work("正在读取 Collection 元数据") {
             let detail = try await client.describeCollection(collection, in: database)
@@ -704,7 +707,7 @@ struct VectorDBDocument: Identifiable {
     }
 
     private func work(_ label: String, perform: @escaping @MainActor () async throws -> Void) {
-        guard job == nil else { return }
+        guard operation == nil else { return }
         operation = label
         failure = nil
         notice = nil

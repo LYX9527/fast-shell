@@ -18,8 +18,9 @@ jobs:
     outputs:
       version: ${{ steps.package.outputs.version }}
       build: ${{ steps.package.outputs.build }}
+      commit: ${{ steps.package.outputs.commit }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
@@ -36,7 +37,7 @@ jobs:
             git merge-base --is-ancestor HEAD refs/remotes/origin/main
           fi
 
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
@@ -64,12 +65,21 @@ jobs:
           build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           [[ "$build" =~ ^[1-9][0-9]*$ ]]
+          if [[ "$REF_TYPE" == tag ]]; then
+            if [[ "$REF_NAME" != "v$version" ]]; then
+              printf 'Tag %s does not match bundle version %s\n' "$REF_NAME" "$version" >&2
+              exit 1
+            fi
+            notes="docs/release-notes/$version-build$build.md"
+            [[ -f "$notes" ]]
+            ruby -E UTF-8 -e '# coding: UTF-8
+              expected = ["## 中文", "### feat", "### fix", "## English", "### feat", "### fix"]
+              sections = File.read(ARGV.fetch(0)).lines.map(&:strip).select { |s| s.start_with?("## ", "### ") }
+              abort "Missing or out-of-order bilingual feat/fix notes" unless sections == expected
+            ' "$notes"
+          fi
           mkdir dist
           if [[ "$REF_TYPE" == tag ]]; then
-            [[ "$REF_NAME" == "v$version" ]]
-            notes="docs/releases/$version-build$build.md"
-            [[ -f "$notes" ]]
-            ruby -e 'expected = ["## 中文", "### feat", "### fix", "## English", "### feat", "### fix"]; sections = File.read(ARGV.fetch(0)).lines.map(&:strip).select { |s| s.start_with?("## ", "### ") }; abort "Missing or out-of-order bilingual feat/fix notes" unless sections == expected' "$notes"
             cp "$notes" dist/RELEASE_NOTES.md
           fi
           stem="FastShell-$version-build$build-macos-arm64"
@@ -78,9 +88,9 @@ jobs:
           ditto -x -k "dist/$stem.zip" "$RUNNER_TEMP/fastshell-zip-check"
           codesign --verify --strict --deep "$RUNNER_TEMP/fastshell-zip-check/FastShell.app"
           (cd dist && shasum -a 256 "$stem.dmg" "$stem.zip" > SHA256SUMS.txt)
-          printf 'version=%s\nbuild=%s\n' "$version" "$build" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\nbuild=%s\ncommit=%s\n' "$version" "$build" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fastshell-macos-arm64
           path: dist/
@@ -99,7 +109,7 @@ jobs:
       group: macos-release-${{ github.ref }}
       cancel-in-progress: false
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fastshell-macos-arm64
           path: dist
@@ -111,9 +121,11 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.build-macos.outputs.version }}
           BUILD: ${{ needs.build-macos.outputs.build }}
+          COMMIT: ${{ needs.build-macos.outputs.commit }}
         run: |
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && "$TAG" == "v$VERSION" ]]
-          [[ "$BUILD" =~ ^[1-9][0-9]*$ ]]
+          [[ "$BUILD" =~ ^[1-9][0-9]*$ && "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ $(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha) == "$COMMIT" ]]
           stem="FastShell-$VERSION-build$BUILD-macos-arm64"
           cd dist
           sha256sum -c SHA256SUMS.txt

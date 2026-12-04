@@ -27,6 +27,10 @@
 - **认证与协议**：支持 Basic、Bearer、API Key、Cookie 会话、客户端证书，以及接受 `fastshell-api://oauth/callback` 的 OAuth 2.0 PKCE 服务。可发送 GraphQL 请求、连接 WebSocket 或读取 SSE，无需额外驱动。
 - **手动运行集合**：按顺序发送请求，用状态码、响应头、JSON 或耗时做断言。可把 JSON 中的值提取为本次运行的变量供后续请求使用；断言失败或请求出错即停止。
 
+## 向量数据库工作台（预览）
+
+在侧栏选择「新建连接 → 向量数据库」，可连接 Milvus、Qdrant（1.10+）、Weaviate、pgvector 或 Elasticsearch。打开已保存的配置不会发送请求；在工作台点击「打开连接」后，可浏览集合和向量字段、按条件查询或进行相似度检索。不需要额外客户端驱动。
+
 ## 0.5.x 预览：Redis、MQTT 与 Kafka
 
 - **Redis**：以 TCP 或 TLS 连接独立实例（支持 ACL），连上后再选库。查看各库键数、服务器版本、内存和连接统计，浏览或编辑键和值，也可在当前库运行单条数据命令。

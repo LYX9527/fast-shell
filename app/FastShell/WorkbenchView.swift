@@ -215,10 +215,6 @@ struct WorkbenchView: View {
         .onChange(of: content.closeRequest) { _, request in
             if let request { closeContent(request.page) }
         }
-    }
-
-    private var shell: some View {
-        shellLifecycle
         .onChange(of: databaseSession.operation) { _, operation in
             guard operation == nil, databaseSession.connected, let name = recentCatalogToOpen else { return }
             recentCatalogToOpen = nil
@@ -1014,6 +1010,7 @@ struct WorkbenchView: View {
                 items.append(WorkbenchPopupItem("重新连接", icon: "arrow.triangle.2.circlepath", enabled: idle) {
                     vectorDBSession.disconnect()
                     vectorDBSession.select(profile, catalog: vectorDBs)
+                    vectorDBSession.open()
                 })
                 items.append(WorkbenchPopupItem("断开连接", icon: "stop.circle", enabled: idle) {
                     vectorDBSession.disconnect()

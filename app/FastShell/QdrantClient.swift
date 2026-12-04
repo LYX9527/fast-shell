@@ -8,7 +8,6 @@ actor QdrantClient: VectorDBClient {
     private let profile: VectorDBProfile
     private let apiKey: String?
     private let session: URLSession
-    private let maxResponseBytes = 16 * 1024 * 1024
 
     init(profile: VectorDBProfile, secret: String, configuration: URLSessionConfiguration? = nil) {
         self.profile = profile
@@ -22,6 +21,7 @@ actor QdrantClient: VectorDBClient {
             ephemeral.requestCachePolicy = .reloadIgnoringLocalCacheData
             ephemeral.timeoutIntervalForRequest = 30
             ephemeral.timeoutIntervalForResource = 90
+            ephemeral.tlsMinimumSupportedProtocolVersion = .TLSv12
             return ephemeral
         }()
         let delegate = VectorDBTLSDelegate(scheme: profile.scheme, trustedCA: profile.trustedCA)
@@ -44,7 +44,9 @@ actor QdrantClient: VectorDBClient {
 
     func listCollections(in database: String) async throws -> [String] {
         let (result, _) = try await request(method: "GET", path: "/collections")
-        let items = result.objectValue?["collections"]?.arrayValue ?? []
+        guard let items = result.objectValue?["collections"]?.arrayValue else {
+            throw VectorDBError("响应缺少 Qdrant Collection 列表，请检查 REST 接口地址。")
+        }
         let names = items.compactMap { $0.objectValue?["name"]?.stringValue }
         return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
@@ -243,6 +245,7 @@ actor QdrantClient: VectorDBClient {
         if let cursor = request.cursor {
             switch cursor {
             case let .int64(id): body["offset"] = .int(id)
+            case let .uint64(id): body["offset"] = .uint(id)
             case let .string(id): body["offset"] = .string(id)
             }
         }
@@ -275,18 +278,8 @@ actor QdrantClient: VectorDBClient {
         let offset = max(0, request.offset)
 
         let vectorArray = VectorJSONValue.array(vector.map(VectorJSONValue.double))
-        let vectorParam: VectorJSONValue
-        if targetField.isEmpty || targetField == Self.unnamedVectorField {
-            vectorParam = vectorArray
-        } else {
-            vectorParam = .object([
-                "name": .string(targetField),
-                "vector": vectorArray,
-            ])
-        }
-
         var body: [String: VectorJSONValue] = [
-            "vector": vectorParam,
+            "query": vectorArray,
             "limit": .int(Int64(limit)),
             "offset": .int(Int64(offset)),
             "with_payload": .bool(true),
@@ -296,11 +289,16 @@ actor QdrantClient: VectorDBClient {
             body["filter"] = filterValue
         }
 
+        if !targetField.isEmpty && targetField != Self.unnamedVectorField {
+            body["using"] = .string(targetField)
+        }
         let start = ContinuousClock.now
-        let (result, preview) = try await self.request(method: "POST", path: "/collections/\(encoded)/points/search", body: body)
+        let (result, preview) = try await self.request(method: "POST", path: "/collections/\(encoded)/points/query", body: body)
         let latencyMs = Self.elapsedMs(since: start)
 
-        let points = result.arrayValue ?? []
+        guard let points = result.objectValue?["points"]?.arrayValue else {
+            throw VectorDBError("无法解析 Qdrant 向量查询结果（需要 Qdrant 1.10+）。")
+        }
         return Self.buildResult(points: points, includeScore: true, nextCursor: nil,
                                 includeVectors: request.includeVectors, latencyMs: latencyMs, preview: preview)
     }
@@ -361,6 +359,7 @@ actor QdrantClient: VectorDBClient {
         let ids: [VectorJSONValue] = primaryKeys.map { key in
             switch key {
             case let .int64(v): .int(v)
+            case let .uint64(v): .uint(v)
             case let .string(v): .string(v)
             }
         }
@@ -402,17 +401,16 @@ actor QdrantClient: VectorDBClient {
         let responseData: Data
         let response: URLResponse
         do {
-            (responseData, response) = try await session.data(for: req)
+            (responseData, response) = try await VectorDBHTTP.receive(session, request: req)
+        } catch let error as VectorDBError {
+            throw error
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError {
+            if error.code == .cancelled { throw CancellationError() }
             throw VectorDBError(Self.describeURLError(error))
         } catch {
             throw VectorDBError("请求 Qdrant 失败：\(error.localizedDescription)")
-        }
-
-        guard responseData.count <= maxResponseBytes else {
-            throw VectorDBError("响应数据超过 16 MiB 上限，请减少返回条数或关闭「向量列」。")
         }
 
         let parsedEnvelope: [String: VectorJSONValue]? = {
@@ -476,7 +474,8 @@ actor QdrantClient: VectorDBClient {
     private static func parsePrimaryKey(_ value: VectorJSONValue?) -> VectorPrimaryKey? {
         guard let value else { return nil }
         switch value {
-        case let .int(v): return .int64(v)
+        case let .int(v) where v >= 0: return .int64(v)
+        case let .uint(v): return .uint64(v)
         case let .string(v) where !v.isEmpty: return .string(v)
         default: return nil
         }

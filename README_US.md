@@ -18,6 +18,19 @@ FastShell brings your local terminal, SSH, SFTP, databases, and Windows Remote D
 | **Query and edit databases** | MySQL, MariaDB, PostgreSQL, and SQLite. Browse databases, tables, and schemas; get dialect-aware SQL completion; filter and sort rows; and open long text or JSON right in a cell. |
 | **Use Windows Remote Desktop** | Keyboard and mouse input, common Windows key combinations, and two-way clipboard transfer for plain text and files. Full-screen sessions open in a separate window so the main workspace stays usable. |
 
+## 0.6.x: API workbench
+
+Requests support HTTP and HTTPS. Choose a name, collection, and environment when saving. Edit or temporarily disable individual query and header rows, and select JSON to syntax-highlight or format a request body.
+
+- **Bring a request over from the browser.** In the Chrome or Edge DevTools Network tab, copy a request as cURL or PowerShell. In FastShell, choose **+ → New API Request** in the connection sidebar, then use **Paste Import** (`⌘⇧V`). Review the preview, edit the request, and click Send when ready. Recognized credentials and cookies are removed; review custom fields and raw body text before sending or saving.
+- **Organize requests and inspect responses.** Import and export Postman Collection v2.1, organize local requests in nested folders, and use environments and history. Search, copy, or save responses, and inspect JSON formatted, raw, or as a collapsible tree. In the formatted view, click the arrow next to a line number to collapse an object or array and see its field or item count. Postman scripts are not run, and browser Copy as Fetch is not supported.
+- **Authenticate and connect.** Use Basic, Bearer, API keys, cookie sessions, client certificates, or OAuth 2.0 PKCE with a provider that accepts `fastshell-api://oauth/callback`. Send GraphQL requests, connect to WebSocket endpoints, or read SSE events. No additional drivers are required.
+- **Run collections manually.** Send requests in order, check status codes, headers, JSON values, or elapsed time, and pass extracted JSON values to later requests in the same run. The run stops at the first failed assertion or request error.
+
+## Vector database workbench (preview)
+
+Choose **New Connection → Vector Database** to configure Milvus, Qdrant (1.10+), Weaviate, pgvector, or Elasticsearch. Opening a saved profile does not send a request. Click **Open Connection** in the workbench to browse collections and vector fields, filter records, or run similarity searches. No additional client driver is required.
+
 ## 0.5.x preview: Redis, MQTT, and Kafka
 
 - **Redis:** Connect to a standalone TCP or TLS instance with ACL credentials, then select a database. View per-database key counts and refresh server, memory, and connection stats; browse or edit keys and run individual data commands in the selected database.

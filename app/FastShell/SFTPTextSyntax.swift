@@ -2,7 +2,7 @@ import Foundation
 
 /// A display-only lexer. Ranges are UTF-16 offsets, as required by AppKit's text system.
 enum SFTPTextSyntax: Sendable {
-    case plain, yaml, json, jsonc, toml, settings, shell, docker, markup, markdown, sql, script, code
+    case plain, yaml, json, jsonc, toml, settings, shell, docker, markup, markdown, sql, script, code, graphQL
 
     init(filename: String, sample: String = "") {
         var name = filename.lowercased()
@@ -27,6 +27,7 @@ enum SFTPTextSyntax: Sendable {
         case "yaml", "yml": self = .yaml
         case "json": self = .json
         case "jsonc": self = .jsonc
+        case "graphql", "gql": self = .graphQL
         case "toml": self = .toml
         case "ini", "conf", "config", "cfg", "cnf", "properties", "env", "service", "socket", "timer": self = .settings
         case "sh", "bash", "zsh", "fish", "ps1": self = .shell
@@ -60,6 +61,7 @@ enum SFTPTextSyntax: Sendable {
         case .markup: "XML / HTML"
         case .markdown: "Markdown"
         case .sql: "SQL"
+        case .graphQL: "GraphQL"
         case .script, .code: "代码"
         }
     }
@@ -145,6 +147,11 @@ enum SFTPTextSyntax: Sendable {
         (.keyword, #"\b(?i:(select|from|where|as|join|left|right|inner|outer|on|union|distinct|group|having|order|by|asc|desc|limit|offset|insert|into|values|update|set|delete|create|alter|drop|table|view|index|with|and|or|not|in|is|like|between|case|when|then|else|end|true|false|null))\b"#),
         (.number, number),
     ])
+    private static let graphQLGrammar = Grammar([
+        (.comment, #"(#[^\r\n]*)"#), (.string, #"("""(?s:.*?)(?:"""|\z))"#),
+        (.string, "(\(doubleQuoted))"), (.keyword, #"\b(query|mutation|subscription|fragment|on|true|false|null)\b"#),
+        (.key, #"([$@][A-Za-z_]\w*)"#), (.number, number),
+    ])
     private static let codeGrammar = Grammar([(.comment, slashComment), (.string, strings), (.keyword, codeKeyword), (.number, number)])
     private static let scriptGrammar = Grammar([(.comment, hashComment), (.string, strings), (.keyword, codeKeyword), (.number, number)])
 
@@ -164,6 +171,7 @@ enum SFTPTextSyntax: Sendable {
         case .sql: grammar = Self.sqlGrammar
         case .script: grammar = Self.scriptGrammar
         case .code: grammar = Self.codeGrammar
+        case .graphQL: grammar = Self.graphQLGrammar
         }
         guard source.utf8.count <= 2 * 1024 * 1024 else { return [] }
         var tokens: [Token] = []
@@ -199,6 +207,19 @@ struct SFTPTextLines: Sendable {
             offset = end
         }
         starts = offsets
+    }
+
+    /// Formatted JSON uses LF as its structural line delimiter, even if strings contain U+2028 or U+2029.
+    init(lfSeparated source: String) {
+        var offsets = [0]
+        var length = 0
+        for unit in source.utf16 {
+            if Task.isCancelled { break }
+            length += 1
+            if unit == 10 { offsets.append(length) }
+        }
+        starts = offsets
+        self.length = length
     }
 
     func index(at utf16Offset: Int) -> Int {

@@ -10,6 +10,7 @@ final class WorkbenchContentRouter: ObservableObject {
 
     @Published private(set) var closeRequest: CloseRequest?
     let services = ServiceWorkbenchTabs()
+    let apiTabs = APITabs()
     private let areas = NSMapTable<NSNumber, NSView>(keyOptions: .strongMemory, valueOptions: .weakMemory)
 
     func close(_ page: WorkbenchContent) { closeRequest = CloseRequest(page: page) }
@@ -107,6 +108,7 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               let registration = windows.removeValue(forKey: ObjectIdentifier(window)) else { return }
+        registration.content?.apiTabs.closeAll()
         if let pending = registration.content?.services.closeAll(), !pending.isEmpty {
             let id = registration.id
             retiringServices[id] = Task { [weak self] in
@@ -167,8 +169,16 @@ private struct WorkbenchWindowAnchor: NSViewRepresentable {
 private struct WorkbenchRoot: View {
     @ObservedObject var workspace: WorkspaceModel
     let delegate: FastShellAppDelegate
-    let windowID: UUID
+    @State private var windowID: UUID
     @StateObject private var content = WorkbenchContentRouter()
+
+    init(workspace: WorkspaceModel, delegate: FastShellAppDelegate, windowID: UUID) {
+        self.workspace = workspace
+        self.delegate = delegate
+        // SwiftUI can re-evaluate the scene's default value while the existing window is alive.
+        // Keep its original registration and pane identity for that window's lifetime.
+        _windowID = State(initialValue: windowID)
+    }
 
     var body: some View {
         let rdp = workspace.rdpSession(in: windowID)
@@ -292,11 +302,13 @@ struct FastShellApp: App {
     @NSApplicationDelegateAdaptor(FastShellAppDelegate.self) private var delegate
     @StateObject private var workspace = WorkspaceModel(preferences: .standard)
     @StateObject private var databases = DatabaseWorkbenchModel()
+    @StateObject private var vectorDBs = VectorDBWorkbenchModel()
 
     var body: some Scene {
         WindowGroup("FastShell", id: Self.workbenchScene, for: UUID.self) { $windowID in
             WorkbenchRoot(workspace: workspace, delegate: delegate, windowID: windowID)
                 .environmentObject(databases)
+                .environmentObject(vectorDBs)
         } defaultValue: {
             UUID()
         }

@@ -237,7 +237,9 @@ final class JDBCScratch: @unchecked Sendable {
 
 enum JDBCDownload {
     static func get(_ artifact: JDBCArtifact, into file: URL) async throws {
+        guard artifact.url.scheme == "https" else { throw JDBCError("驱动下载只允许 HTTPS。") }
         let config = URLSessionConfiguration.ephemeral
+        config.tlsMinimumSupportedProtocolVersion = .TLSv12
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil

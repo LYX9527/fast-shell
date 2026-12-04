@@ -64,10 +64,13 @@ enum SessionPane { case left, right }
 enum SessionTabCloseScope { case all, left, right, others }
 
 enum WorkbenchContent: Hashable {
-    case terminal, database, drivers, rdp
-    case service(UUID)
+    case terminal, database, vectorDB, drivers, rdp
+    case service(UUID), api(UUID)
 
-    static let standardAuxiliaryOrder: [Self] = [.database, .rdp, .drivers]
+    static let standardAuxiliaryOrder: [Self] = [.database, .vectorDB, .rdp, .drivers]
+    var isDocument: Bool {
+        switch self { case .service, .api: true; default: false }
+    }
 }
 
 struct SessionLayout {
@@ -102,7 +105,7 @@ struct SessionLayout {
     fileprivate mutating func selectContent(_ page: WorkbenchContent, in pane: SessionPane) {
         if page == .terminal { selectShell(in: pane); return }
         if let previous = auxiliaryPanes[page] { auxiliaryHistory[previous]?.removeAll { $0 == page } }
-        else if case .service = page { serviceOrder.append(page) }
+        else if page.isDocument { serviceOrder.append(page) }
         auxiliaryPanes[page] = pane
         auxiliaryHistory[pane, default: []].append(page)
         focused = pane
@@ -110,7 +113,7 @@ struct SessionLayout {
 
     fileprivate mutating func removeContent(_ page: WorkbenchContent) {
         guard let pane = auxiliaryPanes.removeValue(forKey: page) else { return }
-        if case .service = page { serviceOrder.removeAll { $0 == page } }
+        if page.isDocument { serviceOrder.removeAll { $0 == page } }
         auxiliaryHistory[pane]?.removeAll { $0 == page }
     }
 
@@ -210,7 +213,7 @@ struct LiveForward: Identifiable, Equatable {
 }
 
 enum RecentWorkspace: Equatable {
-    case local, ssh(UUID), database(UUID, catalog: String? = nil)
+    case local, ssh(UUID), database(UUID, catalog: String? = nil), vectorDB(UUID)
 
     init?(storedValue: String) {
         if storedValue == "local" { self = .local; return }
@@ -221,6 +224,7 @@ enum RecentWorkspace: Equatable {
         case "database":
             let name = parts.count == 3 ? String(parts[2]) : ""
             self = .database(id, catalog: !name.isEmpty && name.utf8.count <= 4096 && !name.utf8.contains(0) ? name : nil)
+        case "vectordb" where parts.count == 2: self = .vectorDB(id)
         default: return nil
         }
     }
@@ -231,6 +235,7 @@ enum RecentWorkspace: Equatable {
         case .local: "local"
         case let .ssh(id): "ssh:\(id.uuidString)"
         case let .database(id, catalog): "database:\(id.uuidString)" + (catalog.map { ":\($0)" } ?? "")
+        case let .vectorDB(id): "vectordb:\(id.uuidString)"
         }
     }
 }

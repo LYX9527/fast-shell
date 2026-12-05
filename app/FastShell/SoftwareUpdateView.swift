@@ -1,0 +1,304 @@
+import SwiftUI
+
+/// Settings content only: background discovery never opens this view or a window.
+struct SoftwareUpdateView: View {
+    @ObservedObject var updater: AppUpdateCoordinator
+    @Environment(\.locale) private var locale
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            versionPanel
+            automaticChecks
+            releaseHistory
+        }
+        .onAppear(perform: updater.loadSettings)
+        .accessibilityIdentifier("software-update")
+    }
+
+    private var versionPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                versionColumn("本机运行版本", icon: "desktopcomputer", version: updater.running.version,
+                              build: updater.running.number, date: updater.running.builtAt, dateLabel: "编译时间")
+                Rectangle().fill(PanelPalette.track).frame(width: 1).accessibilityHidden(true)
+                versionColumn("线上最新正式版", icon: "shippingbox", version: updater.latest?.version,
+                              build: updater.latest?.reportedBuild, date: updater.latest?.publishedAt, dateLabel: "发布时间",
+                              checking: updater.latest == nil && checkingLatest)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            PanelRule()
+            VStack(alignment: .leading, spacing: 10) {
+                checkStatus
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { actions }
+                    VStack(alignment: .leading, spacing: 8) { actions }
+                }
+                switch updater.downloadStatus {
+                case .saved:
+                    status("更新包已保存，尚未安装。", icon: "checkmark.circle.fill", color: PanelPalette.good)
+                case .invalid:
+                    status("更新包未通过验证，未保存任何文件。", icon: "exclamationmark.shield", color: PanelPalette.error)
+                case .failed:
+                    status("未能下载或保存更新包。请检查网络及保存位置后重试。", icon: "exclamationmark.circle", color: PanelPalette.error)
+                case .installLocation:
+                    status("请从可写的「应用程序」文件夹运行 FastShell，或仅保存 DMG。", icon: "exclamationmark.circle", color: PanelPalette.warning)
+                case .installFailed:
+                    status("未能安装更新，原应用未更改。请重试或前往 GitHub 查看发布。", icon: "exclamationmark.circle", color: PanelPalette.error)
+                case .incompatible:
+                    status("此更新不支持当前的 Mac 或 macOS 版本，未替换原应用。", icon: "exclamationmark.circle", color: PanelPalette.warning)
+                case .systemPolicy:
+                    status("macOS 未批准新版运行，原应用未更改。你可以仅保存已验证的 DMG。", icon: "exclamationmark.shield", color: PanelPalette.warning)
+                case nil: EmptyView()
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PanelPalette.surface)
+        }
+        .background(PanelPalette.listing)
+        .clipShape(.rect(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(PanelPalette.track).allowsHitTesting(false) }
+    }
+
+    private func versionColumn(_ title: LocalizedStringResource, icon: String, version: UpdateVersion?,
+                               build: Int?, date: Date?, dateLabel: LocalizedStringResource,
+                               checking: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: icon).foregroundStyle(PanelPalette.accent).accessibilityHidden(true)
+                Text(title).fontWeight(.semibold).foregroundStyle(PanelPalette.muted)
+            }
+            if checking {
+                Text("正在检查…").font(.system(size: 18, weight: .medium))
+                    .frame(minHeight: 34, alignment: .leading)
+            } else {
+                Text(verbatim: version?.text ?? "—")
+                    .font(.system(size: 30, weight: .medium, design: .monospaced))
+                    .lineLimit(1).minimumScaleFactor(0.45)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                metadata("构建编号", value: build.map { String($0) }, monospaced: true)
+                metadata(dateLabel, value: date.map { formatted($0, time: true) })
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func metadata(_ title: LocalizedStringResource, value: String?, monospaced: Bool = false) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) { metadataContents(title, value: value, monospaced: monospaced) }
+                .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 2) { metadataContents(title, value: value, monospaced: monospaced) }
+        }
+        .font(.system(size: 11))
+    }
+
+    @ViewBuilder private func metadataContents(_ title: LocalizedStringResource, value: String?, monospaced: Bool) -> some View {
+        Text(title).foregroundStyle(PanelPalette.muted)
+        if let value {
+            Text(verbatim: value).fontDesign(monospaced ? .monospaced : .default)
+        } else {
+            Text("不可用").foregroundStyle(PanelPalette.muted)
+        }
+    }
+
+    private var checkingLatest: Bool { updater.activity == .refresh || updater.activity == .backgroundCheck }
+
+    @ViewBuilder private var checkStatus: some View {
+        if checkingLatest {
+            progress("正在检查 GitHub 上的正式版本…")
+        } else if updater.activity == .download {
+            progress("正在下载并验证更新包…")
+        } else if updater.activity == .staging {
+            progress("正在检查新版并准备安装…")
+        } else if updater.activity == .install {
+            progress("正在安装更新…")
+        } else if let version = updater.preparedVersion {
+            status("FastShell \(version) 已准备安装", icon: "checkmark.circle.fill", color: PanelPalette.good)
+            Text("安装会退出 FastShell 并断开当前连接。退出后重新打开 FastShell 即可使用新版本。")
+                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+        } else if updater.checkFailed {
+            status(updater.checkedAt == nil ? "无法检查更新。请检查网络后重试。" : "无法刷新最新版本。当前显示上次检查的结果。",
+                   icon: "exclamationmark.circle", color: PanelPalette.warning)
+        } else if let latest = updater.latest {
+            if let installed = updater.running.version {
+                if latest.version > installed {
+                    status("FastShell \(latest.version.text) 可用", icon: "arrow.down.circle.fill", color: PanelPalette.accent)
+                    if !updater.canDownload {
+                        Text("缺少更新签名或本机验证信息。请前往 GitHub 查看发布。")
+                            .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                    }
+                } else if latest.version < installed {
+                    status("本机版本比线上正式版更新", icon: "checkmark.circle", color: PanelPalette.good)
+                } else {
+                    status("已是最新版本", icon: "checkmark.circle.fill", color: PanelPalette.good)
+                }
+            } else {
+                status("无法识别本机版本，不能比较更新。", icon: "info.circle", color: PanelPalette.muted)
+            }
+        } else if updater.checkedAt != nil {
+            status("GitHub 暂无正式发布。", icon: "info.circle", color: PanelPalette.muted)
+        } else {
+            status("尚未检查更新", icon: "clock", color: PanelPalette.muted)
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if updater.preparedVersion != nil {
+            WorkbenchAction("安装并退出", primary: true, action: updater.installAndQuit)
+                .disabled(updater.isBusy)
+            WorkbenchAction("取消安装", action: updater.cancelInstallation)
+                .disabled(updater.isBusy)
+        } else {
+            if updater.canDownload {
+                if updater.offersManualSave {
+                    WorkbenchAction("仅保存 DMG…", primary: true, action: updater.saveInstaller)
+                        .disabled(updater.isBusy)
+                    if updater.downloadStatus == .installFailed {
+                        WorkbenchAction("重试安装", action: updater.prepareInstallation)
+                            .disabled(updater.isBusy)
+                    }
+                } else {
+                    WorkbenchAction("下载更新", primary: true, action: updater.prepareInstallation)
+                        .disabled(updater.isBusy)
+                }
+            }
+            WorkbenchAction("检查更新", primary: !updater.canDownload, action: updater.refresh)
+                .disabled(updater.isBusy)
+                .accessibilityIdentifier("software-update-refresh")
+            if let latest = updater.latest {
+                WorkbenchAction("查看 GitHub 发布") { openURL(latest.notesURL) }
+            }
+        }
+    }
+
+    private var automaticChecks: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(get: { updater.automaticChecks }, set: updater.setAutomaticChecks)) {
+                Text("自动检查更新").fontWeight(.semibold)
+            }
+            .toggleStyle(.switch).controlSize(.small)
+            Text("发现新版本时仅提醒，不会自动下载或安装。")
+                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+        }
+    }
+
+    private var releaseHistory: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    historyTitle
+                    Spacer(minLength: 0)
+                    lastCheckedLabel.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) { historyTitle; lastCheckedLabel }
+            }
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(updater.releases) { release in
+                    if release.id != updater.releases.first?.id { PanelRule() }
+                    releaseRow(release)
+                }
+                if updater.historyFailed || updater.nextPage != nil || updater.activity == .history || updater.releases.isEmpty {
+                    if !updater.releases.isEmpty { PanelRule() }
+                    historyFooter.padding(12)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PanelPalette.listing)
+            .clipShape(.rect(cornerRadius: 6))
+            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(PanelPalette.track).allowsHitTesting(false) }
+        }
+    }
+
+    private var historyTitle: some View {
+        Text("发布记录").font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var lastCheckedLabel: some View {
+        if let checkedAt = updater.checkedAt {
+            Text("上次成功检查：\(formatted(checkedAt, time: true))")
+                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+        }
+    }
+
+    private func releaseRow(_ release: GitHubUpdateRelease) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "tag").foregroundStyle(PanelPalette.accent).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 7) { releaseTitle(release) }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 4) { releaseTitle(release) }
+                }
+                if let publishedAt = release.publishedAt {
+                    Text(verbatim: formatted(publishedAt, time: false))
+                        .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                }
+            }
+            Spacer(minLength: 0)
+            WorkbenchAction("查看发布", compact: true) { openURL(release.notesURL) }
+                .accessibilityLabel(Text("查看 \(release.id) 的发布"))
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+    }
+
+    @ViewBuilder private func releaseTitle(_ release: GitHubUpdateRelease) -> some View {
+        Text(verbatim: release.id).font(.system(size: 12, weight: .semibold, design: .monospaced))
+            .lineLimit(1).minimumScaleFactor(0.65)
+        if release.version == updater.running.version {
+            badge("本机", tint: PanelPalette.good)
+        }
+        if release.version == updater.latest?.version {
+            badge("线上最新", tint: PanelPalette.accent)
+        }
+    }
+
+    private func badge(_ label: LocalizedStringResource, tint: Color) -> some View {
+        Text(label).font(.system(size: 10, weight: .medium)).foregroundStyle(tint)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(tint.opacity(0.12), in: .capsule)
+    }
+
+    @ViewBuilder private var historyFooter: some View {
+        if updater.activity == .history || (updater.activity == .refresh && !updater.historyLoaded)
+            || (updater.activity == .backgroundCheck && !updater.historyLoaded && !updater.historyFailed) {
+            progress("正在载入发布记录…")
+        } else if updater.historyFailed {
+            VStack(alignment: .leading, spacing: 8) {
+                status("无法载入发布记录。", icon: "exclamationmark.circle", color: PanelPalette.warning)
+                WorkbenchAction("重试", compact: true, action: updater.retryHistory).disabled(updater.isBusy)
+            }
+        } else {
+            if updater.releases.isEmpty {
+                let message: LocalizedStringResource = updater.nextPage == nil ? "暂无正式版本记录。" : "已载入的页面没有正式版本。"
+                Text(message)
+                    .foregroundStyle(PanelPalette.muted)
+            }
+            if updater.nextPage != nil {
+                WorkbenchAction("加载更多", compact: true, action: updater.loadMore).disabled(updater.isBusy)
+            }
+        }
+    }
+
+    private func progress(_ text: LocalizedStringResource) -> some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+            Text(text)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func status(_ text: LocalizedStringResource, icon: String, color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: icon).foregroundStyle(color).accessibilityHidden(true)
+            Text(text).fontWeight(.medium)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func formatted(_ date: Date, time: Bool) -> String {
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: time ? .shortened : .omitted, locale: locale))
+    }
+}

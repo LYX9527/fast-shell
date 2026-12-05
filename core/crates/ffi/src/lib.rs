@@ -278,6 +278,60 @@ pub unsafe extern "C" fn fs_open_ssh(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn fs_open_mosh(
+    engine: *mut FsEngine,
+    size: FsSize,
+    host: *const u8,
+    host_len: usize,
+    port: u16,
+    user: *const u8,
+    user_len: usize,
+    auth: i32,
+    client: *const u8,
+    client_len: usize,
+    out: *mut u64,
+) -> i32 {
+    if out.is_null() {
+        return INVALID;
+    }
+    // SAFETY: caller lends live buffers and writable output per the C contract.
+    unsafe {
+        out.write(0);
+        use_engine(engine, |engine| {
+            if !cfg!(feature = "ssh") {
+                return code(Problem::Unavailable);
+            }
+            let auth = match auth {
+                0 => SshAuth::Password,
+                1 => SshAuth::Agent,
+                2 => SshAuth::KeyboardInteractive,
+                _ => return INVALID,
+            };
+            let (Ok(host), Ok(user), Ok(client)) = (
+                copy_utf8(host, host_len, 253),
+                copy_utf8(user, user_len, 255),
+                copy_utf8(client, client_len, 4096),
+            ) else {
+                return INVALID;
+            };
+            let endpoint = SshEndpoint {
+                host,
+                port,
+                user,
+                auth,
+            };
+            match engine.open_mosh(endpoint, client, size.into()) {
+                Ok(session) => {
+                    out.write(session);
+                    OK
+                }
+                Err(problem) => code(problem),
+            }
+        })
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn fs_open_ssh_route(
     engine: *mut FsEngine, size: FsSize, route: *const u8, length: usize, out: *mut u64,
 ) -> i32 {
@@ -684,6 +738,8 @@ pub unsafe extern "C" fn fs_batch_at(
                 Failure::SshAlgorithm => 15,
                 Failure::SshKey(error) => 16 + key_error_offset(*error),
                 Failure::SshAgentUnavailable => 20,
+                Failure::MoshBootstrap => 21,
+                Failure::MoshClient => 22,
             };
             6
         }

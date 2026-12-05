@@ -185,7 +185,7 @@ impl Engine {
         }
         let mut state = self.core.lock();
         let job = writable_job(&mut state, session)?;
-        let crate::Wake::Ssh(wake) = &job.wake else {
+        let Some(wake) = job.wake.ssh_tools() else {
             return Err(Problem::Unavailable);
         };
         if !job.accepting_input {
@@ -253,7 +253,7 @@ impl Engine {
         }
         let state = self.core.lock();
         let job = state.jobs.get(&session).ok_or(Problem::NotFound)?;
-        let crate::Wake::Ssh(wake) = &job.wake else {
+        let Some(wake) = job.wake.ssh_tools() else {
             return Err(Problem::Unavailable);
         };
         let registry = wake.forwards.lock();

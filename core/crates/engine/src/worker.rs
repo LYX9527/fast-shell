@@ -22,29 +22,56 @@ pub(crate) fn run(
     mut wake: UnixStream,
     command: impl FnOnce() -> io::Result<Command>,
 ) {
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let Some(plan) = interests(&core, session) else {
+    let result = outcome(&core, session, size, &mut wake, command, Failure::Start);
+    core.finish(session, result);
+}
+
+#[cfg(feature = "ssh")]
+pub(crate) fn run_mosh(
+    core: &Core,
+    session: SessionId,
+    size: Size,
+    wake: &mut UnixStream,
+    command: impl FnOnce() -> io::Result<Command>,
+) -> EventKind {
+    match outcome(core, session, size, wake, command, Failure::MoshClient) {
+        EventKind::Exited { code, signal } if code != Some(0) || signal.is_some() => {
+            EventKind::Failed(Failure::MoshClient)
+        }
+        event => event,
+    }
+}
+
+fn outcome(
+    core: &Core,
+    session: SessionId,
+    size: Size,
+    wake: &mut UnixStream,
+    command: impl FnOnce() -> io::Result<Command>,
+    start_failure: Failure,
+) -> EventKind {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let Some(plan) = interests(core, session) else {
             return Ok(EventKind::Cancelled);
         };
-        let command = command().map_err(|_| Failure::Start)?;
+        let command = command().map_err(|_| start_failure)?;
         let pty = Pty::spawn(command, plan.size.unwrap_or(size), || {
             let state = core.lock();
             !state.shutdown && state.jobs.get(&session).is_some_and(|job| !job.closing)
         })
-        .map_err(|_| Failure::Start)?;
+        .map_err(|_| start_failure)?;
         let Some(pty) = pty else {
             return Ok(EventKind::Cancelled);
         };
         core.started(session);
-        pump(&core, session, pty, &mut wake)
+        pump(core, session, pty, wake)
     }));
     // PTY and child are already closed and reaped before the final event becomes visible.
-    let result = match outcome {
+    match result {
         Ok(Ok(event)) => event,
         Ok(Err(reason)) => EventKind::Failed(reason),
         Err(_) => EventKind::Failed(Failure::Internal),
-    };
-    core.finish(session, result);
+    }
 }
 
 struct Interests {

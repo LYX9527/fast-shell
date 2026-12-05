@@ -38,6 +38,8 @@ enum LocalPhase: Equatable {
         case .failed(FS_FAILURE_SSH_LOST): WorkbenchLocalization.string("SSH 连接已断开")
         case .failed(FS_FAILURE_SSH_HOST_CHANGED): WorkbenchLocalization.string("主机密钥变化，已阻止连接")
         case .failed(FS_FAILURE_SSH_ALGORITHM): WorkbenchLocalization.string("无法协商支持的 SSH 算法")
+        case .failed(FS_FAILURE_MOSH_BOOTSTRAP): WorkbenchLocalization.string("无法启动远端 Mosh。请确认 mosh-server 已安装，且可从远端 PATH 运行。")
+        case .failed(FS_FAILURE_MOSH_CLIENT): WorkbenchLocalization.string("Mosh 客户端未能继续。请检查服务器分配的 UDP 端口和防火墙。")
         case .failed: WorkbenchLocalization.string("终端发生 I/O 错误")
         case let .blocked(reason), let .privateKeyFailed(reason): reason
         case .cancelled: WorkbenchLocalization.string("已结束")
@@ -131,7 +133,11 @@ struct SessionTab: Identifiable {
     var lastRemoteDirectory: String?
     var previousTerminal: TerminalSurface?
     var failure: SSHFailureDetails?
-    var isExternalTerminal = false
+    var externalProfile: ExternalConnectionProfile?
+    var nativeConnection: NativeTerminalConnection?
+    var isExternalTerminal: Bool { externalProfile != nil }
+    var isMosh: Bool { externalProfile?.kind == .mosh }
+    var supportsCommandInsertion: Bool { !isExternalTerminal || isMosh }
 }
 
 struct SSHFailureDetails {

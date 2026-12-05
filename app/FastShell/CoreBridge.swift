@@ -185,24 +185,6 @@ final class CoreBridge {
         return (status, id)
     }
 
-    func openExternal(_ launch: ExternalTerminalLaunch, size: TerminalSize) -> (status: Int32, session: UInt64) {
-        let request: (kind: Int32, target: String, user: String, number: UInt32) = switch launch.endpoint {
-        case let .telnet(host, port): (FS_EXTERNAL_TELNET, host, "", UInt32(port))
-        case let .serial(device, baud): (FS_EXTERNAL_SERIAL, device, "", baud)
-        case let .mosh(host, user): (FS_EXTERNAL_MOSH, host, user, 0)
-        }
-        var id: UInt64 = 0
-        let status = Array(launch.executable.utf8).withUnsafeBufferPointer { executable in
-            Array(request.target.utf8).withUnsafeBufferPointer { target in
-                Array(request.user.utf8).withUnsafeBufferPointer { user in
-                    handle.call { fs_open_external($0, size.native, request.kind, executable.baseAddress, executable.count,
-                                                   target.baseAddress, target.count, user.baseAddress, user.count, request.number, &id) }
-                }
-            }
-        }
-        return (status, id)
-    }
-
     static var sshAvailable: Bool { fs_ssh_available() != 0 }
 
     func openSSH(host: String, port: UInt16, user: String, size: TerminalSize) -> (status: Int32, session: UInt64) {
@@ -229,6 +211,26 @@ final class CoreBridge {
         }.joined(separator: "\n")
         let status = Array(wire.utf8).withUnsafeBufferPointer { data in
             handle.call { fs_open_ssh_route($0, size.native, data.baseAddress, data.count, &id) }
+        }
+        return (status, id)
+    }
+
+    func openMosh(_ profile: ConnectionProfile, bundledClient: URL, size: TerminalSize) -> (status: Int32, session: UInt64) {
+        let auth: Int32
+        switch profile.authentication {
+        case .password: auth = FS_MOSH_AUTH_PASSWORD
+        case .agent: auth = FS_MOSH_AUTH_AGENT
+        case .interactive: auth = FS_MOSH_AUTH_INTERACTIVE
+        case .key: return (FS_INVALID, 0)
+        }
+        var id: UInt64 = 0
+        let status = Array(profile.host.utf8).withUnsafeBufferPointer { host in
+            Array(profile.user.utf8).withUnsafeBufferPointer { user in
+                Array(bundledClient.path.utf8).withUnsafeBufferPointer { client in
+                    handle.call { fs_open_mosh($0, size.native, host.baseAddress, host.count, profile.port,
+                                               user.baseAddress, user.count, auth, client.baseAddress, client.count, &id) }
+                }
+            }
         }
         return (status, id)
     }

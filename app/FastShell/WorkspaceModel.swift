@@ -36,7 +36,13 @@ final class WorkspaceModel: ObservableObject {
     private var shownWindows: Set<UUID> = []
     private var openingRestored: Set<UInt64> = []
     // Restore-only entries have no core job or PTY. Use the opposite end of the monotonic core IDs.
-    private var restoredID = UInt64.max
+    // App-owned tabs count down; Rust-owned IDs are allocated from the other end.
+    private var nextAppTabID = UInt64.max
+
+    func allocateAppTabID() -> UInt64 {
+        defer { nextAppTabID -= 1 }
+        return nextAppTabID
+    }
     var bridge: CoreBridge?
     var terminalSessions: [UInt64: TerminalConnectorSession] = [:]
     var sequence = 0
@@ -157,8 +163,7 @@ final class WorkspaceModel: ObservableObject {
             layout.focused = saved.focused
             func entries(_ items: [SavedWorkspace.Entry]) -> [UInt64] {
                 items.map { entry in
-                    let id = restoredID
-                    restoredID -= 1
+                    let id = allocateAppTabID()
                     var tab = SessionTab(id: id, windowID: window, title: entry.title, surface: TerminalSurface(), phase: .restored)
                     tab.restoredEntry = entry
                     tabs.append(tab)
@@ -274,6 +279,7 @@ final class WorkspaceModel: ObservableObject {
     func moveContent(_ page: WorkbenchContent, to pane: SessionPane, in window: UUID) {
         guard controlsEnabled, page != .terminal, var layout = windows[window],
               let source = layout.pane(for: page) else { return }
+        if pane == .bottomLeft || pane == .bottomRight { layout.enableGrid() }
         if !layout.isSplit {
             guard pane == .left || pane == .right else { return }
             layout.enableSplit()
@@ -299,6 +305,7 @@ final class WorkspaceModel: ObservableObject {
     func moveTab(_ id: UInt64, to pane: SessionPane, in window: UUID) {
         guard controlsEnabled, var layout = windows[window], let source = layout.pane(containing: id),
               tabs.contains(where: { $0.id == id && $0.windowID == window }) else { return }
+        if pane == .bottomLeft || pane == .bottomRight { layout.enableGrid() }
         if !layout.isSplit {
             guard pane == .left || pane == .right else { return }
             layout.enableSplit()
@@ -380,6 +387,7 @@ final class WorkspaceModel: ObservableObject {
         let closing = tabs.filter { $0.windowID == window && ids.contains($0.id) }
         guard !closing.isEmpty else { return }
         for tab in closing {
+            tab.nativeConnection?.close()
             reconnecting.remove(tab.id)
             releasingLostSessions.remove(tab.id)
             tab.surface.view.onReconnectFromInput = nil

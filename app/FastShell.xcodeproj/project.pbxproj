@@ -8,6 +8,8 @@
 		B032825A0000000000000001 /* TerminalOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000101; };
 		B032825A0000000000000002 /* TerminalRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000102; };
 		B032825A0000000000000003 /* ExternalConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000103; };
+		B032825A0000000000000004 /* NativeTerminalConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000104; };
+		B032825A0000000000000005 /* VNCClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000105; };
 		D512DC52000000000000002A /* WorkbenchShortcutRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC52000000000000003A; };
 		D512DC520000000000000029 /* WorkbenchPanelWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000039; };
 		D512DC520000000000000027 /* WorkbenchPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000037; };
@@ -21,6 +23,10 @@
 		D512DC520000000000000021 /* WorkbenchConnectorCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000031; };
 		D512DC520000000000000022 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000032; };
 		15FAA0000000000000000011 /* FastShellApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000021; };
+		56CB69010000000000000001 /* AppUpdateCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56CB69010000000000000011; };
+		56CB69010000000000000002 /* GitHubUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56CB69010000000000000012; };
+		56CB69010000000000000003 /* SoftwareUpdateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56CB69010000000000000013; };
+		56CB69010000000000000004 /* MacUpdateInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56CB69010000000000000014; };
 		15FAA0000000000000000012 /* CoreBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000022; };
 		15FAA0000000000000000013 /* TerminalPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000023; };
 		15FAA0000000000000000014 /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000024; };
@@ -171,6 +177,8 @@
 		B032825A0000000000000101 /* TerminalOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOperations.swift; sourceTree = "<group>"; };
 		B032825A0000000000000102 /* TerminalRecording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalRecording.swift; sourceTree = "<group>"; };
 		B032825A0000000000000103 /* ExternalConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalConnection.swift; sourceTree = "<group>"; };
+		B032825A0000000000000104 /* NativeTerminalConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTerminalConnection.swift; sourceTree = "<group>"; };
+		B032825A0000000000000105 /* VNCClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VNCClient.swift; sourceTree = "<group>"; };
 		D512DC52000000000000003A /* WorkbenchShortcutRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchShortcutRecorder.swift; sourceTree = "<group>"; };
 		D512DC520000000000000039 /* WorkbenchPanelWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchPanelWindow.swift; sourceTree = "<group>"; };
 		D512DC520000000000000037 /* WorkbenchPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchPreferences.swift; sourceTree = "<group>"; };
@@ -181,6 +189,10 @@
 		D512DC520000000000000031 /* WorkbenchConnectorCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchConnectorCatalog.swift; sourceTree = "<group>"; };
 		D512DC520000000000000032 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		15FAA0000000000000000021 /* FastShellApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastShellApp.swift; sourceTree = "<group>"; };
+		56CB69010000000000000011 /* AppUpdateCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdateCoordinator.swift; sourceTree = "<group>"; };
+		56CB69010000000000000012 /* GitHubUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubUpdates.swift; sourceTree = "<group>"; };
+		56CB69010000000000000013 /* SoftwareUpdateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoftwareUpdateView.swift; sourceTree = "<group>"; };
+		56CB69010000000000000014 /* MacUpdateInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacUpdateInstaller.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000022 /* CoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreBridge.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000023 /* TerminalPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPolicy.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000024 /* TerminalSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurface.swift; sourceTree = "<group>"; };
@@ -347,6 +359,7 @@
 			isa = PBXGroup;
 			children = (
 				15FAA0000000000000000021, 15FAA0000000000000000022, 15FAA0000000000000000023,
+				56CB69010000000000000011 /* AppUpdateCoordinator.swift */, 56CB69010000000000000012 /* GitHubUpdates.swift */, 56CB69010000000000000013 /* SoftwareUpdateView.swift */, 56CB69010000000000000014 /* MacUpdateInstaller.swift */,
 				15FAA0000000000000000024, 15FAA0000000000000000025, 15FAA0000000000000000026,
 				15FAA0000000000000000029, 15FAA000000000000000002A, 15FAA000000000000000002B, 15FAA000000000000000002C, 15FAA000000000000000002D,
 				15FAA000000000000000002E /* Assets.xcassets */, 15FAA000000000000000002F /* WorkbenchControls.swift */,
@@ -391,6 +404,8 @@
 				B032825A0000000000000101 /* TerminalOperations.swift */,
 				B032825A0000000000000102 /* TerminalRecording.swift */,
 				B032825A0000000000000103 /* ExternalConnection.swift */,
+				B032825A0000000000000104 /* NativeTerminalConnection.swift */,
+				B032825A0000000000000105 /* VNCClient.swift */,
 				D512DC520000000000000036 /* TerminalSettingsView.swift */,
 				D512DC520000000000000035 /* TerminalSettingsStore.swift */,
 				D512DC520000000000000034 /* TerminalSettings.swift */,
@@ -464,7 +479,7 @@
 		15FAA0000000000000000002 /* FastShell */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 15FAA0000000000000000062;
-			buildPhases = (15FAA0000000000000000051, 15FAA00000000000000000C2, 15FAA0000000000000000052, 15FAA0000000000000000031, 15FAA0000000000000000053, 15FAA00000000000000000C1, 15FAA00000000000000000C3,);
+			buildPhases = (15FAA0000000000000000051, 15FAA00000000000000000C2, 15FAA0000000000000000052, 15FAA0000000000000000031, 15FAA0000000000000000053, 15FAA00000000000000000C1, 15FAA00000000000000000C3, 15FAA00000000000000000C4, 56CB69010000000000000021,);
 			buildRules = ();
 			dependencies = ();
 			name = FastShell;
@@ -551,6 +566,34 @@
 			shellPath = /bin/bash;
 			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-kafka-macos.sh\" \"$SCRIPT_OUTPUT_FILE_0\" \"$TARGET_TEMP_DIR/FastShellKafka\"\n";
 		};
+		15FAA00000000000000000C4 /* Build and sign Mosh client */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/../scripts/build-mosh-macos.sh", "$(SRCROOT)/../MOSH-NOTICES.txt",);
+			name = "Build and sign Mosh client";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/mosh-client",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Mosh-Licenses/Mosh.txt",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Mosh-Licenses/Protobuf.txt",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Mosh-Licenses/THIRD-PARTY-NOTICES.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec /bin/bash \"$SCRIPT_INPUT_FILE_0\" --install \"$SCRIPT_OUTPUT_FILE_0\" \"$(dirname \"$SCRIPT_OUTPUT_FILE_1\")\"\n";
+		};
+		56CB69010000000000000021 /* Record link time */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/../scripts/stamp-macos-build-time.sh", "$(LD_MAP_FILE_PATH)",);
+			name = "Record link time";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FastShellBuildTime.txt",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec /bin/bash \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -559,6 +602,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				15FAA0000000000000000011, 15FAA0000000000000000012, 15FAA0000000000000000013,
+				56CB69010000000000000001 /* AppUpdateCoordinator.swift in Sources */, 56CB69010000000000000002 /* GitHubUpdates.swift in Sources */, 56CB69010000000000000003 /* SoftwareUpdateView.swift in Sources */, 56CB69010000000000000004 /* MacUpdateInstaller.swift in Sources */,
 				15FAA0000000000000000014, 15FAA0000000000000000015, 15FAA0000000000000000016,
 				15FAA0000000000000000019, 15FAA000000000000000001A, 15FAA000000000000000001B, 15FAA000000000000000001C, 15FAA000000000000000001D,
 				15FAA000000000000000001F /* WorkbenchControls.swift in Sources */,
@@ -603,6 +647,8 @@
 				B032825A0000000000000001 /* TerminalOperations.swift in Sources */,
 				B032825A0000000000000002 /* TerminalRecording.swift in Sources */,
 				B032825A0000000000000003 /* ExternalConnection.swift in Sources */,
+				B032825A0000000000000004 /* NativeTerminalConnection.swift in Sources */,
+				B032825A0000000000000005 /* VNCClient.swift in Sources */,
 				D512DC520000000000000026 /* TerminalSettingsView.swift in Sources */,
 				D512DC520000000000000025 /* TerminalSettingsStore.swift in Sources */,
 				D512DC520000000000000024 /* TerminalSettings.swift in Sources */,
@@ -684,12 +730,14 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = FastShell/Info.plist;
+				LD_GENERATE_MAP_FILE = YES;
+				LD_MAP_FILE_PATH = "$(TARGET_TEMP_DIR)/FastShell-LinkMap.txt";
 				STRINGS_FILE_OUTPUT_ENCODING = binary;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 28;
-				MARKETING_VERSION = 0.8.3;
+				CURRENT_PROJECT_VERSION = 31;
+				MARKETING_VERSION = 0.8.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
@@ -709,12 +757,14 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = FastShell/Info.plist;
+				LD_GENERATE_MAP_FILE = YES;
+				LD_MAP_FILE_PATH = "$(TARGET_TEMP_DIR)/FastShell-LinkMap.txt";
 				STRINGS_FILE_OUTPUT_ENCODING = binary;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 28;
-				MARKETING_VERSION = 0.8.3;
+				CURRENT_PROJECT_VERSION = 31;
+				MARKETING_VERSION = 0.8.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);

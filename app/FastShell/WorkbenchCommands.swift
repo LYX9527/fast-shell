@@ -77,7 +77,7 @@ extension WorkbenchView {
     }
 
     func openPalette() {
-        guard draft == nil, groupEdit == nil, rdpEdit == nil, databaseEdit == nil, vectorDBEdit == nil, serviceEdit == nil else { return }
+        guard draft == nil, groupEdit == nil, rdpEdit == nil, databaseEdit == nil, vectorDBEdit == nil, serviceEdit == nil, externalEdit == nil else { return }
         query = ""
         paletteOpen = true
     }
@@ -103,6 +103,7 @@ extension WorkbenchView {
             case let .vectorDB(profile): selectVectorDB(profile)
             case let .rdp(profile): selectRDP(profile)
             case let .service(profile): selectService(profile)
+            case let .native(profile): selectExternal(profile)
             }
         } else if let pendingDraft {
             draft = pendingDraft
@@ -124,6 +125,8 @@ extension WorkbenchView {
             serviceProfiles = try await store.serviceProfiles()
             serviceCatalogFailure = nil
         } catch { serviceCatalogFailure = localized("无法读取已保存的 Redis、MQTT 或 Kafka 连接。") }
+        do { externalProfiles = try await store.externalProfiles(); externalCatalogFailure = nil }
+        catch { externalCatalogFailure = localized("无法读取已保存的终端与 VNC 连接。") }
     }
 
     func saveService(_ profile: ServiceProfile, _ original: ServiceProfile?,
@@ -148,6 +151,40 @@ extension WorkbenchView {
         } catch let validation as ProfileValidation {
             toasts.show(.init(text: validation.message, icon: "exclamationmark.circle"))
         } catch { serviceCatalogFailure = localized("未删除连接。请检查本地连接目录是否可写。") }
+    }
+
+    func saveExternal(_ profile: ExternalConnectionProfile, _ original: ExternalConnectionProfile?,
+                      _ password: ProfileStore.ServicePasswordChange) async throws {
+        guard !busy else { throw ProfileValidation(message: localized("正在处理另一项连接操作。")) }
+        busy = true
+        defer { finishCatalogWork() }
+        do {
+            try await store.saveExternal(profile, replacing: original, password: password)
+        } catch let validation as ProfileValidation { throw validation }
+        catch { throw ProfileValidation(message: localized("未保存连接。请检查本地连接目录和密码密钥。")) }
+        await refreshExternalProfiles()
+        revealGroup(externalProfiles.first { $0.id == profile.id }?.groupID)
+        model.catalogDidChange()
+    }
+
+    func removeExternal(_ profile: ExternalConnectionProfile) async {
+        guard !busy else { return }
+        busy = true
+        defer { finishCatalogWork() }
+        do {
+            try await store.removeExternal(profile)
+            nativeConnecting.remove(profile.id)
+            await refreshExternalProfiles()
+            model.catalogDidChange()
+        } catch {
+            toasts.show(.init(text: localized("未删除连接。请检查本地连接目录或刷新后重试。"), icon: "exclamationmark.circle"))
+            await refreshExternalProfiles()
+        }
+    }
+
+    private func refreshExternalProfiles() async {
+        do { externalProfiles = try await store.externalProfiles(); externalCatalogFailure = nil }
+        catch { externalCatalogFailure = localized("无法读取已保存的终端与 VNC 连接。") }
     }
 
     func saveRDP(_ profile: RDPProfile) async throws {

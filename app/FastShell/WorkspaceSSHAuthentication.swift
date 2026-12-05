@@ -18,7 +18,7 @@ extension WorkspaceModel {
         guard let index = current(prompt), tabs[index].phase == (saved ? .checkingPassword : .awaitingPassword),
               let scope = passwordScope(for: index), let bridge else { return }
         if bridge.submitPassword(password, session: prompt.session, challenge: prompt.sequence) == FS_OK {
-            if remember, canSavePassword(for: scope.profile.id) {
+            if remember, !tabs[index].isMosh, canSavePassword(for: scope.profile.id) {
                 pendingPasswords[prompt.session, default: []].append((scope, password, passwordRevisions[scope.profile.id]))
             }
             tabs[index].usedSavedPassword = saved
@@ -114,11 +114,14 @@ extension WorkspaceModel {
             return
         }
         tabs[index].phase = .checkingPassword
+        let mosh = tabs[index].isMosh ? tabs[index].externalProfile : nil
         let revision = passwordRevisions[scope.profile.id]
         Task { [weak self, store] in
             let result: Result<String?, Error>
-            do { result = .success(try await store.readPassword(for: scope.profile, verifiedKey: scope.key, via: scope.via)) }
-            catch { result = .failure(error) }
+            do {
+                if let mosh { result = .success(try await store.moshPassword(for: mosh, verifiedKey: scope.key)) }
+                else { result = .success(try await store.readPassword(for: scope.profile, verifiedKey: scope.key, via: scope.via)) }
+            } catch { result = .failure(error) }
             guard let self, let index = self.current(prompt), self.tabs[index].phase == .checkingPassword,
                   self.passwordRevisions[scope.profile.id] == revision else { return }
             switch result {

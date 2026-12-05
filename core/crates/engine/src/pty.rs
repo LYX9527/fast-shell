@@ -145,6 +145,25 @@ fn terminal_command(executable: &Path, account: &Account) -> Command {
     command
 }
 
+#[cfg(feature = "ssh")]
+pub(crate) fn valid_mosh_client(executable: &str) -> bool {
+    absolute_path(executable)
+        && Path::new(executable).file_name() == Some(OsStr::new("mosh-client"))
+        && std::fs::symlink_metadata(executable)
+            .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(feature = "ssh")]
+pub(crate) fn mosh_client_command(executable: &str) -> io::Result<Command> {
+    if !valid_mosh_client(executable) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let mut command = terminal_command(Path::new(executable), &account()?);
+    // This helper never launches SSH, searches PATH, or inherits an agent socket.
+    command.env_remove("PATH");
+    Ok(command)
+}
+
 fn inherit_absolute_path(command: &mut Command, key: &str) {
     if let Some(value) = env::var_os(key).filter(|value| Path::new(value).is_absolute()) {
         command.env(key, value);

@@ -6,6 +6,7 @@ mod docker;
 mod facts;
 mod forward;
 mod metrics;
+mod mosh;
 mod sftp;
 mod terminal;
 mod tools;
@@ -16,12 +17,12 @@ pub(super) use challenge::ChallengeSlot;
 pub(super) use forward::Budget as ForwardBudget;
 
 use super::{
-    insert_job, valid_key_input, writable_job, Core, Engine, EventKind, Failure, Problem,
-    SessionId, Size, SshAuth, SshEndpoint, MAX_SSH_AGENT_PATH,
+    insert_job, pty, valid_key_input, writable_job, Core, Engine, EventKind, Failure, Problem,
+    SessionId, Size, SshAuth, SshEndpoint, MAX_SESSIONS, MAX_SSH_AGENT_PATH,
 };
 use challenge::Answer;
-use connection::{connect_route, valid_host, valid_route, NETWORK_LIMIT};
-use std::{sync::Arc, time::Duration};
+use connection::{connect_mosh, connect_route, valid_host, valid_route, NETWORK_LIMIT};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::{
     runtime::Builder,
     sync::{watch, Notify},
@@ -37,6 +38,33 @@ pub(super) struct Wake {
     pub(super) cancel: Notify,
     pub(super) tools: tools::Slots,
     pub(super) forwards: forward::Slots,
+    mosh_bootstrap: bool,
+}
+
+impl super::Wake {
+    fn ssh_tools(&self) -> Option<&Arc<Wake>> {
+        match self {
+            Self::Ssh(wake) if !wake.mosh_bootstrap => Some(wake),
+            _ => None,
+        }
+    }
+}
+
+enum Target {
+    Shell(Vec<SshEndpoint>),
+    Mosh {
+        endpoint: SshEndpoint,
+        client: String,
+    },
+}
+
+enum Startup {
+    Finished(EventKind),
+    Mosh {
+        peer: IpAddr,
+        bootstrap: mosh::Bootstrap,
+        client: String,
+    },
 }
 
 impl Engine {
@@ -66,12 +94,32 @@ impl Engine {
         if !initial.is_valid() || !valid_route(&route) {
             return Err(Problem::Invalid);
         }
+        self.open_ssh_target(Target::Shell(route), initial)
+    }
+
+    pub fn open_mosh(
+        &self,
+        endpoint: SshEndpoint,
+        client: String,
+        initial: Size,
+    ) -> Result<SessionId, Problem> {
+        if !initial.is_valid()
+            || !valid_route(std::slice::from_ref(&endpoint))
+            || matches!(endpoint.auth, SshAuth::PrivateKey)
+            || !pty::valid_mosh_client(&client)
+        {
+            return Err(Problem::Invalid);
+        }
+        self.open_ssh_target(Target::Mosh { endpoint, client }, initial)
+    }
+
+    fn open_ssh_target(&self, target: Target, initial: Size) -> Result<SessionId, Problem> {
         let mut runtime = self.ssh_runtime.lock().map_err(|_| Problem::System)?;
         if runtime.is_none() {
             *runtime = Some(
                 Builder::new_multi_thread()
                     .worker_threads(2)
-                    .max_blocking_threads(16)
+                    .max_blocking_threads(MAX_SESSIONS)
                     .thread_name("fastshell-ssh")
                     .enable_all()
                     .build()
@@ -79,7 +127,10 @@ impl Engine {
             );
         }
         let runtime = runtime.as_ref().ok_or(Problem::System)?;
-        let wake = Arc::new(Wake::default());
+        let wake = Arc::new(Wake {
+            mosh_bootstrap: matches!(&target, Target::Mosh { .. }),
+            ..Wake::default()
+        });
         let session = insert_job(&mut self.core.lock(), super::Wake::Ssh(wake.clone()), false)?;
         let core = self.core.clone();
         runtime.spawn(async move {
@@ -88,11 +139,25 @@ impl Engine {
             let run = tokio::spawn(async move {
                 let wake = connection_wake;
                 let (changed, mut changes) = watch::channel(false);
+                let connect = async {
+                    match target {
+                        Target::Shell(route) => {
+                            connect_route(&connection_core, session, &wake, route, initial, &changed)
+                                .await
+                                .map(Startup::Finished)
+                        }
+                        Target::Mosh { endpoint, client } => {
+                            let (peer, bootstrap) =
+                                connect_mosh(&connection_core, session, endpoint, &changed).await?;
+                            Ok(Startup::Mosh { peer, bootstrap, client })
+                        }
+                    }
+                };
                 tokio::select! {
                     biased;
-                    _ = wake.cancel.notified() => Ok(EventKind::Cancelled),
+                    _ = wake.cancel.notified() => Ok(Startup::Finished(EventKind::Cancelled)),
                     _ = changes.changed() => Err(Failure::SshHostChanged),
-                    result = connect_route(&connection_core, session, &wake, route, initial, &changed) => {
+                    result = connect => {
                         // A transport can close concurrently with reporting a changed key.
                         if *changes.borrow() {
                             Err(Failure::SshHostChanged)
@@ -103,7 +168,13 @@ impl Engine {
                 }
             });
             let event = match run.await {
-                Ok(Ok(event)) => event,
+                Ok(Ok(Startup::Finished(event))) => event,
+                Ok(Ok(Startup::Mosh { peer, bootstrap, client })) => {
+                    match mosh::handoff(&core, session, &wake, initial, client, peer, bootstrap).await {
+                        Ok(()) => return, // The PTY worker has delivered the final event.
+                        Err(event) => event,
+                    }
+                }
                 Ok(Err(failure)) => EventKind::Failed(failure),
                 Err(_) => EventKind::Failed(Failure::Internal),
             };

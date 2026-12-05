@@ -73,8 +73,9 @@ extension WorkspaceModel {
     }
 
     func retryWithPassword(_ id: UInt64) {
-        guard let tab = tabs.first(where: { $0.id == id }), tab.phase == .savedPasswordRejected,
-              let profile = tab.profile else { return }
+        guard let tab = tabs.first(where: { $0.id == id }), tab.phase == .savedPasswordRejected else { return }
+        if tab.externalProfile?.kind == .mosh { retryMosh(tab, useSavedPassword: false); return }
+        guard let profile = tab.profile else { return }
         openSSH(profile, in: tab.windowID, replacing: id, skipSavedPasswordHop: tab.hop, fixedRoute: tab.route)
     }
 
@@ -120,29 +121,20 @@ extension WorkspaceModel {
         }
     }
 
-    func openExternalTerminal(_ launch: ExternalTerminalLaunch, in window: UUID) throws {
-        guard controlsEnabled, let layout = windows[window], let bridge = ensureBridge() else {
-            throw TerminalAdmissionError(status: FS_CLOSED)
-        }
-        let opened = bridge.openExternal(launch, size: .initial)
-        guard opened.status == FS_OK else { throw TerminalAdmissionError(status: opened.status) }
-        addTab(TerminalConnectorSession(opened.session, bridge: bridge), title: launch.title, in: window,
-               destination: TabDestination(layout), external: launch)
-    }
-
     private func addTab(_ terminal: TerminalConnectorSession, title: String, in window: UUID, destination: TabDestination?, route: [ConnectionProfile] = [],
-                        replacing: UInt64? = nil, skipSavedPasswordHop: Int? = nil, external: ExternalTerminalLaunch? = nil) {
+                        replacing: UInt64? = nil, skipSavedPasswordHop: Int? = nil, external: ExternalConnectionProfile? = nil) {
         guard var layout = windows[window] else { terminal.close(); return }
         let id = terminal.id
-        let profile = route.last
-        let surface = TerminalSurface(remoteAddress: profile?.address ?? external?.address)
+        // A Mosh tab needs an SSH trust route, but its lifetime and capabilities are not those of an SSH shell.
+        let profile = external == nil ? route.last : nil
+        let surface = TerminalSurface(remoteAddress: external?.address ?? profile?.address)
         surface.onInput = { [weak self] in self?.send($0, to: id) }
         surface.onSize = { [weak terminal] size in terminal?.resize(size) }
         surface.onDirectory = { [weak self] in self?.objectWillChange.send() }
         surface.view.onNotice = { [weak self] message in self?.noticeFor(id, message) }
         var tab = SessionTab(id: id, windowID: window, title: title, surface: surface, profile: profile,
-                             phase: profile == nil ? .starting : .connecting, route: route, skipSavedPasswordHop: skipSavedPasswordHop)
-        tab.isExternalTerminal = external != nil
+                             phase: route.isEmpty ? .starting : .connecting, route: route, skipSavedPasswordHop: skipSavedPasswordHop)
+        tab.externalProfile = external
         let previousSelection = layout.selectedID
         let isNewWorkspace: Bool
         if let replacing {
@@ -187,18 +179,108 @@ extension WorkspaceModel {
                 selectInPane = true
             }
             layout[tabsIn: pane].append(id)
-            if selectInPane { layout[pane] = id }
+            if selectInPane {
+                layout[pane] = id
+                if external != nil { layout.selectContent(.terminal, in: pane) }
+            }
             tabs.append(tab)
         }
         terminalSessions[id] = terminal
         windows[window] = layout
-        if isNewWorkspace, external == nil { rememberWorkspace(profile.map { .ssh($0.id) } ?? .local) }
+        if isNewWorkspace && external == nil { rememberWorkspace(profile.map { .ssh($0.id) } ?? .local) }
         if layout.selectedID != previousSelection { updateNotice(in: window, for: layout.selectedID) }
     }
 
+    func openMosh(_ profile: ExternalConnectionProfile, in window: UUID, replacing: UInt64? = nil,
+                  useSavedPassword: Bool = true) {
+        guard controlsEnabled, let layout = windows[window], let bootstrap = profile.moshSSHProfile else { return }
+        guard sshAvailable else {
+            windowNotices[window] = WorkbenchLocalization.string("当前构建未启用 Mosh 所需的 SSH 支持。")
+            return
+        }
+        guard let bridge = ensureBridge() else { windowNotices[window] = WorkbenchLocalization.string("无法启动终端核心。"); return }
+        do {
+            let connector = try WorkbenchConnectorCatalog.require(MoshTerminalConnector.self)
+            let session = try connector.connect((bridge, bootstrap, .initial), credential: ())
+            addTab(session, title: profile.name, in: window, destination: TabDestination(layout), route: [bootstrap],
+                   replacing: replacing, skipSavedPasswordHop: useSavedPassword ? nil : 0, external: profile)
+        } catch {
+            windowNotices[window] = switch (error as? TerminalAdmissionError)?.status {
+            case FS_LIMIT: WorkbenchLocalization.string("会话已达上限，关闭一个标签后重试。")
+            case FS_UNAVAILABLE: WorkbenchLocalization.string("此构建未包含内置 Mosh 客户端。")
+            default: WorkbenchLocalization.string("无法开始 Mosh 连接。")
+            }
+        }
+    }
+
+    private func retryMosh(_ tab: SessionTab, useSavedPassword: Bool = true) {
+        guard let previous = tab.externalProfile, previous.kind == .mosh else { return }
+        let id = tab.id, window = tab.windowID
+        Task { [weak self, store] in
+            let current = try? await store.externalProfile(id: previous.id)
+            guard let self, controlsEnabled, windows[window] != nil,
+                  tabs.contains(where: { $0.id == id && !$0.phase.canStop }) else { return }
+            guard let current, current.binding == previous.binding else {
+                noticeFor(id, WorkbenchLocalization.string("Mosh 连接配置已更改或删除，请从连接列表重新打开。"))
+                return
+            }
+            openMosh(current, in: window, replacing: id, useSavedPassword: useSavedPassword)
+        }
+    }
+
+    func openNativeTerminal(_ profile: ExternalConnectionProfile, in window: UUID) {
+        guard controlsEnabled, var layout = windows[window] else { return }
+        let endpoint: NativeTerminalConnection.Endpoint
+        switch profile.kind {
+        case .telnet: endpoint = .telnet(host: profile.host, port: profile.port)
+        case .serial: endpoint = .serial(devicePath: profile.device, baudRate: profile.baud)
+        case .vnc, .mosh: return
+        }
+        let id = allocateAppTabID()
+        let surface = TerminalSurface(remoteAddress: profile.kind == .telnet ? profile.address : nil)
+        surface.view.acceptsShellInput = false
+        let connection = NativeTerminalConnection(endpoint: endpoint, onData: { [weak surface] bytes in
+            surface?.feed(bytes)
+        }, onReady: { [weak self] in
+            guard let self, let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+            tabs[index].phase = .active
+            tabs[index].surface.view.acceptsShellInput = true
+        }, onFailure: { [weak self] failure in
+            self?.endNativeTerminal(id, phase: .blocked(failure.localizedDescription))
+        }, onEnd: { [weak self] in
+            self?.endNativeTerminal(id, phase: .exited(0, 0))
+        })
+        surface.onInput = { [weak connection] in connection?.send($0) }
+        surface.onSize = { [weak connection] in connection?.resize($0) }
+        surface.view.onNotice = { [weak self] in self?.noticeFor(id, $0) }
+        var tab = SessionTab(id: id, windowID: window, title: profile.name, surface: surface, profile: nil, phase: .starting)
+        tab.shellOpened = true
+        tab.externalProfile = profile
+        tab.nativeConnection = connection
+        let pane = layout.focused
+        layout[tabsIn: pane].append(id)
+        layout[pane] = id
+        layout.selectContent(.terminal, in: pane)
+        tabs.append(tab)
+        windows[window] = layout
+        updateNotice(in: window, for: id)
+        connection.start()
+    }
+
+    private func endNativeTerminal(_ id: UInt64, phase: LocalPhase) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        tabs[index].nativeConnection = nil
+        tabs[index].surface.view.acceptsShellInput = false
+        tabs[index].phase = phase
+    }
+
     func reconnect(_ id: UInt64) {
-        guard controlsEnabled, let tab = tabs.first(where: { $0.id == id }),
-              tab.profile != nil, tab.phase != .closing, !reconnecting.contains(id) else { return }
+        guard controlsEnabled, let tab = tabs.first(where: { $0.id == id }), tab.phase != .closing else { return }
+        if tab.isMosh {
+            if !tab.phase.canStop { retryMosh(tab) }
+            return
+        }
+        guard tab.profile != nil, !reconnecting.contains(id) else { return }
         if tab.phase.canStop {
             reconnecting.insert(id)
             stop(id)
@@ -228,11 +310,19 @@ extension WorkspaceModel {
     func stop(_ id: UInt64) {
         guard controlsEnabled, let index = tabs.firstIndex(where: { $0.id == id }),
               tabs[index].phase.canStop else { return }
+        if let native = tabs[index].nativeConnection {
+            native.close()
+            tabs[index].nativeConnection = nil
+            tabs[index].surface.view.acceptsShellInput = false
+            tabs[index].phase = .cancelled
+            return
+        }
         terminalSessions[id]?.close()
         end(index, phase: .closing)
     }
 
     func beginShutdown(_ completion: @escaping () -> Void) -> Bool {
+        for tab in tabs { tab.nativeConnection?.close() }
         guard let bridge else { return false }
         if afterShutdown != nil { return true }
         controlsEnabled = false
@@ -256,7 +346,7 @@ extension WorkspaceModel {
         guard controlsEnabled, TerminalCommandText.accepts(text) else { return 0 }
         var accepted = 0
         for tab in tabs where tab.windowID == window && ids.contains(tab.id) {
-            guard tab.phase.allowsInput, tab.shellOpened, !tab.isExternalTerminal, !submit || tab.profile != nil,
+            guard tab.phase.allowsInput, tab.shellOpened, tab.supportsCommandInsertion, !submit || tab.profile != nil,
                   pending[tab.id] == nil, let terminal = terminalSessions[tab.id],
                   let bytes = tab.surface.commandBytes(text, submit: submit),
                   (try? terminal.performOperation(.init(bytes: bytes))) == FS_OK else { continue }
@@ -305,10 +395,10 @@ extension WorkspaceModel {
                 && event.kind != FS_EVENT_EXITED && event.kind != FS_EVENT_FAILED { continue }
             switch event.kind {
             case FS_EVENT_STARTED:
-                let required: LocalPhase = tabs[index].profile == nil ? .starting : .authenticating
                 let tab = tabs[index]
+                let required: LocalPhase = tab.route.isEmpty ? .starting : .authenticating
                 guard tab.phase == required, tab.challenge == nil,
-                      tab.profile == nil || (tab.submittedHop == tab.route.indices.last && tab.hopKeys.count == tab.route.count) else {
+                      tab.route.isEmpty || (tab.submittedHop == tab.route.indices.last && tab.hopKeys.count == tab.route.count) else {
                     block(index, WorkbenchLocalization.string("会话未完成准备，连接已阻止。"))
                     continue
                 }

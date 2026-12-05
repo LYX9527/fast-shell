@@ -81,12 +81,13 @@ extension WorkbenchView {
                         }
                     }
                 }
-                if let pointer = tabPointer, let destination = tabDestination(at: pointer.location, from: pointer.source) {
-                    let target = geometry.dropFrame(for: destination)
-                    TabDropHighlight(title: layout.title(for: destination), splitting: !layout.isSplit, grid: layout.isGrid)
-                        .frame(width: target.width, height: target.height).offset(x: target.minX, y: target.minY)
-                        .allowsHitTesting(false).accessibilityHidden(true)
+                ForEach(nativeDesktops.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
+                    let page = WorkbenchContent.vnc(id)
+                    if let desktop = nativeDesktops[id], let pane = layout.pane(for: page), layout.content(in: pane) == page {
+                        paneOverlay(page, geometry: geometry) { VNCWorkbench(session: desktop.session) }
+                    }
                 }
+                tabDropPreview(in: geometry)
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .coordinateSpace(name: "terminal-split")
@@ -98,6 +99,37 @@ extension WorkbenchView {
     func paneGeometry(for size: CGSize) -> WorkbenchPaneGeometry {
         WorkbenchPaneGeometry(size: size, split: layout.isSplit, grid: layout.isGrid,
                               columnFraction: splitFraction, rowFraction: rowSplitFraction)
+    }
+
+    func tabDestination(at point: CGPoint, from pane: SessionPane) -> WorkbenchTabDropTarget? {
+        guard model.controlsEnabled, consoleBounds.contains(point) else { return nil }
+        let local = CGPoint(x: point.x - consoleBounds.minX, y: point.y - consoleBounds.minY)
+        return paneGeometry(for: consoleBounds.size).tabDropTarget(at: local, from: pane)
+    }
+
+    @ViewBuilder private func tabDropPreview(in geometry: WorkbenchPaneGeometry) -> some View {
+        if let pointer = tabPointer, let destination = tabDestination(at: pointer.location, from: pointer.source) {
+            let proposed = destination.createsGrid ? geometry.gridPreview : geometry
+            ZStack(alignment: .topLeading) {
+                if destination.createsGrid {
+                    ForEach(SessionPane.allCases.filter { $0 != destination.pane }, id: \.self) { pane in
+                        let cell = proposed.frame(for: pane)
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(terminal.opacity(0.24))
+                            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(muted.opacity(0.45)) }
+                            .padding(5).frame(width: cell.width, height: cell.height).clipped()
+                            .offset(x: cell.minX, y: cell.minY)
+                    }
+                }
+                let target = proposed.dropFrame(for: destination.pane)
+                TabDropHighlight(title: layout.title(for: destination.pane),
+                                 splitting: !layout.isSplit || destination.createsGrid, grid: proposed.rows != nil)
+                    .frame(width: target.width, height: target.height).clipped()
+                    .offset(x: target.minX, y: target.minY)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 
     private func paneOverlay<Body: View>(_ page: WorkbenchContent, geometry: WorkbenchPaneGeometry,
@@ -198,7 +230,7 @@ extension WorkbenchView {
                         }.disabled(!model.controlsEnabled || (entry.profileID != nil && (profile == nil || !model.sshAvailable)))
                     }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .simultaneousGesture(TapGesture().onEnded { focusPane(pane) })
-                } else if !tab.isExternalTerminal, let profile = tab.profile, !tab.shellOpened {
+                } else if !tab.shellOpened, let profile = tab.profile ?? tab.route.last {
                     GeometryReader { geometry in
                         ScrollView {
                             let current = tab.route.indices.contains(tab.hop) ? tab.route[tab.hop] : profile
@@ -228,7 +260,7 @@ extension WorkbenchView {
     private func sessionRoute(_ tab: SessionTab?, pane: SessionPane, focused: Bool) -> some View {
         HStack(spacing: 8) {
             Label("此 Mac", systemImage: "terminal").foregroundStyle(muted).fixedSize()
-            if let tab, !tab.route.isEmpty {
+            if let tab, !tab.isMosh, !tab.route.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 5) {
                         ForEach(tab.route.indices, id: \.self) { hop in
@@ -247,9 +279,12 @@ extension WorkbenchView {
                 }.scrollIndicators(.hidden)
             } else {
                 Rectangle().fill(accent.opacity(0.48)).frame(width: 15, height: 1).accessibilityHidden(true)
-                if let tab, tab.isExternalTerminal {
-                    Text(verbatim: tab.phase == .starting ? tab.phase.caption : tab.title)
-                        .foregroundStyle(muted).lineLimit(1).help(tab.title)
+                if let tab, let profile = tab.externalProfile {
+                    Label {
+                        Text(verbatim: tab.phase == .starting ? tab.phase.caption : tab.title).lineLimit(1)
+                    } icon: {
+                        Image(systemName: profile.kind.symbol)
+                    }.foregroundStyle(muted).help(profile.address)
                 } else {
                     Text(tab == nil ? localized("没有会话") : (tab?.phase == .restored ? localized("待打开的标签") : localized("本地会话")))
                         .foregroundStyle(muted).lineLimit(1)
@@ -266,11 +301,20 @@ extension WorkbenchView {
                 .help("在终端输入或按回车重连。触发重连的输入不会发送；连接后请重新输入命令。")
             }
             if let tab, tab.shellOpened, focused {
+                if tab.isMosh && !tab.phase.canStop {
+                    iconButton("arrow.clockwise", localized("重新连接"), size: 24) { model.reconnect(tab.id) }
+                        .disabled(!model.controlsEnabled)
+                }
                 iconButton("magnifyingglass", localized("在当前终端查找 (⌘F)"), size: 24, action: tab.surface.showFind)
             }
         }.font(.system(size: 11)).padding(.horizontal, 11).frame(height: 35)
             .background(Color(rgb: 0x27272a)).accessibilityLabel("会话路径")
     }
+}
+
+struct WorkbenchTabDropTarget {
+    let pane: SessionPane
+    let createsGrid: Bool
 }
 
 /// Rendered panes, auxiliary overlays and drag targets all use the same geometry.
@@ -280,9 +324,50 @@ struct WorkbenchPaneGeometry {
     let rows: WorkbenchSplitAxis?
 
     init(size: CGSize, split: Bool, grid: Bool, columnFraction: CGFloat, rowFraction: CGFloat) {
+        self.init(size: size,
+                  columns: split ? Self.columnAxis(size.width, fraction: columnFraction) : nil,
+                  rows: grid ? Self.rowAxis(size.height, fraction: rowFraction) : nil)
+    }
+
+    private init(size: CGSize, columns: WorkbenchSplitAxis?, rows: WorkbenchSplitAxis?) {
         self.size = size
-        columns = split ? WorkbenchSplitAxis(length: size.width, fraction: columnFraction, preferredMinimum: 176) : nil
-        rows = grid ? WorkbenchSplitAxis(length: size.height, fraction: rowFraction, preferredMinimum: 154) : nil
+        self.columns = columns
+        self.rows = rows
+    }
+
+    private static func columnAxis(_ width: CGFloat, fraction: CGFloat) -> WorkbenchSplitAxis {
+        WorkbenchSplitAxis(length: width, fraction: fraction, preferredMinimum: 176)
+    }
+
+    private static func rowAxis(_ height: CGFloat, fraction: CGFloat) -> WorkbenchSplitAxis {
+        WorkbenchSplitAxis(length: height, fraction: fraction, preferredMinimum: 154)
+    }
+
+    var gridPreview: Self {
+        // A new split starts at 50%; a dual canvas keeps its current columns.
+        Self(size: size, columns: columns ?? Self.columnAxis(size.width, fraction: 0.5),
+             rows: rows ?? Self.rowAxis(size.height, fraction: 0.5))
+    }
+
+    func tabDropTarget(at point: CGPoint, from source: SessionPane) -> WorkbenchTabDropTarget? {
+        guard CGRect(origin: .zero, size: size).contains(point) else { return nil }
+        if rows == nil {
+            let proposed = gridPreview
+            if let rows = proposed.rows, let columns = proposed.columns,
+               rows.contentLength > 0, columns.contentLength > 0, point.y >= rows.first {
+                // The proposed row and column dividers are not drop zones.
+                return [SessionPane.bottomLeft, .bottomRight]
+                    .first { proposed.frame(for: $0).contains(point) }
+                    .map { WorkbenchTabDropTarget(pane: $0, createsGrid: true) }
+            }
+        }
+        if columns == nil {
+            let pane: SessionPane = point.x < size.width / 2 ? .left : .right
+            return WorkbenchTabDropTarget(pane: pane, createsGrid: false)
+        }
+        let panes: [SessionPane] = rows == nil ? [.left, .right] : SessionPane.allCases
+        return panes.first { $0 != source && frame(for: $0).contains(point) }
+            .map { WorkbenchTabDropTarget(pane: $0, createsGrid: false) }
     }
 
     func frame(for pane: SessionPane) -> CGRect {

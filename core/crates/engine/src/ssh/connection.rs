@@ -2,6 +2,7 @@
 
 use super::{
     auth::authenticate,
+    mosh::{read_bootstrap, Bootstrap},
     terminal::run_shell,
     trust::{handshake, host_key_algorithms, Handle},
     Wake,
@@ -164,6 +165,39 @@ async fn connect_first(
         .map_err(SshError::handshake_failure)
 }
 
+fn config() -> Arc<client::Config> {
+    Arc::new(client::Config {
+        preferred: russh::Preferred {
+            key: host_key_algorithms().into(),
+            ..Default::default()
+        },
+        window_size: 128 * 1024,
+        channel_buffer_size: 8,
+        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_max: 3,
+        ..Default::default()
+    })
+}
+
+pub(super) async fn connect_mosh(
+    core: &Arc<Core>,
+    session: SessionId,
+    endpoint: SshEndpoint,
+    changed: &watch::Sender<bool>,
+) -> Result<(IpAddr, Bootstrap), Failure> {
+    let (socket, handle) = connect_first(core, session, &endpoint, changed, &config()).await?;
+    let peer = socket
+        .0
+        .peer_addr()
+        .map_err(|_| Failure::MoshBootstrap)?
+        .ip();
+    let handle = authenticate(core, session, 0, endpoint.user, endpoint.auth, handle).await?;
+    let bootstrap = read_bootstrap(&handle).await?;
+    // The dedicated SSH transport closes here, including on timeout, failure, and cancellation.
+    // The upstream server detaches itself; the UDP client does not need the SSH channel.
+    Ok((peer, bootstrap))
+}
+
 pub(super) async fn connect_route(
     core: &Arc<Core>,
     session: SessionId,
@@ -174,17 +208,7 @@ pub(super) async fn connect_route(
 ) -> Result<EventKind, Failure> {
     let mut route = route.into_iter();
     let first = route.next().ok_or(Failure::Internal)?;
-    let config = Arc::new(client::Config {
-        preferred: russh::Preferred {
-            key: host_key_algorithms().into(),
-            ..Default::default()
-        },
-        window_size: 128 * 1024,
-        channel_buffer_size: 8,
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 3,
-        ..Default::default()
-    });
+    let config = config();
     let mut parents = Vec::with_capacity(route.len());
     let (_socket, first_handle) = connect_first(core, session, &first, changed, &config).await?;
     let mut handle = authenticate(core, session, 0, first.user, first.auth, first_handle).await?;

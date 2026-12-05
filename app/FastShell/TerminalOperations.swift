@@ -12,12 +12,15 @@ struct TerminalOperations: View {
     @ObservedObject var model: WorkspaceModel
     let windowID: UUID
     let sessionID: UInt64?
-    @Environment(\.dismiss) private var dismiss
+    let recordingSession: UInt64?
+    let isOpen: Bool
+    let close: () -> Void
     @Environment(\.locale) private var locale
     @AppStorage("workbench.terminal.snippets.v1") private var snippetsData = Data()
     @State private var section: Section = .snippets
     @State private var title = ""
     @State private var command = ""
+    @State private var broadcastCommand = ""
     @State private var editing: UUID?
     @State private var targets: Set<UInt64> = []
     @State private var confirmation: Broadcast?
@@ -29,7 +32,15 @@ struct TerminalOperations: View {
     @State private var exporting = false
     @State private var exportDocument: RecordingDocument?
 
-    private enum Section { case snippets, broadcast, recording }
+    private enum Section: CaseIterable {
+        case snippets, broadcast, recording
+        var title: LocalizedStringResource {
+            switch self { case .snippets: "命令片段"; case .broadcast: "广播输入"; case .recording: "录制与回放" }
+        }
+        var icon: String {
+            switch self { case .snippets: "text.alignleft"; case .broadcast: "arrow.branch"; case .recording: "record.circle" }
+        }
+    }
     private struct Broadcast {
         let ids: Set<UInt64>
         let names: [String]
@@ -37,7 +48,7 @@ struct TerminalOperations: View {
     }
 
     private var active: [SessionTab] { model.tabs(in: windowID).filter { $0.phase.allowsInput && $0.shellOpened } }
-    private var session: SessionTab? { model.tabs(in: windowID).first { $0.id == sessionID } }
+    private var session: SessionTab? { model.tabs(in: windowID).first { $0.id == (recordingSession ?? sessionID) } }
     private var ssh: [SessionTab] { active.filter { $0.profile != nil } }
     private var snippets: [TerminalSnippet] {
         guard snippetsData.count <= 512 * 1024 else { return [] }
@@ -45,17 +56,17 @@ struct TerminalOperations: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("终端工具").font(.headline)
-                Spacer()
-                WorkbenchAction("关闭", shortcut: .cancelAction) { dismiss() }
-            }
-            Picker("终端工具", selection: $section) {
-                Text("命令片段").tag(Section.snippets)
-                Text("广播输入").tag(Section.broadcast)
-                Text("录制与回放").tag(Section.recording)
-            }.pickerStyle(.segmented).labelsHidden()
+        VStack(spacing: 0) {
+            HStack(spacing: 3) {
+                ForEach(Section.allCases, id: \.self) { item in
+                    TerminalToolChoice(title: local(item.title), icon: item.icon, selected: section == item) { section = item }
+                }
+                Spacer(minLength: 4)
+                Button(action: close) {
+                    Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 25)
+                }.buttonStyle(WorkbenchButton(ink: PanelPalette.muted))
+                    .accessibilityLabel("收起终端工具").help("收起终端工具")
+            }.padding(.horizontal, 9).frame(height: 34)
             PanelRule()
             Group {
                 switch section {
@@ -63,24 +74,20 @@ struct TerminalOperations: View {
                 case .broadcast: broadcastPanel
                 case .recording: recordingPanel
                 }
-            }.frame(maxHeight: .infinity, alignment: .topLeading)
-            if let notice { Text(verbatim: notice).font(.system(size: 11)).foregroundStyle(PanelPalette.accent) }
-        }
-        .padding(14).frame(width: 570, height: 415)
-        .font(.system(size: 12)).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
-        .onAppear { if session?.surface.recordingStatus.isRecording == true { section = .recording } }
-        .onChange(of: section) { notice = nil }
-        .alert("将命令发送到所选 SSH 会话？", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
-               presenting: confirmation) { draft in
-            Button("发送并回车") {
-                let count = model.dispatchTerminalText(draft.command, to: draft.ids, in: windowID, submit: true)
-                notice = local("已提交到 \(count) / \(draft.ids.count) 个会话；不代表命令执行成功。")
-                confirmation = nil
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+            if let notice {
+                Text(verbatim: notice).font(.system(size: 11)).foregroundStyle(PanelPalette.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.bottom, 5)
             }
-            Button("取消", role: .cancel) {}
-        } message: { draft in
-            Text(verbatim: draft.names.joined(separator: " · ") + "\n\n" + draft.command)
         }
+        .font(.system(size: 12)).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+        .overlay(alignment: .top) { PanelRule() }
+        .accessibilityElement(children: .contain).accessibilityLabel("终端工具")
+        .onChange(of: isOpen) { _, open in if !open { confirmation = nil; notice = nil } }
+        .onChange(of: recordingSession) { _, id in if id != nil { section = .recording } }
+        .onChange(of: section) { notice = nil; confirmation = nil }
+        .onChange(of: ssh.map(\.id)) { _, ids in targets.formIntersection(ids) }
         .alert("开始录制终端输出？", isPresented: $confirmingRecord) {
             Button("开始录制") {
                 guard let session, session.phase.allowsInput else { return }
@@ -116,77 +123,129 @@ struct TerminalOperations: View {
     }
 
     private var snippetPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 10) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: 3) {
                     ForEach(snippets) { item in
                         Button {
                             editing = item.id
                             title = item.title
                             command = item.command
                         } label: {
-                            HStack {
-                                Text(verbatim: item.title).lineLimit(1)
-                                Spacer()
-                                Text(verbatim: item.command).font(.system(.caption, design: .monospaced))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: item.title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                                Text(verbatim: item.command).font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(PanelPalette.muted).lineLimit(1)
-                            }.padding(6).contentShape(Rectangle())
+                            }.padding(6).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(WorkbenchButton(ink: PanelPalette.ink, fill: editing == item.id ? PanelPalette.selected : .clear))
+                            .accessibilityAddTraits(editing == item.id ? .isSelected : [])
+                    }
+                    if snippets.isEmpty {
+                        Label("还没有命令片段", systemImage: "text.alignleft")
+                            .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).padding(8)
                     }
                 }.padding(3)
-            }.frame(maxHeight: .infinity)
-                .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 4))
-            WorkbenchField(label: local("片段名称"), text: $title, placeholder: local("片段名称"))
-            WorkbenchField(label: local("命令"), text: $command, placeholder: local("输入一行命令"))
-            Text("片段保存在本机，不要保存密码、令牌或私钥。插入不会自动回车。")
-                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-            HStack {
-                WorkbenchAction("新建") { resetSnippet() }
-                WorkbenchAction("保存") { saveSnippet() }.disabled(!validSnippet)
-                WorkbenchAction("删除") { removeSnippet() }.disabled(editing == nil)
-                Spacer()
-                WorkbenchAction("插入终端") {
-                    guard let sessionID else { return }
-                    if model.dispatchTerminalText(command, to: [sessionID], in: windowID, submit: false) == 1 { dismiss() }
-                    else { notice = local("终端不可写，未发送。") }
-                }.disabled(!validCommand || !active.contains(where: { $0.id == sessionID }))
+            }.frame(minWidth: 82, idealWidth: 168, maxWidth: 194, maxHeight: .infinity)
+                .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
+            VStack(alignment: .leading, spacing: 6) {
+                WorkbenchField(label: local("片段名称"), text: $title, placeholder: local("片段名称"))
+                WorkbenchField(label: local("命令"), text: $command, placeholder: local("输入一行命令"))
+                Text("片段保存在本机，不要保存密码、令牌或私钥。插入不会自动回车。")
+                    .font(.system(size: 10)).foregroundStyle(PanelPalette.muted).lineLimit(2)
+                Spacer(minLength: 0)
+                HStack(spacing: 5) {
+                    WorkbenchAction("新建", compact: true) { resetSnippet() }
+                    WorkbenchAction("保存", compact: true) { saveSnippet() }.disabled(!validSnippet)
+                    WorkbenchAction("删除", compact: true) { removeSnippet() }.disabled(editing == nil)
+                    Spacer(minLength: 0)
+                    WorkbenchAction("插入终端", primary: true, compact: true) {
+                        guard let sessionID else { return }
+                        if model.dispatchTerminalText(command, to: [sessionID], in: windowID, submit: false) == 1 {
+                            model.focusTerminal(in: windowID)
+                        } else { notice = local("终端不可写，未发送。") }
+                    }.disabled(!validCommand || !active.contains(where: { $0.id == sessionID && $0.supportsCommandInsertion }))
+                }
+            }.frame(maxWidth: .infinity)
+        }
+    }
+
+    private func targetName(_ tab: SessionTab, ordinal: Int) -> String {
+        let layout = model.layout(in: windowID)
+        let pane = layout.pane(containing: tab.id)
+        let position = pane.map { layout.title(for: $0) } ?? ""
+        return "\(tab.title) · \(position) #\(ordinal + 1)"
+    }
+
+    private var broadcastPanel: some View {
+        let choices = Array(ssh.enumerated())
+        let selected = choices.filter { targets.contains($0.element.id) }
+        return VStack(alignment: .leading, spacing: 6) {
+            if let draft = confirmation {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("将命令发送到所选 SSH 会话？").font(.system(size: 12, weight: .semibold))
+                        ForEach(Array(draft.names.enumerated()), id: \.offset) { _, name in
+                            Text(verbatim: name).font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+                        }
+                        Text(verbatim: draft.command).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                    }.padding(7).frame(maxWidth: .infinity, alignment: .leading)
+                }.background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
+                HStack(spacing: 6) {
+                    Spacer()
+                    WorkbenchAction("取消", compact: true) { confirmation = nil }
+                    WorkbenchAction("发送并回车", primary: true, compact: true) {
+                        let count = model.dispatchTerminalText(draft.command, to: draft.ids, in: windowID, submit: true)
+                        notice = local("已提交到 \(count) / \(draft.ids.count) 个会话；不代表命令执行成功。")
+                        // Keep the explicit selection for repeated commands, not the sent text.
+                        if count > 0 { broadcastCommand = "" }
+                        confirmation = nil
+                    }
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(choices, id: \.element.id) { ordinal, tab in
+                            let picked = targets.contains(tab.id)
+                            Button {
+                                if picked { targets.remove(tab.id) } else { targets.insert(tab.id) }
+                            } label: {
+                                HStack(spacing: 7) {
+                                    RoundedRectangle(cornerRadius: 3).strokeBorder(picked ? PanelPalette.accent : PanelPalette.muted.opacity(0.55))
+                                        .background(picked ? PanelPalette.accent.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 3))
+                                        .overlay { if picked { Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(PanelPalette.accent) } }
+                                        .frame(width: 14, height: 14).accessibilityHidden(true)
+                                    Text(verbatim: targetName(tab, ordinal: ordinal)).lineLimit(1)
+                                    Spacer(minLength: 3)
+                                    if let profile = tab.profile {
+                                        Text(verbatim: profile.address).font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(PanelPalette.muted).lineLimit(1).truncationMode(.middle)
+                                    }
+                                }.padding(.horizontal, 7).frame(height: 24).contentShape(Rectangle())
+                            }.buttonStyle(WorkbenchButton(ink: PanelPalette.ink, fill: picked ? PanelPalette.selected : .clear))
+                                .accessibilityAddTraits(picked ? .isSelected : [])
+                        }
+                        if choices.isEmpty { Text("本窗口没有已连接的 SSH 会话。").foregroundStyle(PanelPalette.muted).padding(7) }
+                    }.padding(3)
+                }.frame(maxHeight: .infinity).background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
+                HStack(spacing: 6) {
+                    WorkbenchField(label: local("命令"), text: $broadcastCommand, placeholder: local("输入一行命令"),
+                                   autofocus: isOpen, onSubmit: checkBroadcast)
+                    WorkbenchAction("检查并发送", primary: true, compact: true, action: checkBroadcast)
+                        .disabled(selected.isEmpty || !TerminalCommandText.accepts(broadcastCommand))
+                }
+                Text("已选择 \(selected.count) 个会话").font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
+                    .help("仅发送到本窗口勾选的已连接 SSH 会话。不会镜像键盘、密码或终端事件。")
             }
         }
     }
 
-    private var broadcastPanel: some View {
-        let selected = ssh.filter { targets.contains($0.id) }
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("仅发送到本窗口勾选的已连接 SSH 会话。不会镜像键盘、密码或终端事件。")
-                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(ssh) { tab in
-                        Toggle(isOn: Binding(get: { targets.contains(tab.id) }, set: {
-                            if $0 { targets.insert(tab.id) } else { targets.remove(tab.id) }
-                        })) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: tab.title).lineLimit(1)
-                                if let profile = tab.profile { Text(verbatim: profile.address).font(.caption).foregroundStyle(PanelPalette.muted) }
-                            }
-                        }
-                    }
-                    if ssh.isEmpty { Text("本窗口没有已连接的 SSH 会话。").foregroundStyle(PanelPalette.muted) }
-                }.padding(8)
-            }.frame(maxHeight: .infinity)
-                .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 4))
-            WorkbenchField(label: local("命令"), text: $command, placeholder: local("输入一行命令"))
-            HStack {
-                Text("已选择 \(selected.count) 个会话").foregroundStyle(PanelPalette.muted)
-                Spacer()
-                WorkbenchAction("检查并发送", primary: true) {
-                    confirmation = Broadcast(ids: Set(selected.map(\.id)), names: selected.map {
-                        if let profile = $0.profile { return "\($0.title) · \(profile.address)" }
-                        return $0.title
-                    }, command: command)
-                }.disabled(selected.isEmpty || !validCommand)
-            }
-        }
+    private func checkBroadcast() {
+        let selected = ssh.enumerated().filter { targets.contains($0.element.id) }
+        guard !selected.isEmpty, TerminalCommandText.accepts(broadcastCommand) else { return }
+        notice = nil
+        confirmation = Broadcast(ids: Set(selected.map { $0.element.id }), names: selected.map { ordinal, tab in
+            "\(targetName(tab, ordinal: ordinal)) · \(tab.profile?.address ?? "")"
+        }, command: broadcastCommand)
     }
 
     private var recordingPanel: some View {
@@ -275,10 +334,11 @@ private struct TerminalReplayView: View {
             HStack {
                 WorkbenchAction("从头回放") { play() }
                 WorkbenchAction("停止") { playback?.cancel(); playback = nil }.disabled(playback == nil)
-                Picker("回放速度", selection: $speed) {
-                    Text(verbatim: "1×").tag(1)
-                    Text(verbatim: "4×").tag(4)
-                }.pickerStyle(.segmented).frame(width: 98).disabled(playback != nil)
+                HStack(spacing: 2) {
+                    ForEach([1, 4], id: \.self) { rate in
+                        TerminalToolChoice(title: "\(rate)×", icon: "", selected: speed == rate) { speed = rate }
+                    }
+                }.accessibilityLabel("回放速度").disabled(playback != nil)
             }
             TerminalHost(terminal: surface.view, focused: false, onClipboard: nil, onFocus: {})
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -307,5 +367,26 @@ private struct TerminalReplayView: View {
             }
             playback = nil
         }
+    }
+}
+
+private struct TerminalToolChoice: View {
+    let title: String
+    let icon: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if !icon.isEmpty { Image(systemName: icon).accessibilityHidden(true) }
+                Text(verbatim: title).lineLimit(1)
+            }.font(.system(size: 11, weight: selected ? .semibold : .medium))
+                .padding(.horizontal, 7).frame(height: 24)
+                .overlay(alignment: .bottom) {
+                    if selected { Capsule().fill(PanelPalette.accent).frame(height: 2).padding(.horizontal, 6).allowsHitTesting(false) }
+                }.contentShape(Rectangle())
+        }.buttonStyle(WorkbenchButton(ink: selected ? PanelPalette.ink : PanelPalette.muted, fill: selected ? PanelPalette.selected : .clear))
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

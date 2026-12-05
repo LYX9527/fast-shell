@@ -139,6 +139,12 @@ extension WorkbenchView {
         actionButton(compact ? localized("本地终端") : localized("新建本地终端")) { focusPane(pane); openLocal() }.disabled(!model.controlsEnabled)
     }
 
+    private func setupCaption(_ tab: SessionTab) -> String {
+        if tab.phase == .awaitingPassword { return localized("登录 SSH") }
+        if tab.isMosh && tab.phase == .authenticating && tab.submittedHop != nil { return localized("正在准备 Mosh 会话…") }
+        return tab.phase.caption
+    }
+
     func sshSetup(_ tab: SessionTab, profile: ConnectionProfile, pane: SessionPane, focused: Bool) -> some View {
         let step = SSHSetupStep(phase: tab.phase)
         let awaitingInput = tab.phase == .awaitingHost || tab.phase == .awaitingPassword
@@ -153,11 +159,11 @@ extension WorkbenchView {
                 if tab.route.count > 1 {
                     Text("第 \(tab.hop + 1) / \(tab.route.count) 跳").monospacedDigit().fixedSize()
                 } else {
-                    Text("SSH").monospaced().fixedSize()
+                    Text(verbatim: tab.isMosh ? "Mosh" : "SSH").monospaced().fixedSize()
                 }
             }.foregroundStyle(muted)
             VStack(alignment: .leading, spacing: 5) {
-                Text(verbatim: tab.phase == .awaitingPassword ? localized("登录 SSH") : tab.phase.caption)
+                Text(verbatim: setupCaption(tab))
                     .font(.system(size: 19, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 Text(verbatim: profile.address).font(.system(size: 11, design: .monospaced))
@@ -187,7 +193,7 @@ extension WorkbenchView {
                     VStack(alignment: .leading, spacing: 6) { trustActions(challenge) }
                 }
             } else if tab.phase == .awaitingPassword, let challenge = tab.challenge {
-                PasswordEntry(canRemember: model.canSavePassword(for: profile.id), message: tab.passwordMessage,
+                PasswordEntry(canRemember: !tab.isMosh && model.canSavePassword(for: profile.id), message: tab.passwordMessage,
                               autoFocus: focused, onFocus: { if layout.focused != pane { focusPane(pane) } },
                               cancel: { model.stop(tab.id) }) { password, remember in
                     model.providePassword(password, for: challenge, remember: remember)
@@ -223,7 +229,7 @@ extension WorkbenchView {
                 if let expected = tab.expectedKey, let rejected = tab.rejectedKey {
                     hostFingerprint(localized("已保存"), key: expected)
                     hostFingerprint(localized("服务器提供"), key: rejected)
-                } else if tab.profile != nil, tab.phase != .closing {
+                } else if tab.profile != nil || tab.isMosh {
                     actionButton(localized("重新连接")) { model.reconnect(tab.id) }
                 }
             }

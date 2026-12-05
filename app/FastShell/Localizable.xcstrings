@@ -1,6 +1,710 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "macOS 未批准新版运行，原应用未更改。你可以仅保存已验证的 DMG。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS did not approve the new version for launch. The original app is unchanged. You can save the verified DMG instead."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "正在检查新版并准备安装…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking the new app and preparing installation…"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "重试安装": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry Installation"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "目标文件已存在。请选择新文件名。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A file already exists at this location. Choose another filename."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "此更新不支持当前的 Mac 或 macOS 版本，未替换原应用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This update does not support this Mac or macOS version. The original app was not replaced."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "请从可写的「应用程序」文件夹运行 FastShell，或仅保存 DMG。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run FastShell from a writable Applications folder, or save the DMG instead."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "未能安装更新，原应用未更改。请重试或前往 GitHub 查看发布。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The update could not be installed. The original app is unchanged. Try again or view the release on GitHub."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "正在安装更新…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installing update…"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "FastShell %@ 已准备安装": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FastShell %@ Is Ready to Install"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "安装会退出 FastShell 并断开当前连接。退出后重新打开 FastShell 即可使用新版本。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installation quits FastShell and closes active connections. Reopen FastShell to use the new version."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "缺少更新签名或本机验证信息。请前往 GitHub 查看发布。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The update signature or local verification information is missing. View the release on GitHub."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "安装并退出": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install and Quit"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "取消安装": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel Installation"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "仅保存 DMG…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save DMG Only…"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "下载更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download Update"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "软件更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Software Update"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "本机运行版本": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running Version"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "线上最新正式版": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Latest Stable Release"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "编译时间": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Built"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "构建编号": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Build"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "发布时间": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Published"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "不可用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unavailable"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "正在检查 GitHub 上的正式版本…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking GitHub for stable releases…"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "正在下载并验证更新包…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloading and verifying the update…"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "无法检查更新。请检查网络后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not check for updates. Check your connection and try again."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "无法刷新最新版本。当前显示上次检查的结果。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not refresh. Showing the result of the last successful check."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "本机版本比线上正式版更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This build is newer than the latest stable release"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "无法识别本机版本，不能比较更新。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The running version is unknown and cannot be compared."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "GitHub 暂无正式发布。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There are no stable releases on GitHub yet."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "尚未检查更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not checked yet"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "检查更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check for Updates"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "无法在应用内验证此更新。请前往 GitHub 查看发布。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This update cannot be verified in the app. View the release on GitHub."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "发现新版本时仅提醒，不会自动下载或安装。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FastShell notifies you about new versions without downloading or installing them."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "发布记录": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Release History"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "上次成功检查：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last checked: %@"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "查看发布": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Release"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "查看 %@ 的发布": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View release %@"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "线上最新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Latest"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "正在载入发布记录…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading release history…"
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "无法载入发布记录。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not load release history."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "暂无正式版本记录。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No stable releases yet."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "已载入的页面没有正式版本。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No stable releases on the pages loaded so far."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "更新包已保存，尚未安装。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update saved. It has not been installed."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "更新包未通过验证，未保存任何文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verification failed. No update file was saved."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "未能下载或保存更新包。请检查网络及保存位置后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not download or save the update. Check your connection and save location, then try again."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "FastShell %@ 可用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FastShell %@ Is Available"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "GitHub 上没有更新的正式版本。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No newer stable version is available on GitHub."
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "下载前会验证更新签名，保存前会核对安装包。FastShell 不会自动安装或重启。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FastShell verifies the update signature before downloading and checks the installer before saving it. It does not install or restart automatically."
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "下载未完成，或目标文件已存在。请重试并选择新的文件名。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The download did not complete, or a file already exists at that location. Try again and choose a new filename."
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "保存已验证的更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Verified Update"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "已是最新版本": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You’re Up to Date"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "无法保存更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could Not Save the Update"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "无法检查更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could Not Check for Updates"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "暂时无法连接 GitHub，请稍后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub could not be reached. Try again later."
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "更新验签失败": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Verification Failed"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "未保存安装包。请稍后重试，或前往 GitHub 查看发布说明。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The installer was not saved. Try again later or view the release notes on GitHub."
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "查看 GitHub 发布": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View GitHub Release"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "检查更新…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check for Updates…"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "此更新无法在应用内验签。你可以前往 GitHub 查看发布说明。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This update cannot be verified inside the app. You can view its release notes on GitHub."
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "此构建缺少有效的版本号。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This build does not have a valid version number."
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "确定": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "稍后": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Later"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "自动检查更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically Check for Updates"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
+    "验证并下载": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify and Download"
+          }
+        }
+      },
+      "comment": "Feature areas: app"
+    },
     "\n…（显示已截断）": {
       "localizations": {
         "en": {
@@ -2840,6 +3544,28 @@
       },
       "comment": "Feature areas: vector"
     },
+    "Mosh 客户端未能继续。请检查服务器分配的 UDP 端口和防火墙。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Mosh client could not continue. Check the server’s selected UDP port and firewall."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "Mosh 连接配置已更改或删除，请从连接列表重新打开。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Mosh profile changed or was deleted. Reopen it from the connection list."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "Multipart": {
       "localizations": {
         "en": {
@@ -4284,6 +5010,28 @@
       },
       "comment": "Feature areas: sftp"
     },
+    "Telnet 不加密。密码不会自动发送；请勿用于传输敏感信息。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telnet is not encrypted. Saved passwords are not sent automatically. Do not use Telnet for sensitive data."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "Telnet 连接读写失败。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read from or write to the Telnet connection."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "Top-K": {
       "shouldTranslate": false
     },
@@ -4322,6 +5070,138 @@
         }
       },
       "comment": "Feature areas: services"
+    },
+    "VNC 主机或端口无效。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid VNC host and port."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "VNC 服务器发送了无效或不受支持的消息。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The VNC server sent an invalid or unsupported message."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "VNC 服务器发送的数据超出客户端限制。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The VNC server sent more data than this client supports."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "VNC 服务器响应超时。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The VNC server did not respond in time."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "VNC 服务器未提供与当前密码设置匹配的安全类型。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The VNC server did not offer an authentication method that matches this profile’s password setting."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "VNC 服务器未提供受支持的 RFB 3.7 或 3.8 协议。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The VNC server does not offer the supported RFB 3.7 or 3.8 protocol."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "VNC 服务器需要密码。请先在连接设置中配置密码。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This VNC server requires a password. Set one in the connection profile."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "VNC 未连接": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VNC disconnected"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "VNC 网络连接失败或已关闭。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The VNC connection failed or closed."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "VNC 身份验证失败。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VNC authentication failed."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "VNC 远程桌面": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VNC desktop"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "VNC 连接未加密。请仅通过可信网络或加密隧道使用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VNC is not encrypted. Use a trusted network or an encrypted tunnel."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "Weaviate Collection 名称必须以大写英文字母开头，且仅包含字母、数字和下划线（例如 Article）。": {
       "localizations": {
@@ -5954,6 +6834,17 @@
       },
       "comment": "Feature areas: ssh"
     },
+    "串口连接读写失败。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read from or write to the serial device."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "为 NULL": {
       "localizations": {
         "en": {
@@ -7527,6 +8418,17 @@
         }
       },
       "comment": "Feature areas: sftp"
+    },
+    "保留已保存的密码": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep saved password"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "保留此标签的 Cookie 会话": {
       "localizations": {
@@ -11753,6 +12655,17 @@
         }
       },
       "comment": "Feature areas: sftp"
+    },
+    "在工作台内查看和控制远程桌面": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View and control a desktop in the workbench"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "在左侧展开一个数据库。": {
       "localizations": {
@@ -15992,6 +16905,17 @@
       },
       "comment": "Feature areas: sftp"
     },
+    "当前构建未启用 Mosh 所需的 SSH 支持。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This build does not include the SSH support required by Mosh."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "当前构建未启用 SSH，连接配置未变更。": {
       "localizations": {
         "en": {
@@ -17753,6 +18677,17 @@
       },
       "comment": "Feature areas: desktop"
     },
+    "支持标准 VNC 密码认证。VNC 不加密，请使用可信网络或 SSH 隧道。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supports standard VNC passwords. VNC is not encrypted; use a trusted network or an SSH tunnel."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "收到不支持的 WebSocket 消息类型。": {
       "localizations": {
         "en": {
@@ -17885,6 +18820,17 @@
       },
       "comment": "Feature areas: api"
     },
+    "收起终端工具": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide Terminal Tools"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal tools"
+    },
     "收起语句": {
       "localizations": {
         "en": {
@@ -17995,6 +18941,17 @@
         }
       },
       "comment": "Feature areas: drivers"
+    },
+    "数据库与消息": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Databases and messaging"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "数据库凭据格式无效。": {
       "extractionState": "manual",
@@ -19194,6 +20151,17 @@
       },
       "comment": "Feature areas: connections, shared, ssh-terminal"
     },
+    "新建连接…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Connection…"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "新建键": {
       "localizations": {
         "en": {
@@ -19790,6 +20758,17 @@
       },
       "comment": "Feature areas: ssh-terminal"
     },
+    "无法启动远端 Mosh。请确认 mosh-server 已安装，且可从远端 PATH 运行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not start Mosh on the remote host. Make sure mosh-server is installed and on the remote PATH."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "无法在所选目录创建临时文件。请检查本机权限和可用空间。": {
       "localizations": {
         "en": {
@@ -19811,6 +20790,17 @@
         }
       },
       "comment": "Feature areas: sftp"
+    },
+    "无法复制已保存的密码。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not copy the saved password."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "无法安全地打开此文件路径。": {
       "localizations": {
@@ -20025,6 +21015,17 @@
         }
       }
     },
+    "无法开始 Mosh 连接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not start the Mosh connection."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "无法开始 SSH 连接。": {
       "localizations": {
         "en": {
@@ -20046,6 +21047,17 @@
         }
       },
       "comment": "Feature areas: ssh"
+    },
+    "无法打开串口设备，请检查设备和访问权限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open the serial device. Check the device and access permissions."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "无法打开录制：文件无效或超过大小限制。": {
       "localizations": {
@@ -20200,6 +21212,17 @@
         }
       },
       "comment": "Feature areas: sftp"
+    },
+    "无法显示 VNC 远程画面。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not display the VNC desktop."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "无法显示同名确认；未覆盖目标文件。": {
       "localizations": {
@@ -20657,6 +21680,17 @@
       },
       "comment": "Feature areas: services"
     },
+    "无法读取 VNC 凭据，请重新打开或编辑连接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read the VNC password. Reopen or edit the connection profile."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "无法读取保存的连接或跳板路线。": {
       "localizations": {
         "en": {
@@ -20788,6 +21822,17 @@
         }
       },
       "comment": "Feature areas: database"
+    },
+    "无法读取已保存的终端与 VNC 连接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not load saved terminal and VNC connections."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "无法读取已保存的远程桌面密码。": {
       "localizations": {
@@ -21110,6 +22155,17 @@
       },
       "comment": "Feature areas: connections"
     },
+    "无法连接 Telnet 主机。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not connect to the Telnet host."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "无法连接到 Elasticsearch 服务器，请检查主机地址、端口（默认 9200）和网络状态。": {
       "localizations": {
         "en": {
@@ -21232,6 +22288,17 @@
         }
       },
       "comment": "Feature areas: services"
+    },
+    "无法配置串口设备，请检查波特率。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not configure the serial device. Check the baud rate."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "无法锁定向量数据库连接目录。": {
       "localizations": {
@@ -21388,6 +22455,17 @@
         }
       },
       "comment": "Feature areas: vector"
+    },
+    "明文连接到 Telnet 终端": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to a Telnet terminal without encryption"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "显式 ProxyJump 链与 %@ 自身的跳板设置冲突。": {
       "localizations": {
@@ -22318,6 +23396,28 @@
       },
       "comment": "Feature areas: services"
     },
+    "未保存连接。请检查本地连接目录和密码密钥。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection not saved. Check the local connection directory and encryption key."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
+    "未保存连接，请检查本地连接目录和密码配置。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection not saved. Check the local connection directory and password settings."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "未写入数据库：无法确认可更新的原始行。": {
       "extractionState": "manual",
       "comment": "Feature areas: database",
@@ -22373,6 +23473,17 @@
         }
       },
       "comment": "Feature areas: shared"
+    },
+    "未删除连接。请检查本地连接目录或刷新后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection not deleted. Check the local connection directory or refresh and try again."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "未删除连接。请检查本地连接目录是否可写。": {
       "localizations": {
@@ -23971,6 +25082,17 @@
       },
       "comment": "Feature areas: services"
     },
+    "标准 VNC 密码必须为 1 到 8 个可打印 ASCII 字符。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A standard VNC password must contain 1 to 8 printable ASCII characters."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "标记路径不是可定位的文件。": {
       "localizations": {
         "en": {
@@ -24422,6 +25544,17 @@
         }
       },
       "comment": "Feature areas: vector"
+    },
+    "正在准备 Mosh 会话…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing the Mosh session…"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "正在准备 SSH 会话": {
       "localizations": {
@@ -25303,6 +26436,17 @@
       },
       "comment": "Feature areas: services"
     },
+    "正在连接 VNC…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting to VNC…"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "正在连接向量库": {
       "localizations": {
         "en": {
@@ -25636,6 +26780,17 @@
       },
       "comment": "Feature areas: ssh-terminal"
     },
+    "此构建未包含内置 Mosh 客户端。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This build does not include the built-in Mosh client."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "此构建未启用 SSH，无法验证私钥。": {
       "localizations": {
         "en": {
@@ -25679,6 +26834,17 @@
         }
       },
       "comment": "Feature areas: shared"
+    },
+    "此窗口最多可打开 4 个 VNC 标签，请先关闭一个。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This window can hold up to 4 VNC tabs. Close a tab to open another."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "此类型仅显示元数据；不能查看或修改其内容。": {
       "localizations": {
@@ -27979,6 +29145,17 @@
       },
       "comment": "Feature areas: services"
     },
+    "直接打开本机 /dev/cu.* 设备，使用 8N1。串口没有连接密码。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open a local /dev/cu.* device in 8N1 mode. Serial connections do not use passwords."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "相似度 / 距离": {
       "localizations": {
         "en": {
@@ -28340,6 +29517,17 @@
         }
       },
       "comment": "Feature areas: connections"
+    },
+    "移除已保存的密码": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove saved password"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "移除已保存的密码？": {
       "localizations": {
@@ -29688,6 +30876,17 @@
       },
       "comment": "Feature areas: terminal"
     },
+    "终端与远程桌面": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminals and remote desktops"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "终端中的输出仍可查看。": {
       "localizations": {
         "en": {
@@ -29709,6 +30908,17 @@
         }
       },
       "comment": "Feature areas: ssh-terminal"
+    },
+    "终端发送缓冲区已满，连接已关闭。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The terminal send buffer is full. The connection was closed."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "终端右栏": {
       "localizations": {
@@ -31975,6 +33185,17 @@
       },
       "comment": "Feature areas: ssh"
     },
+    "请输入有效的 Telnet 主机和端口。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid Telnet host and port."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "请输入有效的 Windows 用户名（最多 255 字节）。": {
       "localizations": {
         "en": {
@@ -32029,6 +33250,17 @@
         }
       },
       "comment": "Feature areas: vector"
+    },
+    "请输入有效的用户名（字母、数字、点、下划线或连字符）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use letters, digits, periods, underscores, or hyphens in the username."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "请输入有效的转发目标 DNS 名称、IPv4 或 IPv6 地址，不带端口。": {
       "localizations": {
@@ -32119,6 +33351,17 @@
         }
       },
       "comment": "Feature areas: connections"
+    },
+    "请输入连接名称。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a connection name."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "请输入连接名称（最多 160 字节）。": {
       "localizations": {
@@ -33245,6 +34488,17 @@
       },
       "comment": "Feature areas: shared"
     },
+    "还没有命令片段": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No command snippets yet"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal tools"
+    },
     "这个本机端口已被占用，请换一个端口或留空自动分配。": {
       "localizations": {
         "en": {
@@ -33687,6 +34941,17 @@
       },
       "comment": "Feature areas: sftp"
     },
+    "远端需安装 mosh-server，并允许访问它分配的 UDP 端口（通常为 60000–61000）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install mosh-server on the remote host and allow access to its selected UDP port (usually 60000–61000)."
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
+    },
     "连接": {
       "localizations": {
         "en": {
@@ -34127,6 +35392,17 @@
         }
       },
       "comment": "Feature areas: database, vector"
+    },
+    "连接本机串口设备": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to a local serial device"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "连接此服务器": {
       "localizations": {
@@ -34590,17 +35866,6 @@
       },
       "comment": "Feature areas: ssh"
     },
-    "选择已安装的 mosh。远端需有 mosh-server；连接使用系统 SSH 设置和 UDP。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose an installed Mosh client. The remote host needs mosh-server; Mosh uses system SSH settings and UDP."
-          }
-        }
-      },
-      "comment": "Feature areas: ssh"
-    },
     "选择已通过「钥匙串访问」导入的证书及私钥。仅为此标签当前 HTTPS 来源提供证书，切换环境或主机后需重新选择。": {
       "localizations": {
         "en": {
@@ -34841,6 +36106,17 @@
         }
       },
       "comment": "Feature areas: vector"
+    },
+    "通过 SSH 验证主机后，以 UDP 连接终端": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify the host over SSH, then connect over UDP"
+          }
+        }
+      },
+      "comment": "Feature areas: connection profiles and native protocols"
     },
     "通过 Weaviate REST / GraphQL API 直连（支持自建与 Weaviate Cloud），无需额外驱动；保存仅更新本机配置。": {
       "localizations": {

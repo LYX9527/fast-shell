@@ -1,0 +1,334 @@
+import AppKit
+import Combine
+import Foundation
+import UniformTypeIdentifiers
+
+struct RunningBuild {
+    let version: UpdateVersion?
+    let number: Int?
+    let builtAt: Date?
+
+    init(bundle: Bundle) {
+        version = (bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String).flatMap(UpdateVersion.init)
+        number = (bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
+        if let url = bundle.url(forResource: "FastShellBuildTime", withExtension: "txt"),
+           let date = try? String(contentsOf: url, encoding: .utf8) {
+            builtAt = try? Date.ISO8601FormatStyle().parse(date.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else { builtAt = nil }
+    }
+}
+
+@MainActor
+final class AppUpdateCoordinator: ObservableObject {
+    static let shared = AppUpdateCoordinator()
+    private static let autoKey = "updates.automaticChecks"
+    private static let checkedKey = "updates.lastCheck"
+    private static let remindedKey = "updates.lastRemindedVersion"
+    private static let interval: TimeInterval = 24 * 60 * 60
+
+    enum Activity { case backgroundCheck, refresh, history, download, staging, install }
+    enum DownloadStatus { case saved, failed, invalid, installLocation, installFailed, incompatible, systemPolicy }
+
+    let running: RunningBuild
+    @Published private(set) var automaticChecks: Bool
+    @Published private(set) var activity: Activity?
+    @Published private(set) var latest: GitHubUpdateRelease?
+    @Published private(set) var checkedAt: Date?
+    @Published private(set) var checkFailed = false
+    @Published private(set) var releases: [GitHubUpdateRelease] = []
+    @Published private(set) var historyLoaded = false
+    @Published private var failedHistoryPage: Int?
+    var historyFailed: Bool { failedHistoryPage != nil }
+    @Published private(set) var nextPage: Int?
+    @Published private(set) var downloadStatus: DownloadStatus?
+    @Published private(set) var preparedVersion: String?
+    @Published private(set) var offersManualSave = false
+
+    var isBusy: Bool { activity != nil }
+    var isReplacingApplication: Bool { activity == .install && replaced == nil }
+    var hasNewerRelease: Bool {
+        guard let latest, let installed = running.version else { return false }
+        return latest.version > installed
+    }
+    var canDownload: Bool {
+        !checkFailed && hasNewerRelease && latest?.hasSignedAssets == true && publicKey != nil && running.number != nil
+    }
+
+    /// Returns true if the active workbench displayed the reminder.
+    var deliverReminder: ((GitHubUpdateRelease) -> Bool)?
+    private let defaults: UserDefaults
+    private let bundle: Bundle
+    private let publicKey: Data?
+    private let client: GitHubUpdates
+    private let installer: MacUpdateInstaller
+    private var prepared: MacUpdateInstaller.Prepared?
+    private var replaced: MacUpdateInstaller.Prepared?
+    private var scheduler: Task<Void, Never>?
+    private var pending: GitHubUpdateRelease?
+    private var historyRequested = false
+    private var shuttingDown = false
+    private var finishDeferredTermination: (() -> Void)?
+
+    init(defaults: UserDefaults = .standard, bundle: Bundle = .main, client: GitHubUpdates = GitHubUpdates(),
+         installer: MacUpdateInstaller = MacUpdateInstaller()) {
+        self.defaults = defaults
+        self.bundle = bundle
+        self.client = client
+        self.installer = installer
+        automaticChecks = defaults.object(forKey: Self.autoKey) == nil || defaults.bool(forKey: Self.autoKey)
+        running = RunningBuild(bundle: bundle)
+        if let text = bundle.object(forInfoDictionaryKey: "FastShellUpdatePublicKey") as? String,
+           let key = Data(base64Encoded: text), key.count == 32, key.base64EncodedString() == text {
+            publicKey = key
+        } else { publicKey = nil }
+    }
+
+    func start() {
+        guard scheduler == nil else { return }
+        scheduler = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            while !Task.isCancelled {
+                self?.checkAutomatically()
+                try? await Task.sleep(for: .seconds(3_600))
+            }
+        }
+    }
+
+    func stop() {
+        scheduler?.cancel()
+        scheduler = nil
+        if let prepared { MacUpdateInstaller.discard(prepared) }
+        if let replaced { MacUpdateInstaller.retirePrevious(replaced) }
+    }
+
+    /// Let the read-only image detach and the staging task finish before a normal quit.
+    func deferTerminationWhileStaging(_ finish: @escaping () -> Void) -> Bool {
+        shuttingDown = true
+        guard activity == .staging else { return false }
+        finishDeferredTermination = finish
+        return true
+    }
+
+    func becameActive() {
+        guard let pending, automaticChecks, NSApp.isActive, deliverReminder?(pending) == true else { return }
+        defaults.set(pending.id, forKey: Self.remindedKey)
+        self.pending = nil
+    }
+
+    func setAutomaticChecks(_ enabled: Bool) {
+        automaticChecks = enabled
+        defaults.set(enabled, forKey: Self.autoKey)
+        if enabled { checkAutomatically() } else { pending = nil }
+    }
+
+    func loadSettings() {
+        if !historyLoaded && !historyFailed { refresh() }
+    }
+
+    func refresh() {
+        guard !shuttingDown, prepared == nil else { return }
+        if activity == .backgroundCheck { historyRequested = true; return }
+        guard !isBusy else { return }
+        downloadStatus = nil
+        beginCheck(interactive: true)
+    }
+
+    func loadMore() {
+        if let nextPage { requestHistory(page: nextPage) }
+    }
+
+    func retryHistory() {
+        if let failedHistoryPage { requestHistory(page: failedHistoryPage) }
+    }
+
+    private func requestHistory(page: Int) {
+        guard !isBusy, !shuttingDown else { return }
+        activity = .history
+        Task {
+            await fetchHistory(page: page)
+            activity = nil
+        }
+    }
+
+    private func checkAutomatically() {
+        guard automaticChecks, !isBusy, !shuttingDown, prepared == nil, running.version != nil else { return }
+        becameActive()
+        let age = Date().timeIntervalSince1970 - defaults.double(forKey: Self.checkedKey)
+        guard age >= Self.interval || age < 0 else { return }
+        beginCheck(interactive: false)
+    }
+
+    private func beginCheck(interactive: Bool) {
+        activity = interactive ? .refresh : .backgroundCheck
+        defaults.set(Date().timeIntervalSince1970, forKey: Self.checkedKey)
+        Task {
+            if interactive {
+                async let versions: Void = fetchHistory(page: 1)
+                await fetchLatest(remind: false)
+                await versions
+            } else {
+                await fetchLatest(remind: true)
+                if historyRequested {
+                    historyRequested = false
+                    activity = .history
+                    await fetchHistory(page: 1)
+                }
+            }
+            activity = nil
+        }
+    }
+
+    private func fetchLatest(remind: Bool) async {
+        do {
+            let release = try await client.latest()
+            if release?.id != latest?.id { offersManualSave = false }
+            latest = release
+            checkedAt = Date()
+            checkFailed = false
+            guard let latest, hasNewerRelease else { pending = nil; return }
+            if !remind {
+                defaults.set(latest.id, forKey: Self.remindedKey)
+                pending = nil
+            } else if automaticChecks && !historyRequested && defaults.string(forKey: Self.remindedKey) != latest.id {
+                pending = latest
+                becameActive()
+            }
+        } catch { checkFailed = true }
+    }
+
+    private func fetchHistory(page: Int) async {
+        do {
+            let result = try await client.history(page: page)
+            var seen = Set<String>()
+            let combined = (page == 1 ? [] : releases) + result.releases
+            releases = combined.filter { seen.insert($0.id).inserted }.sorted { $0.version > $1.version }
+            historyLoaded = true
+            nextPage = result.nextPage
+            failedHistoryPage = nil
+        } catch { failedHistoryPage = page }
+    }
+
+    func prepareInstallation() { downloadLatest(forInstallation: true) }
+    func saveInstaller() { downloadLatest(forInstallation: false) }
+
+    private func downloadLatest(forInstallation: Bool) {
+        guard let release = latest, canDownload, let publicKey, let installed = running.version,
+              let build = running.number, !isBusy, !shuttingDown, prepared == nil else { return }
+        activity = .download
+        if forInstallation { downloadStatus = nil }
+        let parent = NSApp.keyWindow
+        Task { [weak parent] in
+            defer {
+                activity = nil
+                let finish = finishDeferredTermination
+                finishDeferredTermination = nil
+                finish?()
+            }
+            do {
+                let location: MacUpdateInstaller.Destination?
+                if forInstallation {
+                    guard let id = bundle.bundleIdentifier else { throw MacUpdateInstaller.Failure.location }
+                    location = try await installer.destination(for: bundle.bundleURL, bundleID: id)
+                } else { location = nil }
+                let manifest = try await client.manifest(for: release, publicKey: publicKey,
+                                                         installedVersion: installed, installedBuild: build)
+                let download = try await client.download(manifest, for: release)
+                defer { try? FileManager.default.removeItem(at: download.directory) }
+                guard !shuttingDown else { return }
+                if let location {
+                    activity = .staging
+                    let update = try await installer.prepare(download, for: location, publicKey: publicKey)
+                    prepared = update
+                    preparedVersion = update.version
+                    offersManualSave = false
+                } else {
+                    try await save(download, parent: parent)
+                }
+            } catch MacUpdateInstaller.Failure.location {
+                offersManualSave = true
+                downloadStatus = .installLocation
+            } catch MacUpdateInstaller.Failure.application {
+                downloadStatus = .invalid
+            } catch MacUpdateInstaller.Failure.incompatible {
+                downloadStatus = .incompatible
+            } catch MacUpdateInstaller.Failure.systemPolicy {
+                offersManualSave = true
+                downloadStatus = .systemPolicy
+            } catch MacUpdateInstaller.Failure.image {
+                offersManualSave = true
+                downloadStatus = .installFailed
+            } catch let error as UpdateError where error == .invalidSignature || error == .invalidManifest
+                || error == .invalidPackage || error == .responseTooLarge {
+                downloadStatus = .invalid
+            } catch {
+                if activity == .staging {
+                    offersManualSave = true
+                    downloadStatus = .installFailed
+                } else { downloadStatus = .failed }
+            }
+        }
+    }
+
+    func cancelInstallation() {
+        guard let prepared, !isBusy else { return }
+        self.prepared = nil
+        preparedVersion = nil
+        Task.detached(priority: .utility) { MacUpdateInstaller.discard(prepared) }
+    }
+
+    func installAndQuit() {
+        guard let prepared, !isBusy, !shuttingDown else { return }
+        activity = .install
+        Task {
+            do {
+                try await installer.install(prepared)
+                self.prepared = nil
+                preparedVersion = nil
+                replaced = prepared
+                NSApp.terminate(nil)
+            } catch {
+                self.prepared = nil
+                preparedVersion = nil
+                offersManualSave = true
+                switch error {
+                case MacUpdateInstaller.Failure.systemPolicy: downloadStatus = .systemPolicy
+                case MacUpdateInstaller.Failure.incompatible: downloadStatus = .incompatible
+                default: downloadStatus = .installFailed
+                }
+                activity = nil
+                Task.detached(priority: .utility) { MacUpdateInstaller.discard(prepared) }
+            }
+        }
+    }
+
+    private func save(_ download: GitHubUpdates.VerifiedDownload, parent: NSWindow?) async throws {
+        var previousName: String?
+        while !shuttingDown, let destination = await chooseDestination(filename: previousName ?? download.manifest.asset,
+                                                                        parent: parent, existingFile: previousName != nil) {
+            guard !shuttingDown else { return }
+            do {
+                try await client.save(download, to: destination)
+                downloadStatus = .saved
+                NSWorkspace.shared.activateFileViewerSelecting([destination])
+                return
+            } catch let error as POSIXError where error.code == .EEXIST {
+                previousName = destination.lastPathComponent
+            }
+        }
+    }
+
+    private func chooseDestination(filename: String, parent: NSWindow?, existingFile: Bool) async -> URL? {
+        let panel = NSSavePanel()
+        panel.title = WorkbenchLocalization.string("保存已验证的更新")
+        if existingFile { panel.message = WorkbenchLocalization.string("目标文件已存在。请选择新文件名。") }
+        panel.nameFieldStringValue = filename
+        if let dmg = UTType(filenameExtension: "dmg") { panel.allowedContentTypes = [dmg] }
+        return await withCheckedContinuation { continuation in
+            let done: (NSApplication.ModalResponse) -> Void = { response in
+                continuation.resume(returning: response == .OK ? panel.url : nil)
+            }
+            if let parent, parent.isVisible, parent.attachedSheet == nil { panel.beginSheetModal(for: parent, completionHandler: done) }
+            else { panel.begin(completionHandler: done) }
+        }
+    }
+}

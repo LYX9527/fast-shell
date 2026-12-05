@@ -8,11 +8,11 @@ enum SessionTabCloseScope { case all, left, right, others }
 
 enum WorkbenchContent: Hashable {
     case terminal, database, vectorDB, drivers, rdp
-    case service(UUID), api(UUID)
+    case service(UUID), api(UUID), vnc(UUID)
 
     static let standardAuxiliaryOrder: [Self] = [.database, .vectorDB, .rdp, .drivers]
     var isDocument: Bool {
-        switch self { case .service, .api: true; default: false }
+        switch self { case .service, .api, .vnc: true; default: false }
     }
 }
 

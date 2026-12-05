@@ -175,25 +175,26 @@ impl Engine {
             Some((metadata.dev(), metadata.ino()))
         } else { None };
         let mut state = self.core.lock();
+        let job = writable_job(&mut state, session)?;
+        let Some(wake) = job.wake.ssh_tools() else { return Err(Problem::Unavailable); };
+        if !job.accepting_input { return Err(Problem::Closed); }
+        let wake = wake.clone();
         if docker_tool && state.jobs.values().filter(|job| {
-            matches!(&job.wake, crate::Wake::Ssh(wake) if !job.retired && !job.closing && wake.tools.has_docker())
+            !job.retired && !job.closing && job.wake.ssh_tools().is_some_and(|wake| wake.tools.has_docker())
         }).count() >= 3 { return Err(Problem::Limit); }
         // Count retained slots, not sessions. The core lock serializes admission
         // against result dequeue and removal of finished SSH sessions.
-        if is_transfer(tool.operation) && state.jobs.values().map(|job| match &job.wake {
-            crate::Wake::Ssh(wake) => wake.tools.transfer_count(),
-            _ => 0,
-        }).sum::<usize>() >= TRANSFER_LIMIT { return Err(Problem::Limit); }
-        let job = writable_job(&mut state, session)?;
-        if !job.accepting_input { return Err(Problem::Closed); }
-        let crate::Wake::Ssh(wake) = &job.wake else { return Err(Problem::Unavailable); };
+        if is_transfer(tool.operation) && state.jobs.values().filter_map(|job| job.wake.ssh_tools())
+            .map(|wake| wake.tools.transfer_count()).sum::<usize>() >= TRANSFER_LIMIT {
+            return Err(Problem::Limit);
+        }
         wake.tools.submit(tool, destination)
     }
 
     pub fn cancel_ssh_tool(&self, session: SessionId, id: i32) -> Result<(), Problem> {
         let mut state = self.core.lock();
         let job = writable_job(&mut state, session)?;
-        let crate::Wake::Ssh(wake) = &job.wake else { return Err(Problem::Unavailable); };
+        let Some(wake) = job.wake.ssh_tools() else { return Err(Problem::Unavailable); };
         wake.tools.cancel(id)
     }
 }

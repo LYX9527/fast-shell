@@ -1,0 +1,42 @@
+Bundled Mosh client — third-party notices
+
+Mosh 1.4.0 (Mobile Shell), copyright Keith Winstein and contributors.
+Source: https://github.com/mobile-shell/mosh/releases/download/mosh-1.4.0/mosh-1.4.0.tar.gz
+License: GNU General Public License version 3 or later (Mosh.txt).
+
+Protocol Buffers 3.21.12, copyright Google Inc. and contributors.
+Source: https://codeload.github.com/protocolbuffers/protobuf/tar.gz/refs/tags/v21.12
+License: BSD 3-Clause (Protobuf.txt).
+Protobuf is statically linked into mosh-client, not into FastShell. Mosh uses
+Apple CommonCrypto, ncurses and zlib supplied by macOS; no third-party dylibs
+are required at runtime.
+
+FastShell launches the upstream client as a separate program over standard
+argv, environment and a PTY. The helper is at Contents/Helpers/mosh-client;
+FastShell passes a numeric IP address and UDP port as arguments and passes the
+session key only in the MOSH_KEY environment variable. The separate FastShell
+application and its own source remain MIT-licensed. No upstream server,
+Protobuf tools or build-time archives are installed into the app.
+
+Build and corresponding source
+------------------------------
+For public releases, download the corresponding-source archive alongside
+FastShell on the same release page. It contains the exact upstream archives
+and FastShell's helper build recipe. The recipe also records and verifies both
+SHA-256 digests. Upstream sources are built without patches.
+
+In a FastShell checkout, run `bash scripts/build-mosh-macos.sh` on an Apple
+Silicon Mac with Xcode and CMake 3.20 or newer installed. The client and local
+reference mosh-server paths are printed when the build succeeds. Xcode invokes
+this same script and signs the client before the app itself is signed. Build
+products and source downloads are kept in ignored build/mosh-macos/ folders;
+the application does not download or install Mosh at runtime.
+
+To build offline, extract the corresponding-source archive and enter the
+mosh-client-corresponding-source directory. Run:
+
+  FASTSHELL_MOSH_OFFLINE=1 bash scripts/build-mosh-macos.sh
+
+Offline mode also reuses an existing verified build cache. The pinned source,
+recipe, and Apple SDK/toolchain determine the build; use the same Apple SDK
+and toolchain when comparing binary results.

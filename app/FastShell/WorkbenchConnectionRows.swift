@@ -192,6 +192,37 @@ extension WorkbenchView {
         .disabled(busy)
     }
 
+    func externalRow(_ profile: ExternalConnectionProfile) -> some View {
+        let opened = nativeDesktops[profile.id] != nil || nativeConnecting.contains(profile.id)
+            || tabs.contains { $0.externalProfile?.id == profile.id && $0.phase.canStop }
+        let active = activePage == .vnc(profile.id) || selected?.externalProfile?.id == profile.id && activePage == .terminal
+        return Button { selectExternal(profile) } label: {
+            HStack(spacing: 7) {
+                Image(systemName: profile.kind.symbol).font(.system(size: 12)).foregroundStyle(accent)
+                    .frame(width: 18).accessibilityHidden(true)
+                Text(verbatim: profile.name).lineLimit(1)
+                Spacer(minLength: 1)
+                if opened { Circle().fill(accent).frame(width: 6, height: 6).accessibilityHidden(true) }
+            }.padding(.leading, 19).padding(.trailing, 6).frame(height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkbenchButton(ink: ink, fill: active ? PanelPalette.selected : .clear))
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityValue("\(profile.kind.title) · \(profile.address)")
+        .workbenchContextMenu(profile.name) {
+            var items = [WorkbenchPopupItem(localized("打开标签"), icon: profile.kind.symbol, enabled: model.controlsEnabled) { selectExternal(profile) },
+                         WorkbenchPopupItem(localized("编辑"), icon: "pencil") { externalEdit = profile }]
+            if profile.supportsPassword {
+                items.append(WorkbenchPopupItem(localized("复制已保存密码"), icon: "doc.on.doc") {
+                    Task { await copyStoredPassword { try await store.externalPassword(profile) } }
+                })
+            }
+            items.append(WorkbenchPopupItem(localized("删除…"), icon: "trash", destructive: true, separator: true) { externalRemoval = profile })
+            return items
+        }
+        .help(profile.address)
+        .disabled(busy)
+    }
+
     func connectionEndpointHelp(host: String, port: UInt16) -> String {
         WorkbenchLocalization.string("主机：\(host)\n端口：\(port)")
     }

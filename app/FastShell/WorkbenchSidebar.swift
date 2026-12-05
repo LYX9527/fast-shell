@@ -26,7 +26,7 @@ extension WorkbenchView {
             rule
             ScrollView {
                 VStack(spacing: 4) {
-                    let localTabs = tabs.filter { $0.profile == nil && $0.restoredEntry?.profileID == nil }
+                    let localTabs = tabs.filter { $0.profile == nil && !$0.isExternalTerminal && $0.restoredEntry?.profileID == nil }
                     groupHeader(localized("此 Mac"), count: localTabs.count, open: localGroupOpen) { localGroupOpen.toggle() }
                     if localGroupOpen {
                         ForEach(localTabs) { tab in
@@ -58,6 +58,9 @@ extension WorkbenchView {
                     }
                     if let rdpCatalogFailure {
                         Text(rdpCatalogFailure).foregroundStyle(muted).padding(.horizontal, 5)
+                    }
+                    if let externalCatalogFailure {
+                        Text(verbatim: externalCatalogFailure).foregroundStyle(muted).padding(.horizontal, 5)
                     }
                     if let serviceCatalogFailure {
                         Text(serviceCatalogFailure).foregroundStyle(muted).padding(.horizontal, 5)
@@ -125,6 +128,7 @@ extension WorkbenchView {
             + JDBCEngine.allCases.map(ConnectionFilter.database)
             + VectorDBEngine.allCases.map(ConnectionFilter.vectorDB)
             + ServiceKind.allCases.map(ConnectionFilter.service)
+            + ExternalConnectionKind.allCases.map(ConnectionFilter.native)
         return [WorkbenchPopupItem(localized("全部连接"), icon: "line.3.horizontal.decrease", checked: connectionFilter.isEmpty) {
             connectionFilter = []
         }] + types.map { type in
@@ -144,7 +148,7 @@ extension WorkbenchView {
     }
 
     private var savedConnectionCount: Int {
-        profiles.count + databases.profiles.count + vectorDBs.profiles.count + rdpProfiles.count + serviceProfiles.count
+        profiles.count + databases.profiles.count + vectorDBs.profiles.count + rdpProfiles.count + serviceProfiles.count + externalProfiles.count
     }
 
     var savedConnections: [SavedConnection] {
@@ -153,6 +157,7 @@ extension WorkbenchView {
             + vectorDBs.profiles.map(SavedConnection.vectorDB)
             + rdpProfiles.map(SavedConnection.rdp)
             + serviceProfiles.map(SavedConnection.service)
+            + externalProfiles.map(SavedConnection.native)
         return items.sorted { lhs, rhs in
             let order = lhs.name.localizedStandardCompare(rhs.name)
             return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
@@ -225,6 +230,8 @@ extension WorkbenchView {
                         rdpRow(profile).modifier(sidebarConnectionSource(item))
                     case let .service(profile):
                         serviceRow(profile).modifier(sidebarConnectionSource(item))
+                    case let .native(profile):
+                        externalRow(profile).modifier(sidebarConnectionSource(item))
                     }
                 }
                 .padding(.leading, leading)
@@ -288,6 +295,10 @@ extension WorkbenchView {
                     try await store.moveConnection(profile.id, kind: .service, to: groupID)
                     serviceProfiles = try await store.serviceProfiles()
                     serviceCatalogFailure = nil
+                case let .native(profile):
+                    try await store.moveConnection(profile.id, kind: .native, to: groupID)
+                    externalProfiles = try await store.externalProfiles()
+                    externalCatalogFailure = nil
                 case let .database(profile):
                     if let groupID {
                         guard try await store.catalog().groups.contains(where: { $0.id == groupID }) else {
@@ -405,7 +416,7 @@ extension WorkbenchView {
 }
 
 enum ConnectionFilter: Hashable {
-    case ssh, database(JDBCEngine), vectorDB(VectorDBEngine), rdp, service(ServiceKind)
+    case ssh, database(JDBCEngine), vectorDB(VectorDBEngine), rdp, service(ServiceKind), native(ExternalConnectionKind)
 
     var title: String {
         switch self {
@@ -414,6 +425,7 @@ enum ConnectionFilter: Hashable {
         case let .vectorDB(engine): WorkbenchLocalization.string("\(engine.title)（向量库）")
         case .rdp: WorkbenchLocalization.string("远程桌面 (RDP)")
         case let .service(kind): kind.title
+        case let .native(kind): kind.title
         }
     }
     var symbol: String {
@@ -423,6 +435,7 @@ enum ConnectionFilter: Hashable {
         case let .vectorDB(engine): engine.symbol
         case .rdp: "display"
         case let .service(kind): kind.symbol
+        case let .native(kind): kind.symbol
         }
     }
 }
@@ -502,7 +515,7 @@ private struct SidebarMoveTarget: ViewModifier {
 }
 
 enum SavedConnection: Identifiable {
-    case ssh(ConnectionProfile), database(JDBCProfile), vectorDB(VectorDBProfile), rdp(RDPProfile), service(ServiceProfile)
+    case ssh(ConnectionProfile), database(JDBCProfile), vectorDB(VectorDBProfile), rdp(RDPProfile), service(ServiceProfile), native(ExternalConnectionProfile)
 
     var id: String {
         switch self {
@@ -511,6 +524,7 @@ enum SavedConnection: Identifiable {
         case let .vectorDB(p): "vdb-\(p.id)"
         case let .rdp(p): "rdp-\(p.id)"
         case let .service(p): "\(p.kind.rawValue)-\(p.id)"
+        case let .native(p): "native-\(p.id)"
         }
     }
     var name: String {
@@ -520,6 +534,7 @@ enum SavedConnection: Identifiable {
         case let .vectorDB(p): p.name
         case let .rdp(p): p.name
         case let .service(p): p.name
+        case let .native(p): p.name
         }
     }
     var address: String {
@@ -529,6 +544,7 @@ enum SavedConnection: Identifiable {
         case let .vectorDB(p): p.address
         case let .rdp(p): p.address
         case let .service(p): p.address
+        case let .native(p): p.address
         }
     }
     var groupID: UUID? {
@@ -538,6 +554,7 @@ enum SavedConnection: Identifiable {
         case let .vectorDB(p): p.groupID
         case let .rdp(p): p.groupID
         case let .service(p): p.groupID
+        case let .native(p): p.groupID
         }
     }
     var icon: ServerIconPreset {
@@ -547,6 +564,7 @@ enum SavedConnection: Identifiable {
         case let .vectorDB(p): p.icon
         case let .rdp(p): p.icon
         case let .service(p): p.icon
+        case let .native(p): p.icon
         }
     }
     var filter: ConnectionFilter {
@@ -556,6 +574,7 @@ enum SavedConnection: Identifiable {
         case let .vectorDB(p): .vectorDB(p.engine)
         case .rdp: .rdp
         case let .service(p): .service(p.kind)
+        case let .native(p): .native(p.kind)
         }
     }
 }

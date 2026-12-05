@@ -29,6 +29,16 @@ extension WorkbenchView {
                 .keyboardShortcut("k", modifiers: [.command, .shift])
                 .accessibilityLabel("快速连接")
                 .help("快速连接 (⌘⇧K)")
+                Button(action: toggleTerminalTools) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "rectangle.bottomthird.inset.filled").font(.system(size: 13))
+                        Text("终端工具").font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
+                    }.padding(.horizontal, compact ? 6 : 8).frame(height: 28)
+                }
+                .buttonStyle(WorkbenchButton(ink: accent, fill: terminalToolsOpen ? PanelPalette.selected : .clear))
+                .accessibilityLabel("终端工具")
+                .accessibilityAddTraits(terminalToolsOpen ? .isSelected : [])
+                .help("终端工具")
                 iconButton("arrow.up.arrow.down", localized("传输中心"), active: model.transfers.pendingCount > 0) {
                     transferSheetSize = workbenchSheetSize(for: hostSize, minimum: CGSize(width: 524, height: 396),
                                                           maximum: CGSize(width: 930, height: 610))
@@ -79,6 +89,11 @@ extension WorkbenchView {
                 if let tab = serviceTabs[id] {
                     let current = serviceProfiles.first { $0.id == id } ?? tab.profile
                     contentTab(page, pane: pane, title: current.name, icon: current.icon).id(page)
+                }
+            case let .vnc(id):
+                if let desktop = nativeDesktops[id] {
+                    let profile = externalProfiles.first { $0.id == id } ?? desktop.profile
+                    contentTab(page, pane: pane, title: profile.name, icon: profile.icon).id(page)
                 }
             case let .api(id):
                 if let tab = content.apiTabs.tabs[id] { contentTab(page, pane: pane, title: tab.request.name, symbol: "bolt.horizontal.circle").id(page) }
@@ -266,16 +281,9 @@ extension WorkbenchView {
                 if model.controlsEnabled { pointer = TabPointer(title: title, source: pane, location: value.location) }
             }
             .onEnded { value in
-                if let target = tabDestination(at: value.location, from: pane) { move(target) }
+                // A cancelled gesture resets tabPointer without ever committing the preview.
+                if let target = tabDestination(at: value.location, from: pane) { move(target.pane) }
             }
-    }
-
-    func tabDestination(at point: CGPoint, from pane: SessionPane) -> SessionPane? {
-        guard consoleBounds.contains(point) else { return nil }
-        let local = CGPoint(x: point.x - consoleBounds.minX, y: point.y - consoleBounds.minY)
-        if !layout.isSplit { return local.x < consoleBounds.width / 2 ? .left : .right }
-        let geometry = paneGeometry(for: consoleBounds.size)
-        return layout.activePanes.first { $0 != pane && geometry.frame(for: $0).contains(local) }
     }
 }
 

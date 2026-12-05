@@ -28,19 +28,20 @@ FastShell is a native macOS tool built for Apple Silicon. Put a local shell next
 | **SFTP** | Drag files or folders between local and remote panes and track them in Transfers. Single-file transfers use pipelined chunks. Up to two independent files can download at once over one SSH session, falling back to serial transfers if the server refuses an additional channel. Uploads and folder jobs still use that session's file lane exclusively. An interrupted single-file download can resume after verification in the original SSH session; uploads, folder transfers, and downloads after reconnection cannot resume. Edit remote text files; when FastShell detects a remote change, it blocks the overwrite and keeps a local draft. |
 | **Docker** | When Docker is accessible on the SSH host, inspect containers and port mappings and start or stop containers. If a container records a Compose file path, jump to that file in SFTP. |
 | **Windows Remote Desktop** | Open a Windows desktop from an RDP host with NLA, and detach it into a full-screen window when needed. Copy and paste plain text and regular files between Mac and Windows when the remote host allows the relevant clipboard redirection. |
-| **Telnet, serial, and Mosh** | Explicitly select a trusted local executable to open an interactive terminal tab. FastShell does not bundle or download these tools, or save connection details or credentials for session restoration. |
-| **VNC** | Enter a host and port (5900 by default) to open the built-in macOS Screen Sharing app. FastShell does not embed VNC sessions. |
+| **Telnet and serial** | Save profiles through **New Connection** and open terminal tabs without installing client tools. Telnet defaults to port 23, is unencrypted, and never sends saved passwords automatically. Serial supports readable and writable `/dev/cu.*` devices, common baud rates, and 8N1 without a password. |
+| **VNC** | View and control a desktop in a FastShell tab. Supports RFB 3.7/3.8 and standard VNC password authentication, with port 5900 by default. TLS-only authentication is not supported; use a trusted network or an encrypted tunnel. |
+| **Mosh** | Open Mosh in a terminal tab with the bundled client. No local `mosh` installation or system `ssh` is needed. Supports password, SSH agent, and keyboard-interactive authentication. |
 
-Start a connection from **File → Other Protocols**. External tool requirements:
+Create these profiles through **New Connection** and reopen them from the sidebar. Where supported, passwords are encrypted locally and can be copied explicitly from the profile's context menu.
 
-- **Telnet:** Select an installed client that supports the BSD `telnet` options `-c` and `-E`. The default TCP port is 23. Telnet is unencrypted; do not use it to transmit sensitive information.
-- **Serial:** Select a Taylor UUCP-compatible `cu` (typically `/usr/bin/cu` on macOS), a connected `/dev/cu.*` device that your account can read and write, and the baud rate. Close the terminal tab to disconnect.
-- **Mosh:** Install `mosh` and `mosh-client` locally; keep the client beside the launcher or in a standard system or Homebrew `bin` directory. The remote host needs `mosh-server` on its `PATH` and must allow access to the UDP port selected for the session (normally within 60000–61000). Initial login uses macOS `/usr/bin/ssh` and its configuration; configure a custom SSH port in `~/.ssh/config`.
+FastShell verifies the host key and signs in over SSH, then connects over UDP to the same host. The remote host needs `mosh-server` on its `PATH`, a UTF-8 locale, and a reachable UDP port (normally within 60000–61000). Only direct connections are supported. When trusting a host once, enter the password manually; FastShell does not send the saved password.
 
 ### Terminal tools
 
-- **Command snippets:** Save frequently used single-line commands under **Session → Terminal Tools**. Inserting a snippet writes it to the current terminal without pressing Return. Snippets are stored as local text; do not save passwords or tokens in them.
-- **Broadcast input:** Select connected SSH sessions in the current window, then review the command and targets before submitting it once. Ordinary keystrokes are not mirrored, and rejected submissions are not retried. A submission does not confirm that the remote command succeeded.
+Open **Terminal Tools** from the top-right toolbar to reveal the drawer below the terminal. It works in single, side-by-side, and 2×2 layouts. Drag a tab into the lower left or lower right to preview and create a 2×2 grid.
+
+- **Command snippets:** Save frequently used single-line commands in **Terminal Tools**. Inserting a snippet writes it to the current terminal without pressing Return. Snippets are stored as local text; do not save passwords or tokens in them.
+- **Broadcast input:** Select connected SSH sessions in the current window, then review the command and targets before submitting it once. Keep the target selection to review and send another command. Ordinary keystrokes are not mirrored, and rejected submissions are not retried. A submission does not confirm that the remote command succeeded.
 - **Record and replay:** Start recording subsequent terminal output, up to 8 MiB or two hours. Export the recording to play it offline at 1× or 4×. Replay does not send input, connect to a host, or restore the screen from before recording. Echoed secrets may appear in the output.
 - **Shell integration:** If your shell is already configured to emit OSC 133 command markers, use the **Session** menu to jump between commands or select the current command's output. FastShell does not edit your shell startup files.
 
@@ -102,9 +103,19 @@ This removes only FastShell’s download quarantine attribute. It does not clear
 
 Once FastShell is open, press `⌘T` for a local shell, or use `+` in the sidebar to create a connection or API request. After opening a saved Redis, MQTT, or Kafka tab, use the Connect button in the workbench to access the service.
 
+### Software Update
+
+Open **Settings → Software Update** to see the running version, build number and time, latest stable GitHub release, and release history. **FastShell → Check for Updates…** opens the same page. While running, FastShell checks for stable releases once a day by default. It ignores drafts and prereleases, does not upload connection data, and does not track who upgrades.
+
+In-app installation requires an embedded update public key, a verified release manifest and matching DMG, and macOS approval to run the new app. After downloading, choose **Install and Quit** to continue. The existing tag workflow does not configure in-app update signing or Apple notarization. Download this release from GitHub and install it manually. See the [update-signing guide](UPDATE-SIGNING.md).
+
+### Keys for saved connections
+
+Saved credentials remain encrypted in the local catalogs. Their master keys are stored in the local macOS login keychain and do not sync via iCloud. An existing `.password-key` file is removed only after the matching key has been written to the keychain and read back successfully. If the keychain is locked or denies access, FastShell keeps the old file and retries. After an ad-hoc signed upgrade, macOS may request permission again when you use saved credentials. Verify the build’s origin before granting access. Copying a catalog to another Mac does not transfer its keychain key.
+
 ## Build from source
 
-Builds require Apple Silicon, a full installation of Xcode 26.2 or later, rustup, and an ARM64 JDK 21. The JDK compiles the Java workers; it is separate from the optional runtime that the app installs on demand.
+Builds require Apple Silicon, a full installation of Xcode 26.2 or later, rustup, an ARM64 JDK 21, and CMake 3.20 or later. The JDK compiles the Java workers. CMake builds the bundled Mosh client and is not needed at runtime. The first build downloads and verifies the Mosh and Protobuf sources; later builds can use the cache offline. See the [Mosh notices and build instructions](MOSH-NOTICES.txt).
 
 From the repository root, run:
 

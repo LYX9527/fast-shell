@@ -430,7 +430,7 @@ struct APICertificateSheet: View {
     private func load() {
         var result: CFTypeRef?
         let query: [String: Any] = [kSecClass as String: kSecClassIdentity, kSecMatchLimit as String: kSecMatchLimitAll, kSecReturnRef as String: true]
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = KeychainInteraction.serialized { SecItemCopyMatching(query as CFDictionary, &result) }
         guard status == errSecSuccess || status == errSecItemNotFound else { failure = localized("无法读取钥匙串证书。"); return }
         list = (result as? [SecIdentity] ?? []).prefix(100).compactMap { identity in
             var certificate: SecCertificate?

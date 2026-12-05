@@ -8,8 +8,12 @@ fi
 app="$(cd "$(dirname "$1")" && pwd)/FastShell.app"
 dir="$(cd "$(dirname "$2")" && pwd)"
 out="$dir/$(basename "$2")"
+scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [[ ! -e "$out" && ! -L "$out" ]] || { printf 'Refusing to overwrite %s\n' "$out" >&2; exit 2; }
 validate() {
+    local helper="$1/Contents/Helpers/mosh-client"
+    /bin/bash "$scripts/build-mosh-macos.sh" --verify-client "$helper" || return 1
+    codesign --verify --strict "$helper" || return 1
     codesign --verify --strict --deep --verbose=2 "$1" || return 1
     [[ $(lipo -archs "$1/Contents/MacOS/FastShell") == arm64 ]] \
         || { printf '%s\n' 'The app must target arm64 only' >&2; return 1; }

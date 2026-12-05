@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WorkbenchUI
 
 @MainActor
 final class WorkbenchContentRouter: ObservableObject {
@@ -11,6 +12,7 @@ final class WorkbenchContentRouter: ObservableObject {
     @Published private(set) var closeRequest: CloseRequest?
     let services = ServiceWorkbenchTabs()
     let apiTabs = APITabs()
+    let toasts = WorkbenchToastCenter()
     private let areas = NSMapTable<NSString, NSView>(keyOptions: .strongMemory, valueOptions: .weakMemory)
 
     func close(_ page: WorkbenchContent) { closeRequest = CloseRequest(page: page) }
@@ -50,10 +52,22 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(windowWillClose(_:)),
                            name: NSWindow.willCloseNotification, object: nil)
+        center.addObserver(self, selector: #selector(windowDidBecomeKey(_:)),
+                           name: NSWindow.didBecomeKeyNotification, object: nil)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let icon = FastShellBrand.icon { NSApp.applicationIconImage = icon }
+        let updater = AppUpdateCoordinator.shared
+        updater.deliverReminder = { [weak self] release in
+            guard let window = NSApp.keyWindow, window.attachedSheet == nil,
+                  let content = self?.windows[ObjectIdentifier(window)]?.content else { return false }
+            let text = WorkbenchLocalization.string("FastShell \(release.version.text) 可用")
+            content.toasts.show(.init(text: text, icon: "arrow.down.circle"))
+            return true
+        }
+        updater.start()
+        Task.detached(priority: .utility) { LocalPasswordKey.migrateLegacyCatalogs() }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let consumed = MainActor.assumeIsolated { self?.routeKey(event) ?? false }
             return consumed ? nil : event
@@ -122,6 +136,17 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let updater = AppUpdateCoordinator.shared
+        if updater.isReplacingApplication { return .terminateCancel }
+        if updater.deferTerminationWhileStaging({ [weak self] in
+            guard let self else { sender.reply(toApplicationShouldTerminate: true); return }
+            let reply = self.terminateWorkspaces(sender)
+            if reply != .terminateLater { sender.reply(toApplicationShouldTerminate: reply == .terminateNow) }
+        }) { return .terminateLater }
+        return terminateWorkspaces(sender)
+    }
+
+    private func terminateWorkspaces(_ sender: NSApplication) -> NSApplication.TerminateReply {
         workspace?.closeAllRDP()
         let network = windows.values.flatMap { $0.content?.services.closeAll() ?? [] } + Array(retiringServices.values)
         let finish = {
@@ -140,7 +165,16 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
+    @objc private func windowDidBecomeKey(_ notification: Notification) {
+        AppUpdateCoordinator.shared.becameActive()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        AppUpdateCoordinator.shared.becameActive()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        AppUpdateCoordinator.shared.stop()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         NotificationCenter.default.removeObserver(self)
     }
@@ -198,7 +232,7 @@ private struct WorkbenchRoot: View {
 
 private struct WorkbenchWindowFocus: FocusedValueKey { typealias Value = UUID }
 
-enum TerminalToolsAction { case tools, connect(ExternalConnectionKind) }
+enum TerminalToolsAction { case tools, newConnection }
 private struct TerminalToolsFocus: FocusedValueKey { typealias Value = (TerminalToolsAction) -> Void }
 
 extension FocusedValues {
@@ -241,6 +275,7 @@ extension WorkspaceModel {
 private struct WorkbenchCommands: Commands {
     @ObservedObject var workspace: WorkspaceModel
     @ObservedObject var settings: TerminalSettingsStore
+    @ObservedObject private var updater = AppUpdateCoordinator.shared
     @FocusedValue(\.workbenchWindow) private var windowID
     @FocusedValue(\.terminalToolsAction) private var terminalToolsAction
     @Environment(\.openWindow) private var openWindow
@@ -262,6 +297,11 @@ private struct WorkbenchCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
             Button(label("关于 FastShell"), action: FastShellBrand.showAbout)
+            Button(label("检查更新…")) {
+                TerminalSettingsWindow.show(settings, section: .updates)
+                updater.refresh()
+            }
+            Toggle(label("自动检查更新"), isOn: Binding(get: { updater.automaticChecks }, set: updater.setAutomaticChecks))
         }
         CommandGroup(replacing: .appSettings) {
             Button(label("设置…")) { TerminalSettingsWindow.show(settings) }
@@ -280,11 +320,8 @@ private struct WorkbenchCommands: Commands {
             }
             .keyboardShortcut(shortcut(.newLocalTerminal))
             .disabled(windowID == nil || !workspace.controlsEnabled)
-            Menu(label("其他协议")) {
-                ForEach(ExternalConnectionKind.allCases) { kind in
-                    Button(kind.title) { terminalToolsAction?(.connect(kind)) }
-                }
-            }.disabled(terminalToolsAction == nil || !workspace.controlsEnabled)
+            Button(label("新建连接…")) { terminalToolsAction?(.newConnection) }
+                .disabled(terminalToolsAction == nil || !workspace.controlsEnabled)
         }
         CommandMenu(label("会话")) {
             let layout = windowID.map { workspace.layout(in: $0) }
@@ -360,11 +397,14 @@ struct FastShellApp: App {
 @MainActor
 private enum TerminalSettingsWindow {
     private static let window = WorkbenchPanelWindow()
+    private static let navigation = TerminalSettingsView.Navigation()
 
-    static func show(_ store: TerminalSettingsStore) {
-        window.show(title: "FastShell 设置", icon: "slider.horizontal.3", size: NSSize(width: 860, height: 483),
+    static func show(_ store: TerminalSettingsStore, section: TerminalSettingsView.Section? = nil) {
+        if let section { navigation.section = section }
+        let height: CGFloat = navigation.section == .updates ? 630 : 483
+        window.show(title: "FastShell 设置", icon: "slider.horizontal.3", size: NSSize(width: 860, height: height),
                     minimum: NSSize(width: 630, height: 441), settings: store) {
-            TerminalSettingsView(store: store)
+            TerminalSettingsView(store: store, navigation: navigation)
         }
     }
 }

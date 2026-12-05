@@ -84,14 +84,14 @@ struct ConnectionGroupEditor: View {
 
 struct NewWorkbenchConnection: View {
     private enum Kind: Hashable {
-        case standard(WorkbenchConnectionKind), vectorDB, rdp, service(ServiceKind)
-        static let all = WorkbenchConnectionKind.allCases.map(Self.standard) + [.vectorDB, .rdp] + ServiceKind.allCases.map(Self.service)
+        case standard(WorkbenchConnectionKind), vectorDB, rdp, service(ServiceKind), native(ExternalConnectionKind)
         func title(locale: Locale) -> String {
             switch self {
             case let .standard(type): type.title
             case .vectorDB: WorkbenchLocalization.string("向量数据库", locale: locale)
             case .rdp: WorkbenchLocalization.string("远程桌面 (RDP)", locale: locale)
             case let .service(kind): kind.title
+            case let .native(kind): kind.title
             }
         }
         var symbol: String {
@@ -100,6 +100,7 @@ struct NewWorkbenchConnection: View {
             case .vectorDB: "cube.transparent"
             case .rdp: ConnectionFilter.rdp.symbol
             case let .service(kind): kind.symbol
+            case let .native(kind): kind.symbol
             }
         }
         func caption(locale: Locale) -> String {
@@ -108,6 +109,7 @@ struct NewWorkbenchConnection: View {
             case .vectorDB: WorkbenchLocalization.string("连接 Milvus / Qdrant / Weaviate / pgvector / Elasticsearch，浏览并检索向量", locale: locale)
             case .rdp: WorkbenchLocalization.string("查看和操控远程 Windows 桌面", locale: locale)
             case let .service(kind): kind.caption
+            case let .native(kind): WorkbenchLocalization.string(kind.caption, locale: locale)
             }
         }
     }
@@ -122,6 +124,7 @@ struct NewWorkbenchConnection: View {
     let saveRDP: (RDPProfile) async throws -> Void
     let store: ProfileStore
     let saveService: (ServiceProfile, ServiceProfile?, ProfileStore.ServicePasswordChange) async throws -> Void
+    let saveExternal: (ExternalConnectionProfile, ExternalConnectionProfile?, ProfileStore.ServicePasswordChange) async throws -> Void
     let didSaveDatabase: @MainActor (JDBCProfile) -> Void
     let didSaveVectorDB: @MainActor (VectorDBProfile) -> Void
 
@@ -138,27 +141,47 @@ struct NewWorkbenchConnection: View {
             JDBCConnectionDialog(initial: nil, group: ssh.groupID, groups: groups, didSave: didSaveDatabase, chooseKind: { kind = nil })
         case .vectorDB?:
             VectorDBConnectionDialog(initial: nil, group: ssh.groupID, groups: groups, didSave: didSaveVectorDB, chooseKind: { kind = nil })
+        case let .native(protocolKind)?:
+            ExternalConnectionEditor(kind: protocolKind, group: ssh.groupID, groups: groups, store: store,
+                                     chooseKind: { kind = nil }, save: saveExternal)
         case nil:
-            VStack(alignment: .leading, spacing: 11) {
-                Text("新建连接").font(.system(size: 15, weight: .semibold))
-                Text("选择要连接的类型。")
-                    .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-                ForEach(Kind.all, id: \.self) { type in
-                    Button { kind = type } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: type.symbol).font(.system(size: 16)).frame(width: 22)
-                                .foregroundStyle(PanelPalette.accent)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: type.title(locale: locale)).font(.system(size: 13, weight: .semibold))
-                                Text(verbatim: type.caption(locale: locale)).font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(PanelPalette.accent)
-                        }.padding(9)
-                    }.buttonStyle(WorkbenchButton(ink: PanelPalette.ink, fill: PanelPalette.listing))
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("新建连接").font(.system(size: 17, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    Text("选择要连接的类型。").font(.system(size: 12)).foregroundStyle(PanelPalette.muted)
                 }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 13) {
+                        section("终端与远程桌面", [.standard(.ssh), .native(.mosh), .native(.telnet), .native(.serial), .rdp, .native(.vnc)])
+                        section("数据库与消息", [.standard(.database), .vectorDB] + ServiceKind.allCases.map(Kind.service))
+                    }.padding(1)
+                }.frame(maxHeight: 422)
                 WorkbenchFormActions { WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() } }
-            }.padding(16).frame(width: 440).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+            }.padding(16).frame(width: 540).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+        }
+    }
+
+    private func section(_ title: LocalizedStringResource, _ types: [Kind]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(PanelPalette.muted)
+                .accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                ForEach(types, id: \.self) { type in
+                    Button { kind = type } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: type.symbol).font(.system(size: 15)).frame(width: 21)
+                                .foregroundStyle(PanelPalette.accent).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: type.title(locale: locale)).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                                Text(verbatim: type.caption(locale: locale)).font(.system(size: 10)).foregroundStyle(PanelPalette.muted).lineLimit(2)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(PanelPalette.accent).accessibilityHidden(true)
+                        }.padding(.horizontal, 8).frame(height: 47).contentShape(Rectangle())
+                    }.buttonStyle(WorkbenchButton(ink: PanelPalette.ink, fill: PanelPalette.listing))
+                        .help(type.caption(locale: locale))
+                }
+            }
         }
     }
 }

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The private seed belongs to the separate signing step, never to the build.
+unset FASTSHELL_UPDATE_SIGNING_KEY
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
   printf '%s\n' 'FastShell requires an Apple Silicon Mac and full Xcode 26.2 or newer.' >&2
@@ -25,9 +27,13 @@ extra_flags=()
 if [[ "${FASTSHELL_CI_TRUST_SWIFTPM_PLUGINS:-0}" == 1 ]]; then
   extra_flags+=(-skipPackagePluginValidation)
 fi
+update_public_key="${FASTSHELL_UPDATE_PUBLIC_KEY:-}"
+if [[ -n "$update_public_key" ]]; then
+  FASTSHELL_UPDATE_PUBLIC_KEY="$update_public_key" xcrun swift "$root/scripts/update-signing.swift" validate-public-key
+fi
 xcodebuild -project "$root/app/FastShell.xcodeproj" -scheme FastShell \
   -configuration "$configuration" -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath "$derived" -onlyUsePackageVersionsFromResolvedFile \
   ${extra_flags[@]+"${extra_flags[@]}"} \
-  "FASTSHELL_EXPERIMENTAL_SSH=$ssh" build
+  "FASTSHELL_EXPERIMENTAL_SSH=$ssh" "FASTSHELL_UPDATE_PUBLIC_KEY=$update_public_key" build
 printf '\nApp: %s\n' "$derived/Build/Products/$configuration/FastShell.app"

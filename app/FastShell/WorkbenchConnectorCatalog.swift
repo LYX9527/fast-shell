@@ -7,7 +7,7 @@ enum WorkbenchConnectorCatalog {
     private static let builtIn = Result {
         try ConnectorRegistry([
             JDBCConnector(), HTTPConnector(), VectorConnector(), RedisConnector(), KafkaConnector(), MQTTConnector(),
-            RDPConnector(), LocalTerminalConnector(), SSHTerminalConnector(), DockerConnector(), SFTPConnector()
+            RDPConnector(), LocalTerminalConnector(), SSHTerminalConnector(), MoshTerminalConnector(), DockerConnector(), SFTPConnector()
         ])
     }
 
@@ -69,6 +69,22 @@ struct SSHTerminalConnector: Connector {
     // proof or credentials only for the specific native session and challenge.
     @MainActor func connect(_ configuration: Configuration, credential: Void) throws -> TerminalConnectorSession {
         let opened = configuration.bridge.openSSH(route: configuration.route, size: configuration.size)
+        guard opened.status == FS_OK else { throw TerminalAdmissionError(status: opened.status) }
+        return TerminalConnectorSession(opened.session, bridge: configuration.bridge)
+    }
+}
+
+struct MoshTerminalConnector: Connector {
+    static let id = ConnectorID(rawValue: "terminal.mosh")
+    typealias Configuration = (bridge: CoreBridge, bootstrap: ConnectionProfile, size: TerminalSize)
+
+    @MainActor func connect(_ configuration: Configuration, credential: Void) throws -> TerminalConnectorSession {
+        // Only use the client sealed inside this application bundle. Never search PATH or run a wrapper.
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/mosh-client", isDirectory: false)
+        let attributes = try? helper.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard attributes?.isRegularFile == true, attributes?.isSymbolicLink == false,
+              FileManager.default.isExecutableFile(atPath: helper.path) else { throw TerminalAdmissionError(status: FS_UNAVAILABLE) }
+        let opened = configuration.bridge.openMosh(configuration.bootstrap, bundledClient: helper, size: configuration.size)
         guard opened.status == FS_OK else { throw TerminalAdmissionError(status: opened.status) }
         return TerminalConnectorSession(opened.session, bridge: configuration.bridge)
     }

@@ -66,7 +66,54 @@ extension WorkbenchView {
         revealGroup(profile.groupID)
     }
 
+    func selectExternal(_ profile: ExternalConnectionProfile) {
+        guard model.controlsEnabled, let current = externalProfiles.first(where: { $0.id == profile.id }) else { return }
+        switch current.kind {
+        case .telnet, .serial, .mosh:
+            if let tab = tabs.first(where: { $0.externalProfile?.id == current.id && $0.phase.canStop }) {
+                activate(tab.id)
+            } else {
+                showSessionDetails()
+                if current.kind == .mosh {
+                    showContent(.terminal)
+                    model.openMosh(current, in: windowID)
+                } else {
+                    model.openNativeTerminal(current, in: windowID)
+                }
+                refreshTerminalFocus()
+            }
+        case .vnc:
+            if nativeDesktops[current.id] != nil { showContent(.vnc(current.id)); return }
+            guard !nativeConnecting.contains(current.id) else { return }
+            guard nativeDesktops.count + nativeConnecting.count < 4 else {
+                toasts.show(.init(text: localized("此窗口最多可打开 4 个 VNC 标签，请先关闭一个。"), icon: "exclamationmark.circle"))
+                return
+            }
+            nativeConnecting.insert(current.id)
+            Task { await openVNC(current) }
+        }
+    }
+
+    private func openVNC(_ profile: ExternalConnectionProfile) async {
+        defer { nativeConnecting.remove(profile.id) }
+        do {
+            let password = try await store.externalPassword(profile)
+            guard nativeConnecting.contains(profile.id), model.controlsEnabled, model.windows[windowID] != nil,
+                  externalProfiles.contains(profile), nativeDesktops[profile.id] == nil else { return }
+            let session = VNCSession(host: profile.host, port: profile.port, password: password)
+            nativeDesktops[profile.id] = NativeDesktopSession(profile: profile, session: session)
+            showContent(.vnc(profile.id))
+            session.connect()
+        } catch {
+            guard nativeConnecting.contains(profile.id) else { return }
+            toasts.show(.init(text: localized("无法读取 VNC 凭据，请重新打开或编辑连接。"), icon: "exclamationmark.circle"))
+        }
+    }
+
     func cleanupWindowSessions() {
+        nativeConnecting.removeAll()
+        for desktop in nativeDesktops.values { desktop.session.disconnect() }
+        nativeDesktops.removeAll()
         panels.retain([])
         databaseSession.close()
         vectorDBSession.close()
@@ -122,6 +169,7 @@ extension WorkbenchView {
         case .rdp: rdp.close()
         case let .service(id): content.services.close(id)
         case let .api(id): content.apiTabs.close(id)
+        case let .vnc(id): nativeDesktops.removeValue(forKey: id)?.session.disconnect()
         case .drivers: break
         }
         model.removeContent(page, in: windowID)
@@ -178,6 +226,11 @@ extension WorkbenchView {
         model.openLocal(in: windowID)
     }
     func refreshTerminalFocus() { if activePage == .terminal { model.focusTerminal(in: windowID) } }
+}
+
+struct NativeDesktopSession {
+    let profile: ExternalConnectionProfile
+    let session: VNCSession
 }
 
 struct DatabaseResetRequest {

@@ -482,7 +482,7 @@ enum APISecrets {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnData as String] = true
         var value: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &value)
+        let status = KeychainInteraction.serialized { SecItemCopyMatching(query as CFDictionary, &value) }
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let bytes = value as? Data, let text = String(data: bytes, encoding: .utf8) else {
             throw APIProblem(localized: "无法读取钥匙串中的 API 凭据。")
@@ -494,14 +494,17 @@ enum APISecrets {
         guard !data.isEmpty, data.count <= 32_768 else { throw APIProblem(localized: "凭据为空或超出长度限制。") }
         let query = attributes(id)
         let change = [kSecValueData as String: data]
-        var status = SecItemUpdate(query as CFDictionary, change as CFDictionary)
-        if status == errSecItemNotFound {
-            status = SecItemAdd(query.merging(change) { old, _ in old } as CFDictionary, nil)
+        let status = KeychainInteraction.serialized {
+            let update = SecItemUpdate(query as CFDictionary, change as CFDictionary)
+            if update == errSecItemNotFound {
+                return SecItemAdd(query.merging(change) { old, _ in old } as CFDictionary, nil)
+            }
+            return update
         }
         guard status == errSecSuccess else { throw APIProblem(localized: "无法保存 API 凭据到钥匙串。") }
     }
     static func remove(_ id: UUID) throws {
-        let status = SecItemDelete(attributes(id) as CFDictionary)
+        let status = KeychainInteraction.serialized { SecItemDelete(attributes(id) as CFDictionary) }
         guard status == errSecSuccess || status == errSecItemNotFound else { throw APIProblem(localized: "无法删除钥匙串中的 API 凭据。") }
     }
 }

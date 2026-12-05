@@ -40,7 +40,7 @@ struct WorkbenchView: View {
     @State private var sidebarResizeDrag: CGFloat = 0
     @State private var inspectorDrag: CGFloat = 0
     @State var panels = SessionPanelCache()
-    @State var toasts = WorkbenchToastCenter()
+    var toasts: WorkbenchToastCenter { content.toasts }
     @State private var historyToasts = WorkbenchToastCenter()
     @State var forwarding = false
     @State var dockerInspectorSession: UInt64?
@@ -48,6 +48,12 @@ struct WorkbenchView: View {
     @State var localGroupOpen = false
     @State var profiles: [ConnectionProfile] = []
     @State var serviceProfiles: [ServiceProfile] = []
+    @State var externalProfiles: [ExternalConnectionProfile] = []
+    @State var externalEdit: ExternalConnectionProfile?
+    @State var externalRemoval: ExternalConnectionProfile?
+    @State var externalCatalogFailure: String?
+    @State var nativeDesktops: [UUID: NativeDesktopSession] = [:]
+    @State var nativeConnecting: Set<UUID> = []
     var serviceTabs: [UUID: ServiceWorkbenchTab] { content.services.tabs }
     @State var serviceEdit: ServiceProfile?
     @State var serviceRemoval: ServiceProfile?
@@ -86,9 +92,8 @@ struct WorkbenchView: View {
     @State var dividerHovered = false
     @State var rowSplitFraction: CGFloat = 0.5
     @State var rowDividerHovered = false
-    @State private var terminalToolsOpen = false
+    @State var terminalToolsOpen = false
     @State private var terminalToolSession: UInt64?
-    @State private var externalConnection: ExternalConnectionKind?
     @State var consoleBounds = CGRect.zero
     @GestureState var tabPointer: TabPointer?
     @FocusState var focusedProfileID: UUID?
@@ -193,7 +198,7 @@ struct WorkbenchView: View {
                     if stacked {
                         ScrollView {
                             VStack(spacing: 0) {
-                                workArea.frame(height: max(380, geometry.size.height - 72))
+                                commandWorkspace.frame(height: max(380, geometry.size.height - 72))
                                 VStack(spacing: 0) {
                                     rule
                                     workInspector.frame(height: 460)
@@ -203,7 +208,7 @@ struct WorkbenchView: View {
                             }
                         }
                     } else {
-                        workArea.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        commandWorkspace.frame(maxWidth: .infinity, maxHeight: .infinity)
                         drawer(width: drawerWidth, open: showsInspector, alignment: .leading) {
                             if canResizeRight && showsInspector {
                                 WorkbenchPaneDivider(label: localized("右栏分隔线"), width: drawerWidth, growsRight: false, drag: $inspectorDrag,
@@ -223,8 +228,8 @@ struct WorkbenchView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if let tabPointer, tabDestination(at: tabPointer.location, from: tabPointer.source) != nil {
-                Label(tabPointer.title, systemImage: "rectangle.split.2x1")
+            if let tabPointer, let target = tabDestination(at: tabPointer.location, from: tabPointer.source) {
+                Label(tabPointer.title, systemImage: target.createsGrid || layout.isGrid ? "rectangle.split.2x2" : "rectangle.split.2x1")
                     .lineLimit(1).truncationMode(.middle).font(.system(size: 11, weight: .semibold))
                     .padding(.horizontal, 9).frame(height: 25)
                     .background(PanelPalette.selected, in: RoundedRectangle(cornerRadius: 5))
@@ -239,6 +244,34 @@ struct WorkbenchView: View {
         .foregroundStyle(ink)
         .preferredColorScheme(.dark)
         .modifier(WorkbenchToastHost(center: toasts))
+    }
+
+    private var commandWorkspace: some View {
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                workArea.frame(maxWidth: .infinity, maxHeight: .infinity)
+                // The drawer has its own viewport; the terminal above remains visible and usable.
+                TerminalOperations(model: model, windowID: windowID,
+                    sessionID: activePage == .terminal ? selectedID : nil, recordingSession: terminalToolSession,
+                    isOpen: terminalToolsOpen, close: toggleTerminalTools)
+                    .frame(height: terminalToolsOpen ? min(270, max(132, geometry.size.height * 0.45)) : 0, alignment: .bottom)
+                    .clipped().opacity(terminalToolsOpen ? 1 : 0)
+                    .disabled(!terminalToolsOpen).allowsHitTesting(terminalToolsOpen).accessibilityHidden(!terminalToolsOpen)
+            }
+        }
+    }
+
+    func toggleTerminalTools() {
+        if terminalToolsOpen {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { terminalToolsOpen = false }
+            terminalToolSession = nil
+            refreshTerminalFocus()
+        } else { openTerminalTools() }
+    }
+
+    func openTerminalTools(recording: UInt64? = nil) {
+        terminalToolSession = recording
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { terminalToolsOpen = true }
     }
 
     private var shellLifecycle: some View {
@@ -292,17 +325,13 @@ struct WorkbenchView: View {
         shell
         .focusedSceneValue(\.terminalToolsAction, { (action: TerminalToolsAction) in
             switch action {
-            case .tools:
-                terminalToolSession = activePage == .terminal ? selectedID : nil
-                terminalToolsOpen = true
-            case let .connect(kind): externalConnection = kind
+            case .tools: toggleTerminalTools()
+            case .newConnection:
+                if profileReady && !busy && draft == nil && externalEdit == nil { draft = ProfileDraft() }
             }
         })
-        .sheet(isPresented: $terminalToolsOpen, onDismiss: refreshTerminalFocus) {
-            TerminalOperations(model: model, windowID: windowID, sessionID: terminalToolSession)
-        }
-        .sheet(item: $externalConnection, onDismiss: refreshTerminalFocus) { kind in
-            ExternalConnectionSheet(kind: kind) { try model.openExternalTerminal($0, in: windowID) }
+        .sheet(item: $externalEdit, onDismiss: refreshTerminalFocus) { profile in
+            ExternalConnectionEditor(kind: profile.kind, original: profile, groups: groups, store: store, save: saveExternal)
         }
         .sheet(isPresented: $paletteOpen, onDismiss: paletteDismissed) { palette }
         .sheet(isPresented: $transfersOpen, onDismiss: refreshTerminalFocus) {
@@ -338,7 +367,7 @@ struct WorkbenchView: View {
                 ProfileEditor(draft: initial, profiles: profiles, groups: groups, save: save)
             } else {
                 NewWorkbenchConnection(ssh: initial, profiles: profiles, groups: groups, save: save, saveRDP: saveRDP,
-                                       store: store, saveService: saveService,
+                                       store: store, saveService: saveService, saveExternal: saveExternal,
                                        didSaveDatabase: finishDatabaseEdit, didSaveVectorDB: finishVectorDBEdit)
             }
         }
@@ -370,6 +399,13 @@ struct WorkbenchView: View {
             Button("取消", role: .cancel) {}
         } message: { group in
             Text("删除「\(group.name)」，其中的连接移到「未分组」。不会移除连接配置或断开会话。")
+        }
+        .alert("删除已保存的连接？", isPresented: Binding(get: { externalRemoval != nil }, set: { if !$0 { externalRemoval = nil } }),
+               presenting: externalRemoval) { profile in
+            Button("删除", role: .destructive) { Task { await removeExternal(profile) } }
+            Button("取消", role: .cancel) {}
+        } message: { profile in
+            Text("删除「\(profile.name)」的本地配置和加密密码，不会删除远程数据或关闭已打开的会话。")
         }
         .alert("删除连接？", isPresented: Binding(get: { removeCandidate != nil }, set: { if !$0 { removeCandidate = nil } }),
                presenting: removeCandidate) { profile in
@@ -440,6 +476,11 @@ struct WorkbenchView: View {
                 if let profile = rdp.profile {
                     Text(verbatim: profile.address).font(.system(size: 10, design: .monospaced)).lineLimit(1)
                 }
+            case let .vnc(id):
+                if let desktop = nativeDesktops[id] {
+                    Image(systemName: "display").foregroundStyle(accent).accessibilityHidden(true)
+                    Text(verbatim: "VNC / \(desktop.profile.address)").lineLimit(1)
+                }
             case let .service(id):
                 if let tab = serviceTabs[id] {
                     Image(systemName: tab.profile.kind.symbol).foregroundStyle(accent).accessibilityHidden(true)
@@ -454,8 +495,7 @@ struct WorkbenchView: View {
             Spacer(minLength: 4)
             if let recording = tabs.first(where: { $0.surface.recordingStatus.isRecording }) {
                 Button {
-                    terminalToolSession = recording.id
-                    terminalToolsOpen = true
+                    openTerminalTools(recording: recording.id)
                 } label: {
                     Label("终端录制", systemImage: "record.circle").lineLimit(1)
                 }.buttonStyle(.plain).foregroundStyle(PanelPalette.warning)
@@ -472,7 +512,7 @@ struct WorkbenchView: View {
             let caption = selected.map { $0.profile != nil && $0.phase == .active ? localized("已连接") : $0.phase.caption }
             Text(model.notice(in: windowID) ?? caption ?? localized("无活动会话")).lineLimit(1)
             if let selected {
-                let endpoint = selected.profile?.address ?? (selected.isExternalTerminal ? selected.title : localized("此 Mac"))
+                let endpoint = selected.profile?.address ?? (selected.externalProfile?.address ?? localized("此 Mac"))
                 Text("\(endpoint) / UTF-8").font(.system(size: 10, design: .monospaced)).lineLimit(1)
             }
     }

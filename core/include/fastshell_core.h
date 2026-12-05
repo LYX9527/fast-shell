@@ -89,6 +89,8 @@ typedef struct {
 #define FS_FAILURE_SSH_KEY_PASSPHRASE_REQUIRED 18
 #define FS_FAILURE_SSH_KEY_DECRYPT_FAILED 19
 #define FS_FAILURE_SSH_AGENT_UNAVAILABLE 20
+#define FS_FAILURE_MOSH_BOOTSTRAP 21
+#define FS_FAILURE_MOSH_CLIENT 22
 
 uint32_t fs_abi_version(void);
 int32_t fs_engine_create(uint32_t expected_version, FS_Engine **out);
@@ -112,6 +114,17 @@ int32_t fs_open_external(FS_Engine *engine, FS_Size size, int32_t kind,
 int32_t fs_ssh_available(void);
 int32_t fs_open_ssh(FS_Engine *engine, FS_Size size, const uint8_t *host, size_t host_len,
                     uint16_t port, const uint8_t *user, size_t user_len, uint64_t *session);
+#define FS_MOSH_AUTH_PASSWORD 0
+#define FS_MOSH_AUTH_AGENT 1
+#define FS_MOSH_AUTH_INTERACTIVE 2
+/* Direct Mosh: authenticate with the existing SSH challenges, then start the managed
+   mosh-client under a PTY for the same session. Client is the absolute UTF-8 path to
+   the trusted, executable bundled mosh-client, not an SSH wrapper or command line.
+   STARTED indicates local client launch, not completion of its UDP handshake.
+   SSH tools and forwards are unavailable. Returns FS_UNAVAILABLE without SSH. */
+int32_t fs_open_mosh(FS_Engine *engine, FS_Size size, const uint8_t *host, size_t host_len,
+                     uint16_t port, const uint8_t *user, size_t user_len, int32_t auth,
+                     const uint8_t *client, size_t client_len, uint64_t *session);
 /* One to four UTF-8 lines: canonical host, decimal port, username, and optional
    literal 'key', 'interactive', or 'agent', tab-separated. When omitted the hop
    uses password authentication. No authentication fallback or secrets in these

@@ -6,7 +6,9 @@ struct TerminalSettingsView: View {
     @ObservedObject private var store: TerminalSettingsStore
     @Environment(\.locale) private var locale
     @FocusState private var focusedSection: Section?
-    @State private var section: Section = .general
+    @ObservedObject private var navigation: Navigation
+    private let updater: AppUpdateCoordinator
+    private var section: Section { navigation.section }
     @State private var draft: TerminalSettings
     @State private var scrollbackText: String
     @State private var importing = false
@@ -17,8 +19,12 @@ struct TerminalSettingsView: View {
     @State private var recording: WorkbenchBinding?
     @State private var shortcutIssue: LocalizedStringResource?
 
-    private enum Section: String, CaseIterable {
-        case general, terminal, shortcuts, configuration
+    @MainActor final class Navigation: ObservableObject {
+        @Published var section: Section = .general
+    }
+
+    enum Section: String, CaseIterable {
+        case general, terminal, shortcuts, configuration, updates
 
         var title: LocalizedStringResource {
             switch self {
@@ -26,6 +32,7 @@ struct TerminalSettingsView: View {
             case .terminal: "终端外观"
             case .shortcuts: "快捷键"
             case .configuration: "配置文件"
+            case .updates: "软件更新"
             }
         }
 
@@ -43,12 +50,15 @@ struct TerminalSettingsView: View {
             case .terminal: "terminal"
             case .shortcuts: "keyboard"
             case .configuration: "doc.text"
+            case .updates: "arrow.clockwise.circle"
             }
         }
     }
 
-    init(store: TerminalSettingsStore) {
+    init(store: TerminalSettingsStore, navigation: Navigation, updater: AppUpdateCoordinator = .shared) {
         self.store = store
+        self.navigation = navigation
+        self.updater = updater
         _draft = State(initialValue: store.current)
         _scrollbackText = State(initialValue: String(store.current.scrollback))
     }
@@ -87,7 +97,7 @@ struct TerminalSettingsView: View {
                             .padding(.horizontal, Self.contentInset).padding(.vertical, 16)
                     }
                     .id(section)
-                    footer
+                    if section != .updates { footer }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -120,7 +130,7 @@ struct TerminalSettingsView: View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(Section.allCases, id: \.self) { item in
                 let selected = section == item
-                Button { section = item } label: {
+                Button { navigation.section = item } label: {
                     HStack(spacing: 8) {
                         Image(systemName: item.icon).font(.system(size: 11)).frame(width: 16)
                             .foregroundStyle(PanelPalette.accent).accessibilityHidden(true)
@@ -166,6 +176,7 @@ struct TerminalSettingsView: View {
         case .terminal: terminal(wide: wide)
         case .shortcuts: shortcuts
         case .configuration: configuration
+        case .updates: SoftwareUpdateView(updater: updater)
         }
     }
 
@@ -424,7 +435,7 @@ struct TerminalSettingsView: View {
                     Label(issue, systemImage: "exclamationmark.circle")
                         .foregroundStyle(PanelPalette.warning).lineLimit(2)
                 } else if store.loadIssue != nil, section != .configuration {
-                    Button { section = .configuration } label: { Label("检查配置文件", systemImage: "exclamationmark.circle") }
+                    Button { navigation.section = .configuration } label: { Label("检查配置文件", systemImage: "exclamationmark.circle") }
                         .buttonStyle(WorkbenchButton(ink: PanelPalette.warning))
                 } else {
                     Text(hasEdits ? "有未保存的更改" : "无未保存的更改").foregroundStyle(PanelPalette.muted)

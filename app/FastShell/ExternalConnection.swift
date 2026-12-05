@@ -1,14 +1,15 @@
 import AppKit
+import CryptoKit
 import Darwin
-import FastShellCore
+import SQLite3
 import SwiftUI
-import UniformTypeIdentifiers
+import WorkbenchUI
 
-enum ExternalConnectionKind: String, CaseIterable, Identifiable {
+/// Settings are local. Credentials are separate, authenticated to the exact endpoint.
+enum ExternalConnectionKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case telnet, serial, mosh, vnc
 
     var id: Self { self }
-
     var title: String {
         switch self {
         case .telnet: "Telnet"
@@ -17,288 +18,412 @@ enum ExternalConnectionKind: String, CaseIterable, Identifiable {
         case .vnc: "VNC"
         }
     }
-
-    fileprivate var requirements: LocalizedStringResource {
+    var symbol: String {
         switch self {
-        case .telnet: "选择已安装、兼容 BSD 的 telnet。Telnet 不加密，请勿用于传输敏感信息。"
-        case .serial: "选择兼容 Taylor UUCP 的 cu（通常为 /usr/bin/cu）。需要已连接且可读写的 /dev/cu.* 设备。"
-        case .mosh: "选择已安装的 mosh。远端需有 mosh-server；连接使用系统 SSH 设置和 UDP。"
-        case .vnc: "使用 macOS 屏幕共享打开此 VNC 地址，不在 FastShell 中嵌入。"
+        case .telnet: "terminal"
+        case .serial: "cable.connector"
+        case .mosh: "antenna.radiowaves.left.and.right"
+        case .vnc: "display"
         }
     }
-
-    fileprivate var utilityKey: String { "externalConnection.\(rawValue).executable" }
+    var port: UInt16 { switch self { case .telnet: 23; case .serial: 0; case .mosh: 22; case .vnc: 5900 } }
+    var caption: LocalizedStringResource {
+        switch self {
+        case .telnet: "明文连接到 Telnet 终端"
+        case .serial: "连接本机串口设备"
+        case .mosh: "通过 SSH 验证主机后，以 UDP 连接终端"
+        case .vnc: "在工作台内查看和控制远程桌面"
+        }
+    }
+    var guidance: LocalizedStringResource {
+        switch self {
+        case .telnet: "Telnet 不加密。密码不会自动发送；请勿用于传输敏感信息。"
+        case .serial: "直接打开本机 /dev/cu.* 设备，使用 8N1。串口没有连接密码。"
+        case .mosh: "远端需安装 mosh-server，并允许访问它分配的 UDP 端口（通常为 60000–61000）。"
+        case .vnc: "支持标准 VNC 密码认证。VNC 不加密，请使用可信网络或 SSH 隧道。"
+        }
+    }
 }
 
-struct ExternalTerminalLaunch {
-    enum Endpoint {
-        case telnet(host: String, port: UInt16)
-        case serial(device: String, baud: UInt32)
-        case mosh(host: String, user: String)
-    }
+enum MoshAuthentication: String, CaseIterable, Codable, Sendable {
+    case password, agent, interactive
 
-    let executable: String
-    let endpoint: Endpoint
-
-    fileprivate init(executable: String, endpoint: Endpoint) {
-        self.executable = executable
-        self.endpoint = endpoint
-    }
-
-    var title: String {
-        let kind: ExternalConnectionKind = switch endpoint {
-        case .telnet: .telnet
-        case .serial: .serial
-        case .mosh: .mosh
+    var ssh: ConnectionProfile.Authentication {
+        switch self {
+        case .password: .password
+        case .agent: .agent
+        case .interactive: .interactive
         }
-        return "\(kind.title) · \(address)"
+    }
+}
+
+struct ExternalConnectionProfile: Identifiable, Codable, Equatable, Sendable {
+    static let baudRates: [UInt32] = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400]
+
+    let id: UUID
+    var kind: ExternalConnectionKind
+    var name: String
+    var host: String
+    var port: UInt16
+    var user: String
+    var device: String
+    var baud: UInt32
+    var groupID: UUID?
+    // A missing value in older records means password authentication.
+    var moshAuthentication: MoshAuthentication? = nil
+
+    var supportsPassword: Bool { kind != .serial && (kind != .mosh || (moshAuthentication ?? .password) == .password) }
+
+    var moshSSHProfile: ConnectionProfile? {
+        guard kind == .mosh else { return nil }
+        let canonicalHost = host.hasSuffix(".") ? String(host.dropLast()) : host
+        return ConnectionProfile(id: id, name: name, host: canonicalHost.lowercased(), port: port, user: user,
+                                 authentication: (moshAuthentication ?? .password).ssh, icon: icon)
     }
 
     var address: String {
-        switch endpoint {
-        case let .telnet(host, port): "\(ExternalConnectionValidation.hostForURL(host)):\(port)"
-        case let .serial(device, _): device
-        case let .mosh(host, user): "\(user)@\(ExternalConnectionValidation.hostForURL(host))"
-        }
+        guard kind != .serial else { return device }
+        let endpoint = (host.contains(":") ? "[\(host)]" : host) + ":\(port)"
+        return user.isEmpty ? endpoint : "\(user)@\(endpoint)"
     }
-}
+    var icon: ServerIconPreset { kind == .vnc ? .desktop : .terminal }
+    var binding: Data { Data("FastShell native profile v1\n\(id)\n\(kind.rawValue)\n\(host)\n\(port)\n\(user)".utf8) }
 
-private enum ExternalConnectionValidation: LocalizedError {
-    case host, port, user, executable, device, screenSharing, launch
-
-    var errorDescription: String? {
-        let resource: LocalizedStringResource = switch self {
-        case .host: "请输入有效的主机名或 IP 地址，不要包含协议、端口或路径。"
-        case .port: "请输入 1 到 65535 之间的端口。"
-        case .user: "请输入有效的 SSH 用户名（字母、数字、点、下划线或连字符）。"
-        case .executable: "请选择可信的本地实用程序可执行文件（绝对路径）。"
-        case .device: "请输入已连接的 /dev/cu.* 串口设备路径。"
-        case .screenSharing: "无法打开 macOS 屏幕共享。"
-        case .launch: "无法启动本地实用程序，请检查路径和连接参数。"
+    func validated() throws -> Self {
+        var value = self
+        value.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        value.host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        value.user = user.trimmingCharacters(in: .whitespacesAndNewlines)
+        value.device = device.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind != .mosh || value.moshAuthentication == .password { value.moshAuthentication = nil }
+        guard (1...128).contains(value.name.utf8.count), value.name.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw ProfileValidation(message: WorkbenchLocalization.string("请输入连接名称。"))
         }
-        return WorkbenchLocalization.string(resource)
+        if kind == .serial {
+            let prefix = "/dev/cu."
+            let suffix = value.device.dropFirst(prefix.count).utf8
+            guard value.device.hasPrefix(prefix), (1...255).contains(suffix.count),
+                  suffix.allSatisfy({ Self.alphanumeric($0) || [45, 46, 95].contains($0) }),
+                  Self.baudRates.contains(baud) else {
+                throw ProfileValidation(message: WorkbenchLocalization.string("请输入已连接的 /dev/cu.* 串口设备路径。"))
+            }
+            value.host = ""; value.port = 0; value.user = ""
+        } else {
+            value.host = try Self.validatedHost(value.host)
+            guard value.port > 0 else { throw ProfileValidation(message: WorkbenchLocalization.string("请输入 1 到 65535 之间的端口。")) }
+            let bytes = value.user.utf8
+            guard bytes.count <= 64, kind != .mosh || !bytes.isEmpty,
+                  bytes.first.map({ Self.alphanumeric($0) || $0 == 95 }) ?? true,
+                  bytes.allSatisfy({ Self.alphanumeric($0) || [45, 46, 95].contains($0) }) else {
+                throw ProfileValidation(message: WorkbenchLocalization.string("请输入有效的用户名（字母、数字、点、下划线或连字符）。"))
+            }
+            if kind == .vnc { value.user = "" }
+            value.device = ""; value.baud = 0
+        }
+        return value
     }
 
-    static func validatedHost(_ input: String) throws -> String {
-        guard input.utf8.count <= 254, input.utf8.allSatisfy({ (0x21..<0x7f).contains($0) }) else { throw Self.host }
+    private static func validatedHost(_ input: String) throws -> String {
+        let error = ProfileValidation(message: WorkbenchLocalization.string("请输入有效的主机名或 IP 地址，不要包含协议、端口或路径。"))
+        guard input.utf8.count <= 254, input.utf8.allSatisfy({ (0x21..<0x7f).contains($0) }) else { throw error }
         let bracketed = input.hasPrefix("[") && input.hasSuffix("]")
         let value = bracketed ? String(input.dropFirst().dropLast()) : input
         var ipv6 = in6_addr()
         if value.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1 { return value }
-        guard !bracketed else { throw Self.host }
+        guard !bracketed else { throw error }
         var ipv4 = in_addr()
         if value.withCString({ inet_pton(AF_INET, $0, &ipv4) }) == 1 { return value }
-
         let name = value.hasSuffix(".") ? value.dropLast() : value[...]
         guard !name.isEmpty, name.utf8.count <= 253,
-              !(name.contains(".") && name.utf8.allSatisfy({ isDigit($0) || $0 == 46 })),
+              !(name.contains(".") && name.utf8.allSatisfy({ digit($0) || $0 == 46 })),
               name.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ label in
                   let bytes = label.utf8
-                  return bytes.count <= 63 && bytes.first.map(isAlphanumeric) == true
-                      && bytes.last.map(isAlphanumeric) == true && bytes.allSatisfy({ isAlphanumeric($0) || $0 == 45 })
-              }) else { throw Self.host }
+                  return bytes.count <= 63 && bytes.first.map(alphanumeric) == true && bytes.last.map(alphanumeric) == true
+                      && bytes.allSatisfy({ alphanumeric($0) || $0 == 45 })
+              }) else { throw error }
         return value
     }
 
-    static func hostForURL(_ host: String) -> String { host.contains(":") ? "[\(host)]" : host }
+    private static func digit(_ byte: UInt8) -> Bool { (48...57).contains(byte) }
+    private static func alphanumeric(_ byte: UInt8) -> Bool { digit(byte) || (65...90).contains(byte) || (97...122).contains(byte) }
+}
 
-    static func validatedPort(_ value: String) throws -> UInt16 {
-        guard value.utf8.count <= 5, value.utf8.allSatisfy(isDigit), let port = UInt16(value), port > 0 else { throw Self.port }
-        return port
-    }
-
-    static func validatedUser(_ value: String) throws -> String {
-        let bytes = value.utf8
-        guard bytes.count <= 64, let first = bytes.first, isAlphanumeric(first) || first == 95,
-              bytes.allSatisfy({ isAlphanumeric($0) || [45, 46, 95].contains($0) }) else { throw Self.user }
-        return value
-    }
-
-    static func validatedExecutable(_ path: String, kind: ExternalConnectionKind) throws -> String {
-        guard path.hasPrefix("/"), path.utf8.count <= 4096, path.rangeOfCharacter(from: .controlCharacters) == nil,
-              kind != .mosh || !path.contains(":"), FileManager.default.isExecutableFile(atPath: path) else {
-            throw Self.executable
+extension ProfileStore {
+    func externalProfiles() throws -> [ExternalConnectionProfile] {
+        try withDatabase { db in
+            try ensureExternalProfiles(on: db)
+            return try externalRows(on: db).map(\.profile)
         }
-        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { throw Self.executable }
-        return path
     }
 
-    static func validatedDevice(_ value: String) throws -> String {
-        let prefix = "/dev/cu."
-        let suffix = value.dropFirst(prefix.count).utf8
-        var info = stat()
-        guard value.hasPrefix(prefix), (1...255).contains(suffix.count),
-              suffix.allSatisfy({ isAlphanumeric($0) || [45, 46, 95].contains($0) }),
-              lstat(value, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFCHR),
-              access(value, R_OK | W_OK) == 0 else { throw Self.device }
-        return value
+    func externalProfile(id: UUID) throws -> ExternalConnectionProfile? {
+        try withDatabase { db in
+            try ensureExternalProfiles(on: db)
+            return try externalRows(on: db, id: id).first?.profile
+        }
     }
 
-    static func screenSharingURL(host input: String, port inputPort: String) throws -> URL {
-        var components = URLComponents()
-        components.scheme = "vnc"
-        components.host = hostForURL(try validatedHost(input))
-        components.port = Int(try validatedPort(inputPort))
-        guard let url = components.url else { throw Self.host }
-        return url
+    /// Trust-once still permits manual login, but never releases an at-rest credential.
+    func moshPassword(for profile: ExternalConnectionProfile, verifiedKey: SSHHostKey) throws -> String? {
+        guard profile.supportsPassword, let bootstrap = profile.moshSSHProfile,
+              try checkTrust(for: bootstrap, offered: verifiedKey) == .matches else { return nil }
+        return try externalPassword(profile)
     }
 
-    private static func isDigit(_ byte: UInt8) -> Bool { (48...57).contains(byte) }
-    private static func isAlphanumeric(_ byte: UInt8) -> Bool {
-        isDigit(byte) || (65...90).contains(byte) || (97...122).contains(byte)
+    func saveExternal(_ input: ExternalConnectionProfile, replacing original: ExternalConnectionProfile?,
+                      password: ServicePasswordChange) throws {
+        let profile = try input.validated()
+        try withDatabase { db, url in
+            try transaction(on: db) {
+                try ensureExternalProfiles(on: db)
+                let current = try externalRows(on: db, id: profile.id).first
+                guard current?.profile == original, original?.kind == nil || original?.kind == profile.kind else {
+                    throw ProfileValidation(message: WorkbenchLocalization.string("连接已在另一个窗口修改或移除。请重新打开编辑对话框。"))
+                }
+                let sealed: String?
+                switch password {
+                case .keep: sealed = profile.supportsPassword && current?.profile.binding == profile.binding ? current?.sealed : nil
+                case .remove: sealed = nil
+                case let .replace(secret):
+                    var bytes = Data(secret.utf8)
+                    defer { bytes.resetBytes(in: 0..<bytes.count) }
+                    guard profile.supportsPassword, (1...4096).contains(bytes.count), !bytes.contains(0) else {
+                        throw ProfileValidation(message: WorkbenchLocalization.string("密码必须为 1 到 4096 字节，不含空字符。"))
+                    }
+                    guard profile.kind != .vnc || (bytes.count <= 8 && bytes.allSatisfy({ (32...126).contains($0) })) else {
+                        throw ProfileValidation(message: WorkbenchLocalization.string("标准 VNC 密码必须为 1 到 8 个可打印 ASCII 字符。"))
+                    }
+                    let location = url.appendingPathExtension("native-protocols")
+                    let key: SymmetricKey
+                    if let saved = try LocalPasswordKey.read(beside: location) { key = saved }
+                    else {
+                        let hasCiphertext = try statement("SELECT 1 FROM native_profiles WHERE sealed IS NOT NULL LIMIT 1", on: db) { row in
+                            let status = sqlite3_step(row)
+                            guard status == SQLITE_ROW || status == SQLITE_DONE else { throw StoreError.database }
+                            return status == SQLITE_ROW
+                        }
+                        guard !hasCiphertext else { throw PasswordError.keyUnavailable }
+                        key = try LocalPasswordKey.create(beside: location)
+                    }
+                    guard let cipher = try AES.GCM.seal(bytes, using: key, authenticating: profile.binding).combined else { throw PasswordError.invalidRecord }
+                    sealed = cipher.base64EncodedString()
+                }
+                var metadata = profile
+                metadata.groupID = nil
+                let encoded = String(decoding: try JSONEncoder().encode(metadata), as: UTF8.self)
+                try statement("""
+                    INSERT INTO native_profiles (id, group_id, metadata, sealed)
+                    VALUES (?1, (SELECT id FROM connection_groups WHERE id = ?2), ?3, ?4)
+                    ON CONFLICT(id) DO UPDATE SET group_id = excluded.group_id, metadata = excluded.metadata, sealed = excluded.sealed
+                    """, on: db) { row in
+                    try bind(profile.id.uuidString, at: 1, on: row)
+                    try bind(profile.groupID?.uuidString, at: 2, on: row)
+                    try bind(encoded, at: 3, on: row)
+                    try bind(sealed, at: 4, on: row)
+                    guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
+                }
+            }
+        }
+    }
+
+    func removeExternal(_ profile: ExternalConnectionProfile) throws {
+        try withDatabase { db in
+            try transaction(on: db) {
+                try ensureExternalProfiles(on: db)
+                guard try externalRows(on: db, id: profile.id).first?.profile == profile else { throw PasswordError.profileChanged }
+                try statement("DELETE FROM native_profiles WHERE id = ?1", on: db) { row in
+                    try bind(profile.id.uuidString, at: 1, on: row)
+                    guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
+                }
+            }
+        }
+    }
+
+    func hasExternalPassword(_ profile: ExternalConnectionProfile) throws -> Bool {
+        try withDatabase { db in
+            try ensureExternalProfiles(on: db)
+            return try verifiedExternalRow(profile, on: db).sealed != nil
+        }
+    }
+
+    func externalPassword(_ profile: ExternalConnectionProfile) throws -> String? {
+        try withDatabase { db, url in
+            try ensureExternalProfiles(on: db)
+            guard let value = try verifiedExternalRow(profile, on: db).sealed else { return nil }
+            guard value.utf8.count <= 5600, let cipher = Data(base64Encoded: value),
+                  let key = try LocalPasswordKey.read(beside: url.appendingPathExtension("native-protocols")) else { throw PasswordError.keyUnavailable }
+            var bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: cipher), using: key, authenticating: profile.binding)
+            defer { bytes.resetBytes(in: 0..<bytes.count) }
+            guard let password = String(data: bytes, encoding: .utf8), !password.isEmpty else { throw PasswordError.invalidRecord }
+            return password
+        }
+    }
+
+    private func ensureExternalProfiles(on db: OpaquePointer) throws {
+        try statement("""
+            CREATE TABLE IF NOT EXISTS native_profiles (
+                id TEXT PRIMARY KEY NOT NULL,
+                group_id TEXT REFERENCES connection_groups(id) ON DELETE SET NULL,
+                metadata TEXT NOT NULL,
+                sealed TEXT
+            )
+            """, on: db) { row in
+            guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
+        }
+    }
+
+    private struct ExternalRow {
+        var profile: ExternalConnectionProfile
+        let sealed: String?
+    }
+
+    private func verifiedExternalRow(_ profile: ExternalConnectionProfile, on db: OpaquePointer) throws -> ExternalRow {
+        guard let row = try externalRows(on: db, id: profile.id).first, row.profile.binding == profile.binding else { throw PasswordError.profileChanged }
+        return row
+    }
+
+    private func externalRows(on db: OpaquePointer, id: UUID? = nil) throws -> [ExternalRow] {
+        let sql = "SELECT id, group_id, metadata, sealed FROM native_profiles" + (id == nil ? " ORDER BY id" : " WHERE id = ?1")
+        return try statement(sql, on: db) { row in
+            if let id { try bind(id.uuidString, at: 1, on: row) }
+            var rows: [ExternalRow] = []
+            while true {
+                let status = sqlite3_step(row)
+                if status == SQLITE_DONE { return rows }
+                guard status == SQLITE_ROW, let rawID = sqlite3_column_text(row, 0),
+                      let text = sqlite3_column_text(row, 2), sqlite3_column_bytes(row, 2) <= 4096 else { throw StoreError.invalidRecord }
+                var profile = try JSONDecoder().decode(ExternalConnectionProfile.self, from: Data(String(cString: text).utf8))
+                guard profile.id.uuidString == String(cString: rawID) else { throw StoreError.invalidRecord }
+                profile.groupID = sqlite3_column_text(row, 1).flatMap { UUID(uuidString: String(cString: $0)) }
+                let sealed = sqlite3_column_text(row, 3).map { String(cString: $0) }
+                rows.append(ExternalRow(profile: try profile.validated(), sealed: sealed))
+            }
+        }
     }
 }
 
-@MainActor
-struct ExternalConnectionSheet: View {
-    let kind: ExternalConnectionKind
-    let launchTerminal: (ExternalTerminalLaunch) throws -> Void
-
+struct ExternalConnectionEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var executable: String
-    @State private var host = ""
+    @Environment(\.locale) private var locale
+    @Environment(\.workbenchToast) private var toasts
+    let original: ExternalConnectionProfile?
+    let kind: ExternalConnectionKind
+    let groups: [ConnectionGroup]
+    let store: ProfileStore
+    let chooseKind: (() -> Void)?
+    let save: (ExternalConnectionProfile, ExternalConnectionProfile?, ProfileStore.ServicePasswordChange) async throws -> Void
+    @State private var name: String
+    @State private var group: UUID?
+    @State private var host: String
     @State private var port: String
-    @State private var user = ""
-    @State private var device = ""
-    @State private var baud: UInt32 = 115200
-    @State private var choosingExecutable = false
-    @State private var opening = false
+    @State private var user: String
+    @State private var device: String
+    @State private var baud: UInt32
+    @State private var moshAuthentication: MoshAuthentication
+    @State private var password = ""
+    @State private var hasPassword = false
+    @State private var removePassword = false
+    @State private var saving = false
     @State private var error: String?
 
-    init(kind: ExternalConnectionKind, launchTerminal: @escaping (ExternalTerminalLaunch) throws -> Void) {
-        self.kind = kind
-        self.launchTerminal = launchTerminal
-        _executable = State(initialValue: UserDefaults.standard.string(forKey: kind.utilityKey) ?? (kind == .serial ? "/usr/bin/cu" : ""))
-        _port = State(initialValue: kind == .vnc ? "5900" : "23")
+    init(kind: ExternalConnectionKind, original: ExternalConnectionProfile? = nil, group: UUID? = nil,
+         groups: [ConnectionGroup], store: ProfileStore, chooseKind: (() -> Void)? = nil,
+         save: @escaping (ExternalConnectionProfile, ExternalConnectionProfile?, ProfileStore.ServicePasswordChange) async throws -> Void) {
+        self.kind = kind; self.original = original; self.groups = groups; self.store = store
+        self.chooseKind = chooseKind; self.save = save
+        _name = State(initialValue: original?.name ?? "")
+        _group = State(initialValue: original?.groupID ?? group)
+        _host = State(initialValue: original?.host ?? "")
+        _port = State(initialValue: String(original?.port ?? kind.port))
+        _user = State(initialValue: original?.user ?? "")
+        _device = State(initialValue: original?.device ?? "")
+        _baud = State(initialValue: original?.baud ?? 115200)
+        _moshAuthentication = State(initialValue: original?.moshAuthentication ?? .password)
     }
+
+    private var supportsPassword: Bool { kind != .serial && (kind != .mosh || moshAuthentication == .password) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(kind.title).font(.headline)
-            Text(WorkbenchLocalization.string(kind.requirements)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
-                if kind != .vnc {
-                    GridRow {
-                        Text("本地可执行文件")
-                        HStack {
-                            TextField("本地可执行文件", text: $executable, prompt: Text(verbatim: executableExample))
-                                .labelsHidden().font(.system(.body, design: .monospaced))
-                            Button("选择文件…") { choosingExecutable = true }
-                        }
-                    }
-                }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: kind.symbol).foregroundStyle(PanelPalette.accent).accessibilityHidden(true)
+                Text(verbatim: original == nil ? local("新建 \(kind.title) 连接") : local("编辑 \(kind.title) 连接"))
+                    .font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if let chooseKind { WorkbenchAction("更换连接类型", compact: true) { chooseKind() }.disabled(saving) }
+            }
+            Text(kind.guidance).font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                GridRow { Text("名称"); WorkbenchField(label: local("名称"), text: $name, placeholder: kind.title, autofocus: true) }
+                GridRow { Text("分组"); WorkbenchDropdown(local("分组"), selection: $group, choices: ConnectionGroupTree(groups).choices) }
                 if kind == .serial {
-                    GridRow {
-                        Text("串口设备")
-                        TextField("串口设备", text: $device, prompt: Text(verbatim: "/dev/cu.usbserial-…"))
-                            .labelsHidden().font(.system(.body, design: .monospaced))
-                    }
-                    GridRow {
-                        Text("波特率")
-                        Picker("波特率", selection: $baud) {
-                            ForEach([1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400] as [UInt32], id: \.self) { rate in
-                                Text(verbatim: String(rate)).tag(rate)
-                            }
-                        }.labelsHidden()
-                    }
+                    GridRow { Text("串口设备"); WorkbenchField(label: local("串口设备"), text: $device, placeholder: "/dev/cu.usbserial-…") }
+                    GridRow { Text("波特率"); WorkbenchDropdown(local("波特率"), selection: $baud, choices: ExternalConnectionProfile.baudRates.map { ($0, String($0)) }) }
                 } else {
-                    GridRow {
-                        Text("主机")
-                        TextField("主机", text: $host).labelsHidden()
-                    }
+                    GridRow { Text("主机"); WorkbenchField(label: local("主机"), text: $host, placeholder: "host.example") }
+                    GridRow { Text("端口"); WorkbenchField(label: local("端口"), text: $port, placeholder: String(kind.port)) }
+                    if kind != .vnc { GridRow { Text("用户名"); WorkbenchField(label: local("用户名"), text: $user, placeholder: "") } }
                     if kind == .mosh {
                         GridRow {
-                            Text("用户名")
-                            TextField("用户名", text: $user).labelsHidden()
+                            Text("认证方式")
+                            WorkbenchDropdown(local("认证方式"), selection: $moshAuthentication,
+                                              choices: MoshAuthentication.allCases.map { ($0, local($0.ssh.title)) })
                         }
-                    } else {
+                    }
+                    if supportsPassword {
                         GridRow {
-                            Text("端口")
-                            TextField("端口", text: $port).labelsHidden()
+                            Text("密码")
+                            WorkbenchField(label: local("密码"), text: $password, placeholder: local("留空则不更改密码"), secure: true)
                         }
                     }
                 }
+            }.font(.system(size: 12)).disabled(saving)
+            if supportsPassword && hasPassword && !removePassword {
+                HStack {
+                    WorkbenchAction("复制已保存密码", compact: true, action: copyPassword)
+                    WorkbenchAction("移除已保存的密码", compact: true) { removePassword = true }
+                }
+            } else if supportsPassword && removePassword {
+                WorkbenchAction("保留已保存的密码", compact: true) { removePassword = false }
             }
-            if let error {
-                Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(opening)
-                Button {
-                    connect()
-                } label: {
-                    if kind == .vnc { Text("打开屏幕共享") } else { Text("连接") }
-                }.keyboardShortcut(.defaultAction).disabled(opening)
+            if let error { Text(verbatim: error).font(.system(size: 11)).foregroundStyle(PanelPalette.warning) }
+            WorkbenchFormActions {
+                WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() }.disabled(saving)
+                WorkbenchAction("保存", primary: true, shortcut: .defaultAction, action: submit).disabled(saving || name.isEmpty)
             }
         }
-        .padding(20)
-        .frame(width: 490)
-        .interactiveDismissDisabled(opening)
-        .fileImporter(isPresented: $choosingExecutable, allowedContentTypes: [.item]) { result in
-            switch result {
-            case .success(let url): executable = url.path; error = nil
-            case .failure: error = ExternalConnectionValidation.executable.localizedDescription
-            }
+        .padding(16).frame(width: 430).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+        .interactiveDismissDisabled(saving)
+        .onChange(of: moshAuthentication) { _, method in if method != .password { password = "" } }
+        .task { if let original { hasPassword = (try? await store.hasExternalPassword(original)) == true } }
+    }
+
+    private func local(_ text: LocalizedStringResource) -> String { WorkbenchLocalization.string(text, locale: locale) }
+
+    private func copyPassword() {
+        guard let original else { return }
+        Task {
+            do {
+                guard let secret = try await store.externalPassword(original), SavedPasswordClipboard.copy(secret) else { throw ProfileStore.PasswordError.invalidRecord }
+                toasts?.show(.init(text: local("已复制密码"), icon: "checkmark.circle"))
+            } catch { self.error = local("无法复制已保存的密码。") }
         }
     }
 
-    private var executableExample: String {
-        switch kind {
-        case .telnet: "/opt/homebrew/bin/telnet"
-        case .serial: "/usr/bin/cu"
-        case .mosh: "/opt/homebrew/bin/mosh"
-        case .vnc: ""
-        }
-    }
-
-    private func connect() {
-        error = nil
-        do {
-            if kind == .vnc {
-                try openScreenSharing(ExternalConnectionValidation.screenSharingURL(host: host, port: port))
-                return
-            }
-            let path = try ExternalConnectionValidation.validatedExecutable(executable, kind: kind)
-            let endpoint: ExternalTerminalLaunch.Endpoint = switch kind {
-            case .telnet:
-                try .telnet(host: ExternalConnectionValidation.validatedHost(host), port: ExternalConnectionValidation.validatedPort(port))
-            case .serial:
-                try .serial(device: ExternalConnectionValidation.validatedDevice(device), baud: baud)
-            case .mosh:
-                try .mosh(host: ExternalConnectionValidation.validatedHost(host), user: ExternalConnectionValidation.validatedUser(user))
-            case .vnc:
-                throw ExternalConnectionValidation.launch
-            }
-            try launchTerminal(ExternalTerminalLaunch(executable: path, endpoint: endpoint))
-            UserDefaults.standard.set(path, forKey: kind.utilityKey)
-            dismiss()
-        } catch let failure {
-            if (failure as? TerminalAdmissionError)?.status == FS_LIMIT {
-                error = WorkbenchLocalization.string("会话已达上限，关闭一个标签后重试。")
-            } else {
-                error = (failure as? ExternalConnectionValidation)?.localizedDescription ?? ExternalConnectionValidation.launch.localizedDescription
-            }
-        }
-    }
-
-    private func openScreenSharing(_ url: URL) throws {
-        // Target Apple's application, not an arbitrary registered VNC scheme handler.
-        let locations = ["/System/Applications/Utilities/Screen Sharing.app",
-                         "/System/Library/CoreServices/Applications/Screen Sharing.app",
-                         "/System/Library/CoreServices/Screen Sharing.app"]
-        guard let app = locations.lazy.map({ URL(fileURLWithPath: $0, isDirectory: true) }).first(where: {
-            Bundle(url: $0)?.bundleIdentifier == "com.apple.ScreenSharing"
-        }) else { throw ExternalConnectionValidation.screenSharing }
-        opening = true
-        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, failure in
-            let failed = failure != nil
-            Task { @MainActor in
-                opening = false
-                if failed { error = ExternalConnectionValidation.screenSharing.localizedDescription }
-                else { dismiss() }
-            }
+    private func submit() {
+        guard !saving else { return }
+        if kind != .serial && UInt16(port) == nil { error = local("请输入 1 到 65535 之间的端口。"); return }
+        let profile = ExternalConnectionProfile(id: original?.id ?? UUID(), kind: kind, name: name, host: host,
+            port: UInt16(port) ?? 0, user: user, device: device, baud: baud, groupID: group,
+            moshAuthentication: kind == .mosh && moshAuthentication != .password ? moshAuthentication : nil)
+        let change: ProfileStore.ServicePasswordChange = !supportsPassword || removePassword && password.isEmpty
+            ? .remove : password.isEmpty ? .keep : .replace(password)
+        saving = true; error = nil
+        Task {
+            defer { saving = false }
+            do { try await save(profile, original, change); password = ""; dismiss() }
+            catch let failure as ProfileValidation { error = failure.message }
+            catch { self.error = local("未保存连接，请检查本地连接目录和密码配置。") }
         }
     }
 }

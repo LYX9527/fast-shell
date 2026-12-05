@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 import SQLite3
 
 struct PasswordScope: Sendable {
@@ -362,42 +363,230 @@ extension ProfileStore {
     }
 }
 
-// SSH and JDBC use the same key-file rules, with separate keys beside their catalogs.
+// Each catalog keeps its original AES key, independent of the other catalogs.
 enum LocalPasswordKey {
-    private static func path(beside database: URL) -> URL { database.appendingPathExtension("password-key") }
-
-    static func read(beside database: URL) throws -> SymmetricKey? {
-        let descriptor = open(path(beside: database).path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        if descriptor == -1, errno == ENOENT { return nil }
-        guard descriptor >= 0 else { throw ProfileStore.PasswordError.keyUnavailable }
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        var info = stat()
-        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
-              (info.st_mode & 0o777) == 0o600, info.st_uid == geteuid(), info.st_size == 32,
-              var bytes = try file.read(upToCount: 33), bytes.count == 32 else {
-            throw ProfileStore.PasswordError.keyUnavailable
-        }
-        defer { bytes.resetBytes(in: 0..<bytes.count) }
-        return SymmetricKey(data: bytes)
+    protocol Store: Sendable {
+        // Only genuine absence returns nil. Locked, unreadable, and corrupt items throw.
+        func read(account: String, interactive: Bool) throws -> Data?
+        // False means another writer already inserted this account. Never overwrite it.
+        func insert(_ bytes: Data, account: String) throws -> Bool
     }
 
+    @TaskLocal static var backingStore: any Store = LoginKeychainPasswordKeys()
+    private static let unavailable = ProfileStore.PasswordError.keyUnavailable
+
+    static func read(beside database: URL) throws -> SymmetricKey? {
+        try resolve(beside: database, create: false, interactive: true)
+    }
+
+    // Callers must first establish that there is no ciphertext requiring a missing key.
     static func create(beside database: URL) throws -> SymmetricKey {
-        let target = path(beside: database)
-        var template = Array(target.appendingPathExtension("XXXXXX").path.utf8CString)
-        let descriptor = mkstemp(&template)
-        guard descriptor >= 0 else { throw ProfileStore.PasswordError.keyUnavailable }
-        let temporary = String(decoding: template.dropLast().map(UInt8.init(bitPattern:)), as: UTF8.self)
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        defer { _ = unlink(temporary) }
-        let key = SymmetricKey(size: .bits256)
-        var bytes = key.withUnsafeBytes { Data($0) }
-        defer { bytes.resetBytes(in: 0..<bytes.count) }
-        guard fchmod(descriptor, 0o600) == 0 else { throw ProfileStore.PasswordError.keyUnavailable }
-        try file.write(contentsOf: bytes)
-        try file.synchronize()
-        // Publish only a complete key and never replace an existing one.
-        if link(temporary, target.path) == 0 { return key }
-        if errno == EEXIST, let existing = try read(beside: database) { return existing }
-        throw ProfileStore.PasswordError.keyUnavailable
+        guard let key = try resolve(beside: database, create: true, interactive: true) else { throw unavailable }
+        return key
+    }
+
+    // Runs off the main actor. A missing/unavailable key must not prevent the app from starting.
+    // No catalog is opened, and a missing legacy file doesn't even query the Keychain.
+    static func migrateLegacyCatalogs() {
+        guard let support = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                        appropriateFor: nil, create: false) else { return }
+        let folder = support.appendingPathComponent("com.fastshell.workbench", isDirectory: true)
+        for catalog in ["FastShell.sqlite", "FastShell.sqlite.rdp", "FastShell.sqlite.services",
+                        "FastShell.sqlite.native-protocols", "DatabaseConnections-v2.json", "VectorDBConnections-v1.json"] {
+            _ = try? resolve(beside: folder.appendingPathComponent(catalog), create: false, interactive: false)
+        }
+    }
+
+    private static func resolve(beside database: URL, create: Bool, interactive: Bool) throws -> SymmetricKey? {
+        // Resolve parent aliases (e.g. /var and /private/var), but don't follow the key file itself.
+        let catalog = database.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+            .appendingPathComponent(database.lastPathComponent)
+        let legacyPath = catalog.appendingPathExtension("password-key").path
+        let account = SHA256.hash(data: Data(catalog.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        let store = backingStore
+        if var legacy = try LegacyKey.read(at: legacyPath) {
+            defer { legacy.bytes.resetBytes(in: 0..<legacy.bytes.count) }
+            if var existing = try store.read(account: account, interactive: interactive) {
+                defer { existing.resetBytes(in: 0..<existing.count) }
+                guard matches(existing, legacy.bytes) else { throw unavailable }
+            } else {
+                _ = try store.insert(legacy.bytes, account: account)
+            }
+            // A committed insert (or another process's insert) isn't enough. Resolve and read the
+            // actual item again without a one-time authorization before retiring the recovery copy.
+            guard var persisted = try store.read(account: account, interactive: false) else { throw unavailable }
+            defer { persisted.resetBytes(in: 0..<persisted.count) }
+            guard matches(persisted, legacy.bytes) else { throw unavailable }
+            try legacy.retire(at: legacyPath)
+            return SymmetricKey(data: persisted)
+        }
+        guard interactive else { return nil }
+        if var existing = try store.read(account: account, interactive: true) {
+            defer { existing.resetBytes(in: 0..<existing.count) }
+            guard existing.count == 32 else { throw unavailable }
+            return SymmetricKey(data: existing)
+        }
+        guard create else { return nil }
+        var fresh = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        defer { fresh.resetBytes(in: 0..<fresh.count) }
+        let inserted = try store.insert(fresh, account: account)
+        guard var persisted = try store.read(account: account, interactive: false) else { throw unavailable }
+        defer { persisted.resetBytes(in: 0..<persisted.count) }
+        guard persisted.count == 32, !inserted || matches(persisted, fresh) else { throw unavailable }
+        return SymmetricKey(data: persisted)
+    }
+
+    private static func matches(_ lhs: Data, _ rhs: Data) -> Bool {
+        lhs.count == 32 && rhs.count == 32 && zip(lhs, rhs).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+
+    private struct LegacyKey {
+        let file: FileHandle
+        let info: stat
+        var bytes: Data
+
+        static func read(at path: String) throws -> Self? {
+            let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            if fd < 0, errno == ENOENT { return nil }
+            guard fd >= 0 else { throw unavailable }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            var info = stat()
+            guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+                  (info.st_mode & 0o7777) == 0o600, info.st_uid == geteuid(), info.st_size == 32,
+                  let bytes = try? file.read(upToCount: 33), bytes.count == 32 else { throw unavailable }
+            return Self(file: file, info: info, bytes: bytes)
+        }
+
+        func retire(at path: String) throws {
+            // Keep the checked inode open. Concurrent migrators may have removed the very same
+            // file by now; don't unlink a different file or one changed since we read it.
+            var current = stat()
+            if lstat(path, &current) != 0 {
+                if errno == ENOENT { return }
+                throw unavailable
+            }
+            guard current.st_dev == info.st_dev, current.st_ino == info.st_ino,
+                  current.st_mode == info.st_mode, current.st_uid == info.st_uid, current.st_size == info.st_size,
+                  current.st_mtimespec.tv_sec == info.st_mtimespec.tv_sec,
+                  current.st_mtimespec.tv_nsec == info.st_mtimespec.tv_nsec,
+                  current.st_ctimespec.tv_sec == info.st_ctimespec.tv_sec,
+                  current.st_ctimespec.tv_nsec == info.st_ctimespec.tv_nsec else { throw unavailable }
+            if unlink(path) != 0, errno != ENOENT { throw unavailable }
+        }
+    }
+}
+
+// The legacy Keychain UI policy is process-wide. Keep app-owned Keychain queries
+// serialized while a background migration temporarily suppresses prompts.
+enum KeychainInteraction {
+    private static let lock = NSLock()
+
+    static func serialized<T>(_ body: () throws -> T) rethrows -> T {
+        try lock.withLock(body)
+    }
+}
+
+// File-based login Keychain, not the entitlement-backed Data Protection Keychain.
+// Local and non-synchronizing. Access is limited by *login Keychain* unlock state, not screen
+// lock; the Keychain's own lock policy is user-controlled. No keys are cached in-process.
+struct LoginKeychainPasswordKeys: LocalPasswordKey.Store {
+    private static let service = "com.fastshell.workbench.credential-master-key.v1"
+    private static let label = "FastShell Credential Master Key"
+    private static let unavailable = ProfileStore.PasswordError.keyUnavailable
+    private let location: URL?
+
+    // A non-login location is only used by isolated Keychain probes.
+    init(location: URL? = nil) { self.location = location }
+
+    func read(account: String, interactive: Bool) throws -> Data? {
+        try withKeychain(interactive: interactive) { keychain in
+            var query = attributes(account)
+            query[kSecMatchSearchList] = [keychain]
+            query[kSecReturnRef] = true
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            if status == errSecItemNotFound { return nil }
+            guard status == errSecSuccess, let result, CFGetTypeID(result) == SecKeychainItemGetTypeID() else {
+                throw Self.unavailable
+            }
+            let item = result as! SecKeychainItem
+            // Reject an existing item whose decrypt ACL allows every application, before reading it.
+            var access: SecAccess?
+            guard SecKeychainItemCopyAccess(item, &access) == errSecSuccess, let access,
+                  let acl = SecAccessCopyMatchingACLList(access, kSecACLAuthorizationDecrypt) as? [SecACL],
+                  acl.count == 1 else { throw Self.unavailable }
+            var applications: CFArray?
+            var descriptor: CFString?
+            var selector: SecKeychainPromptSelector = []
+            guard SecACLCopyContents(acl[0], &applications, &descriptor, &selector) == errSecSuccess,
+                  let applications, CFArrayGetCount(applications) > 0 else { throw Self.unavailable }
+
+            var length: UInt32 = 0
+            var bytes: UnsafeMutableRawPointer?
+            let read = SecKeychainItemCopyContent(item, nil, nil, &length, &bytes)
+            defer {
+                if let bytes {
+                    _ = memset_s(bytes, Int(length), 0, Int(length))
+                    SecKeychainItemFreeContent(nil, bytes)
+                }
+            }
+            guard read == errSecSuccess, length == 32, let bytes else { throw Self.unavailable }
+            try requireUnlocked(keychain)
+            return Data(bytes: bytes, count: Int(length))
+        }
+    }
+
+    func insert(_ bytes: Data, account: String) throws -> Bool {
+        try withKeychain(interactive: false) { keychain in
+            // Do not authorize an identifier, a signing partition, or an executable path alone.
+            // An ad-hoc build has a cdhash-based identity. A replacement binary may need the
+            // user's approval in macOS Keychain UI during later credential use.
+            var app: SecTrustedApplication?
+            var access: SecAccess?
+            guard bytes.count == 32, SecTrustedApplicationCreateFromPath(nil, &app) == errSecSuccess, let app,
+                  SecAccessCreate(Self.label as CFString, [app] as CFArray, &access) == errSecSuccess, let access
+            else { throw Self.unavailable }
+            var query = attributes(account)
+            query[kSecAttrLabel] = Self.label
+            query[kSecAttrAccess] = access
+            query[kSecUseKeychain] = keychain
+            query[kSecValueData] = bytes
+            let status = SecItemAdd(query as CFDictionary, nil)
+            if status == errSecDuplicateItem { return false }
+            guard status == errSecSuccess else { throw Self.unavailable }
+            return true
+        }
+    }
+
+    private func attributes(_ account: String) -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: Self.service, kSecAttrAccount: account,
+         kSecUseDataProtectionKeychain: false]
+    }
+
+    private func requireUnlocked(_ keychain: SecKeychain) throws {
+        var status: SecKeychainStatus = 0
+        guard SecKeychainGetStatus(keychain, &status) == errSecSuccess,
+              (status & SecKeychainStatus(kSecUnlockStateStatus)) != 0 else { throw Self.unavailable }
+    }
+
+    private func withKeychain<T>(interactive: Bool, _ body: (SecKeychain) throws -> T) throws -> T {
+        // File-based APIs don't support LAContext's no-UI policy. Restore the process setting
+        // immediately, and serialize our own Keychain calls while the policy is in force.
+        try KeychainInteraction.serialized {
+            var previous: DarwinBoolean = false
+            if !interactive {
+                guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
+                      SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { throw Self.unavailable }
+            }
+            defer { if !interactive { SecKeychainSetUserInteractionAllowed(previous.boolValue) } }
+            // Target the existing login Keychain, not whichever Keychain is currently default,
+            // and never search another file or fall back to a freshly created Keychain.
+            let url = location ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Keychains/login.keychain")
+            var keychain: SecKeychain?
+            guard SecKeychainOpen(url.path, &keychain) == errSecSuccess, let keychain else { throw Self.unavailable }
+            try requireUnlocked(keychain)
+            return try body(keychain)
+        }
     }
 }

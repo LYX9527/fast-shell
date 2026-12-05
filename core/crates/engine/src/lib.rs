@@ -124,6 +124,8 @@ pub enum Failure {
     SshAlgorithm,
     SshKey(SshKeyError),
     SshAgentUnavailable,
+    MoshBootstrap,
+    MoshClient,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -412,6 +414,16 @@ impl Engine {
     }
 
     #[cfg(not(feature = "ssh"))]
+    pub fn open_mosh(
+        &self,
+        _endpoint: SshEndpoint,
+        _client: String,
+        _size: Size,
+    ) -> Result<SessionId, Problem> {
+        Err(Problem::Unavailable)
+    }
+
+    #[cfg(not(feature = "ssh"))]
     pub fn open_ssh_route(&self, _route: Vec<SshEndpoint>, _size: Size) -> Result<SessionId, Problem> {
         Err(Problem::Unavailable)
     }
@@ -515,11 +527,7 @@ impl Engine {
         if !size.is_valid() {
             return Err(Problem::Invalid);
         }
-        let (sender, receiver) = UnixStream::pair().map_err(|_| Problem::System)?;
-        sender.set_nonblocking(true).map_err(|_| Problem::System)?;
-        receiver
-            .set_nonblocking(true)
-            .map_err(|_| Problem::System)?;
+        let (sender, receiver) = pty_wake_pair().map_err(|_| Problem::System)?;
         let mut state = self.core.lock();
         let session = insert_job(&mut state, Wake::Local(sender), true)?;
         let core = Arc::clone(&self.core);
@@ -666,6 +674,13 @@ impl Engine {
     pub fn shutdown(&self) {
         self.core.stop();
     }
+}
+
+fn pty_wake_pair() -> io::Result<(UnixStream, UnixStream)> {
+    let (sender, receiver) = UnixStream::pair()?;
+    sender.set_nonblocking(true)?;
+    receiver.set_nonblocking(true)?;
+    Ok((sender, receiver))
 }
 
 fn insert_job(state: &mut Shared, wake: Wake, accepting_input: bool) -> Result<SessionId, Problem> {

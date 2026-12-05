@@ -177,7 +177,7 @@ struct SoftwareUpdateView: View {
 
     private var automaticChecks: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle(isOn: Binding(get: { updater.automaticChecks }, set: updater.setAutomaticChecks)) {
+            Toggle(isOn: $updater.automaticChecks) {
                 Text("自动检查更新").fontWeight(.semibold)
             }
             .toggleStyle(.switch).controlSize(.small)

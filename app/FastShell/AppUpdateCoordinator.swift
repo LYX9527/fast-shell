@@ -30,7 +30,15 @@ final class AppUpdateCoordinator: ObservableObject {
     enum DownloadStatus { case saved, failed, invalid, installLocation, installFailed, incompatible, systemPolicy }
 
     let running: RunningBuild
-    @Published private(set) var automaticChecks: Bool
+    // A writable key path lets both toggles share state without converting an actor-isolated
+    // method reference to Binding's generic setter (which crashes Swift 6.3.3 IRGen).
+    @Published var automaticChecks: Bool {
+        didSet {
+            guard automaticChecks != oldValue else { return }
+            defaults.set(automaticChecks, forKey: Self.autoKey)
+            if automaticChecks { checkAutomatically() } else { pending = nil }
+        }
+    }
     @Published private(set) var activity: Activity?
     @Published private(set) var latest: GitHubUpdateRelease?
     @Published private(set) var checkedAt: Date?
@@ -75,7 +83,7 @@ final class AppUpdateCoordinator: ObservableObject {
         self.bundle = bundle
         self.client = client
         self.installer = installer
-        automaticChecks = defaults.object(forKey: Self.autoKey) == nil || defaults.bool(forKey: Self.autoKey)
+        _automaticChecks = Published(initialValue: defaults.object(forKey: Self.autoKey) == nil || defaults.bool(forKey: Self.autoKey))
         running = RunningBuild(bundle: bundle)
         if let text = bundle.object(forInfoDictionaryKey: "FastShellUpdatePublicKey") as? String,
            let key = Data(base64Encoded: text), key.count == 32, key.base64EncodedString() == text {
@@ -113,12 +121,6 @@ final class AppUpdateCoordinator: ObservableObject {
         guard let pending, automaticChecks, NSApp.isActive, deliverReminder?(pending) == true else { return }
         defaults.set(pending.id, forKey: Self.remindedKey)
         self.pending = nil
-    }
-
-    func setAutomaticChecks(_ enabled: Bool) {
-        automaticChecks = enabled
-        defaults.set(enabled, forKey: Self.autoKey)
-        if enabled { checkAutomatically() } else { pending = nil }
     }
 
     func loadSettings() {

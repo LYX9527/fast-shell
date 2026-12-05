@@ -301,7 +301,7 @@ private struct WorkbenchCommands: Commands {
                 TerminalSettingsWindow.show(settings, section: .updates)
                 updater.refresh()
             }
-            Toggle(label("自动检查更新"), isOn: Binding(get: { updater.automaticChecks }, set: updater.setAutomaticChecks))
+            Toggle(label("自动检查更新"), isOn: $updater.automaticChecks)
         }
         CommandGroup(replacing: .appSettings) {
             Button(label("设置…")) { TerminalSettingsWindow.show(settings) }

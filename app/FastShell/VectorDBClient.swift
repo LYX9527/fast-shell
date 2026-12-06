@@ -222,6 +222,7 @@ struct VectorCollectionDetail: Equatable, Sendable {
     let indexes: [VectorIndexInfo]
     let partitions: [String]
     let rawJSON: String
+    var maximumBrowseWindow: Int? = nil
 
     var primaryKeyField: VectorFieldSchema? {
         let keys = fields.filter(\.isPrimary)
@@ -269,9 +270,10 @@ struct VectorQueryResult: Sendable {
     let nextCursor: VectorPrimaryKey?
     let latencyMs: Int
     let requestPreview: String
+    let reachedBrowseWindow: Int?
 
     init(columns: [String], rows: [VectorEntityRow], gridResult: TabularResult, hasMore: Bool,
-         nextCursor: VectorPrimaryKey? = nil, latencyMs: Int, requestPreview: String) {
+         nextCursor: VectorPrimaryKey? = nil, latencyMs: Int, requestPreview: String, reachedBrowseWindow: Int? = nil) {
         self.columns = columns
         self.rows = rows
         self.gridResult = gridResult
@@ -279,6 +281,7 @@ struct VectorQueryResult: Sendable {
         self.nextCursor = nextCursor
         self.latencyMs = latencyMs
         self.requestPreview = requestPreview
+        self.reachedBrowseWindow = reachedBrowseWindow
     }
 }
 

@@ -337,7 +337,14 @@ struct APIFieldRows: View {
                     Button("移除文件", systemImage: "xmark") { item.wrappedValue.filePath = nil }
                         .labelStyle(.iconOnly).buttonStyle(.plain).help("移除文件")
                 } else {
-                    APITableInput(label: "值", text: item.value)
+                    if row.suppressesHeader == true {
+                        Text("cURL 请求头抑制").foregroundStyle(PanelPalette.muted).lineLimit(1)
+                    } else {
+                        APITableInput(label: "值", text: Binding(get: { item.wrappedValue.value }, set: { value in
+                            item.wrappedValue.value = value
+                            item.wrappedValue.usesLiteralHeaderValue = nil
+                        }))
+                    }
                     if files {
                         Button("选择文件", systemImage: "paperclip") {
                             let panel = NSOpenPanel(); panel.allowsMultipleSelection = false

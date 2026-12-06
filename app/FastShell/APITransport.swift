@@ -88,8 +88,12 @@ enum APITransport {
             headers.append(Header(name: name, value: value))
         }
         for field in model.headers where field.enabled && !field.isEmpty {
-            try addHeader(expand(field.key.trimmingCharacters(in: .whitespaces), environment, limit: maxHeaderBytes),
-                          fieldValue(field, environment, limit: maxHeaderBytes))
+            guard field.suppressesHeader != true else {
+                throw APIProblem(localized: "URLSession 不支持 cURL 的请求头抑制规则。请禁用或删除该行，再确认自动请求头后发送。")
+            }
+            let value = field.usesLiteralHeaderValue == true && !field.secret
+                ? field.value : try fieldValue(field, environment, limit: maxHeaderBytes)
+            try addHeader(expand(field.key.trimmingCharacters(in: .whitespaces), environment, limit: maxHeaderBytes), value)
         }
 
         let auth = model.auth
@@ -190,11 +194,11 @@ enum APITransport {
         "proxy-authorization", "trailer", "upgrade"
     ]
 
-    private static func isToken(_ text: String) -> Bool {
+    static func isToken(_ text: String) -> Bool {
         !text.isEmpty && text.utf8.allSatisfy { isUnreserved($0) || "!#$%&'*+^`|".utf8.contains($0) }
     }
 
-    private static func isHeaderValue(_ text: String) -> Bool {
+    static func isHeaderValue(_ text: String) -> Bool {
         text.unicodeScalars.allSatisfy {
             $0.value == 9 || (!CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0))
         }

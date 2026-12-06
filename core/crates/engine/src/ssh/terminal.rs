@@ -21,6 +21,30 @@ pub(super) async fn run_shell(
     initial: Size,
 ) -> Result<EventKind, Failure> {
     let mut channel = net(handle.channel_open_session(), Failure::SshShellRejected).await?;
+    let mut early_output = Vec::new();
+    request_pty(core, session, &mut channel, initial, &mut early_output).await?;
+    net(channel.request_shell(true), Failure::SshShellRejected).await?;
+    confirm_request(&mut channel, &mut early_output).await?;
+    let handle = Arc::new(handle);
+    let _forwards = wake.forwards.enable(&handle);
+    let _docker = wake.docker.enable(&handle);
+    core.started(session);
+    output(core, session, wake, &early_output).await?;
+    let (mut read, write) = channel.split();
+    tokio::select! {
+        result = read_output(core, session, wake, &mut read) => result,
+        result = write_input(core, session, wake, &write) => result,
+        _ = tools::serve(core, session, wake, &handle) => Err(Failure::SshTransportLost),
+    }
+}
+
+pub(super) async fn request_pty(
+    core: &Core,
+    session: SessionId,
+    channel: &mut Channel<client::Msg>,
+    initial: Size,
+    early_output: &mut Vec<u8>,
+) -> Result<(), Failure> {
     let size = writable_job(&mut core.lock(), session)
         .map_err(|_| Failure::SshTransportLost)?
         .pending_size
@@ -39,23 +63,10 @@ pub(super) async fn run_shell(
         Failure::SshShellRejected,
     )
     .await?;
-    let mut early_output = Vec::new();
-    confirm_request(&mut channel, &mut early_output).await?;
-    net(channel.request_shell(true), Failure::SshShellRejected).await?;
-    confirm_request(&mut channel, &mut early_output).await?;
-    let handle = Arc::new(handle);
-    let _forwards = wake.forwards.enable(&handle);
-    core.started(session);
-    output(core, session, wake, &early_output).await?;
-    let (mut read, write) = channel.split();
-    tokio::select! {
-        result = read_output(core, session, wake, &mut read) => result,
-        result = write_input(core, session, wake, &write) => result,
-        _ = tools::serve(core, session, wake, &handle) => Err(Failure::SshTransportLost),
-    }
+    confirm_request(channel, early_output).await
 }
 
-async fn confirm_request(
+pub(super) async fn confirm_request(
     channel: &mut Channel<client::Msg>,
     early_output: &mut Vec<u8>,
 ) -> Result<(), Failure> {
@@ -80,7 +91,7 @@ async fn confirm_request(
     .map_err(|_| Failure::SshShellRejected)?
 }
 
-async fn output(
+pub(super) async fn output(
     core: &Core,
     session: SessionId,
     wake: &Wake,
@@ -97,7 +108,7 @@ async fn output(
     Ok(())
 }
 
-async fn read_output(
+pub(super) async fn read_output(
     core: &Core,
     session: SessionId,
     wake: &Wake,
@@ -147,7 +158,7 @@ async fn credit(core: &Core, session: SessionId, wake: &Wake) -> Result<usize, F
     .map_err(|_| Failure::OutputStalled)?
 }
 
-async fn write_input(
+pub(super) async fn write_input(
     core: &Core,
     session: SessionId,
     wake: &Wake,

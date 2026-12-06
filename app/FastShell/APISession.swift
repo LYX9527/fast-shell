@@ -81,7 +81,7 @@ final class APISession {
                 verdicts = Self.check(request, result)
                 do { extractedKeys = try Self.extract(request, result).keys.sorted() }
                 catch { notice = Self.messageResource(error) }
-                do { try library.record(request, status: result.statusCode) }
+                do { try library.record(request, environmentID: environment?.id, inheritedAuth: inherited, status: result.statusCode) }
                 catch { if notice == nil { notice = "已收到响应，但未能写入本地历史。" } }
             } catch { if generation == id && !Task.isCancelled { notice = Self.messageResource(error) } }
         }

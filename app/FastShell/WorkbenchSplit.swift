@@ -260,7 +260,17 @@ extension WorkbenchView {
     private func sessionRoute(_ tab: SessionTab?, pane: SessionPane, focused: Bool) -> some View {
         HStack(spacing: 8) {
             Label("此 Mac", systemImage: "terminal").foregroundStyle(muted).fixedSize()
-            if let tab, !tab.isMosh, !tab.route.isEmpty {
+            if let tab, let target = tab.dockerTarget {
+                Rectangle().fill(DockerUI.ink.opacity(0.45)).frame(width: 15, height: 1).accessibilityHidden(true)
+                DockerActionIcon(kind: .exec).foregroundStyle(DockerUI.ink)
+                Text(verbatim: "\(target.host) / \(target.name)")
+                    .foregroundStyle(ink).lineLimit(1).truncationMode(.middle).help("\(target.host) / \(target.containerID)")
+                Spacer(minLength: 0)
+                if tab.phase != .active {
+                    Text(verbatim: tab.phase.caption)
+                        .foregroundStyle(tab.phase.canStop ? muted : PanelPalette.warning).lineLimit(1).layoutPriority(1)
+                }
+            } else if let tab, !tab.isMosh, !tab.route.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 5) {
                         ForEach(tab.route.indices, id: \.self) { hop in

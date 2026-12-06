@@ -4,11 +4,16 @@ import WorkbenchConnectors
 enum APICurlAdapter {
     static func importRequest(_ text: String) throws -> APIInterchange.Preview {
         try APIInterchangePolicy.checkSize(text.utf8.count)
-        var args = try curlTokens(text)
-        guard let command = args.first?.lowercased(), ["curl", "curl.exe"].contains(command) else {
+        let tokens = try curlTokens(text)
+        guard let command = tokens.first?.lowercased(), ["curl", "curl.exe"].contains(command) else {
             throw APIProblem(localized: "请粘贴以 curl 开头的命令。")
         }
-        args.removeFirst()
+        var parser = ImportParser()
+        try parser.parse(tokens.dropFirst())
+        return try parser.finish()
+    }
+
+    private struct ImportParser {
         var draft = APIInterchangePolicy.Draft()
         var notes = APIInterchangePolicy.Notes()
         let path = "cURL"
@@ -19,148 +24,182 @@ enum APICurlAdapter {
         var head = false
         var multipart = false
         var json = false
-        var positionalOnly = false
-        var index = 0
-        func argument(_ inline: String?) throws -> String {
-            if let inline { return inline }
-            guard index < args.count else { throw APIProblem(localized: "cURL 参数缺少值。") }
-            defer { index += 1 }
-            return args[index]
+
+        mutating func parse(_ arguments: ArraySlice<String>) throws {
+            var args = arguments.makeIterator()
+            var positionalOnly = false
+            while let token = args.next() {
+                if !positionalOnly, token == "--" { positionalOnly = true; continue }
+                if positionalOnly || !token.hasPrefix("-") { try assignURL(token); continue }
+                let (flag, inline) = curlOption(token)
+                if inline != nil, ["-G", "--get", "-I", "--head", "-L", "--location", "--location-trusted",
+                                   "--compressed", "-s", "--silent", "-S", "--show-error", "-sS", "-Ss"].contains(flag) {
+                    throw APIProblem(localized: "cURL 开关不接受值。")
+                }
+                try apply(flag) {
+                    guard let value = inline ?? args.next() else { throw APIProblem(localized: "cURL 参数缺少值。") }
+                    return value
+                }
+                guard draft.headers.count <= APIInterchangePolicy.fieldLimit, draft.form.count <= APIInterchangePolicy.fieldLimit,
+                      draft.extraQuery.count <= APIInterchangePolicy.fieldLimit else { throw APIInterchangePolicy.limitError() }
+            }
         }
-        func assignURL(_ value: String) throws {
+
+        private mutating func assignURL(_ value: String) throws {
             guard draft.url.isEmpty, !value.isEmpty else { throw APIProblem(localized: "每次只能导入一个 cURL 请求地址。") }
             draft.url = value
         }
-        while index < args.count {
-            let token = args[index]
-            index += 1
-            if !positionalOnly, token == "--" { positionalOnly = true; continue }
-            if positionalOnly || !token.hasPrefix("-") {
-                try assignURL(token)
-                continue
-            }
-            let (flag, inline) = curlOption(token)
-            if inline != nil, ["-G", "--get", "-I", "--head", "-L", "--location", "--location-trusted",
-                               "--compressed", "-s", "--silent", "-S", "--show-error", "-sS", "-Ss"].contains(flag) {
-                throw APIProblem(localized: "cURL 开关不接受值。")
-            }
+
+        private mutating func apply(_ flag: String, argument: () throws -> String) throws {
             switch flag {
-            case "--url": try assignURL(argument(inline))
-            case "-X", "--request": draft.method = try argument(inline)
-            case "-H", "--header":
-                let value = try argument(inline)
-                if value.hasPrefix("@") { notes.add(path, "已忽略请求头文件引用。") }
-                else if let header = APIInterchangePolicy.headerLine(value) { draft.headers.append(header) }
-                else { notes.add(path, "已忽略无法解析的请求头。") }
-            case "-A", "--user-agent": draft.headers.append(APIField(key: "User-Agent", value: try argument(inline)))
-            case "-e", "--referer": draft.headers.append(APIField(key: "Referer", value: try argument(inline)))
+            case "--url": try assignURL(argument())
+            case "-X", "--request": draft.method = try argument()
+            case "-H", "--header": try addHeader(argument())
+            case "-A", "--user-agent": try addHeaderField(.init(key: "User-Agent", value: argument()))
+            case "-e", "--referer": try addHeaderField(.init(key: "Referer", value: argument()))
             case "-d", "--data", "--data-ascii", "--data-binary", "--data-raw", "--data-urlencode", "--json":
-                sawDataOption = true
-                let value = try argument(inline)
-                if flag == "--data-urlencode" {
-                    if let encoded = curlEncodedData(value) { data.append(encoded); hasData = true }
-                    else { notes.add(path, "已忽略正文文件引用。") }
-                } else if flag != "--data-raw", value.hasPrefix("@") {
-                    notes.add(path, "已忽略正文文件引用。")
-                } else {
-                    hasData = true
-                    if flag == "--json" {
-                        if !json, !data.isEmpty { throw APIProblem(localized: "无法导入混合的 cURL JSON 和表单正文。") }
-                        json = true
-                    } else if json { throw APIProblem(localized: "无法导入混合的 cURL JSON 和表单正文。") }
-                    data.append(value)
-                }
+                try addData(flag, value: argument())
             case "--url-query":
-                let value = try argument(inline)
+                let value = try argument()
                 if let encoded = value.hasPrefix("+") ? String(value.dropFirst()) : curlEncodedData(value) {
                     draft.extraQuery += APIInterchangePolicy.queryFields(encoded, plusAsSpace: false)
                 } else { notes.add(path, "已忽略查询参数文件引用。") }
-            case "-F", "--form", "--form-string":
-                multipart = true
-                let value = try argument(inline)
-                guard let equals = value.firstIndex(of: "=") else {
-                    notes.add(path, "已忽略无法解析的 multipart 字段。")
-                    continue
-                }
-                let key = String(value[..<equals])
-                let fieldValue = String(value[value.index(after: equals)...])
-                if flag != "--form-string", fieldValue.hasPrefix("@") || fieldValue.hasPrefix("<") || fieldValue.hasPrefix("\"") {
-                    notes.add(path, "已忽略 multipart 文件引用或不支持的语法。")
-                } else if flag != "--form-string", fieldValue.contains(";") {
-                    notes.add(path, "已忽略带有附加属性的 multipart 字段。")
-                } else {
-                    draft.form.append(APIField(key: key, value: fieldValue))
-                }
+            case "-F", "--form", "--form-string": addForm(flag, value: try argument())
             case "-G", "--get": asQuery = true
             case "-I", "--head": head = true
             case "-m", "--max-time":
-                if let seconds = Double(try argument(inline)), seconds.isFinite, seconds > 0, seconds <= 3600 {
+                if let seconds = Double(try argument()), seconds.isFinite, seconds > 0, seconds <= 3600 {
                     draft.timeout = seconds
                 } else { notes.add(path, "已忽略不支持的超时设置。") }
             case "-L", "--location": draft.redirects = true
             case "--compressed", "-s", "--silent", "-S", "--show-error", "-sS", "-Ss", "-g", "--globoff", "-q", "--disable": break
-            case "-u", "--user", "-b", "--cookie", "-c", "--cookie-jar", "--oauth2-bearer", "--proxy-user",
-                 "--netrc-file":
-                _ = try argument(inline)
+            case "-b", "--cookie":
+                let value = try argument()
+                if value.contains("=") { try addHeaderField(.init(key: "Cookie", value: value)) }
+                else { notes.add(path, "已忽略 Cookie 文件引用或 Cookie 容器选项。") }
+            case "-u", "--user", "-c", "--cookie-jar", "--oauth2-bearer", "--proxy-user", "--netrc-file":
+                _ = try argument()
                 notes.add(path, "已丢弃认证、Cookie 或凭据文件参数。")
             case "--basic", "--digest", "--ntlm", "--negotiate", "--anyauth", "-n", "--netrc", "--netrc-optional":
                 notes.add(path, "已忽略认证选项。")
             case "-k", "--insecure", "--location-trusted": notes.add(path, "已忽略不安全的传输选项。")
             case "-K", "--config", "-T", "--upload-file", "-o", "--output", "-x", "--proxy", "--resolve",
                  "--cert", "--key", "--cacert", "--connect-timeout", "--request-target", "--referer-file":
-                _ = try argument(inline)
+                _ = try argument()
                 notes.add(path, "已忽略不支持的文件、目标或传输选项。")
             case "--next", "-:": throw APIProblem(localized: "不支持在同一条 cURL 命令中导入多个请求。")
             default: notes.add(path, "已忽略不支持的 cURL 选项；请核对预览。")
             }
-            guard draft.headers.count <= APIInterchangePolicy.fieldLimit, draft.form.count <= APIInterchangePolicy.fieldLimit,
-                  draft.extraQuery.count <= APIInterchangePolicy.fieldLimit else { throw APIInterchangePolicy.limitError() }
         }
-        guard !draft.url.isEmpty else { throw APIProblem(localized: "cURL 命令缺少请求地址。") }
-        if multipart, hasData { throw APIProblem(localized: "无法导入混合的 cURL multipart 和 data 正文。") }
-        draft.method = draft.method ?? (head ? "HEAD" : (asQuery || (!sawDataOption && !multipart) ? "GET" : "POST"))
-        if multipart {
-            draft.bodyKind = .multipart
-        } else if hasData {
-            let combined = data.joined(separator: json ? "" : "&")
-            if asQuery {
-                draft.extraQuery += APIInterchangePolicy.queryFields(combined, plusAsSpace: true)
+
+        private mutating func addHeader(_ line: String) throws {
+            guard !line.hasPrefix("@") else { throw APIProblem(localized: "cURL 导入不会读取请求头文件；请粘贴每一条请求头。") }
+            if let colon = line.firstIndex(of: ":") {
+                let key = String(line[..<colon])
+                let value = String(line[line.index(after: colon)...])
+                let suppresses = value.utf8.allSatisfy { $0 == 32 || $0 == 9 }
+                try addHeaderField(.init(key: key, value: value, suppressesHeader: suppresses ? true : nil))
+            } else if line.hasSuffix(";") {
+                try addHeaderField(.init(key: String(line.dropLast())))
             } else {
-                if json, !draft.headers.contains(where: { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }) {
-                    draft.headers.append(APIField(key: "Content-Type", value: "application/json"))
-                }
-                if json, !draft.headers.contains(where: { $0.key.caseInsensitiveCompare("Accept") == .orderedSame }) {
-                    draft.headers.append(APIField(key: "Accept", value: "application/json"))
-                }
-                let declared = APIInterchangePolicy.contentType(draft.headers)
-                let looksJSON = ["{", "["].contains { combined.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix($0) }
-                if json || APIInterchangePolicy.isJSON(declared) || looksJSON {
-                    draft.bodyKind = .json
-                    draft.body = combined
-                } else if (declared == nil || declared == "application/x-www-form-urlencoded"),
-                          combined.split(separator: "&").allSatisfy({ $0.contains("=") }) {
-                    draft.bodyKind = .form
-                    draft.form = APIInterchangePolicy.queryFields(combined, plusAsSpace: true)
-                } else {
-                    draft.bodyKind = .text
-                    draft.body = combined
-                }
+                throw APIProblem(localized: "cURL 请求头应使用「名称:值」、「名称:」或「名称;」。")
             }
         }
-        let request = try APIInterchangePolicy.finish(draft, path: path, notes: &notes)
-        return APIInterchange.Preview(collection: APICollection(name: "cURL", requests: [request]), warnings: notes.values)
+
+        private mutating func addHeaderField(_ header: APIField) throws {
+            guard APITransport.isToken(header.key), APITransport.isHeaderValue(header.value) else {
+                throw APIProblem(localized: "HTTP 请求头名称或值无效。")
+            }
+            if APITransport.isManagedHeader(header.key) || header.suppressesHeader == true {
+                notes.add(path, "已保留传输层管理或明确禁用的请求头；发送前需禁用或删除该行。")
+            }
+            var literal = header
+            literal.usesLiteralHeaderValue = true
+            draft.headers.append(literal)
+        }
+
+        private mutating func addData(_ flag: String, value: String) throws {
+            sawDataOption = true
+            if flag == "--data-urlencode" {
+                if let encoded = curlEncodedData(value) { data.append(encoded); hasData = true }
+                else { notes.add(path, "已忽略正文文件引用。") }
+            } else if flag != "--data-raw", value.hasPrefix("@") {
+                notes.add(path, "已忽略正文文件引用。")
+            } else {
+                hasData = true
+                if flag == "--json" {
+                    if !json, !data.isEmpty { throw APIProblem(localized: "无法导入混合的 cURL JSON 和表单正文。") }
+                    json = true
+                } else if json { throw APIProblem(localized: "无法导入混合的 cURL JSON 和表单正文。") }
+                data.append(value)
+            }
+        }
+
+        private mutating func addForm(_ flag: String, value: String) {
+            multipart = true
+            guard let equals = value.firstIndex(of: "=") else {
+                notes.add(path, "已忽略无法解析的 multipart 字段。")
+                return
+            }
+            let key = String(value[..<equals])
+            let fieldValue = String(value[value.index(after: equals)...])
+            if flag != "--form-string", fieldValue.hasPrefix("@") || fieldValue.hasPrefix("<") || fieldValue.hasPrefix("\"") {
+                notes.add(path, "已忽略 multipart 文件引用或不支持的语法。")
+            } else if flag != "--form-string", fieldValue.contains(";") {
+                notes.add(path, "已忽略带有附加属性的 multipart 字段。")
+            } else {
+                draft.form.append(APIField(key: key, value: fieldValue))
+            }
+        }
+
+        mutating func finish() throws -> APIInterchange.Preview {
+            guard !draft.url.isEmpty else { throw APIProblem(localized: "cURL 命令缺少请求地址。") }
+            if multipart, hasData { throw APIProblem(localized: "无法导入混合的 cURL multipart 和 data 正文。") }
+            draft.method = draft.method ?? (head ? "HEAD" : (asQuery || (!sawDataOption && !multipart) ? "GET" : "POST"))
+            if multipart {
+                draft.bodyKind = .multipart
+            } else if hasData {
+                let combined = data.joined(separator: json ? "" : "&")
+                if asQuery {
+                    draft.extraQuery += APIInterchangePolicy.queryFields(combined, plusAsSpace: true)
+                } else {
+                    if json, !draft.headers.contains(where: { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }) {
+                        draft.headers.append(APIField(key: "Content-Type", value: "application/json"))
+                    }
+                    if json, !draft.headers.contains(where: { $0.key.caseInsensitiveCompare("Accept") == .orderedSame }) {
+                        draft.headers.append(APIField(key: "Accept", value: "application/json"))
+                    }
+                    let declared = APIInterchangePolicy.contentType(draft.headers)
+                    let looksJSON = ["{", "["].contains { combined.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix($0) }
+                    if json || APIInterchangePolicy.isJSON(declared) || looksJSON {
+                        draft.bodyKind = .json
+                        draft.body = combined
+                    } else if (declared == nil || declared == "application/x-www-form-urlencoded"),
+                              combined.split(separator: "&").allSatisfy({ $0.contains("=") }) {
+                        draft.bodyKind = .form
+                        draft.form = APIInterchangePolicy.queryFields(combined, plusAsSpace: true)
+                    } else {
+                        draft.bodyKind = .text
+                        draft.body = combined
+                    }
+                }
+            }
+            let request = try APIInterchangePolicy.finish(draft, path: path, notes: &notes, preservingHeaders: true)
+            return APIInterchange.Preview(collection: APICollection(name: "cURL", requests: [request]), warnings: notes.values)
+        }
     }
 
-    static func exportRequest(_ request: APIRequest, inheritedAuth: APIAuth? = nil) throws -> String {
+    static func exportRequest(_ request: APIRequest, inheritedAuth: APIAuth? = nil, preservingHeaders: Bool = false) throws -> String {
         let keys = APIInterchangePolicy.credentialKeys(request.auth).union(inheritedAuth.map(APIInterchangePolicy.credentialKeys) ?? [])
-        let request = try APIInterchangePolicy.shareable(request, credentialKeys: keys)
+        let request = try APIInterchangePolicy.shareable(request, credentialKeys: keys, preservingHeaders: preservingHeaders)
         let query = request.query.filter(\.enabled)
         let url = APIInterchangePolicy.joinedURL(request.url, query: query)
         var parts = ["curl", "-q", "--globoff", "--request", shellQuote(request.method), "--url", shellQuote(url)]
         if request.followsRedirects { parts.append("--location") }
         if request.timeout.isFinite, request.timeout > 0 { parts += ["--max-time", String(request.timeout)] }
         for field in request.headers where field.enabled {
-            parts += ["--header", shellQuote(field.value.isEmpty ? "\(field.key);" : "\(field.key): \(field.value)")]
+            let line = field.value.isEmpty && field.suppressesHeader != true ? "\(field.key);" : "\(field.key):\(field.value)"
+            parts += ["--header", shellQuote(line)]
         }
         switch request.bodyKind {
         case .json:

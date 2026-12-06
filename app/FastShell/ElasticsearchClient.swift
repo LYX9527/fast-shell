@@ -100,7 +100,9 @@ actor ElasticsearchClient: VectorDBClient {
             Self.collectProperties(props, prefix: "", depth: 0, fields: &fields, indexes: &indexes)
         }
 
-        let shardsNum = indexObj["settings"]?.objectValue?["index"]?.objectValue?["number_of_shards"]?.int64Value.map(Int.init)
+        let settings = indexObj["settings"]?.objectValue?["index"]?.objectValue
+        let shardsNum = settings?["number_of_shards"]?.int64Value.map(Int.init)
+        let window = settings?["max_result_window"]?.int64Value.flatMap(Int.init(exactly:))
         let aliases = indexObj["aliases"]?.objectValue?.keys.sorted() ?? []
 
         // Opportunistically fetch document count and index health.
@@ -125,7 +127,8 @@ actor ElasticsearchClient: VectorDBClient {
             fields: fields,
             indexes: indexes,
             partitions: aliases,
-            rawJSON: json.prettyJSON()
+            rawJSON: json.prettyJSON(),
+            maximumBrowseWindow: window
         )
     }
 
@@ -171,8 +174,12 @@ actor ElasticsearchClient: VectorDBClient {
     func queryEntities(collection: String, in database: String, request: VectorBrowseRequest,
                        detail: VectorCollectionDetail?) async throws -> VectorQueryResult {
         let encoded = try Self.encodePathSegment(collection)
-        let limit = max(1, min(request.limit, 500))
+        let window = max(1, detail?.maximumBrowseWindow ?? 10_000)
         let offset = max(0, request.offset)
+        guard offset < window else {
+            throw VectorDBError(WorkbenchLocalization.string("已到达 Elasticsearch 的 \(window) 条结果窗口。请缩小过滤范围以继续浏览。"))
+        }
+        let limit = min(max(1, min(request.limit, 500)), window - offset)
         let queryObj = try Self.parseQueryOrFilter(request.filter) ?? .object(["match_all": .object([:])])
 
         var body: [String: VectorJSONValue] = [
@@ -188,9 +195,16 @@ actor ElasticsearchClient: VectorDBClient {
         let (json, preview) = try await jsonRequest(method: "POST", path: "/\(encoded)/_search", body: body)
         let latencyMs = Self.elapsedMs(since: start)
 
-        let hits = json.objectValue?["hits"]?.objectValue?["hits"]?.arrayValue ?? []
+        let search = json.objectValue?["hits"]?.objectValue
+        let hits = search?["hits"]?.arrayValue ?? []
+        let total = search?["total"]?.objectValue
+        let exactTotal = total?["relation"]?.stringValue == "eq" ? total?["value"]?.int64Value : nil
+        let end = offset + min(hits.count, limit)
+        let hasRemaining = hits.count >= limit && (exactTotal.map { $0 > end } ?? true)
         return Self.buildResult(hits: hits, detail: detail, includeScore: false,
-                                requestedLimit: limit, latencyMs: latencyMs, preview: preview)
+                                requestedLimit: limit, latencyMs: latencyMs, preview: preview,
+                                hasMore: hasRemaining && end < window,
+                                reachedBrowseWindow: hasRemaining && end >= window ? window : nil)
     }
 
     func searchVectors(in database: String, request: VectorSearchRequest,
@@ -438,7 +452,8 @@ actor ElasticsearchClient: VectorDBClient {
 
     private static func buildResult(hits: [VectorJSONValue], detail: VectorCollectionDetail?,
                                     includeScore: Bool, requestedLimit: Int,
-                                    latencyMs: Int, preview: String) -> VectorQueryResult {
+                                    latencyMs: Int, preview: String, hasMore: Bool? = nil,
+                                    reachedBrowseWindow: Int? = nil) -> VectorQueryResult {
         var orderedColumns: [String] = ["_id"]
         var seen: Set<String> = ["_id"]
         if includeScore {
@@ -508,10 +523,11 @@ actor ElasticsearchClient: VectorDBClient {
             columns: orderedColumns,
             rows: entityRows,
             gridResult: gridResult,
-            hasMore: entityRows.count >= requestedLimit,
+            hasMore: hasMore ?? (entityRows.count >= requestedLimit),
             nextCursor: nil,
             latencyMs: latencyMs,
-            requestPreview: preview
+            requestPreview: preview,
+            reachedBrowseWindow: reachedBrowseWindow
         )
     }
 

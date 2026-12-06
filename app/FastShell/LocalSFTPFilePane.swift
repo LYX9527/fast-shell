@@ -53,22 +53,38 @@ struct LocalSFTPFilePane: View {
                                     types: [SFTPDragStore.Kind.remote.type], accept: acceptDownload))
         }.background(PanelPalette.surface)
             .accessibilityElement(children: .contain).accessibilityLabel("本机文件")
+            .onDisappear { browser.cancelLoading() }
     }
 
     @ViewBuilder private var localContents: some View {
-        let listed = browser.entries.filter { fileFilterMatches($0.name, query: browser.query) }
         if browser.loading {
-            PanelNote("正在读取本机目录…").padding(7)
-        } else if listed.isEmpty {
-            if browser.failure == nil {
-                PanelNote(browser.query.isEmpty ? "此文件夹为空。" : "没有匹配的文件。").padding(7)
-            }
+            HStack {
+                PanelNote("正在读取本机目录…")
+                Spacer()
+                WorkbenchAction("取消读取", compact: true, action: browser.cancelLoading)
+            }.padding(7)
         } else {
-            ScrollView {
-                LazyVStack(spacing: 1) {
-                    ForEach(listed) { entry in localRow(entry) }
-                }.padding(4)
-            }.accessibilityLabel("本机文件列表")
+            if browser.limited {
+                PanelNote("目录较大：仅扫描 \(LocalSFTPBrowser.scanLimit) 项。排序和筛选仅适用于已读取的条目。", color: PanelPalette.warning)
+                    .padding(7)
+            }
+            if browser.listedEntries.isEmpty {
+                if browser.failure == nil {
+                    if browser.folder == nil {
+                        PanelNote("未打开本机目录").padding(7)
+                    } else if browser.limited {
+                        PanelNote("已加载的条目中没有匹配的文件。").padding(7)
+                    } else {
+                        PanelNote(browser.query.isEmpty ? "此文件夹为空。" : "没有匹配的文件。").padding(7)
+                    }
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 1) {
+                        ForEach(browser.listedEntries) { entry in localRow(entry) }
+                    }.padding(4)
+                }.accessibilityLabel("本机文件列表")
+            }
         }
     }
 

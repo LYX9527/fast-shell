@@ -114,12 +114,13 @@ extension WorkspaceModel {
             return
         }
         tabs[index].phase = .checkingPassword
-        let mosh = tabs[index].isMosh ? tabs[index].externalProfile : nil
+        // Only the final hop uses the Mosh profile's credential; jumps use their SSH profiles.
+        let mosh = tabs[index].isMosh && prompt.hop == tabs[index].route.count - 1 ? tabs[index].externalProfile : nil
         let revision = passwordRevisions[scope.profile.id]
         Task { [weak self, store] in
             let result: Result<String?, Error>
             do {
-                if let mosh { result = .success(try await store.moshPassword(for: mosh, verifiedKey: scope.key)) }
+                if let mosh { result = .success(try await store.moshPassword(for: mosh, verifiedKey: scope.key, via: scope.via)) }
                 else { result = .success(try await store.readPassword(for: scope.profile, verifiedKey: scope.key, via: scope.via)) }
             } catch { result = .failure(error) }
             guard let self, let index = self.current(prompt), self.tabs[index].phase == .checkingPassword,

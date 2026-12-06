@@ -274,7 +274,7 @@ private enum KafkaWire {
     static let inputLimit = 3 * 1024 * 1024
     static let outputLimit = 8 * 1024 * 1024
     private static let rowKinds: Set<String> = ["health", "broker", "topic", "partition", "config", "group", "member",
-                                                "offset", "record", "cursor", "produced", "schema"]
+                                                "offset", "record", "cursor", "produced", "schema", "limited"]
 
     static func encode(_ operation: String, _ connection: KafkaConnection, _ password: String?, _ arguments: [Data]) throws -> Data {
         guard (1...64).contains(operation.utf8.count),
@@ -298,17 +298,21 @@ private enum KafkaWire {
         return bytes
     }
 
-    static func decode(_ bytes: Data, succeeded: Bool) throws -> [KafkaRow] {
+    static func decode(_ bytes: Data, operation: String, succeeded: Bool) throws -> [KafkaRow] {
         guard bytes.last == 10 else { throw KafkaClientError.transport }
         let rowLimit = 10_000
         let lines = bytes.dropLast().split(separator: 10, maxSplits: rowLimit + 1, omittingEmptySubsequences: false)
         guard let terminal = lines.last, lines.count <= rowLimit + 1 else { throw KafkaClientError.transport }
         var rows = [KafkaRow]()
         rows.reserveCapacity(lines.count - 1)
-        for line in lines.dropLast() {
+        for (index, line) in lines.dropLast().enumerated() {
             let tokens = line.split(separator: 9, maxSplits: 65, omittingEmptySubsequences: false)
             guard let token = tokens.first, tokens.count <= 65, token.count <= 9,
                   let kind = String(data: token, encoding: .ascii), rowKinds.contains(kind) else { throw KafkaClientError.transport }
+            if kind == "limited" {
+                guard (operation == "topics" || operation == "groups"), tokens.count == 1,
+                      index == lines.count - 2 else { throw KafkaClientError.transport }
+            }
             rows.append(KafkaRow(kind: kind, fields: try tokens.dropFirst().map(decodeField)))
         }
         if terminal.elementsEqual("OK".utf8), succeeded { return rows }
@@ -386,7 +390,8 @@ private enum KafkaChild {
             guard ContinuousClock.now < deadline else { throw KafkaClientError.timeout }
             if endOfOutput && !process.isRunning {
                 guard process.terminationReason == .exit else { throw KafkaClientError.transport }
-                return try KafkaWire.decode(result, succeeded: process.terminationStatus == 0 && offset == request.count)
+                return try KafkaWire.decode(result, operation: operation,
+                                            succeeded: process.terminationStatus == 0 && offset == request.count)
             }
             var fds = [pollfd(fd: endOfOutput ? -1 : readFD, events: Int16(POLLIN), revents: 0),
                        pollfd(fd: inputClosed ? -1 : writeFD, events: Int16(POLLOUT), revents: 0)]

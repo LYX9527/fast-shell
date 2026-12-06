@@ -120,11 +120,14 @@ public final class Worker {
                             if (session.connection() != null) throw new Rejected(ERROR_INVALID);
                             session.connect(host, port, database, user, password, tls, in);
                         }
-                        case OBJECTS -> {
-                            boolean comments = in.available() > 0 && bool(in);
+                        case OBJECTS, OBJECT_PAGE -> {
+                            boolean paging = request == OBJECT_PAGE;
+                            if (paging) bounded(in.available(), Long.BYTES, Long.BYTES);
+                            long cursor = paging ? in.readLong() : 0;
+                            boolean comments = paging || (in.available() > 0 && bool(in));
                             requireEnd(in);
-                            mutations.clearBrowseState();
-                            catalog.writeObjects(body, comments);
+                            catalog.writeObjects(body, comments, cursor, paging);
+                            if (cursor == 0) mutations.clearBrowseState();
                         }
                         case COLUMNS, DDL -> {
                             bounded(in.available(), Integer.BYTES, Integer.BYTES + 1);
@@ -144,7 +147,14 @@ public final class Worker {
                             writeResult(body, grid.execute(sql, false));
                         }
                         case CLOSE -> requireEnd(in);
-                        case DATABASES -> { requireEnd(in); mutations.clearBrowseState(); catalog.writeDatabases(body); }
+                        case DATABASES, DATABASE_PAGE -> {
+                            boolean paging = request == DATABASE_PAGE;
+                            if (paging) bounded(in.available(), Long.BYTES, Long.BYTES);
+                            long cursor = paging ? in.readLong() : 0;
+                            requireEnd(in);
+                            catalog.writeDatabases(body, cursor, paging);
+                            if (cursor == 0) mutations.clearBrowseState();
+                        }
                         case TABLE_DATA -> { mutations.clearPlan(); grid.tableData(in, body); }
                         case PLAN_EDIT, APPLY_EDIT -> {
                             if (!session.engine.supportsGridWrites()) throw new Rejected(ERROR_EDIT_UNAVAILABLE);

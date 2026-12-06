@@ -20,6 +20,12 @@ struct KafkaConnector: Connector {
 @MainActor final class KafkaWorkbenchCommands: ObjectTreeSession, ObjectDetailSession, QuerySession, OperationSession {
     enum Listing: String, Sendable {
         case health, topics, groups
+
+        static func page(from rows: [KafkaRow]) -> ConnectorPage<KafkaRow, Never> {
+            // Older workers send only data rows; the optional marker is validated by KafkaWire.
+            let limited = rows.last?.kind == "limited"
+            return .init(items: limited ? Array(rows.dropLast()) : rows, limited: limited)
+        }
     }
 
     enum DetailKind: Sendable {
@@ -82,7 +88,7 @@ struct KafkaConnector: Connector {
     }
 
     func listObjects(_ listing: Listing, after cursor: Never?) async throws -> ConnectorPage<KafkaRow, Never> {
-        .init(items: try await request(listing.rawValue))
+        Listing.page(from: try await request(listing.rawValue))
     }
 
     func readDetail(_ detail: DetailRequest) async throws -> [KafkaRow] {

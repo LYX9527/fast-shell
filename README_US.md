@@ -15,7 +15,7 @@
 
 FastShell is a native macOS tool built for Apple Silicon. Put a local shell next to an SSH session, edit remote configuration files over SFTP, then query a database, inspect Kafka consumer lag, or replay an HTTP request without switching apps.
 
-**Version 0.8.3 (Build 28)** adds terminal snippets, SSH broadcast, recording and replay, and a 2×2 terminal grid. It expands remote protocol and JDBC support and lets one SSH session download two independent files at once. Kafka previews support cross-line copying, and closing the last right-hand tab now collapses a side-by-side split. See the [bilingual release notes](docs/release-notes/0.8.3-build28.md).
+**Version 0.8.8 (Build 34)** adds live Docker logs in separate windows, container terminals, remote and dynamic SSH forwarding, VNC TLS, and configurable serial framing. API history supports pagination and draft restoration, cURL imports retain explicit headers, and Software Update paginates release history. See the [bilingual release notes](docs/release-notes/0.8.8-build34.md).
 
 ## Features
 
@@ -24,17 +24,17 @@ FastShell is a native macOS tool built for Apple Silicon. Put a local shell next
 | Feature | What you can do |
 | :--- | :--- |
 | **Local terminal** | Open multiple tabs and windows, split them side by side or into a 2×2 grid, move tabs between panes, and search terminal content. The two-pane split closes when you close its last right-hand tab. Press `⌘T` to start a local shell without configuring a server. |
-| **SSH** | Verify host fingerprints and sign in with a password, an Ed25519/ECDSA/RSA-SHA2 key, a local SSH agent, or keyboard-interactive prompts (including OTP). Use `SSH_AUTH_SOCK` or the socket path supplied by 1Password or Secretive. Agent forwarding is not enabled. Supports up to three jump hosts, live Linux metrics, and local loopback port forwarding. |
+| **SSH** | Verify host fingerprints and sign in with a password, an Ed25519/ECDSA/RSA-SHA2 key, a local SSH agent, or keyboard-interactive prompts (including OTP). Use `SSH_AUTH_SOCK` or the socket path supplied by 1Password or Secretive. Agent forwarding is not enabled. Supports up to three jump hosts, live Linux metrics, and loopback forwarding: local `-L`, remote `-R`, and dynamic SOCKS5 `-D` (TCP only). The SSH server configuration can affect the actual bind scope of `-R`. |
 | **SFTP** | Drag files or folders between local and remote panes and track them in Transfers. Single-file transfers use pipelined chunks. Up to two independent files can download at once over one SSH session, falling back to serial transfers if the server refuses an additional channel. Uploads and folder jobs still use that session's file lane exclusively. An interrupted single-file download can resume after verification in the original SSH session; uploads, folder transfers, and downloads after reconnection cannot resume. Edit remote text files; when FastShell detects a remote change, it blocks the overwrite and keeps a local draft. |
-| **Docker** | When Docker is accessible on the SSH host, inspect containers and port mappings and start or stop containers. If a container records a Compose file path, jump to that file in SFTP. |
+| **Docker** | When Docker is accessible on the SSH host, inspect containers and port mappings and start or stop containers. Open a separate window to follow logs starting with the last 100 lines, or open an interactive container terminal tab. If a container records a Compose file path, jump to that file in SFTP. |
 | **Windows Remote Desktop** | Open a Windows desktop from an RDP host with NLA, and detach it into a full-screen window when needed. Copy and paste plain text and regular files between Mac and Windows when the remote host allows the relevant clipboard redirection. |
-| **Telnet and serial** | Save profiles through **New Connection** and open terminal tabs without installing client tools. Telnet defaults to port 23, is unencrypted, and never sends saved passwords automatically. Serial supports readable and writable `/dev/cu.*` devices, common baud rates, and 8N1 without a password. |
-| **VNC** | View and control a desktop in a FastShell tab. Supports RFB 3.7/3.8 and standard VNC password authentication, with port 5900 by default. TLS-only authentication is not supported; use a trusted network or an encrypted tunnel. |
+| **Telnet and serial** | Save profiles through **New Connection** and open terminal tabs without installing client tools. Telnet defaults to port 23, is unencrypted, and never sends saved passwords automatically. Serial supports readable and writable `/dev/cu.*` devices, common baud rates, and configurable data bits, parity, stop bits, and flow control. Defaults to 8N1 without flow control; no password is required. |
+| **VNC** | View and control a desktop in a FastShell tab. Supports RFB 3.7/3.8 and standard VNC password authentication, with port 5900 by default. New profiles require TLS 1.2+ with VeNCrypt X509Vnc or X509None. FastShell verifies the certificate and hostname or IP using macOS trust and never falls back to plaintext in TLS mode. Existing plaintext profiles keep their settings. |
 | **Mosh** | Open Mosh in a terminal tab with the bundled client. No local `mosh` installation or system `ssh` is needed. Supports password, SSH agent, and keyboard-interactive authentication. |
 
 Create these profiles through **New Connection** and reopen them from the sidebar. Where supported, passwords are encrypted locally and can be copied explicitly from the profile's context menu.
 
-FastShell verifies the host key and signs in over SSH, then connects over UDP to the same host. The remote host needs `mosh-server` on its `PATH`, a UTF-8 locale, and a reachable UDP port (normally within 60000–61000). Only direct connections are supported. When trusting a host once, enter the password manually; FastShell does not send the saved password.
+FastShell verifies the host key and signs in over SSH, then connects over UDP to the same host. The remote host needs `mosh-server` on its `PATH`, a UTF-8 locale, and a reachable UDP port (normally within 60000–61000). An SSH jump route can start Mosh, but UDP bypasses the jumps and your Mac still needs direct access to the target UDP port. When trusting a host once, enter the password manually; FastShell does not send the saved password.
 
 ### Terminal tools
 
@@ -63,13 +63,15 @@ Open **Terminal Tools** from the top-right toolbar to reveal the drawer below th
 
 - **Build requests:** Send HTTP(S) requests with GraphQL queries and JSON variables in the body, or use JSON, text, or form bodies. Use Basic, Bearer, API key, or OAuth 2.0 authorization code with PKCE.
 - **Inspect and reuse:** See status, elapsed time, headers, and collapsible JSON. Save requests in local collections and folders. Use environments, declarative checks, and JSON value extraction to pass data from a response to a later request in a sequential run.
-- **Bring existing requests:** Paste browser-copied cURL or PowerShell `Invoke-WebRequest`, or import a Postman Collection v2.1. Imports parse configuration; they do not execute commands or scripts or carry over Postman authentication settings or variable values.
+- **Restore from history:** Open a recent draft or a copy of the saved version from paginated history. Opening an entry does not send it or overwrite an existing draft. Only the summary is kept on disk; unsaved drafts cannot be recovered after quitting.
+- **Bring existing requests:** Paste browser-copied cURL or PowerShell `Invoke-WebRequest`, or import a Postman Collection v2.1. Imports parse configuration; they do not execute commands or scripts or carry over Postman authentication settings or variable values. cURL imports retain explicit request headers; copying redacted cURL and copying raw headers are separate actions. URLSession cannot send transport-managed headers or honor cURL header suppression.
 - **Debug event streams:** Send and receive WebSocket text messages, or inspect SSE event names, IDs, and data. Stream mode does not inherit HTTP-mode authentication, headers, or environment variables.
 
 ### Connections and layouts
 
 - **Find connections:** Filter by type, drag entries into nested groups, or press `⌘⇧K` to search saved connections by name, address, or group.
 - **Migrate settings:** Import supported OpenSSH host entries and Navicat `.ncx` database profiles. FastShell JSON transfers **SSH profiles, groups, and port-forwarding templates**. It leaves out credentials, host trust records, and other connection types, so it is not a complete backup.
+- **Review OpenSSH imports:** Select `Include` files explicitly. FastShell expands only unconditional literal absolute paths and supports `Match all` and static `Match originalhost`. The preview flags unsupported rules and never executes `Match exec` or `ProxyCommand`. If you verify that the proxy only goes through SSH jumps, recreate and review the `ProxyJump` route in FastShell. Don’t replace an unverified proxy with a direct connection.
 - **Save layouts:** Preserve local and SSH terminal windows, splits, tab order, and the last SFTP directory. Start or reconnect sessions when you reopen a layout. Terminal output, running processes, and other workbench tabs such as SQL and API are not restored.
 
 ### Workbench settings

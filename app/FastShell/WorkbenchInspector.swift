@@ -101,8 +101,8 @@ extension WorkbenchView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     if showsDocker, let docker, let session = remoteID, let remote {
-                        DockerInspector(model: model, session: session, host: remote.name, docker: docker,
-                                        isCurrent: { showsTerminalTools && model.selected(in: windowID)?.id == session && model.hasRemoteSession(session) },
+                        DockerInspector(model: model, session: session, windowID: windowID, host: remote.name, docker: docker,
+                                        isCurrent: { showsTerminalTools && dockerInspectorSession == session && model.selected(in: windowID)?.id == session && model.hasRemoteSession(session) },
                                         locate: { file in
                                             guard model.selected(in: windowID)?.id == session, model.hasRemoteSession(session) else { return }
                                             setTerminalInspector(sftp: true)
@@ -174,7 +174,8 @@ extension WorkbenchView {
             ?? tab.route.indices.last
         let endpoint = hop.map { tab.route[$0] }
         HStack(spacing: 7) {
-            ServerIconBadge(preset: endpoint?.icon)
+            if tab.dockerTarget != nil { DockerActionIcon(kind: .exec).foregroundStyle(DockerUI.ink) }
+            else { ServerIconBadge(preset: endpoint?.icon) }
             Text(endpoint?.name ?? tab.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
             Spacer(minLength: 0)
             if tab.profile != nil, tab.phase == .active || !tab.phase.canStop && tab.phase != .closing {
@@ -189,7 +190,8 @@ extension WorkbenchView {
                 }.disabled(!model.controlsEnabled)
             }
         }
-        let location = endpoint?.address ?? (tab.restoredEntry?.profileID == nil ? localized("此 Mac") : localized("已保存的连接"))
+        let location = tab.dockerTarget.map { "\($0.host) / \($0.shortID)" } ?? endpoint?.address
+            ?? (tab.restoredEntry?.profileID == nil ? localized("此 Mac") : localized("已保存的连接"))
         Text(verbatim: location).font(.system(size: 11, design: .monospaced)).foregroundStyle(muted)
             .lineLimit(1).truncationMode(.middle).help(location)
         rule.padding(.vertical, 3)

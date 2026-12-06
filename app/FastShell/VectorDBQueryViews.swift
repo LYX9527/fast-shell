@@ -31,6 +31,11 @@ struct VectorCollectionBrowserView: View {
             filterBar
             DatabaseRule()
             content
+            if let window = collection.result?.reachedBrowseWindow {
+                Text("已到达 Elasticsearch 的 \(window) 条结果窗口。请缩小过滤范围以继续浏览。")
+                    .font(.system(size: 11)).foregroundStyle(PanelPalette.warning)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 9).padding(.vertical, 5)
+            }
             if let preview = collection.result?.requestPreview {
                 VectorRequestPreview(request: preview)
             }

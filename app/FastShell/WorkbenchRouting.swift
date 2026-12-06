@@ -94,13 +94,26 @@ extension WorkbenchView {
         }
     }
 
+    func applyExternalProfiles(_ profiles: [ExternalConnectionProfile]) {
+        externalProfiles = profiles
+        // The workbench's reconnect button retains its session settings. Close
+        // old tabs when the transport mode changes, rather than reconnecting
+        // with stale security settings from before the edit.
+        for profile in profiles where profile.kind == .vnc {
+            guard let desktop = nativeDesktops[profile.id],
+                  (desktop.profile.vncRequiresTLS == true) != (profile.vncRequiresTLS == true) else { continue }
+            closeContent(.vnc(profile.id))
+        }
+    }
+
     private func openVNC(_ profile: ExternalConnectionProfile) async {
         defer { nativeConnecting.remove(profile.id) }
         do {
             let password = try await store.externalPassword(profile)
             guard nativeConnecting.contains(profile.id), model.controlsEnabled, model.windows[windowID] != nil,
                   externalProfiles.contains(profile), nativeDesktops[profile.id] == nil else { return }
-            let session = VNCSession(host: profile.host, port: profile.port, password: password)
+            let session = VNCSession(host: profile.host, port: profile.port, password: password,
+                                     requiresTLS: profile.vncRequiresTLS == true)
             nativeDesktops[profile.id] = NativeDesktopSession(profile: profile, session: session)
             showContent(.vnc(profile.id))
             session.connect()

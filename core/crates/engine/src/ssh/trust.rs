@@ -3,6 +3,7 @@
 use super::{
     challenge::{ask, Answer, PROMPT_LIMIT},
     connection::{SshError, NETWORK_LIMIT},
+    Wake,
 };
 use crate::{Core, Failure, SessionId, SshPrompt};
 use russh::{
@@ -12,7 +13,7 @@ use russh::{
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Weak,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -59,6 +60,7 @@ pub(super) struct HostVerifier {
     prompted: Arc<AtomicBool>,
     approved: Arc<AtomicBool>,
     changed: watch::Sender<bool>,
+    wake: Option<Weak<Wake>>,
 }
 
 impl client::Handler for HostVerifier {
@@ -69,6 +71,42 @@ impl client::Handler for HostVerifier {
     async fn server_channel_open_agent_forward(
         &mut self,
         _: Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        reply
+            .reject(ChannelOpenFailure::AdministrativelyProhibited)
+            .await;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<client::Msg>,
+        address: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: client::ChannelOpenHandle,
+        _: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(wake) = self.wake.as_ref().and_then(Weak::upgrade) {
+            wake.forwards
+                .incoming_remote(address, port, channel, reply)
+                .await;
+        } else {
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_streamlocal(
+        &mut self,
+        _: Channel<client::Msg>,
+        _: &str,
         reply: client::ChannelOpenHandle,
         _: &mut client::Session,
     ) -> Result<(), Self::Error> {
@@ -135,6 +173,7 @@ pub(super) async fn handshake(
     changed: &watch::Sender<bool>,
     config: &Arc<client::Config>,
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    wake: Option<Weak<Wake>>,
 ) -> Result<Handle, SshError> {
     let offered = Arc::new(Notify::new());
     let prompted = Arc::new(AtomicBool::new(false));
@@ -148,6 +187,7 @@ pub(super) async fn handshake(
         prompted: prompted.clone(),
         approved: approved.clone(),
         changed: changed.clone(),
+        wake,
     };
     let exchange = client::connect_stream(config.clone(), stream, handler);
     tokio::pin!(exchange);

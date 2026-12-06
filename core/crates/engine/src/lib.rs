@@ -62,12 +62,13 @@ pub struct SshTool {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ForwardStatus {
-    /// Local clients currently opening or relaying through the SSH channel.
+    /// Clients currently opening or relaying through the SSH channel.
     pub connections: u32,
-    /// 0 none, 1 channel open denied, 2 channel open timeout, 3 relay I/O or idle,
-    /// 4 listener failure. The last error is retained for the life of the rule.
+    /// 0 none, 1 target unavailable, 2 open timeout, 3 relay I/O or idle,
+    /// 4 listener failure, 5 remote listen request refused.
     pub last_error: i32,
     pub stopping: bool,
+    pub listening_port: u16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -293,9 +294,13 @@ impl Core {
     }
 
     fn started(&self, session: SessionId) {
+        self.started_with_input(session, true);
+    }
+
+    fn started_with_input(&self, session: SessionId, accepts_input: bool) {
         let mut state = self.lock();
         if let Ok(job) = writable_job(&mut state, session) {
-            job.accepting_input = true;
+            job.accepting_input = accepts_input;
             self.push(&mut state, session, EventKind::Started);
         }
     }
@@ -424,7 +429,23 @@ impl Engine {
     }
 
     #[cfg(not(feature = "ssh"))]
+    pub fn open_mosh_route(
+        &self,
+        _route: Vec<SshEndpoint>,
+        _client: String,
+        _size: Size,
+    ) -> Result<SessionId, Problem> {
+        Err(Problem::Unavailable)
+    }
+
+    #[cfg(not(feature = "ssh"))]
     pub fn open_ssh_route(&self, _route: Vec<SshEndpoint>, _size: Size) -> Result<SessionId, Problem> {
+        Err(Problem::Unavailable)
+    }
+
+    #[cfg(not(feature = "ssh"))]
+    pub fn open_docker(&self, _parent: SessionId, _initial: Size, _interactive: bool,
+                       _container: &str, _socket: &str) -> Result<SessionId, Problem> {
         Err(Problem::Unavailable)
     }
 
@@ -448,6 +469,16 @@ impl Engine {
         _host: String,
         _remote_port: u16,
     ) -> Result<u16, Problem> {
+        Err(Problem::Unavailable)
+    }
+
+    #[cfg(not(feature = "ssh"))]
+    pub fn start_dynamic_forward(&self, _session: SessionId, _id: i32, _ipv6: bool, _port: u16) -> Result<u16, Problem> {
+        Err(Problem::Unavailable)
+    }
+
+    #[cfg(not(feature = "ssh"))]
+    pub fn start_remote_forward(&self, _session: SessionId, _id: i32, _ipv6: bool, _port: u16, _target: u16) -> Result<(), Problem> {
         Err(Problem::Unavailable)
     }
 

@@ -21,6 +21,7 @@ struct APIWorkbench: View {
     @State private var jsonTree: APIJSONNode?
     @State private var search = ""
     @State private var runTarget: APICollection?
+    @State private var confirmRawCurl = false
     @State private var bodyPreview = APIResponseBodyPreview()
     @State private var foldDocument: APIJSONFoldDocument?
     @State private var foldProjection: APIJSONFoldDocument.Projection?
@@ -100,6 +101,14 @@ struct APIWorkbench: View {
             Button("运行集合") { sheet = .runner; session.run(target, in: library) }
             Button("取消", role: .cancel) {}
         } message: { _ in Text("按集合顺序发送实际请求，包含写操作。请先确认目标环境。网络错误或断言失败后停止。") }
+        .confirmationDialog("复制原始请求头？", isPresented: $confirmRawCurl, titleVisibility: .visible) {
+            Button("复制 cURL 与原始请求头") {
+                attempt { try copy(APIInterchange.copyCurl(session.request, inheritedAuth: library.request(session.request.id)?.1, preservingHeaders: true)) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("原始请求头可能含令牌或 Cookie。复制会将其明文放入剪贴板，不会读取钥匙串或执行命令。URL、参数和正文仍按脱敏规则处理。")
+        }
         .onChange(of: session.response?.id, initial: true) {
             foldedLines = []
             refreshPreview()
@@ -132,6 +141,7 @@ struct APIWorkbench: View {
                  WorkbenchPopupItem(localized("复制脱敏 cURL"), icon: "doc.on.doc") {
                      attempt { try copy(APIInterchange.copyCurl(session.request, inheritedAuth: library.request(session.request.id)?.1)) }
                  },
+                 WorkbenchPopupItem(localized("复制含原始请求头的 cURL…"), icon: "doc.on.clipboard") { confirmRawCurl = true },
                  WorkbenchPopupItem(localized("复制为新请求"), icon: "plus.square.on.square") {
                      var request = session.request
                      request.id = UUID()
@@ -413,7 +423,10 @@ struct APIWorkbench: View {
             VStack(alignment: .leading, spacing: 5) {
                 if session.verdicts.isEmpty { Text("没有断言。") .foregroundStyle(PanelPalette.muted) }
                 APIVerdictList(verdicts: session.verdicts)
-                if !session.extractedKeys.isEmpty { Text("已验证提取：\(session.extractedKeys.joined(separator: "、"))") }
+                if !session.extractedKeys.isEmpty {
+                    let keys = session.extractedKeys.formatted(.list(type: .and).locale(locale))
+                    Text("已验证提取：\(keys)")
+                }
             }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
         }
     }

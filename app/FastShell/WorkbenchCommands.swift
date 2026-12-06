@@ -125,7 +125,7 @@ extension WorkbenchView {
             serviceProfiles = try await store.serviceProfiles()
             serviceCatalogFailure = nil
         } catch { serviceCatalogFailure = localized("无法读取已保存的 Redis、MQTT 或 Kafka 连接。") }
-        do { externalProfiles = try await store.externalProfiles(); externalCatalogFailure = nil }
+        do { applyExternalProfiles(try await store.externalProfiles()); externalCatalogFailure = nil }
         catch { externalCatalogFailure = localized("无法读取已保存的终端与 VNC 连接。") }
     }
 
@@ -183,7 +183,7 @@ extension WorkbenchView {
     }
 
     private func refreshExternalProfiles() async {
-        do { externalProfiles = try await store.externalProfiles(); externalCatalogFailure = nil }
+        do { applyExternalProfiles(try await store.externalProfiles()); externalCatalogFailure = nil }
         catch { externalCatalogFailure = localized("无法读取已保存的终端与 VNC 连接。") }
     }
 

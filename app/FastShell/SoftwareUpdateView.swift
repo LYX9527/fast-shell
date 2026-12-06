@@ -187,7 +187,9 @@ struct SoftwareUpdateView: View {
     }
 
     private var releaseHistory: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let history = updater.history
+        let releases = history?.releases ?? []
+        return VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     historyTitle
@@ -196,14 +198,17 @@ struct SoftwareUpdateView: View {
                 }
                 VStack(alignment: .leading, spacing: 4) { historyTitle; lastCheckedLabel }
             }
+            if let history {
+                historyPagination(history)
+            }
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(updater.releases) { release in
-                    if release.id != updater.releases.first?.id { PanelRule() }
-                    releaseRow(release)
+                if showingHistoryProgress || updater.historyFailurePage != nil || releases.isEmpty {
+                    historyFeedback.padding(12)
+                    if !releases.isEmpty { PanelRule() }
                 }
-                if updater.historyFailed || updater.nextPage != nil || updater.activity == .history || updater.releases.isEmpty {
-                    if !updater.releases.isEmpty { PanelRule() }
-                    historyFooter.padding(12)
+                ForEach(releases) { release in
+                    if release.id != releases.first?.id { PanelRule() }
+                    releaseRow(release)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -261,24 +266,44 @@ struct SoftwareUpdateView: View {
             .background(tint.opacity(0.12), in: .capsule)
     }
 
-    @ViewBuilder private var historyFooter: some View {
-        if updater.activity == .history || (updater.activity == .refresh && !updater.historyLoaded)
-            || (updater.activity == .backgroundCheck && !updater.historyLoaded && !updater.historyFailed) {
+    private func historyPagination(_ page: AppUpdateCoordinator.ReleaseHistoryPage) -> some View {
+        HStack(spacing: 8) {
+            WorkbenchAction("上一页", compact: true, action: updater.previousHistoryPage)
+                .disabled(updater.isBusy || page.number == 1)
+                .accessibilityIdentifier("software-update-history-previous")
+            Text("第 \(page.number) 页")
+                .font(.system(size: 11)).monospacedDigit().foregroundStyle(PanelPalette.muted)
+                .accessibilityIdentifier("software-update-history-page")
+            WorkbenchAction("下一页", compact: true, action: updater.nextHistoryPage)
+                .disabled(updater.isBusy || !updater.canGoToNextHistoryPage)
+                .accessibilityIdentifier("software-update-history-next")
+        }
+    }
+
+    private var showingHistoryProgress: Bool {
+        updater.isLoadingHistory || updater.activity == .history
+            || (updater.history == nil && updater.historyFailurePage == nil && checkingLatest)
+    }
+
+    @ViewBuilder private var historyFeedback: some View {
+        if showingHistoryProgress {
             progress("正在载入发布记录…")
-        } else if updater.historyFailed {
+        } else if let failedPage = updater.historyFailurePage {
+            let message: LocalizedStringResource = if updater.history == nil {
+                "无法载入发布记录。"
+            } else if failedPage == 1 {
+                "无法刷新发布记录。当前显示上次载入的结果。"
+            } else {
+                "无法载入第 \(failedPage) 页发布记录。"
+            }
             VStack(alignment: .leading, spacing: 8) {
-                status("无法载入发布记录。", icon: "exclamationmark.circle", color: PanelPalette.warning)
+                status(message, icon: "exclamationmark.circle", color: PanelPalette.warning)
                 WorkbenchAction("重试", compact: true, action: updater.retryHistory).disabled(updater.isBusy)
             }
         } else {
-            if updater.releases.isEmpty {
-                let message: LocalizedStringResource = updater.nextPage == nil ? "暂无正式版本记录。" : "已载入的页面没有正式版本。"
-                Text(message)
-                    .foregroundStyle(PanelPalette.muted)
-            }
-            if updater.nextPage != nil {
-                WorkbenchAction("加载更多", compact: true, action: updater.loadMore).disabled(updater.isBusy)
-            }
+            let onlyFirstPage = (updater.history?.number ?? 1) == 1 && updater.history?.nextPage == nil
+            let message: LocalizedStringResource = onlyFirstPage ? "暂无正式版本记录。" : "已载入的页面没有正式版本。"
+            Text(message).foregroundStyle(PanelPalette.muted)
         }
     }
 

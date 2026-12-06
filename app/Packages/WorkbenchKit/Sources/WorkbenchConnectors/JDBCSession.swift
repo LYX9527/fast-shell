@@ -7,6 +7,7 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
     private let queue = DispatchSerialQueue(label: "com.fastshell.workbench.jdbc-session", qos: .userInitiated)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     private var transport: JDBCTransport
+    private let treeSessionID = UUID()
 
     init(_ launch: JDBCLaunch) { transport = JDBCTransport(launch) }
 
@@ -32,34 +33,6 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
         try transport.start()
         do { _ = try transport.exchange(1, payload, seconds: 16) }
         catch { close(); throw error }
-    }
-
-    private func objects() throws -> ([JDBCObject], Bool) {
-        var input = JDBCWire()
-        input.integer(UInt8(1)) // Table comments for SQL completion.
-        var wire = try transport.exchange(2, input)
-        let more = try wire.boolean()
-        let count = try wire.count(atMost: 1000)
-        var records: [JDBCObject] = []
-        for _ in 0..<count {
-            let object = try JDBCObject(id: wire.integer(), catalog: wire.text(), schema: wire.text(), name: wire.text(), type: wire.text(), comment: wire.text())
-            records.append(object)
-        }
-        try wire.end()
-        return (records, more)
-    }
-
-    private func databases() throws -> ([String], Bool) {
-        var wire = try transport.exchange(7)
-        let more = try wire.boolean()
-        var names: [String] = []
-        for _ in 0..<(try wire.count(atMost: 1000)) {
-            let name = try wire.text()
-            guard !name.isEmpty, !name.utf8.contains(0) else { throw JDBCWire.invalid }
-            names.append(name)
-        }
-        try wire.end()
-        return (names, more)
     }
 
     private func definition(of object: UInt32) throws -> JDBCDDL {
@@ -267,7 +240,14 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
 }
 
 
-public enum JDBCTreeRequest: Sendable { case catalogs, relations }
+public enum JDBCTreeRequest: Equatable, Sendable { case catalogs, relations }
+
+/// A single-use continuation for one captured catalog listing.
+public struct JDBCTreeCursor: Sendable {
+    fileprivate let session: UUID
+    fileprivate let request: JDBCTreeRequest
+    fileprivate let token: UInt64
+}
 
 public enum JDBCTreeItem: Sendable {
     case catalog(String)
@@ -296,16 +276,31 @@ public enum JDBCOperation: ConnectorOperation {
 }
 
 extension JDBCSession {
-    // The current worker bounds catalog/object replies and does not expose continuation tokens.
-    public func listObjects(_ request: JDBCTreeRequest, after cursor: Never?) throws -> ConnectorPage<JDBCTreeItem, Never> {
-        switch request {
-        case .catalogs:
-            let (names, limited) = try databases()
-            return .init(items: names.map(JDBCTreeItem.catalog), limited: limited)
-        case .relations:
-            let (relations, limited) = try objects()
-            return .init(items: relations.map(JDBCTreeItem.relation), limited: limited)
+    public func listObjects(_ request: JDBCTreeRequest, after cursor: JDBCTreeCursor?) throws -> ConnectorPage<JDBCTreeItem, JDBCTreeCursor> {
+        if let cursor, cursor.session != treeSessionID || cursor.request != request { throw JDBCWire.invalid }
+        var input = JDBCWire()
+        input.integer(cursor?.token ?? 0)
+        var wire = try transport.exchange(request == .relations ? 16 : 17, input)
+        let limited = try wire.boolean()
+        let token: UInt64 = try wire.integer()
+        let count = try wire.count(atMost: 1000)
+        guard token == 0 || (!limited && count > 0 && token != cursor?.token) else { throw JDBCWire.invalid }
+        var items: [JDBCTreeItem] = []
+        items.reserveCapacity(count)
+        for _ in 0..<count {
+            switch request {
+            case .catalogs:
+                let name = try wire.text()
+                guard !name.isEmpty, !name.utf8.contains(0) else { throw JDBCWire.invalid }
+                items.append(.catalog(name))
+            case .relations:
+                items.append(.relation(try JDBCObject(id: wire.integer(), catalog: wire.text(), schema: wire.text(),
+                                                       name: wire.text(), type: wire.text(), comment: wire.text())))
+            }
         }
+        try wire.end()
+        let next = token == 0 ? nil : JDBCTreeCursor(session: treeSessionID, request: request, token: token)
+        return .init(items: items, next: next, limited: limited)
     }
 
     public func readDetail(_ request: JDBCDetailRequest) throws -> JDBCDetail {

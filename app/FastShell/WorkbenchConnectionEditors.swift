@@ -142,7 +142,7 @@ struct NewWorkbenchConnection: View {
         case .vectorDB?:
             VectorDBConnectionDialog(initial: nil, group: ssh.groupID, groups: groups, didSave: didSaveVectorDB, chooseKind: { kind = nil })
         case let .native(protocolKind)?:
-            ExternalConnectionEditor(kind: protocolKind, group: ssh.groupID, groups: groups, store: store,
+            ExternalConnectionEditor(kind: protocolKind, group: ssh.groupID, sshProfiles: profiles, groups: groups, store: store,
                                      chooseKind: { kind = nil }, save: saveExternal)
         case nil:
             VStack(alignment: .leading, spacing: 12) {

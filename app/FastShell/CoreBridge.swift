@@ -200,6 +200,24 @@ final class CoreBridge {
 
     func openSSH(route: [ConnectionProfile], size: TerminalSize) -> (status: Int32, session: UInt64) {
         var id: UInt64 = 0
+        let status = Self.sshRouteWire(route).withUnsafeBufferPointer { data in
+            handle.call { fs_open_ssh_route($0, size.native, data.baseAddress, data.count, &id) }
+        }
+        return (status, id)
+    }
+
+    func openMosh(route: [ConnectionProfile], bundledClient: URL, size: TerminalSize) -> (status: Int32, session: UInt64) {
+        var id: UInt64 = 0
+        let status = Self.sshRouteWire(route).withUnsafeBufferPointer { data in
+            Array(bundledClient.path.utf8).withUnsafeBufferPointer { client in
+                handle.call { fs_open_mosh_route($0, size.native, data.baseAddress, data.count,
+                                                 client.baseAddress, client.count, &id) }
+            }
+        }
+        return (status, id)
+    }
+
+    private static func sshRouteWire(_ route: [ConnectionProfile]) -> [UInt8] {
         let wire = route.map { hop in
             let endpoint = "\(hop.host)\t\(hop.port)\t\(hop.user)"
             switch hop.authentication {
@@ -209,27 +227,15 @@ final class CoreBridge {
             case .agent: return endpoint + "\tagent"
             }
         }.joined(separator: "\n")
-        let status = Array(wire.utf8).withUnsafeBufferPointer { data in
-            handle.call { fs_open_ssh_route($0, size.native, data.baseAddress, data.count, &id) }
-        }
-        return (status, id)
+        return Array(wire.utf8)
     }
 
-    func openMosh(_ profile: ConnectionProfile, bundledClient: URL, size: TerminalSize) -> (status: Int32, session: UInt64) {
-        let auth: Int32
-        switch profile.authentication {
-        case .password: auth = FS_MOSH_AUTH_PASSWORD
-        case .agent: auth = FS_MOSH_AUTH_AGENT
-        case .interactive: auth = FS_MOSH_AUTH_INTERACTIVE
-        case .key: return (FS_INVALID, 0)
-        }
+    func openDocker(_ parent: UInt64, container: String, socket: String, interactive: Bool) -> (status: Int32, session: UInt64) {
         var id: UInt64 = 0
-        let status = Array(profile.host.utf8).withUnsafeBufferPointer { host in
-            Array(profile.user.utf8).withUnsafeBufferPointer { user in
-                Array(bundledClient.path.utf8).withUnsafeBufferPointer { client in
-                    handle.call { fs_open_mosh($0, size.native, host.baseAddress, host.count, profile.port,
-                                               user.baseAddress, user.count, auth, client.baseAddress, client.count, &id) }
-                }
+        let status = Array(container.utf8).withUnsafeBufferPointer { container in
+            Array(socket.utf8).withUnsafeBufferPointer { socket in
+                handle.call { fs_open_docker($0, parent, TerminalSize.initial.native, interactive ? 1 : 0,
+                                             container.baseAddress, container.count, socket.baseAddress, socket.count, &id) }
             }
         }
         return (status, id)
@@ -255,14 +261,25 @@ final class CoreBridge {
         return (status, bound)
     }
 
+    func startDynamicForward(_ session: UInt64, id: Int32, ipv6: Bool, port: UInt16) -> (status: Int32, port: UInt16) {
+        var bound: UInt16 = 0
+        let status = handle.call { fs_start_dynamic_forward($0, session, id, ipv6 ? 1 : 0, port, &bound) }
+        return (status, bound)
+    }
+
+    func startRemoteForward(_ session: UInt64, id: Int32, ipv6: Bool, port: UInt16, target: UInt16) -> Int32 {
+        handle.call { fs_start_remote_forward($0, session, id, ipv6 ? 1 : 0, port, target) }
+    }
+
     func stopForward(_ session: UInt64, id: Int32) -> Int32 {
         handle.call { fs_stop_forward($0, session, id) }
     }
 
-    func forwardStatus(_ session: UInt64, id: Int32) -> (status: Int32, info: FS_ForwardStatus) {
+    func forwardStatus(_ session: UInt64, id: Int32) -> (status: Int32, info: FS_ForwardStatus, port: UInt16) {
         var info = FS_ForwardStatus()
-        let status = handle.call { fs_forward_status($0, session, id, &info) }
-        return (status, info)
+        var port: UInt16 = 0
+        let status = handle.call { fs_forward_status_with_port($0, session, id, &info, &port) }
+        return (status, info, port)
     }
 
     func approveHost(_ session: UInt64, _ challenge: Int32) -> Int32 {

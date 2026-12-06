@@ -156,6 +156,9 @@ struct APIField: Codable, Identifiable, Equatable, Sendable {
     var secret = false
     var filePath: String? = nil
     var note: String? = nil
+    /// cURL `-H 'Name:'` suppresses a header, while `-H 'Name;'` sends an empty value.
+    var suppressesHeader: Bool? = nil
+    var usesLiteralHeaderValue: Bool? = nil
 
     var isEmpty: Bool { key.isEmpty && value.isEmpty && filePath == nil }
 }
@@ -335,6 +338,9 @@ final class APILibrary {
     var collections: [APICollection] { archive.collections }
     var environments: [APIEnvironment] { archive.environments }
     var history: [APIHistoryEntry] { archive.history }
+    // Never encode replay drafts in APIArchive. Keep only a small, recent window in memory.
+    private var replayDrafts: [UUID: APIRequest] = [:]
+    private static let replayLimit = 32
     private static let maxBytes = 12 * 1024 * 1024
 
     init(location: URL? = nil) {
@@ -397,14 +403,46 @@ final class APILibrary {
         }
         throw APIProblem(localized: "集合已不存在。")
     }
-    func record(_ request: APIRequest, status: Int) throws {
+    enum HistorySource { case draft, saved, unavailable }
+
+    func historySource(_ entry: APIHistoryEntry) -> HistorySource {
+        if replayDrafts[entry.id] != nil { return .draft }
+        return request(entry.requestID) == nil ? .unavailable : .saved
+    }
+
+    func restore(_ entry: APIHistoryEntry) -> APIRequest? {
+        var draft: APIRequest
+        if let snapshot = replayDrafts[entry.id] { draft = snapshot }
+        else if let (saved, inheritedAuth) = request(entry.requestID) {
+            draft = saved
+            if draft.auth.kind == .inherit { draft.auth = inheritedAuth }
+        } else { return nil }
+        // History never selects or replaces an existing tab or saved request.
+        draft.id = UUID()
+        return draft
+    }
+
+    func record(_ request: APIRequest, environmentID: UUID?, inheritedAuth: APIAuth, status: Int) throws {
         var next = archive
-        next.history.insert(APIHistoryEntry(request: request, status: status), at: 0)
+        let entry = APIHistoryEntry(request: request, status: status)
+        next.history.insert(entry, at: 0)
         if next.history.count > 200 { next.history.removeLast(next.history.count - 200) }
         try persist(next)
+        let retained = Set(next.history.prefix(Self.replayLimit).map(\.id))
+        replayDrafts = replayDrafts.filter { retained.contains($0.key) }
+        // Do not capture literal credentials recognized by the save policy, or replay a request
+        // with an upload silently removed. Only the unresolved draft may be copied into memory.
+        guard APIInterchangePolicy.requestSize(request) <= APIInterchangePolicy.byteLimit,
+              let safe = try? Self.persistable(request), safe == request else { return }
+        var snapshot = request
+        snapshot.environmentID = environmentID
+        if snapshot.auth.kind == .inherit { snapshot.auth = inheritedAuth }
+        replayDrafts[entry.id] = snapshot
     }
+
     func clearHistory() throws {
         var next = archive; next.history = []; try persist(next)
+        replayDrafts.removeAll()
     }
 
     private static func persistable(_ collection: APICollection) throws -> APICollection {
@@ -418,7 +456,13 @@ final class APILibrary {
         if let parts = URLComponents(string: result.url), parts.user != nil || parts.password != nil {
             throw APIProblem(localized: "URL 内不能保存用户名或密码，请改用认证设置。")
         }
-        for field in result.headers + result.query + result.form where Self.sensitive(field.key) {
+        let authKeys = APIInterchangePolicy.credentialKeys(result.auth)
+        for field in result.headers where APIInterchangePolicy.sensitiveHeader(field, keys: authKeys) {
+            guard Self.isSecretReference(field.value) else {
+                throw APIProblem(localized: "认证信息、Cookie 或令牌请用钥匙串环境变量，不能以明文保存。")
+            }
+        }
+        for field in result.query + result.form where Self.sensitive(field.key) {
             guard Self.isSecretReference(field.value) else {
                 throw APIProblem(localized: "认证信息、Cookie 或令牌请用钥匙串环境变量，不能以明文保存。")
             }

@@ -23,7 +23,40 @@ final class Catalog {
 
     private final Session session;
     private final CatalogDialect dialect;
-    private List<ObjectRef> objects = List.of();
+    // JDBC metadata does not offer a portable seek key or cursor. Capture one bounded result,
+    // close its JDBC resources, then page the captured rows without querying a changing catalog.
+    private static final int LIST_MAX = 16_000, LIST_BYTES = 8 * 1024 * 1024;
+    private static final int PAGE_HEADER = 6 + 1 + Long.BYTES + 4;
+    private Listing<String> databases = new Listing<>();
+    private Listing<Relation> objects = new Listing<>();
+    private long firstHandle, nextHandle, lastCursor;
+    private boolean objectComments;
+
+    private record Relation(ObjectRef object, String comment) {}
+    private record Sized<T>(T item, int bytes) {}
+
+    private static final class Listing<T> {
+        final List<Sized<T>> rows = new ArrayList<>();
+        boolean limited;
+        int bytes, emitted;
+        long next;
+
+        boolean add(T item, int size) throws Rejected {
+            if (size > REPLY_MAX - PAGE_HEADER) throw new Rejected(ERROR_RANGE);
+            if (rows.size() == LIST_MAX || size > LIST_BYTES - bytes) {
+                limited = true;
+                return false;
+            }
+            rows.add(new Sized<>(item, size));
+            bytes += size;
+            return true;
+        }
+    }
+
+    @FunctionalInterface
+    private interface WriteRow<T> {
+        void write(T item, int index) throws IOException;
+    }
 
     Catalog(Session session) {
         this.session = session;
@@ -41,53 +74,69 @@ final class Catalog {
         };
     }
 
-    void writeDatabases(DataOutputStream out) throws SQLException, IOException {
+    void writeDatabases(DataOutputStream out, long cursor, boolean paging) throws SQLException, IOException, Rejected {
+        if (cursor == 0) databases = readDatabases();
+        writePage(out, databases, cursor, paging, (name, index) -> text(out, name));
+    }
+
+    private Listing<String> readDatabases() throws SQLException, Rejected {
         if (session.engine != Engine.POSTGRES) {
-            try (var catalogs = session.connection().getMetaData().getCatalogs()) { writeCatalogs(out, catalogs); }
-            return;
+            try (var catalogs = session.connection().getMetaData().getCatalogs()) { return readCatalogs(catalogs); }
         }
         try (var statement = session.connection().createStatement()) {
             statement.setQueryTimeout(15);
-            statement.setMaxRows(OBJECT_MAX + 1);
+            statement.setMaxRows(LIST_MAX + 1);
             try (var catalogs = statement.executeQuery("""
                     SELECT datname FROM pg_catalog.pg_database
                     WHERE NOT datistemplate AND datallowconn
                       AND pg_catalog.has_database_privilege(oid, 'CONNECT')
                     ORDER BY datname
-                    """)) { writeCatalogs(out, catalogs); }
+                    """)) { return readCatalogs(catalogs); }
         }
     }
 
-    private static void writeCatalogs(DataOutputStream out, ResultSet catalogs) throws SQLException, IOException {
-        var names = new ArrayList<String>();
-        boolean truncated = false;
-        int bytes = 6 + 1 + 4; // response header, truncation flag, count
+    private static Listing<String> readCatalogs(ResultSet catalogs) throws SQLException, Rejected {
+        var listing = new Listing<String>();
+        var seen = new HashSet<String>();
         while (catalogs.next()) {
             String name = catalogs.getString(1);
-            if (name == null || name.isEmpty()) continue;
-            if (names.size() == OBJECT_MAX || (bytes += encodedSize(name)) > REPLY_MAX) {
-                truncated = true;
-                break;
-            }
-            names.add(name);
+            if (name == null || name.isEmpty() || !seen.add(name)) continue;
+            if (!listing.add(name, encodedSize(name))) break;
         }
-        out.writeBoolean(truncated);
-        out.writeInt(names.size());
-        for (String name : names) text(out, name);
+        return listing;
     }
 
-    void writeObjects(DataOutputStream out, boolean includeComments) throws SQLException, IOException {
+    void writeObjects(DataOutputStream out, boolean includeComments, long cursor, boolean paging)
+            throws SQLException, IOException, Rejected {
+        if (cursor == 0) {
+            var listing = readObjects(includeComments);
+            if (nextHandle + listing.rows.size() > (long) Integer.MAX_VALUE + 1) throw new Rejected(ERROR_RANGE);
+            firstHandle = nextHandle;
+            nextHandle += listing.rows.size();
+            objects = listing;
+            objectComments = includeComments;
+        } else if (includeComments != objectComments) {
+            throw new Rejected(ERROR_INVALID);
+        }
+        writePage(out, objects, cursor, paging, (relation, index) -> {
+            var object = relation.object();
+            out.writeInt((int) (firstHandle + index));
+            text(out, object.catalog()); text(out, object.schema()); text(out, object.name()); text(out, object.type());
+            if (includeComments) text(out, relation.comment());
+        });
+    }
+
+    private Listing<Relation> readObjects(boolean includeComments) throws SQLException, Rejected {
         if (session.engine == Engine.CLICKHOUSE) {
             try (var statement = session.prepared("""
                     SELECT database AS TABLE_CAT, '' AS TABLE_SCHEM, name AS TABLE_NAME,
                            multiIf(engine = 'MaterializedView', 'MATERIALIZED VIEW', endsWith(engine, 'View'), 'VIEW', 'TABLE') AS TABLE_TYPE,
                            comment AS REMARKS
-                    FROM system.tables WHERE database = ? ORDER BY name LIMIT 1001
-                    """)) {
+                    FROM system.tables WHERE database = ? ORDER BY name LIMIT %d
+                    """.formatted(LIST_MAX + 1))) {
                 statement.setString(1, session.database());
-                try (var tables = statement.executeQuery()) { writeObjects(out, includeComments, tables, null); }
+                try (var tables = statement.executeQuery()) { return readObjects(includeComments, tables, null); }
             }
-            return;
         }
         var metadata = session.connection().getMetaData();
         String schema = switch (session.engine) {
@@ -98,38 +147,46 @@ final class Catalog {
         if (session.engine == Engine.ORACLE && (schema == null || schema.isEmpty())) throw new SQLException("No current Oracle schema");
         String schemaPattern = schema == null ? null : pattern(schema, metadata.getSearchStringEscape());
         try (var tables = metadata.getTables(catalog(), schemaPattern, "%", TYPES.toArray(String[]::new))) {
-            writeObjects(out, includeComments, tables, schema);
+            return readObjects(includeComments, tables, schema);
         }
     }
 
-    private void writeObjects(DataOutputStream out, boolean includeComments, ResultSet tables, String schema)
-            throws SQLException, IOException {
-        var next = new ArrayList<ObjectRef>();
-        var comments = new ArrayList<String>();
-        boolean more = false;
-        int bytes = 0;
+    private Listing<Relation> readObjects(boolean includeComments, ResultSet tables, String schema)
+            throws SQLException, Rejected {
+        var listing = new Listing<Relation>();
+        var seen = new HashSet<ObjectRef>();
         while (tables.next()) {
             var object = new ObjectRef(tables.getString("TABLE_CAT"), tables.getString("TABLE_SCHEM"),
                     tables.getString("TABLE_NAME"), tables.getString("TABLE_TYPE"));
             if (schema != null && !schema.equals(object.schema())) continue;
-            if (object.name() == null || object.type() == null || !TYPES.contains(object.type()) || dialect.systemObject(object)) continue;
-            if (next.size() == OBJECT_MAX) { more = true; break; }
+            if (object.name() == null || object.type() == null || !TYPES.contains(object.type()) ||
+                    dialect.systemObject(object) || !seen.add(object)) continue;
             String comment = includeComments ? singleLineComment(tables.getString("REMARKS")) : "";
-            bytes += encodedSize(object.catalog()) + encodedSize(object.schema()) + encodedSize(object.name()) + encodedSize(object.type()) + 4;
-            if (includeComments) bytes += encodedSize(comment);
-            if (bytes > REPLY_MAX - 16) { more = true; break; }
-            next.add(object);
-            if (includeComments) comments.add(comment);
+            int size = 4 + encodedSize(object.catalog()) + encodedSize(object.schema()) + encodedSize(object.name()) + encodedSize(object.type());
+            if (includeComments) size += encodedSize(comment);
+            if (!listing.add(new Relation(object, comment), size)) break;
         }
-        objects = List.copyOf(next);
-        out.writeBoolean(more);
-        out.writeInt(objects.size());
-        for (int i = 0; i < objects.size(); i++) {
-            var object = objects.get(i);
-            out.writeInt(i);
-            text(out, object.catalog()); text(out, object.schema()); text(out, object.name()); text(out, object.type());
-            if (includeComments) text(out, comments.get(i));
+        return listing;
+    }
+
+    private <T> void writePage(DataOutputStream out, Listing<T> listing, long cursor, boolean paging, WriteRow<T> row)
+            throws IOException, Rejected {
+        if (cursor != 0 && cursor != listing.next) throw new Rejected(ERROR_INVALID);
+        int start = listing.emitted, end = start, bytes = PAGE_HEADER;
+        while (end < listing.rows.size() && end - start < OBJECT_MAX) {
+            bytes += listing.rows.get(end).bytes();
+            if (bytes > REPLY_MAX) break;
+            end++;
         }
+        boolean more = end < listing.rows.size();
+        if (paging && more && lastCursor == Long.MAX_VALUE) throw new Rejected(ERROR_RANGE);
+        listing.next = paging && more ? ++lastCursor : 0;
+        // The legacy request has no cursor; report all unreturned results as truncated.
+        out.writeBoolean(paging ? !more && listing.limited : more || listing.limited);
+        if (paging) out.writeLong(listing.next);
+        out.writeInt(end - start);
+        for (int i = start; i < end; i++) row.write(listing.rows.get(i).item(), i);
+        listing.emitted = end;
     }
 
     private static String singleLineComment(String value) {
@@ -154,8 +211,9 @@ final class Catalog {
     }
 
     ObjectRef object(int handle) throws Rejected {
-        if (handle < 0 || handle >= objects.size()) throw new Rejected(ERROR_INVALID);
-        return objects.get(handle);
+        long index = handle - firstHandle;
+        if (index < 0 || index >= objects.emitted) throw new Rejected(ERROR_INVALID);
+        return objects.rows.get((int) index).item().object();
     }
 
     private static String pattern(String name, String escape) {

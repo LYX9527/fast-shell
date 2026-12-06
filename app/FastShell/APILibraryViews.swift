@@ -13,6 +13,9 @@ struct APILibrarySidebar: View {
     let run: (APICollection) -> Void
     @State private var history = false
     @State private var query = ""
+    @State private var historyPage = 0
+    @State private var unavailableHistory = false
+    private let historyPageSize = 20
     @State private var edit: APICollection?
     @State private var collapsed: Set<UUID> = []
     @State private var failure: String?
@@ -29,23 +32,18 @@ struct APILibrarySidebar: View {
                     WorkbenchAction("清空", compact: true) { clearingHistory = true }.disabled(library.history.isEmpty)
                 }
             }
-            WorkbenchField(label: localized("搜索 API"), text: $query, placeholder: localized(history ? "搜索方法或地址" : "搜索请求"), icon: "magnifyingglass")
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    if let failure = library.failure { Text(failure).foregroundStyle(PanelPalette.warning) }
-                    if history {
-                        let entries = library.history.filter { matches($0.method + " " + $0.displayLabel(locale: localized.locale)) }
-                        ForEach(entries) { entry in
-                            Button { if let request = library.request(entry.requestID)?.0 { open(request) } } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: "\(entry.method)  \(entry.displayLabel(locale: localized.locale))").lineLimit(1).truncationMode(.middle)
-                                    Text("\(entry.status) · \(entry.date.formatted(.dateTime.hour().minute().locale(localized.locale)))").foregroundStyle(PanelPalette.muted)
-                                }.frame(maxWidth: .infinity, alignment: .leading).padding(5).contentShape(Rectangle())
-                            }.buttonStyle(.plain).disabled(library.request(entry.requestID) == nil)
+            WorkbenchField(label: localized("搜索 API"), text: $query, placeholder: localized(history ? "搜索方法或主机" : "搜索请求"), icon: "magnifyingglass")
+            if let failure = library.failure { Text(failure).foregroundStyle(PanelPalette.warning) }
+            if history { historyContents }
+            else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(visibleCollectionRows) { row in
+                            switch row {
+                            case let .collection(collection, depth): collectionHeading(collection, depth: depth)
+                            case let .request(request, depth): requestRow(request, depth: depth)
+                            }
                         }
-                        if entries.isEmpty { Text("没有匹配的历史记录。") .foregroundStyle(PanelPalette.muted).padding(5) }
-                    } else {
-                        ForEach(library.collections) { collection in collectionRows(collection, depth: 0) }
                     }
                 }
             }
@@ -61,44 +59,123 @@ struct APILibrarySidebar: View {
         .alert("API 集合", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("好", role: .cancel) { failure = nil }
         } message: { Text(failure ?? "") }
+        .alert("无法恢复此历史请求", isPresented: $unavailableHistory) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("此记录只保留请求摘要。本机没有可恢复的近期草稿或已保存请求。")
+        }
+        .onChange(of: history) { query = ""; historyPage = 0 }
+        .onChange(of: query) { historyPage = 0 }
+        .onChange(of: library.history.first?.id) { historyPage = 0 }
+        .onChange(of: localized.locale) { historyPage = 0 }
     }
     @State private var clearingHistory = false
 
-    private func collectionRows(_ collection: APICollection, depth: Int) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                Button {
-                    if collapsed.contains(collection.id) { collapsed.remove(collection.id) } else { collapsed.insert(collection.id) }
-                } label: {
-                    Label(collection.name, systemImage: collapsed.contains(collection.id) ? "chevron.right" : "chevron.down")
-                        .lineLimit(1).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                WorkbenchMenuButton(label: localized("集合操作"), items: {
-                    [WorkbenchPopupItem(localized("名称、文件夹与认证…"), icon: "pencil") { edit = collection },
-                     WorkbenchPopupItem(localized("运行集合…"), icon: "play") { run(collection) },
-                     WorkbenchPopupItem(localized("导出脱敏 Postman 集合…"), icon: "square.and.arrow.up") { export(collection) }]
-                }) { Image(systemName: "ellipsis").frame(width: 19, height: 21) }.buttonStyle(.plain)
-            }
-            if !collapsed.contains(collection.id) || !query.isEmpty {
-                ForEach(collection.requests.filter { matches($0.name + " " + $0.method + " " + $0.url) }) { request in
-                    Button { open(request) } label: {
-                        HStack(spacing: 4) {
-                            Text(verbatim: request.method).font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(PanelPalette.accent).lineLimit(1).frame(width: 35, alignment: .leading)
-                            Text(verbatim: request.name).lineLimit(1)
-                            Spacer(minLength: 0)
-                        }.padding(4).background(activeID == request.id ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 4))
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityAddTraits(activeID == request.id ? .isSelected : [])
-                        .workbenchContextMenu(request.name) {
-                            [WorkbenchPopupItem(localized("打开请求"), icon: "arrow.up.right.square") { open(request) },
-                             WorkbenchPopupItem(localized("删除已保存请求…"), icon: "trash", destructive: true) { pendingRemove = request }]
-                        }
+    private var historyContents: some View {
+        let entries = library.history.filter {
+            matches($0.method + " " + $0.displayLabel(locale: localized.locale))
+        }
+        let pageCount = max(1, (entries.count + historyPageSize - 1) / historyPageSize)
+        let page = min(historyPage, pageCount - 1)
+        return VStack(spacing: 5) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(entries.dropFirst(page * historyPageSize).prefix(historyPageSize)) { entry in
+                        historyRow(entry)
+                    }
+                    if entries.isEmpty { Text("没有匹配的历史记录。").foregroundStyle(PanelPalette.muted).padding(5) }
                 }
-                if depth < 12 { ForEach(collection.folders) { folder in collectionRows(folder, depth: depth + 1) } }
+            }.id(page)
+            if pageCount > 1 {
+                HStack(spacing: 4) {
+                    WorkbenchAction("上一页", compact: true) { historyPage = page - 1 }.disabled(page == 0)
+                    Spacer(minLength: 0)
+                    Text("\(page + 1) / \(pageCount)").monospacedDigit().foregroundStyle(PanelPalette.muted)
+                    Spacer(minLength: 0)
+                    WorkbenchAction("下一页", compact: true) { historyPage = page + 1 }.disabled(page + 1 >= pageCount)
+                }
             }
-        }.padding(.leading, depth > 0 ? 7 : 2))
+        }
     }
+
+    private func historyRow(_ entry: APIHistoryEntry) -> some View {
+        let label = entry.displayLabel(locale: localized.locale)
+        let source: LocalizedStringResource = switch library.historySource(entry) {
+        case .draft: "恢复为新草稿"
+        case .saved: "打开已保存版本的副本"
+        case .unavailable: "仅摘要，无法恢复"
+        }
+        return Button {
+            if let draft = library.restore(entry) { open(draft) }
+            else { unavailableHistory = true }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: "\(entry.method)  \(label)").lineLimit(1).truncationMode(.middle)
+                Text("\(entry.status) · \(entry.date.formatted(.dateTime.month().day().hour().minute().locale(localized.locale)))")
+                    .foregroundStyle(PanelPalette.muted)
+                Text(source).font(.system(size: 10)).foregroundStyle(PanelPalette.muted).lineLimit(1)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(5).contentShape(Rectangle())
+        }.buttonStyle(.plain).help(Text(source))
+    }
+
+    private enum CollectionRow: Identifiable {
+        case collection(APICollection, Int), request(APIRequest, Int)
+        var id: UUID {
+            switch self {
+            case let .collection(collection, _): collection.id
+            case let .request(request, _): request.id
+            }
+        }
+    }
+
+    private var visibleCollectionRows: [CollectionRow] {
+        var rows: [CollectionRow] = []
+        func append(_ collection: APICollection, depth: Int) {
+            rows.append(.collection(collection, depth))
+            guard !collapsed.contains(collection.id) || !query.isEmpty else { return }
+            for request in collection.requests where matches(request.name + " " + request.method + " " + request.url) {
+                rows.append(.request(request, depth))
+            }
+            if depth < 12 {
+                for folder in collection.folders { append(folder, depth: depth + 1) }
+            }
+        }
+        for collection in library.collections { append(collection, depth: 0) }
+        return rows
+    }
+
+    private func collectionHeading(_ collection: APICollection, depth: Int) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                if collapsed.contains(collection.id) { collapsed.remove(collection.id) } else { collapsed.insert(collection.id) }
+            } label: {
+                Label(collection.name, systemImage: collapsed.contains(collection.id) ? "chevron.right" : "chevron.down")
+                    .lineLimit(1).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            WorkbenchMenuButton(label: localized("集合操作"), items: {
+                [WorkbenchPopupItem(localized("名称、文件夹与认证…"), icon: "pencil") { edit = collection },
+                 WorkbenchPopupItem(localized("运行集合…"), icon: "play") { run(collection) },
+                 WorkbenchPopupItem(localized("导出脱敏 Postman 集合…"), icon: "square.and.arrow.up") { export(collection) }]
+            }) { Image(systemName: "ellipsis").frame(width: 19, height: 21) }.buttonStyle(.plain)
+        }.padding(.leading, 2 + CGFloat(depth) * 7)
+    }
+
+    private func requestRow(_ request: APIRequest, depth: Int) -> some View {
+        Button { open(request) } label: {
+            HStack(spacing: 4) {
+                Text(verbatim: request.method).font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(PanelPalette.accent).lineLimit(1).frame(width: 35, alignment: .leading)
+                Text(verbatim: request.name).lineLimit(1)
+                Spacer(minLength: 0)
+            }.padding(4).background(activeID == request.id ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(activeID == request.id ? .isSelected : [])
+            .workbenchContextMenu(request.name) {
+                [WorkbenchPopupItem(localized("打开请求"), icon: "arrow.up.right.square") { open(request) },
+                 WorkbenchPopupItem(localized("删除已保存请求…"), icon: "trash", destructive: true) { pendingRemove = request }]
+            }.padding(.leading, 2 + CGFloat(depth) * 7)
+    }
+
     private func matches(_ value: String) -> Bool { query.isEmpty || value.localizedStandardContains(query) }
     private func attempt(_ action: () throws -> Void) { do { try action() } catch { failure = APISession.message(error, locale: localized.locale) } }
 }
@@ -133,6 +210,8 @@ struct APIPasteSheet: View {
     @State private var preview: APIInterchange.Preview?
     @State private var failure: String?
     @State private var isCollection = false
+    @State private var isCurl = false
+    @State private var revealHeaders = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -140,10 +219,24 @@ struct APIPasteSheet: View {
             if let preview {
                 let requests = preview.collection.flattened().map(\.0)
                 HStack { Text(verbatim: preview.collection.name).fontWeight(.semibold); Spacer(); Text("\(requests.count) 个请求") }
+                if isCurl, let request = requests.first, !request.headers.isEmpty {
+                    Toggle("显示 \(request.headers.count) 条请求头的原始值", isOn: $revealHeaders).toggleStyle(.checkbox)
+                    Text("请求头已保留在草稿中，其中可能包含凭据。请在发送或复制前检查。")
+                        .foregroundStyle(PanelPalette.muted)
+                }
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
+                    LazyVStack(alignment: .leading, spacing: 6) {
                         ForEach(requests.prefix(12)) { request in
                             HStack { Text(request.method).foregroundStyle(PanelPalette.accent); Text(verbatim: request.url).lineLimit(1).truncationMode(.middle) }
+                        }
+                        if isCurl, let request = requests.first {
+                            ForEach(request.headers) { header in
+                                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                    Text(verbatim: header.key).fontWeight(.medium)
+                                    if header.suppressesHeader == true { Text("cURL 请求头抑制").foregroundStyle(PanelPalette.muted) }
+                                    else if revealHeaders { Text(verbatim: header.value).textSelection(.enabled) }
+                                }
+                            }
                         }
                         ForEach(preview.warnings) { warning in
                             Label("\(warning.path)：\(localized(warning.message))", systemImage: "exclamationmark.circle").foregroundStyle(PanelPalette.warning)
@@ -176,8 +269,10 @@ struct APIPasteSheet: View {
             let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard text.utf8.count <= 512 * 1024 else { throw APIProblem(localized: "只支持 512 KiB 内的导入文本。") }
             isCollection = value.hasPrefix("{")
+            isCurl = value.lowercased().hasPrefix("curl")
+            revealHeaders = false
             if isCollection { preview = try APIInterchange.importPostman(Data(value.utf8)) }
-            else if value.lowercased().hasPrefix("curl") { preview = try APIInterchange.importCurl(value) }
+            else if isCurl { preview = try APIInterchange.importCurl(value) }
             else { preview = try APIInterchange.importPowerShell(value) }
             failure = nil; text = ""
         } catch { failure = APISession.message(error, locale: localized.locale) }

@@ -210,7 +210,8 @@ extension WorkbenchView {
         return HStack(spacing: 2) {
             Button { activate(tab.id) } label: {
                 HStack(spacing: 7) {
-                    ServerIconBadge(preset: tab.profile?.icon)
+                    if tab.dockerTarget != nil { DockerActionIcon(kind: .exec).foregroundStyle(DockerUI.ink) }
+                    else { ServerIconBadge(preset: tab.profile?.icon) }
                     Text(tab.title).lineLimit(1).truncationMode(.middle).frame(maxWidth: 148)
                     phaseMark(tab.phase)
                 }
@@ -229,7 +230,8 @@ extension WorkbenchView {
         .background(visible ? terminal : .clear, in: RoundedRectangle(cornerRadius: 5))
         .overlay(alignment: .top) {
             if visible {
-                Capsule().fill(active ? copper : hair).frame(height: 2).padding(.horizontal, 5).allowsHitTesting(false)
+                Capsule().fill(active ? (tab.dockerTarget == nil ? copper : DockerUI.ink) : hair)
+                    .frame(height: 2).padding(.horizontal, 5).allowsHitTesting(false)
             }
         }
         .workbenchContextMenu(tab.title) { tabActions(tab, pane: pane) }

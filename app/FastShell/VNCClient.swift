@@ -3,7 +3,9 @@ import Carbon.HIToolbox
 import CommonCrypto
 import Network
 import Observation
+import os
 import QuartzCore
+import Security
 import SwiftUI
 
 // MARK: - Workbench
@@ -34,10 +36,20 @@ struct VNCWorkbench: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
-            Label("VNC 连接未加密。请仅通过可信网络或加密隧道使用。", systemImage: "lock.open")
-                .font(.caption).foregroundStyle(PanelPalette.warning)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12).padding(.bottom, 8)
+            Group {
+                if session.requiresTLS {
+                    if case .connected = session.phase {
+                        Label("VNC 已使用经验证的 TLS 加密。", systemImage: "lock.shield")
+                    } else {
+                        Label("VNC 要求 TLS 并验证服务器证书。", systemImage: "lock.shield")
+                    }
+                } else {
+                    Label("VNC 连接未加密。请仅通过可信网络或加密隧道使用。", systemImage: "lock.open")
+                }
+            }
+            .font(.caption).foregroundStyle(session.requiresTLS ? PanelPalette.muted : PanelPalette.warning)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.bottom, 8)
             Rectangle().fill(PanelPalette.track).frame(height: 1).accessibilityHidden(true)
             if let frame = session.frame, let input = session.input {
                 VNCDesktopSurface(image: frame, input: input)
@@ -71,7 +83,18 @@ struct VNCWorkbench: View {
 
 private enum RFBFailure: Error, Equatable {
     case endpoint, transport, timeout, version, credentialsRequired, unsupportedSecurity
-    case authentication, protocolViolation, limit, image
+    case unsupportedTLS, tlsHandshake, authentication, protocolViolation, limit, image
+
+    static func network(_ error: NWError) -> Self {
+        switch error {
+        case .posix(.EPROTONOSUPPORT): .unsupportedTLS
+        case .posix(.EPROTO): .protocolViolation
+        case .posix(.EPROTOTYPE): .version
+        case .posix(.EACCES): .credentialsRequired
+        case .tls: .tlsHandshake
+        default: .transport
+        }
+    }
 
     var caption: LocalizedStringResource {
         switch self {
@@ -81,6 +104,8 @@ private enum RFBFailure: Error, Equatable {
         case .version: "VNC 服务器未提供受支持的 RFB 3.7 或 3.8 协议。"
         case .credentialsRequired: "VNC 服务器需要密码。请先在连接设置中配置密码。"
         case .unsupportedSecurity: "VNC 服务器未提供与当前密码设置匹配的安全类型。"
+        case .unsupportedTLS: "VNC 服务器未提供与当前密码设置匹配的 VeNCrypt 证书认证。不会回退到未加密连接。"
+        case .tlsHandshake: "VNC TLS 握手或证书验证失败。请检查证书是否受信任并与连接的主机名或 IP 匹配。"
         case .authentication: "VNC 身份验证失败。"
         case .protocolViolation: "VNC 服务器发送了无效或不受支持的消息。"
         case .limit: "VNC 服务器发送的数据超出客户端限制。"
@@ -100,6 +125,7 @@ final class VNCSession {
     private let host: String
     private let port: UInt16
     private let password: String?
+    fileprivate let requiresTLS: Bool
     fileprivate var endpoint: String { host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)" }
     fileprivate private(set) var phase: Phase = .idle
     fileprivate private(set) var frame: CGImage?
@@ -109,11 +135,12 @@ final class VNCSession {
 
     /// The workspace owns this reference. Hiding the workbench releases input but
     /// does not end the session. Pass nil only for explicitly passwordless profiles.
-    init(host: String, port: UInt16, password: String?) {
+    init(host: String, port: UInt16, password: String?, requiresTLS: Bool) {
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         self.host = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
         self.port = port
         self.password = password
+        self.requiresTLS = requiresTLS
     }
 
     deinit {
@@ -128,12 +155,11 @@ final class VNCSession {
             phase = .failed(.endpoint)
             return
         }
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: port,
-                                      using: NWParameters(tls: nil, tcp: tcp))
+        let requiresTLS = requiresTLS
+        let connection = RFBTransport.connection(host: host, port: port, requiresTLS: requiresTLS,
+                                                 hasPassword: password != nil)
         self.connection = connection
-        let client = RFBClient(connection: connection)
+        let client = RFBClient(connection: connection, requiresTLS: requiresTLS)
         phase = .connecting
         worker = Task { [weak self] in
             do {
@@ -172,7 +198,160 @@ final class VNCSession {
     }
 }
 
+// MARK: - RFB transport
+
+private enum RFBTransport {
+    static func connection(host: String, port: NWEndpoint.Port, requiresTLS: Bool, hasPassword: Bool) -> NWConnection {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let parameters = NWParameters(tls: nil, tcp: tcp)
+        if requiresTLS {
+            let expectedHost = host.hasSuffix(".") ? String(host.dropLast()) : host
+            let tls = NWProtocolTLS.Options()
+            let options = tls.securityProtocolOptions
+            sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
+            sec_protocol_options_set_peer_authentication_required(options, true)
+            if IPv4Address(expectedHost) == nil && IPv6Address(expectedHost) == nil {
+                sec_protocol_options_set_tls_server_name(options, expectedHost)
+            }
+            sec_protocol_options_set_verify_block(options, { _, peer, complete in
+                let trust = sec_trust_copy_ref(peer).takeRetainedValue()
+                let policy = SecPolicyCreateSSL(true, expectedHost as CFString)
+                guard SecTrustSetPolicies(trust, policy) == errSecSuccess else { complete(false); return }
+                complete(SecTrustEvaluateWithError(trust, nil))
+            }, DispatchQueue(label: "com.fastshell.vnc.trust"))
+
+            // TLS sits above a framer that only becomes ready after VeNCrypt
+            // accepts the X509 subtype. The application cannot write credentials
+            // to the same socket until Network.framework has established TLS.
+            let upgrade = NWProtocolFramer.Options(definition: VeNCryptFramer.definition)
+            upgrade[VeNCryptFramer.passwordOption] = hasPassword
+            parameters.defaultProtocolStack.applicationProtocols.insert(upgrade, at: 0)
+            parameters.defaultProtocolStack.applicationProtocols.insert(tls, at: 0)
+        }
+        return NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
+    }
+}
+
+private final class VeNCryptFramer: NWProtocolFramerImplementation {
+    static let label = "FastShellVeNCrypt"
+    static let definition = NWProtocolFramer.Definition(implementation: VeNCryptFramer.self)
+    static let passwordOption = "hasPassword"
+    private static let securityType: UInt8 = 19
+    private static let version: [UInt8] = [0, 2]
+    private static let x509None: UInt32 = 260
+    private static let x509VNC: UInt32 = 261
+
+    private enum Stage {
+        case banner, securityCount, securityTypes(Int), version, versionResult, subtypeCount, subtypes(Int), subtypeResult
+        case upgraded
+
+        var length: Int {
+            switch self {
+            case .banner: 12
+            case .securityCount, .versionResult, .subtypeCount, .subtypeResult: 1
+            case .securityTypes(let count): count
+            case .version: 2
+            case .subtypes(let count): count * 4
+            case .upgraded: 0
+            }
+        }
+    }
+
+    private let hasPassword: Bool
+    private var stage = Stage.banner
+
+    required init(framer: NWProtocolFramer.Instance) {
+        // Missing settings must not select a passwordless subtype.
+        hasPassword = framer.options[Self.passwordOption] as? Bool ?? true
+    }
+
+    func start(framer: NWProtocolFramer.Instance) -> NWProtocolFramer.StartResult { .willMarkReady }
+
+    func handleInput(framer: NWProtocolFramer.Instance) -> Int {
+        while stage.length > 0 {
+            let length = stage.length
+            var bytes = [UInt8]()
+            var ended = false
+            _ = framer.parseInput(minimumIncompleteLength: length, maximumLength: length) { buffer, complete in
+                ended = complete
+                guard let buffer, buffer.count == length else { return 0 }
+                bytes = Array(buffer)
+                return length
+            }
+            guard !bytes.isEmpty else {
+                if ended { return fail(framer, .ECONNRESET) }
+                return length
+            }
+            switch stage {
+            case .banner:
+                guard RFBVersion.isSupported(bytes) else { return fail(framer, .EPROTOTYPE) }
+                framer.writeOutput(data: Data(bytes))
+                stage = .securityCount
+            case .securityCount:
+                guard bytes[0] != 0 else { return fail(framer, .EPROTONOSUPPORT) }
+                stage = .securityTypes(Int(bytes[0]))
+            case .securityTypes:
+                guard bytes.contains(Self.securityType) else { return fail(framer, .EPROTONOSUPPORT) }
+                framer.writeOutput(data: Data([Self.securityType]))
+                stage = .version
+            case .version:
+                guard bytes == Self.version else { return fail(framer, .EPROTONOSUPPORT) }
+                framer.writeOutput(data: Data(Self.version))
+                stage = .versionResult
+            case .versionResult:
+                guard bytes[0] == 0 else { return fail(framer, .EPROTONOSUPPORT) }
+                stage = .subtypeCount
+            case .subtypeCount:
+                guard bytes[0] != 0 else { return fail(framer, .EPROTONOSUPPORT) }
+                stage = .subtypes(Int(bytes[0]))
+            case .subtypes:
+                let offered = stride(from: 0, to: bytes.count, by: 4).map { bytes.rfb32($0) }
+                let required = hasPassword ? Self.x509VNC : Self.x509None
+                guard offered.contains(required) else {
+                    return fail(framer, !hasPassword && offered.contains(Self.x509VNC) ? .EACCES : .EPROTONOSUPPORT)
+                }
+                var choice = Data()
+                choice.rfbAppend(required)
+                framer.writeOutput(data: choice)
+                stage = .subtypeResult
+            case .subtypeResult:
+                guard bytes[0] == 1 else { return fail(framer, .EPROTONOSUPPORT) }
+                stage = .upgraded
+                framer.passThroughInput()
+                framer.passThroughOutput()
+                framer.markReady()
+            case .upgraded:
+                break
+            }
+        }
+        return 0
+    }
+
+    private func fail(_ framer: NWProtocolFramer.Instance, _ error: POSIXErrorCode) -> Int {
+        framer.markFailed(error: .posix(error))
+        return 0
+    }
+
+    func handleOutput(framer: NWProtocolFramer.Instance, message: NWProtocolFramer.Message,
+                      messageLength: Int, isComplete: Bool) {
+        // Normal traffic bypasses this callback once the upgrade is ready.
+        framer.markFailed(error: .posix(.EPROTO))
+    }
+
+    func wakeup(framer: NWProtocolFramer.Instance) {}
+    func stop(framer: NWProtocolFramer.Instance) -> Bool { true }
+    func cleanup(framer: NWProtocolFramer.Instance) {}
+}
+
 // MARK: - RFB protocol and framebuffer
+
+private enum RFBVersion {
+    static let rfb37 = "RFB 003.007\n".utf8
+    static let rfb38 = "RFB 003.008\n".utf8
+
+    static func isSupported(_ bytes: [UInt8]) -> Bool { bytes.elementsEqual(rfb38) || bytes.elementsEqual(rfb37) }
+}
 
 private enum RFBLimit {
     static let side = 8_192
@@ -206,6 +385,7 @@ private actor RFBClient {
     enum Event: Sendable { case ready, frame(CGImage) }
 
     private let connection: NWConnection
+    private let requiresTLS: Bool
     private var buffer = Data()
     private var offset = 0
     private var endOfStream = false
@@ -213,16 +393,19 @@ private actor RFBClient {
     private var deadlineGeneration: UInt64 = 0
     private var timedOut = false
 
-    init(connection: NWConnection) { self.connection = connection }
+    init(connection: NWConnection, requiresTLS: Bool) {
+        self.connection = connection
+        self.requiresTLS = requiresTLS
+    }
 
     func run(password: String?, event: @MainActor @Sendable (Event) -> Void) async throws {
         let connection = connection
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            connection.start(queue: DispatchQueue(label: "com.fastshell.vnc.transport"))
             defer { connection.cancel() }
             do {
                 armDeadline(.seconds(15))
+                try await start()
                 var display = try await handshake(password: password)
                 try await configure()
                 try await request(display, incremental: false)
@@ -271,29 +454,49 @@ private actor RFBClient {
         }
     }
 
+    private func start() async throws {
+        let connection = connection
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let pending = OSAllocatedUnfairLock(initialState: Optional(continuation))
+            connection.stateUpdateHandler = { state in
+                let result: Result<Void, Error>
+                switch state {
+                case .ready: result = .success(())
+                case .failed(let error): result = .failure(RFBFailure.network(error))
+                case .waiting(let error):
+                    // Network.framework can report a TLS/VeNCrypt failure as
+                    // waiting for another address rather than failing the socket.
+                    let failure = RFBFailure.network(error)
+                    guard failure != .transport else { return }
+                    result = .failure(failure)
+                case .cancelled: result = .failure(CancellationError())
+                default: return
+                }
+                let continuation = pending.withLock { value in
+                    defer { value = nil }
+                    return value
+                }
+                connection.stateUpdateHandler = nil
+                continuation?.resume(with: result)
+            }
+            connection.start(queue: DispatchQueue(label: "com.fastshell.vnc.transport"))
+        }
+    }
+
     private func handshake(password: String?) async throws -> RFBFramebuffer {
-        let banner = try await read(12)
-        let is38 = banner.elementsEqual("RFB 003.008\n".utf8)
-        guard is38 || banner.elementsEqual("RFB 003.007\n".utf8) else { throw RFBFailure.version }
-        try await send(banner)
-        let count = Int(try await header(1)[0])
-        guard count > 0 else { throw RFBFailure.unsupportedSecurity }
-        let offered = try await read(count)
+        let expectsResult: Bool
+        if requiresTLS {
+            // VeNCrypt's RFB negotiation ran below TLS on this connection. Its
+            // X509 subtypes always use SecurityResult, including X509None on 3.7.
+            expectsResult = true
+        } else {
+            expectsResult = try await negotiateLegacySecurity(hasPassword: password != nil)
+        }
         if let password {
-            // A configured password, even an explicitly empty one, must never fall
-            // back to unauthenticated VNC, including after an authentication failure.
-            guard offered.contains(2) else { throw RFBFailure.unsupportedSecurity }
-            try await send(Data([2]))
             let challenge = try await read(16)
             try await send(Self.vncResponse(password: password, challenge: challenge))
-        } else {
-            guard offered.contains(1) else {
-                throw offered.contains(2) ? RFBFailure.credentialsRequired : RFBFailure.unsupportedSecurity
-            }
-            try await send(Data([1]))
         }
-        // RFB 3.7 omits SecurityResult for None; password authentication always has one.
-        if is38 || password != nil {
+        if expectsResult {
             guard try await header(4).rfb32(0) == 0 else { throw RFBFailure.authentication }
         }
         try await send(Data([1])) // ClientInit: request a shared desktop.
@@ -303,6 +506,23 @@ private actor RFBClient {
         guard nameLength <= RFBLimit.desktopName else { throw RFBFailure.limit }
         try await discard(nameLength)
         return display
+    }
+
+    private func negotiateLegacySecurity(hasPassword: Bool) async throws -> Bool {
+        let banner = try await header(12)
+        guard RFBVersion.isSupported(banner) else { throw RFBFailure.version }
+        try await send(Data(banner))
+        let count = Int(try await header(1)[0])
+        guard count > 0 else { throw RFBFailure.unsupportedSecurity }
+        let offered = try await read(count)
+        // A configured password never falls back to unauthenticated VNC.
+        let required: UInt8 = hasPassword ? 2 : 1
+        guard offered.contains(required) else {
+            throw !hasPassword && offered.contains(2) ? RFBFailure.credentialsRequired : RFBFailure.unsupportedSecurity
+        }
+        try await send(Data([required]))
+        // RFB 3.7 omits SecurityResult for legacy None.
+        return hasPassword || banner.elementsEqual(RFBVersion.rfb38)
     }
 
     private static func vncResponse(password: String, challenge: Data) throws -> Data {
@@ -407,7 +627,7 @@ private actor RFBClient {
         try Task.checkCancellation()
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             connection.send(content: bytes, completion: .contentProcessed { error in
-                if error != nil { continuation.resume(throwing: RFBFailure.transport) }
+                if let error { continuation.resume(throwing: RFBFailure.network(error)) }
                 else { continuation.resume() }
             })
         }
@@ -436,7 +656,7 @@ private actor RFBClient {
             guard !endOfStream else { throw RFBFailure.transport }
             let result = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data, Bool), Error>) in
                 connection.receive(minimumIncompleteLength: 1, maximumLength: RFBLimit.chunk) { data, _, complete, error in
-                    if error != nil { continuation.resume(throwing: RFBFailure.transport) }
+                    if let error { continuation.resume(throwing: RFBFailure.network(error)) }
                     else { continuation.resume(returning: (data ?? Data(), complete)) }
                 }
             }

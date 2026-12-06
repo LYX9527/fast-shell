@@ -29,6 +29,12 @@ final class AppUpdateCoordinator: ObservableObject {
     enum Activity { case backgroundCheck, refresh, history, download, staging, install }
     enum DownloadStatus { case saved, failed, invalid, installLocation, installFailed, incompatible, systemPolicy }
 
+    struct ReleaseHistoryPage {
+        let number: Int
+        let releases: [GitHubUpdateRelease]
+        let nextPage: Int?
+    }
+
     let running: RunningBuild
     // A writable key path lets both toggles share state without converting an actor-isolated
     // method reference to Binding's generic setter (which crashes Swift 6.3.3 IRGen).
@@ -43,16 +49,23 @@ final class AppUpdateCoordinator: ObservableObject {
     @Published private(set) var latest: GitHubUpdateRelease?
     @Published private(set) var checkedAt: Date?
     @Published private(set) var checkFailed = false
-    @Published private(set) var releases: [GitHubUpdateRelease] = []
-    @Published private(set) var historyLoaded = false
+    @Published private(set) var history: ReleaseHistoryPage?
+    @Published private(set) var isLoadingHistory = false
     @Published private var failedHistoryPage: Int?
-    var historyFailed: Bool { failedHistoryPage != nil }
-    @Published private(set) var nextPage: Int?
+    var historyFailurePage: Int? {
+        guard let failedHistoryPage, failedHistoryPage == 1 || failedHistoryPage == history?.nextPage else { return nil }
+        return failedHistoryPage
+    }
     @Published private(set) var downloadStatus: DownloadStatus?
     @Published private(set) var preparedVersion: String?
     @Published private(set) var offersManualSave = false
 
     var isBusy: Bool { activity != nil }
+    var canGoToNextHistoryPage: Bool {
+        guard let next = history?.nextPage else { return false }
+        // Cached pages remain browsable, but a failed load must be retried before extending the sequence.
+        return historyCache[next] != nil || historyFailurePage == nil
+    }
     var isReplacingApplication: Bool { activity == .install && replaced == nil }
     var hasNewerRelease: Bool {
         guard let latest, let installed = running.version else { return false }
@@ -73,6 +86,7 @@ final class AppUpdateCoordinator: ObservableObject {
     private var replaced: MacUpdateInstaller.Prepared?
     private var scheduler: Task<Void, Never>?
     private var pending: GitHubUpdateRelease?
+    private var historyCache: [Int: ReleaseHistoryPage] = [:]
     private var historyRequested = false
     private var shuttingDown = false
     private var finishDeferredTermination: (() -> Void)?
@@ -124,7 +138,7 @@ final class AppUpdateCoordinator: ObservableObject {
     }
 
     func loadSettings() {
-        if !historyLoaded && !historyFailed { refresh() }
+        if history == nil && failedHistoryPage == nil { refresh() }
     }
 
     func refresh() {
@@ -135,12 +149,22 @@ final class AppUpdateCoordinator: ObservableObject {
         beginCheck(interactive: true)
     }
 
-    func loadMore() {
-        if let nextPage { requestHistory(page: nextPage) }
+    func previousHistoryPage() {
+        guard !isBusy, !shuttingDown, let history, let previous = historyCache[history.number - 1] else { return }
+        self.history = previous
+    }
+
+    func nextHistoryPage() {
+        guard !isBusy, !shuttingDown, canGoToNextHistoryPage, let next = history?.nextPage else { return }
+        if let cached = historyCache[next] {
+            history = cached
+        } else {
+            requestHistory(page: next)
+        }
     }
 
     func retryHistory() {
-        if let failedHistoryPage { requestHistory(page: failedHistoryPage) }
+        if let historyFailurePage { requestHistory(page: historyFailurePage) }
     }
 
     private func requestHistory(page: Int) {
@@ -199,13 +223,17 @@ final class AppUpdateCoordinator: ObservableObject {
     }
 
     private func fetchHistory(page: Int) async {
+        isLoadingHistory = true
+        defer { isLoadingHistory = false }
         do {
             let result = try await client.history(page: page)
-            var seen = Set<String>()
-            let combined = (page == 1 ? [] : releases) + result.releases
-            releases = combined.filter { seen.insert($0.id).inserted }.sorted { $0.version > $1.version }
-            historyLoaded = true
-            nextPage = result.nextPage
+            // Replace the cached page sequence only after page one succeeds.
+            if page == 1 { historyCache.removeAll() }
+            var seen = Set(historyCache.values.flatMap { $0.releases.map(\.id) })
+            let releases = result.releases.filter { seen.insert($0.id).inserted }.sorted { $0.version > $1.version }
+            let snapshot = ReleaseHistoryPage(number: page, releases: releases, nextPage: result.nextPage)
+            historyCache[page] = snapshot
+            history = snapshot
             failedHistoryPage = nil
         } catch { failedHistoryPage = page }
     }

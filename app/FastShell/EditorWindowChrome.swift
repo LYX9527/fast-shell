@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @MainActor
-func configureSFTPTextChrome(_ window: NSWindow) {
+func configureEditorWindowChrome(_ window: NSWindow) {
     // Leave the titled frame in place: AppKit owns the outer rim, corner mask,
     // shadow and resize hit testing, including their changes across macOS versions.
     window.styleMask.formUnion([.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
@@ -20,7 +20,7 @@ func configureSFTPTextChrome(_ window: NSWindow) {
 }
 
 @MainActor
-struct SFTPTextWindowChrome<Content: View>: View {
+struct EditorWindowChrome<Content: View>: View {
     @MainActor
     private final class WindowReference {
         weak var window: NSWindow?
@@ -31,12 +31,15 @@ struct SFTPTextWindowChrome<Content: View>: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.locale) private var locale
     private let windowReference: WindowReference
-    private let fileName: String
+    private let title: (Locale) -> String
+    private let caption: String?
     private let content: Content
 
-    init(window: NSWindow, fileName: String, @ViewBuilder content: () -> Content) {
+    init(window: NSWindow, title: @escaping (Locale) -> String, caption: String? = nil,
+         @ViewBuilder content: () -> Content) {
         windowReference = WindowReference(window)
-        self.fileName = fileName
+        self.title = title
+        self.caption = caption
         self.content = content()
     }
 
@@ -52,18 +55,18 @@ struct SFTPTextWindowChrome<Content: View>: View {
         .background(PanelPalette.surface)
         .ignoresSafeArea(.container, edges: .top)
         .onChange(of: locale, initial: true) {
-            windowReference.window?.title = WorkbenchLocalization.string("远端文本编辑 — \(fileName)", locale: locale)
+            windowReference.window?.title = title(locale)
         }
     }
 
     private var titleStrip: some View {
-        SFTPTextTitleDragRegion()
+        EditorWindowTitleDragRegion()
             .accessibilityHidden(true)
             .frame(maxWidth: .infinity)
             .frame(height: 36)
             .overlay {
                 HStack(spacing: 8) {
-                    Text(verbatim: fileName)
+                    Text(verbatim: caption ?? title(locale))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(PanelPalette.ink)
                         .lineLimit(1)
@@ -96,13 +99,13 @@ struct SFTPTextWindowChrome<Content: View>: View {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .semibold))
         }
-        .buttonStyle(SFTPTextChromeButtonStyle(tint: tint))
+        .buttonStyle(EditorWindowChromeButtonStyle(tint: tint))
         .accessibilityLabel(Text(label))
         .help(Text(label))
     }
 }
 
-private struct SFTPTextChromeButtonStyle: ButtonStyle {
+private struct EditorWindowChromeButtonStyle: ButtonStyle {
     let tint: Color
     @Environment(\.isFocused) private var isFocused
     @State private var hovering = false
@@ -124,7 +127,7 @@ private struct SFTPTextChromeButtonStyle: ButtonStyle {
     }
 }
 
-private struct SFTPTextTitleDragRegion: NSViewRepresentable {
+private struct EditorWindowTitleDragRegion: NSViewRepresentable {
     func makeNSView(context: Context) -> DragView { DragView(frame: .zero) }
     func updateNSView(_ view: DragView, context: Context) {}
 

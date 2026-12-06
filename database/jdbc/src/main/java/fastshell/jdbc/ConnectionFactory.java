@@ -81,130 +81,9 @@ final class ConnectionFactory {
     static Connection open(Engine engine, String host, int port, String database, String user, String password, int tls, X509Certificate ca)
             throws SQLException, Rejected {
         if (tls == TLS_MYSQL_ENCRYPT_ONLY && engine != Engine.MYSQL) throw new Rejected(ERROR_INVALID);
-        String url;
         var properties = new Properties();
-        if (engine == Engine.SQLITE) {
-            try {
-                Path path = Path.of(database);
-                if (!path.isAbsolute() || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) throw new Rejected(ERROR_CONNECT);
-                try (var file = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
-                    byte[] header = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
-                    if (!Arrays.equals(header, file.readNBytes(header.length))) throw new Rejected(ERROR_CONNECT);
-                }
-                // Generate the URI locally; caller-provided ?/#/% characters are encoded as filename bytes.
-                url = "jdbc:sqlite:" + path.toUri().toASCIIString() + "?mode=ro";
-                properties.setProperty("open_mode", "65"); // SQLITE_OPEN_READONLY | SQLITE_OPEN_URI
-                properties.setProperty("enable_load_extension", "false");
-                properties.setProperty("busy_timeout", "2500");
-            } catch (IOException | InvalidPathException ex) { throw new Rejected(ERROR_CONNECT); }
-        } else {
-            if (port == 0 || user.isBlank() || !validHost(host)
-                    || (tls != TLS_VERIFY && tls != TLS_LOOPBACK_PLAINTEXT && tls != TLS_MYSQL_ENCRYPT_ONLY && tls != TLS_AUTOMATIC)) {
-                throw new Rejected(ERROR_INVALID);
-            }
-            boolean local = tls == TLS_LOOPBACK_PLAINTEXT;
-            if (local && !Set.of("127.0.0.1", "::1").contains(host)) throw new Rejected(ERROR_INVALID);
-            if (engine.importedDriver()) validateImported(engine, host, database, user, tls, ca);
-            properties.setProperty("user", user);
-            properties.setProperty("password", password);
-            String endpoint = (host.contains(":") ? "[" + host + "]" : host) + ":" + port;
-            // PostgreSQL needs a database even for server discovery; do not fall back to other databases.
-            switch (engine) {
-                case POSTGRES -> {
-                    url = "jdbc:postgresql://" + endpoint + "/" + percentEncode(database.isEmpty() ? "postgres" : database);
-                    properties.setProperty("sslmode", switch (tls) {
-                        case TLS_LOOPBACK_PLAINTEXT -> "disable";
-                        case TLS_AUTOMATIC -> "prefer";
-                        default -> "verify-full";
-                    });
-                    if (ca != null) {
-                        // The pinned factory uses this one PKIX anchor; pgJDBC still checks the endpoint in verify-full.
-                        properties.setProperty("sslfactory", "org.postgresql.ssl.SingleCertValidatingFactory");
-                        properties.setProperty("sslfactoryarg", pem(ca));
-                    } else if (tls == TLS_VERIFY) {
-                        properties.setProperty("sslfactory", "org.postgresql.ssl.DefaultJavaSSLFactory");
-                    }
-                    properties.setProperty("connectTimeout", "8");
-                    properties.setProperty("socketTimeout", "20");
-                    properties.setProperty("gssEncMode", "disable");
-                }
-                case MYSQL -> {
-                    url = "jdbc:mysql://" + endpoint + "/" + (database.isEmpty() ? "" : percentEncode(database));
-                    properties.setProperty("sslMode", switch (tls) {
-                        case TLS_LOOPBACK_PLAINTEXT -> "DISABLED";
-                        case TLS_MYSQL_ENCRYPT_ONLY -> "REQUIRED";
-                        case TLS_AUTOMATIC -> "PREFERRED";
-                        default -> "VERIFY_IDENTITY";
-                    });
-                    // A default MySQL account may require RSA key retrieval for full authentication without TLS.
-                    // This opt-in is reachable only with an explicit literal loopback endpoint.
-                    properties.setProperty("allowPublicKeyRetrieval", Boolean.toString(local));
-                    properties.setProperty("allowMultiQueries", "false");
-                    properties.setProperty("allowLoadLocalInfile", "false");
-                    properties.setProperty("allowUrlInLocalInfile", "false");
-                    properties.setProperty("autoDeserialize", "false");
-                    properties.setProperty("connectTimeout", "8000");
-                    properties.setProperty("socketTimeout", "20000");
-                }
-                case MARIADB -> {
-                    // Unlike the others MariaDB's URL parser does not consistently decode escaped catalog names.
-                    url = "jdbc:mariadb://" + endpoint + "/";
-                    properties.setProperty("sslMode", switch (tls) {
-                        case TLS_LOOPBACK_PLAINTEXT -> "disable";
-                        case TLS_AUTOMATIC -> "trust";
-                        default -> "verify-full";
-                    });
-                    if (ca != null) {
-                        // With an explicit anchor the pinned driver uses normal PKIX, not its ephemeral-cert path.
-                        properties.setProperty("serverSslCert", pem(ca));
-                        properties.setProperty("fallbackToSystemTrustStore", "false");
-                    }
-                    properties.setProperty("allowLocalInfile", "false");
-                    properties.setProperty("allowMultiQueries", "false");
-                    properties.setProperty("connectTimeout", "8000");
-                    properties.setProperty("socketTimeout", "20000");
-                }
-                case SQLSERVER -> {
-                    // The Microsoft JDBC URL parser uses semicolon-delimited properties. Keep the database and credentials out of it.
-                    url = "jdbc:sqlserver://" + (host.contains(":") ? "" : endpoint);
-                    if (host.contains(":")) {
-                        properties.setProperty("serverName", host);
-                        properties.setProperty("portNumber", Integer.toString(port));
-                    }
-                    properties.setProperty("databaseName", database);
-                    properties.setProperty("encrypt", Boolean.toString(!local));
-                    properties.setProperty("trustServerCertificate", "false");
-                    properties.setProperty("loginTimeout", "8");
-                    properties.setProperty("socketTimeout", "20000");
-                }
-                case ORACLE -> {
-                    // A service name only: never accept a SID URL, TNS alias or caller-provided Oracle Net descriptor.
-                    String protocol = local ? "TCP" : "TCPS";
-                    url = "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=" + protocol + ")(HOST=" + host +
-                            ")(PORT=" + port + "))(CONNECT_DATA=(SERVICE_NAME=" + database + "))" +
-                            (local ? "" : "(SECURITY=(SSL_SERVER_DN_MATCH=YES))") + ")";
-                    properties.setProperty("oracle.net.ssl_server_dn_match", "true");
-                    properties.setProperty("oracle.net.CONNECT_TIMEOUT", "8000");
-                    properties.setProperty("oracle.jdbc.ReadTimeout", "20000");
-                }
-                case CLICKHOUSE -> {
-                    // The shaded ClickHouse JDBC v2 driver uses HTTP(S), not the native TCP protocol.
-                    url = "jdbc:clickhouse:" + (local ? "http" : "https") + "://" + endpoint + "/" + database;
-                    properties.setProperty("sslmode", "strict");
-                    properties.setProperty("connection_timeout", "8000");
-                    properties.setProperty("socket_timeout", "20000");
-                    properties.setProperty("clickhouse.jdbc.v1", "false");
-                }
-                case DM -> url = "jdbc:dm://" + endpoint;
-                case KINGBASE -> {
-                    url = "jdbc:kingbase8://" + endpoint + "/" + database;
-                    properties.setProperty("sslmode", "disable");
-                    properties.setProperty("connectTimeout", "8");
-                    properties.setProperty("socketTimeout", "20");
-                }
-                default -> throw new Rejected(ERROR_INVALID);
-            }
-        }
+        String url = engine == Engine.SQLITE ? sqliteUrl(database, properties)
+                : networkUrl(engine, host, port, database, user, password, tls, ca, properties);
         Path trustStore = null;
         Connection opened = null;
         boolean accepted = false;
@@ -216,26 +95,11 @@ final class ConnectionFactory {
                 properties.setProperty("trustCertificateKeyStorePassword", CA_STORE_PASSWORD);
                 properties.setProperty("fallbackToSystemTrustStore", "false");
             }
-            Driver driver;
-            try { driver = Class.forName(engine.driverClass).asSubclass(Driver.class).getDeclaredConstructor().newInstance(); }
-            catch (ReflectiveOperationException | ClassCastException ex) { throw new Rejected(ERROR_DRIVER); }
-            try {
-                opened = driver.connect(url, properties);
-            } catch (SQLException ex) {
-                // MariaDB has no TLS preference mode. Only retry a greeting that explicitly lacked TLS,
-                // not a TLS or authentication failure after the exchange began.
-                if (engine != Engine.MARIADB || tls != TLS_AUTOMATIC || !missingMariaDbTls(ex)) throw ex;
-                properties.setProperty("sslMode", "disable");
-                opened = driver.connect(url, properties);
-            }
+            Driver driver = loadDriver(engine);
+            opened = engine == Engine.MARIADB ? connectMariaDb(driver, url, properties, tls)
+                    : driver.connect(url, properties);
             if (opened == null) throw new Rejected(ERROR_DRIVER);
-            if (engine == Engine.MARIADB && !database.isEmpty()) opened.setCatalog(database);
-            if (engine == Engine.SQLITE) try (Statement statement = opened.createStatement()) {
-                statement.execute("PRAGMA query_only = ON");
-                statement.execute("PRAGMA trusted_schema = OFF");
-                statement.execute("PRAGMA temp_store = MEMORY");
-                try (ResultSet schema = statement.executeQuery("SELECT count(*) FROM sqlite_schema")) { schema.next(); }
-            }
+            initializeConnection(engine, opened, database);
             if (!opened.isValid(8)) throw new Rejected(ERROR_CONNECT);
             accepted = true;
             return opened;
@@ -250,6 +114,181 @@ final class ConnectionFactory {
             properties.remove("password");
             deleteTrustStore(trustStore);
             if (opened != null && !accepted) try { opened.close(); } catch (SQLException ignored) { }
+        }
+    }
+
+    private static String sqliteUrl(String database, Properties properties) throws Rejected {
+        try {
+            Path path = Path.of(database);
+            if (!path.isAbsolute() || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) throw new Rejected(ERROR_CONNECT);
+            try (var file = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] header = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
+                if (!Arrays.equals(header, file.readNBytes(header.length))) throw new Rejected(ERROR_CONNECT);
+            }
+            // Generate the URI locally; caller-provided ?/#/% characters are encoded as filename bytes.
+            String url = "jdbc:sqlite:" + path.toUri().toASCIIString() + "?mode=ro";
+            properties.setProperty("open_mode", "65"); // SQLITE_OPEN_READONLY | SQLITE_OPEN_URI
+            properties.setProperty("enable_load_extension", "false");
+            properties.setProperty("busy_timeout", "2500");
+            return url;
+        } catch (IOException | InvalidPathException ex) { throw new Rejected(ERROR_CONNECT); }
+    }
+
+    private static String networkUrl(Engine engine, String host, int port, String database, String user, String password,
+                                     int tls, X509Certificate ca, Properties properties) throws Rejected {
+        if (port == 0 || user.isBlank() || !validHost(host)
+                || (tls != TLS_VERIFY && tls != TLS_LOOPBACK_PLAINTEXT && tls != TLS_MYSQL_ENCRYPT_ONLY && tls != TLS_AUTOMATIC)) {
+            throw new Rejected(ERROR_INVALID);
+        }
+        boolean local = tls == TLS_LOOPBACK_PLAINTEXT;
+        if (local && !Set.of("127.0.0.1", "::1").contains(host)) throw new Rejected(ERROR_INVALID);
+        if (engine.importedDriver()) validateImported(engine, host, database, user, tls, ca);
+        properties.setProperty("user", user);
+        properties.setProperty("password", password);
+        String endpoint = (host.contains(":") ? "[" + host + "]" : host) + ":" + port;
+        return switch (engine) {
+            case POSTGRES -> postgresUrl(endpoint, database, tls, ca, properties);
+            case MYSQL -> mysqlUrl(endpoint, database, tls, properties);
+            case MARIADB -> mariaDbUrl(endpoint, tls, ca, properties);
+            case SQLSERVER -> sqlServerUrl(host, port, endpoint, database, local, properties);
+            case ORACLE -> oracleUrl(host, port, database, local, properties);
+            case CLICKHOUSE -> clickHouseUrl(endpoint, database, local, properties);
+            case DM -> "jdbc:dm://" + endpoint;
+            case KINGBASE -> kingbaseUrl(endpoint, database, properties);
+            case SQLITE -> throw new Rejected(ERROR_INVALID);
+        };
+    }
+
+    private static String postgresUrl(String endpoint, String database, int tls, X509Certificate ca, Properties properties)
+            throws Rejected {
+        // PostgreSQL needs a database even for server discovery; do not fall back to other databases.
+        String url = "jdbc:postgresql://" + endpoint + "/" + percentEncode(database.isEmpty() ? "postgres" : database);
+        properties.setProperty("sslmode", switch (tls) {
+            case TLS_LOOPBACK_PLAINTEXT -> "disable";
+            case TLS_AUTOMATIC -> "prefer";
+            default -> "verify-full";
+        });
+        if (ca != null) {
+            // The pinned factory uses this one PKIX anchor; pgJDBC still checks the endpoint in verify-full.
+            properties.setProperty("sslfactory", "org.postgresql.ssl.SingleCertValidatingFactory");
+            properties.setProperty("sslfactoryarg", pem(ca));
+        } else if (tls == TLS_VERIFY) {
+            properties.setProperty("sslfactory", "org.postgresql.ssl.DefaultJavaSSLFactory");
+        }
+        properties.setProperty("connectTimeout", "8");
+        properties.setProperty("socketTimeout", "20");
+        properties.setProperty("gssEncMode", "disable");
+        return url;
+    }
+
+    private static String mysqlUrl(String endpoint, String database, int tls, Properties properties) {
+        String url = "jdbc:mysql://" + endpoint + "/" + (database.isEmpty() ? "" : percentEncode(database));
+        properties.setProperty("sslMode", switch (tls) {
+            case TLS_LOOPBACK_PLAINTEXT -> "DISABLED";
+            case TLS_MYSQL_ENCRYPT_ONLY -> "REQUIRED";
+            case TLS_AUTOMATIC -> "PREFERRED";
+            default -> "VERIFY_IDENTITY";
+        });
+        // A default MySQL account may require RSA key retrieval for full authentication without TLS.
+        // This opt-in is reachable only with an explicit literal loopback endpoint.
+        properties.setProperty("allowPublicKeyRetrieval", Boolean.toString(tls == TLS_LOOPBACK_PLAINTEXT));
+        properties.setProperty("allowMultiQueries", "false");
+        properties.setProperty("allowLoadLocalInfile", "false");
+        properties.setProperty("allowUrlInLocalInfile", "false");
+        properties.setProperty("autoDeserialize", "false");
+        properties.setProperty("connectTimeout", "8000");
+        properties.setProperty("socketTimeout", "20000");
+        return url;
+    }
+
+    private static String mariaDbUrl(String endpoint, int tls, X509Certificate ca, Properties properties) throws Rejected {
+        // Unlike the others MariaDB's URL parser does not consistently decode escaped catalog names.
+        String url = "jdbc:mariadb://" + endpoint + "/";
+        properties.setProperty("sslMode", switch (tls) {
+            case TLS_LOOPBACK_PLAINTEXT -> "disable";
+            case TLS_AUTOMATIC -> "trust";
+            default -> "verify-full";
+        });
+        if (ca != null) {
+            // With an explicit anchor the pinned driver uses normal PKIX, not its ephemeral-cert path.
+            properties.setProperty("serverSslCert", pem(ca));
+            properties.setProperty("fallbackToSystemTrustStore", "false");
+        }
+        properties.setProperty("allowLocalInfile", "false");
+        properties.setProperty("allowMultiQueries", "false");
+        properties.setProperty("connectTimeout", "8000");
+        properties.setProperty("socketTimeout", "20000");
+        return url;
+    }
+
+    private static String sqlServerUrl(String host, int port, String endpoint, String database, boolean local, Properties properties) {
+        // The Microsoft JDBC URL parser uses semicolon-delimited properties. Keep the database and credentials out of it.
+        boolean ipv6 = host.contains(":");
+        String url = "jdbc:sqlserver://" + (ipv6 ? "" : endpoint);
+        if (ipv6) {
+            properties.setProperty("serverName", host);
+            properties.setProperty("portNumber", Integer.toString(port));
+        }
+        properties.setProperty("databaseName", database);
+        properties.setProperty("encrypt", Boolean.toString(!local));
+        properties.setProperty("trustServerCertificate", "false");
+        properties.setProperty("loginTimeout", "8");
+        properties.setProperty("socketTimeout", "20000");
+        return url;
+    }
+
+    private static String oracleUrl(String host, int port, String database, boolean local, Properties properties) {
+        // A service name only: never accept a SID URL, TNS alias or caller-provided Oracle Net descriptor.
+        String protocol = local ? "TCP" : "TCPS";
+        String url = "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=" + protocol + ")(HOST=" + host +
+                ")(PORT=" + port + "))(CONNECT_DATA=(SERVICE_NAME=" + database + "))" +
+                (local ? "" : "(SECURITY=(SSL_SERVER_DN_MATCH=YES))") + ")";
+        properties.setProperty("oracle.net.ssl_server_dn_match", "true");
+        properties.setProperty("oracle.net.CONNECT_TIMEOUT", "8000");
+        properties.setProperty("oracle.jdbc.ReadTimeout", "20000");
+        return url;
+    }
+
+    private static String clickHouseUrl(String endpoint, String database, boolean local, Properties properties) {
+        // The shaded ClickHouse JDBC v2 driver uses HTTP(S), not the native TCP protocol.
+        properties.setProperty("sslmode", "strict");
+        properties.setProperty("connection_timeout", "8000");
+        properties.setProperty("socket_timeout", "20000");
+        properties.setProperty("clickhouse.jdbc.v1", "false");
+        return "jdbc:clickhouse:" + (local ? "http" : "https") + "://" + endpoint + "/" + database;
+    }
+
+    private static String kingbaseUrl(String endpoint, String database, Properties properties) {
+        properties.setProperty("sslmode", "disable");
+        properties.setProperty("connectTimeout", "8");
+        properties.setProperty("socketTimeout", "20");
+        return "jdbc:kingbase8://" + endpoint + "/" + database;
+    }
+
+    private static Driver loadDriver(Engine engine) throws Rejected {
+        try { return Class.forName(engine.driverClass).asSubclass(Driver.class).getDeclaredConstructor().newInstance(); }
+        catch (ReflectiveOperationException | ClassCastException ex) { throw new Rejected(ERROR_DRIVER); }
+    }
+
+    private static Connection connectMariaDb(Driver driver, String url, Properties properties, int tls) throws SQLException {
+        try {
+            return driver.connect(url, properties);
+        } catch (SQLException ex) {
+            // MariaDB has no TLS preference mode. Only retry a greeting that explicitly lacked TLS,
+            // not a TLS or authentication failure after the exchange began.
+            if (tls != TLS_AUTOMATIC || !missingMariaDbTls(ex)) throw ex;
+            properties.setProperty("sslMode", "disable");
+            return driver.connect(url, properties);
+        }
+    }
+
+    private static void initializeConnection(Engine engine, Connection opened, String database) throws SQLException {
+        if (engine == Engine.MARIADB && !database.isEmpty()) opened.setCatalog(database);
+        if (engine == Engine.SQLITE) try (Statement statement = opened.createStatement()) {
+            statement.execute("PRAGMA query_only = ON");
+            statement.execute("PRAGMA trusted_schema = OFF");
+            statement.execute("PRAGMA temp_store = MEMORY");
+            try (ResultSet schema = statement.executeQuery("SELECT count(*) FROM sqlite_schema")) { schema.next(); }
         }
     }
 

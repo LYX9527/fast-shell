@@ -154,6 +154,7 @@ actor GitHubUpdates {
 
     private static let releasesURL = URL(string: "https://api.github.com/repos/LYX9527/fast-shell/releases")!
     private static let historyPageSize = 20
+    private static let lastHistoryPage = 100
     private let session: URLSession
 
     init(configuration: URLSessionConfiguration = .ephemeral) {
@@ -166,7 +167,7 @@ actor GitHubUpdates {
         session = URLSession(configuration: configuration, delegate: UpdateRedirectPolicy(), delegateQueue: nil)
     }
 
-    private func stream(_ url: URL, maxSize: Int, accept: String) async throws -> (URLSession.AsyncBytes, Int64, Int) {
+    private func stream(_ url: URL, maxSize: Int, accept: String) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
         guard UpdateRedirectPolicy.allows(url) else { throw UpdateError.network }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue(accept, forHTTPHeaderField: "Accept")
@@ -180,20 +181,25 @@ actor GitHubUpdates {
             bytes.task.cancel()
             throw UpdateError.responseTooLarge
         }
-        return (bytes, response.expectedContentLength, http.statusCode)
+        return (bytes, http)
     }
 
-    private func read(_ url: URL, maxSize: Int, accept: String, missingAllowed: Bool = false) async throws -> Data? {
-        let (stream, _, status) = try await stream(url, maxSize: maxSize, accept: accept)
+    private func readResponse(_ url: URL, maxSize: Int, accept: String, missingAllowed: Bool = false) async throws
+        -> (data: Data, response: HTTPURLResponse)? {
+        let (stream, response) = try await stream(url, maxSize: maxSize, accept: accept)
         defer { stream.task.cancel() }
-        if missingAllowed && status == 404 { return nil }
-        guard status == 200 else { throw UpdateError.network }
+        if missingAllowed && response.statusCode == 404 { return nil }
+        guard response.statusCode == 200 else { throw UpdateError.network }
         var data = Data()
         for try await byte in stream {
             guard data.count < maxSize else { throw UpdateError.responseTooLarge }
             data.append(byte)
         }
-        return data
+        return (data, response)
+    }
+
+    private func read(_ url: URL, maxSize: Int, accept: String, missingAllowed: Bool = false) async throws -> Data? {
+        try await readResponse(url, maxSize: maxSize, accept: accept, missingAllowed: missingAllowed)?.data
     }
 
     func latest() async throws -> GitHubUpdateRelease? {
@@ -203,16 +209,26 @@ actor GitHubUpdates {
     }
 
     func history(page: Int) async throws -> HistoryPage {
-        guard (1...100).contains(page), var components = URLComponents(url: Self.releasesURL, resolvingAgainstBaseURL: false) else {
+        guard (1...Self.lastHistoryPage).contains(page),
+              var components = URLComponents(url: Self.releasesURL, resolvingAgainstBaseURL: false) else {
             throw UpdateError.network
         }
         components.queryItems = [URLQueryItem(name: "per_page", value: String(Self.historyPageSize)),
                                  URLQueryItem(name: "page", value: String(page))]
         guard let url = components.url,
-              let data = try await read(url, maxSize: 4 * 1_048_576, accept: "application/vnd.github+json") else { throw UpdateError.network }
-        let response = try GitHubUpdateRelease.history(metadata: data)
-        return HistoryPage(releases: response.releases,
-                           nextPage: response.rawCount == Self.historyPageSize && page < 100 ? page + 1 : nil)
+              let result = try await readResponse(url, maxSize: 4 * 1_048_576, accept: "application/vnd.github+json") else {
+            throw UpdateError.network
+        }
+        let metadata = try GitHubUpdateRelease.history(metadata: result.data)
+        guard metadata.rawCount <= Self.historyPageSize else { throw UpdateError.network }
+        // Use the relation as a continuation flag only. Never request a URL from a Link header.
+        let hasNext = result.response.value(forHTTPHeaderField: "Link")?.split(separator: ",").contains { link in
+            guard let endOfURL = link.firstIndex(of: ">") else { return false }
+            return link.suffix(from: link.index(after: endOfURL)).split(separator: ";").contains {
+                $0.trimmingCharacters(in: .whitespaces) == #"rel="next""#
+            }
+        } ?? false
+        return HistoryPage(releases: metadata.releases, nextPage: hasNext && page < Self.lastHistoryPage ? page + 1 : nil)
     }
 
     func manifest(for release: GitHubUpdateRelease, publicKey: Data,
@@ -227,9 +243,10 @@ actor GitHubUpdates {
 
     func download(_ manifest: SignedUpdateManifest, for release: GitHubUpdateRelease) async throws -> VerifiedDownload {
         let url = try release.assetURL(manifest.asset)
-        let (stream, expected, status) = try await stream(url, maxSize: manifest.size, accept: "application/octet-stream")
+        let (stream, response) = try await stream(url, maxSize: manifest.size, accept: "application/octet-stream")
         defer { stream.task.cancel() }
-        guard status == 200, expected == -1 || expected == Int64(manifest.size) else { throw UpdateError.invalidPackage }
+        let expected = response.expectedContentLength
+        guard response.statusCode == 200, expected == -1 || expected == Int64(manifest.size) else { throw UpdateError.invalidPackage }
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appending(path: "FastShell-update-\(UUID().uuidString)", directoryHint: .isDirectory)
         try manager.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

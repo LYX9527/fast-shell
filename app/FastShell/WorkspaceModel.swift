@@ -45,6 +45,7 @@ final class WorkspaceModel: ObservableObject {
     }
     var bridge: CoreBridge?
     var terminalSessions: [UInt64: TerminalConnectorSession] = [:]
+    var dockerLogWindows: [UInt64: DockerLogsWindow] = [:]
     var sequence = 0
     var pending: [UInt64: [UInt8]] = [:]
     var afterShutdown: (() -> Void)?

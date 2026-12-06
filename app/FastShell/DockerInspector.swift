@@ -175,6 +175,7 @@ struct DockerInspector: View {
 
     let model: WorkspaceModel
     let session: UInt64
+    let windowID: UUID
     let host: String
     let docker: DockerInspectorSession
     let isCurrent: @MainActor () -> Bool
@@ -248,27 +249,51 @@ struct DockerInspector: View {
     private func row(_ container: DockerContainer) -> some View {
         let selected = docker.selectedID == container.id
         let status = container.status.isEmpty ? localized(container.state.caption) : container.status
-        return Button { docker.toggle(container.id, model: model, session: session) } label: {
-            HStack(alignment: .top, spacing: 7) {
-                Image(systemName: selected ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(PanelPalette.accent).frame(width: 9, height: 14).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: container.name).fontWeight(selected ? .semibold : .medium).lineLimit(1).truncationMode(.middle)
-                    HStack(spacing: 8) {
-                        if !container.createdAge.isEmpty {
-                            Text("创建：\(container.createdAge)").foregroundStyle(PanelPalette.muted).layoutPriority(1)
-                        }
-                        Spacer(minLength: 0)
-                        Text(verbatim: status)
-                            .foregroundStyle(container.state == .running ? PanelPalette.good : PanelPalette.muted)
-                    }.font(.system(size: 10)).lineLimit(1)
-                }
-            }.padding(.horizontal, 8).padding(.vertical, 6).contentShape(Rectangle())
-        }
-        .buttonStyle(WorkbenchButton(ink: PanelPalette.ink, fill: selected ? PanelPalette.selected : .clear))
-        .help("\(container.name)\n创建：\(container.createdAge)\n状态：\(status)")
-        .accessibilityHint(selected ? "收起容器详情" : "展开容器详情")
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        return HStack(spacing: 2) {
+            Button { docker.toggle(container.id, model: model, session: session) } label: {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: selected ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(PanelPalette.accent).frame(width: 9, height: 14).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: container.name).fontWeight(selected ? .semibold : .medium).lineLimit(1).truncationMode(.middle)
+                        HStack(spacing: 8) {
+                            if !container.createdAge.isEmpty {
+                                Text("创建：\(container.createdAge)").foregroundStyle(PanelPalette.muted).layoutPriority(1)
+                            }
+                            Spacer(minLength: 0)
+                            Text(verbatim: status)
+                                .foregroundStyle(container.state == .running ? PanelPalette.good : PanelPalette.muted)
+                        }.font(.system(size: 10)).lineLimit(1)
+                    }
+                }.padding(.leading, 8).padding(.trailing, 3).padding(.vertical, 6).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkbenchButton(ink: PanelPalette.ink))
+            .help("\(container.name)\n创建：\(container.createdAge)\n状态：\(status)")
+            .accessibilityHint(selected ? "收起容器详情" : "展开容器详情")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            rowAction(.logs, title: "查看 Docker 日志", container: container)
+            rowAction(.exec, title: "打开容器终端", container: container)
+                .disabled(container.state != .running)
+        }.padding(.trailing, 5).background(selected ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+    }
+
+    private func rowAction(_ kind: DockerActionIcon.Kind, title: LocalizedStringResource, container: DockerContainer) -> some View {
+        Button {
+            guard isCurrent(), let socket = docker.socket,
+                  let current = docker.rows.first(where: { $0.id == container.id }) else { return }
+            let target = DockerChannelTarget(container: current, host: host, socket: socket)
+            switch kind {
+            case .logs: model.openDockerLogs(target, parent: session, in: windowID)
+            case .exec:
+                guard current.state == .running else { return }
+                model.openDockerExec(target, parent: session, in: windowID)
+            }
+        } label: {
+            DockerActionIcon(kind: kind).frame(width: 24, height: 26).contentShape(Rectangle())
+        }.buttonStyle(WorkbenchButton(ink: DockerUI.ink))
+            .disabled(!model.controlsEnabled)
+            .help(localized(title))
+            .accessibilityLabel(Text(title))
     }
 
     private func detail(_ details: DockerDetails, container: DockerContainer) -> some View {

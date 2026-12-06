@@ -29,7 +29,7 @@ enum APIInterchange {
         try APIPostmanAdapter.exportCollection(collection)
     }
 
-    static func copyCurl(_ request: APIRequest, inheritedAuth: APIAuth? = nil) throws -> String {
-        try APICurlAdapter.exportRequest(request, inheritedAuth: inheritedAuth)
+    static func copyCurl(_ request: APIRequest, inheritedAuth: APIAuth? = nil, preservingHeaders: Bool = false) throws -> String {
+        try APICurlAdapter.exportRequest(request, inheritedAuth: inheritedAuth, preservingHeaders: preservingHeaders)
     }
 }

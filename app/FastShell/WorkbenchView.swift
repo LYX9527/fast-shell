@@ -331,7 +331,7 @@ struct WorkbenchView: View {
             }
         })
         .sheet(item: $externalEdit, onDismiss: refreshTerminalFocus) { profile in
-            ExternalConnectionEditor(kind: profile.kind, original: profile, groups: groups, store: store, save: saveExternal)
+            ExternalConnectionEditor(kind: profile.kind, original: profile, sshProfiles: profiles, groups: groups, store: store, save: saveExternal)
         }
         .sheet(isPresented: $paletteOpen, onDismiss: paletteDismissed) { palette }
         .sheet(isPresented: $transfersOpen, onDismiss: refreshTerminalFocus) {

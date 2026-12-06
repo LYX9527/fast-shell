@@ -54,7 +54,8 @@ impl Bootstrap {
     }
 
     fn configure_client(self, command: &mut Command, peer: IpAddr) {
-        // Only the actual direct TCP peer is allowed, never a hostname from the SSH output.
+        // The address is the direct SSH peer or a local resolution of the configured final host;
+        // the server's output can supply only the port and session key.
         let key = std::str::from_utf8(&self.key[..]).expect("validated ASCII session key");
         command
             .arg(peer.to_string())
@@ -71,6 +72,24 @@ fn valid_key(key: &[u8]) -> bool {
             .iter()
             .all(|&byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
         && matches!(key[KEY_LEN - 1], b'A' | b'Q' | b'g' | b'w')
+}
+
+/// Resolve locally only for a routed SSH bootstrap; UDP is never sent through a jump.
+pub(super) async fn resolve_udp_peer(host: &str) -> Result<IpAddr, Failure> {
+    if let Ok(peer) = host.parse() {
+        return Ok(peer);
+    }
+    let mut addresses = timeout_at(
+        Instant::now() + NETWORK_LIMIT,
+        tokio::net::lookup_host((host, 0)),
+    )
+    .await
+    .map_err(|_| Failure::MoshClient)?
+    .map_err(|_| Failure::MoshClient)?;
+    addresses
+        .next()
+        .map(|address| address.ip())
+        .ok_or(Failure::MoshClient)
 }
 
 pub(super) async fn read_bootstrap(handle: &Handle) -> Result<Bootstrap, Failure> {

@@ -3,8 +3,17 @@ import WorkbenchConnectors
 import WorkbenchCore
 
 struct DatabaseTreeBranch {
-    let items: [JDBCObject]
-    let limited: Bool
+    private(set) var items: [JDBCObject] = []
+    private(set) var next: JDBCTreeCursor?
+    private(set) var limited = false
+
+    init(_ page: ConnectorPage<JDBCObject, JDBCTreeCursor>) { append(page) }
+
+    mutating func append(_ page: ConnectorPage<JDBCObject, JDBCTreeCursor>) {
+        items += page.items
+        next = page.next
+        limited = page.limited
+    }
 }
 
 struct DatabaseTableDocument {

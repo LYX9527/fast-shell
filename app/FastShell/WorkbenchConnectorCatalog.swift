@@ -17,20 +17,20 @@ enum WorkbenchConnectorCatalog {
 // Existing workbench presentation types stay in the host. These adapters unwrap the SDK's
 // typed responses without interpreting worker handles as durable object identifiers.
 extension JDBCSession {
-    func databases() async throws -> ([String], Bool) {
-        let page = try listObjects(.catalogs, after: nil)
-        return (try page.items.map {
+    func databases(after cursor: JDBCTreeCursor? = nil) async throws -> ConnectorPage<String, JDBCTreeCursor> {
+        let page = try listObjects(.catalogs, after: cursor)
+        return .init(items: try page.items.map {
             guard case .catalog(let name) = $0 else { throw JDBCError(WorkbenchLocalization.string("数据库对象类型无效。")) }
             return name
-        }, page.limited)
+        }, next: page.next, limited: page.limited)
     }
 
-    func objects() async throws -> ([JDBCObject], Bool) {
-        let page = try listObjects(.relations, after: nil)
-        return (try page.items.map {
+    func objects(after cursor: JDBCTreeCursor? = nil) async throws -> ConnectorPage<JDBCObject, JDBCTreeCursor> {
+        let page = try listObjects(.relations, after: cursor)
+        return .init(items: try page.items.map {
             guard case .relation(let relation) = $0 else { throw JDBCError(WorkbenchLocalization.string("数据库对象类型无效。")) }
             return relation
-        }, page.limited)
+        }, next: page.next, limited: page.limited)
     }
 
     func columns(of object: UInt32) async throws -> TabularResult {
@@ -76,7 +76,7 @@ struct SSHTerminalConnector: Connector {
 
 struct MoshTerminalConnector: Connector {
     static let id = ConnectorID(rawValue: "terminal.mosh")
-    typealias Configuration = (bridge: CoreBridge, bootstrap: ConnectionProfile, size: TerminalSize)
+    typealias Configuration = (bridge: CoreBridge, route: [ConnectionProfile], size: TerminalSize)
 
     @MainActor func connect(_ configuration: Configuration, credential: Void) throws -> TerminalConnectorSession {
         // Only use the client sealed inside this application bundle. Never search PATH or run a wrapper.
@@ -84,7 +84,7 @@ struct MoshTerminalConnector: Connector {
         let attributes = try? helper.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard attributes?.isRegularFile == true, attributes?.isSymbolicLink == false,
               FileManager.default.isExecutableFile(atPath: helper.path) else { throw TerminalAdmissionError(status: FS_UNAVAILABLE) }
-        let opened = configuration.bridge.openMosh(configuration.bootstrap, bundledClient: helper, size: configuration.size)
+        let opened = configuration.bridge.openMosh(route: configuration.route, bundledClient: helper, size: configuration.size)
         guard opened.status == FS_OK else { throw TerminalAdmissionError(status: opened.status) }
         return TerminalConnectorSession(opened.session, bridge: configuration.bridge)
     }

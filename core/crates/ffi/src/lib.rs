@@ -332,6 +332,48 @@ pub unsafe extern "C" fn fs_open_mosh(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn fs_open_mosh_route(
+    engine: *mut FsEngine, size: FsSize, route: *const u8, length: usize,
+    client: *const u8, client_len: usize, out: *mut u64,
+) -> i32 {
+    if out.is_null() { return INVALID; }
+    // SAFETY: caller lends live route/client buffers and output storage for this call only.
+    unsafe {
+        out.write(0);
+        use_engine(engine, |engine| {
+            if !cfg!(feature = "ssh") { return code(Problem::Unavailable); }
+            let (Ok(text), Ok(client)) = (copy_utf8(route, length, 4 * 520), copy_utf8(client, client_len, 4096))
+            else { return INVALID; };
+            let Ok(endpoints) = parse_ssh_route(&text) else { return INVALID; };
+            match engine.open_mosh_route(endpoints, client, size.into()) {
+                Ok(id) => { out.write(id); OK }
+                Err(problem) => code(problem),
+            }
+        })
+    }
+}
+
+fn parse_ssh_route(text: &str) -> Result<Vec<SshEndpoint>, i32> {
+    let mut endpoints = Vec::new();
+    for line in text.split('\n') {
+        let mut fields = line.split('\t');
+        let (Some(host), Some(port), Some(user)) = (fields.next(), fields.next(), fields.next())
+        else { return Err(INVALID); };
+        let auth = match fields.next() {
+            None => SshAuth::Password,
+            Some("key") => SshAuth::PrivateKey,
+            Some("interactive") => SshAuth::KeyboardInteractive,
+            Some("agent") => SshAuth::Agent,
+            _ => return Err(INVALID),
+        };
+        let port = port.parse().map_err(|_| INVALID)?;
+        if endpoints.len() == 4 || fields.next().is_some() { return Err(INVALID); }
+        endpoints.push(SshEndpoint { host: host.to_owned(), port, user: user.to_owned(), auth });
+    }
+    Ok(endpoints)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn fs_open_ssh_route(
     engine: *mut FsEngine, size: FsSize, route: *const u8, length: usize, out: *mut u64,
 ) -> i32 {
@@ -341,23 +383,30 @@ pub unsafe extern "C" fn fs_open_ssh_route(
         out.write(0);
         use_engine(engine, |engine| {
             let Ok(text) = copy_utf8(route, length, 4 * 520) else { return INVALID; };
-            let mut endpoints = Vec::new();
-            for line in text.split('\n') {
-                let mut fields = line.split('\t');
-                let (Some(host), Some(port), Some(user)) = (fields.next(), fields.next(), fields.next())
-                else { return INVALID; };
-                let auth = match fields.next() {
-                    None => SshAuth::Password,
-                    Some("key") => SshAuth::PrivateKey,
-                    Some("interactive") => SshAuth::KeyboardInteractive,
-                    Some("agent") => SshAuth::Agent,
-                    _ => return INVALID,
-                };
-                let Ok(port) = port.parse() else { return INVALID; };
-                if endpoints.len() == 4 || fields.next().is_some() { return INVALID; }
-                endpoints.push(SshEndpoint { host: host.to_owned(), port, user: user.to_owned(), auth });
-            }
+            let Ok(endpoints) = parse_ssh_route(&text) else { return INVALID; };
             match engine.open_ssh_route(endpoints, size.into()) {
+                Ok(id) => { out.write(id); OK }
+                Err(problem) => code(problem),
+            }
+        })
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fs_open_docker(
+    engine: *mut FsEngine, parent: u64, size: FsSize, interactive: i32,
+    container: *const u8, container_len: usize, socket: *const u8, socket_len: usize,
+    out: *mut u64,
+) -> i32 {
+    if out.is_null() { return INVALID; }
+    // SAFETY: caller lends the byte buffers and output storage for this call only.
+    unsafe {
+        out.write(0);
+        if !(0..=1).contains(&interactive) || container_len != 64 { return INVALID; }
+        use_engine(engine, |engine| {
+            let Ok(container) = copy_utf8(container, container_len, 64) else { return INVALID; };
+            let Ok(socket) = copy_utf8(socket, socket_len, 8) else { return INVALID; };
+            match engine.open_docker(parent, size.into(), interactive == 1, &container, &socket) {
                 Ok(id) => { out.write(id); OK }
                 Err(problem) => code(problem),
             }
@@ -427,6 +476,31 @@ pub unsafe extern "C" fn fs_start_forward(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn fs_start_dynamic_forward(
+    engine: *mut FsEngine, session: u64, id: i32, ipv6: i32, port: u16, bound: *mut u16,
+) -> i32 {
+    if bound.is_null() { return INVALID; }
+    // SAFETY: caller lends a live handle and writable port storage.
+    unsafe {
+        bound.write(0);
+        if id <= 0 || !(0..=1).contains(&ipv6) { return INVALID; }
+        use_engine(engine, |engine| match engine.start_dynamic_forward(session, id, ipv6 == 1, port) {
+            Ok(port) => { bound.write(port); OK }
+            Err(problem) => code(problem),
+        })
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fs_start_remote_forward(
+    engine: *mut FsEngine, session: u64, id: i32, ipv6: i32, port: u16, target: u16,
+) -> i32 {
+    if id <= 0 || !(0..=1).contains(&ipv6) || target == 0 { return INVALID; }
+    // SAFETY: caller lends a live handle for this call.
+    unsafe { use_engine(engine, |engine| engine.start_remote_forward(session, id, ipv6 == 1, port, target).map_or_else(code, |_| OK)) }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn fs_stop_forward(engine: *mut FsEngine, session: u64, id: i32) -> i32 {
     if id <= 0 { return INVALID; }
     // SAFETY: caller lends a live handle for this call.
@@ -437,9 +511,18 @@ pub unsafe extern "C" fn fs_stop_forward(engine: *mut FsEngine, session: u64, id
 pub unsafe extern "C" fn fs_forward_status(
     engine: *mut FsEngine, session: u64, id: i32, out: *mut FsForwardStatus,
 ) -> i32 {
+    // SAFETY: same contract as the extended query; no extra port storage is requested.
+    unsafe { fs_forward_status_with_port(engine, session, id, out, std::ptr::null_mut()) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fs_forward_status_with_port(
+    engine: *mut FsEngine, session: u64, id: i32, out: *mut FsForwardStatus, port: *mut u16,
+) -> i32 {
     if out.is_null() { return INVALID; }
-    // SAFETY: caller lends a live handle and an aligned writable status struct.
+    // SAFETY: caller lends a live handle, writable status, and optional writable port.
     unsafe {
+        if !port.is_null() { port.write(0); }
         out.write(FsForwardStatus { connections: 0, last_error: 0, stopping: 0 });
         if id <= 0 { return INVALID; }
         use_engine(engine, |engine| match engine.forward_status(session, id) {
@@ -449,6 +532,7 @@ pub unsafe extern "C" fn fs_forward_status(
                     last_error: status.last_error,
                     stopping: i32::from(status.stopping),
                 });
+                if !port.is_null() { port.write(status.listening_port); }
                 OK
             }
             Err(problem) => code(problem),

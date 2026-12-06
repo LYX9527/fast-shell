@@ -11,6 +11,7 @@ import WorkbenchCore
     @Published private(set) var connected = false
     @Published private(set) var databases: [String] = []
     @Published private(set) var databasesLimited = false
+    @Published private(set) var databaseCursor: JDBCTreeCursor?
     @Published private(set) var branches: [String: DatabaseTreeBranch] = [:]
     @Published private(set) var expandedDatabases: Set<String> = []
     @Published private(set) var activeDatabase: String?
@@ -66,17 +67,17 @@ import WorkbenchCore
             let next = try await catalog.openWorker(for: profile, password: password)
             do {
                 if profile.isServer {
-                    let (names, limited) = try await next.databases()
+                    let page = try await next.databases()
                     try Task.checkCancellation()
                     self.catalogWorker = next
-                    (self.databases, self.databasesLimited) = (names, limited)
+                    (self.databases, self.databaseCursor, self.databasesLimited) = (page.items, page.next, page.limited)
                 } else {
-                    let (items, limited) = try await next.objects()
+                    let page = try await next.objects()
                     try Task.checkCancellation()
                     let name = profile.database
                     self.databases = [name]
                     self.browseWorkers[name] = next
-                    self.branches[name] = DatabaseTreeBranch(items: items, limited: limited)
+                    self.branches[name] = DatabaseTreeBranch(page)
                     self.activeDatabase = name
                     self.expandedDatabases.insert(name)
                 }
@@ -92,10 +93,29 @@ import WorkbenchCore
     func reloadDatabases() {
         guard let worker = catalogWorker else { return }
         work("正在读取数据库") {
-            let (names, limited) = try await worker.databases()
+            var page = try await worker.databases()
+            var names = page.items
+            while names.count < self.databases.count, let cursor = page.next {
+                try Task.checkCancellation()
+                page = try await worker.databases(after: cursor)
+                names += page.items
+            }
             try Task.checkCancellation()
-            let openButUnlisted = self.databases.filter { self.branches[$0] != nil && !names.contains($0) }
-            (self.databases, self.databasesLimited) = (names + openButUnlisted, limited)
+            let listed = Set(names)
+            let openButUnlisted = self.databases.filter { self.branches[$0] != nil && !listed.contains($0) }
+            (self.databases, self.databaseCursor, self.databasesLimited) = (names + openButUnlisted, page.next, page.limited)
+        }
+    }
+
+    func loadMoreDatabases() {
+        guard !hasWriteDraft, let worker = catalogWorker, let cursor = databaseCursor else { return }
+        work("正在读取数据库") {
+            let page = try await worker.databases(after: cursor)
+            try Task.checkCancellation()
+            // Refresh may pin open databases that are not in the pages read so far.
+            let listed = Set(self.databases)
+            self.databases += page.items.filter { !listed.contains($0) }
+            (self.databaseCursor, self.databasesLimited) = (page.next, page.limited)
         }
     }
 
@@ -119,10 +139,10 @@ import WorkbenchCore
         work("正在打开数据库") {
             let next = try await self.connect(to: name)
             do {
-                let (items, limited) = try await next.objects()
+                let page = try await next.objects()
                 try Task.checkCancellation()
                 self.browseWorkers[name] = next
-                self.branches[name] = DatabaseTreeBranch(items: items, limited: limited)
+                self.branches[name] = DatabaseTreeBranch(page)
                 self.expandedDatabases.insert(name)
                 self.activeDatabase = name
                 self.activeDocumentID = nil
@@ -135,18 +155,47 @@ import WorkbenchCore
     }
 
     func reloadObjects(in name: String) {
-        guard let worker = browseWorkers[name], !hasWriteDraft else { return }
+        guard let worker = browseWorkers[name], let branch = branches[name], !hasWriteDraft else { return }
         work("正在刷新对象") {
             self.invalidateCompletion(in: name)
-            let (items, limited) = try await worker.objects()
-            try Task.checkCancellation()
-            self.branches[name] = DatabaseTreeBranch(items: items, limited: limited)
+            self.branches[name] = try await self.refreshBranch(on: worker, retaining: branch.items.count)
             self.invalidatePages(in: name, resetRules: true)
             if self.inspectedDatabase == name { self.clearInspection() }
             if let document = self.activeDocument, document.database == name, case let .table(table) = document.content {
                 try await self.readPage(document.id, database: name, table: table)
             }
         }
+    }
+
+    func loadMoreObjects(in name: String) {
+        guard !hasWriteDraft, let worker = browseWorkers[name], var branch = branches[name], let cursor = branch.next else { return }
+        work("正在加载更多对象") {
+            let page = try await worker.objects(after: cursor)
+            try Task.checkCancellation()
+            branch.append(page)
+            self.branches[name] = branch
+        }
+    }
+
+    private func refreshBranch(on worker: JDBCSession, retaining count: Int) async throws -> DatabaseTreeBranch {
+        var branch = DatabaseTreeBranch(try await worker.objects())
+        while branch.items.count < count, let cursor = branch.next {
+            try Task.checkCancellation()
+            branch.append(try await worker.objects(after: cursor))
+        }
+        try Task.checkCancellation()
+        return branch
+    }
+
+    private func findRelation(_ key: JDBCRelationIdentity, on worker: JDBCSession) async throws -> JDBCObject? {
+        var cursor: JDBCTreeCursor?
+        repeat {
+            try Task.checkCancellation()
+            let page = try await worker.objects(after: cursor)
+            if let item = page.items.first(where: { $0.identity == key }) { return item }
+            cursor = page.next
+        } while cursor != nil
+        return nil
     }
 
     func closeDatabase(_ name: String) {
@@ -199,7 +248,7 @@ import WorkbenchCore
     func applySchema(_ schema: DatabaseSchema, column: DatabaseSchema.Column) {
         let name = schema.database
         guard connected, job == nil, !hasWriteDraft, let object, let browse = browseWorkers[name],
-              inspectedDatabase == name, object.name == schema.table,
+              let branch = branches[name], inspectedDatabase == name, object.name == schema.table,
               (schema.dialect == .mysql ? (object.catalog.isEmpty ? name : object.catalog) : object.schema) == schema.namespace,
               let definition, !definition.truncated, schema.matches(definition.text),
               let statements = schema.statements(for: column) else { return }
@@ -221,8 +270,7 @@ import WorkbenchCore
                     do { _ = try await executor.executeQuery("LOCK TABLES \(schema.relation) WRITE") }
                     catch { throw JDBCError(localizing: "无法锁定目标表。结构编辑需要 LOCK TABLES 权限，请核对权限和连接状态。") }
                 }
-                let (objects, _) = try await executor.objects()
-                guard let live = objects.first(where: { $0.identity == key }) else {
+                guard let live = try await self.findRelation(key, on: executor) else {
                     throw JDBCError(localizing: "目标表已不可用，请刷新对象后重试。")
                 }
                 let current = try await executor.definition(of: live.id)
@@ -265,9 +313,7 @@ import WorkbenchCore
             self.clearInspection()
             self.notice = WorkbenchLocalization.string("表结构已更新。")
             do {
-                let (items, limited) = try await browse.objects()
-                try Task.checkCancellation()
-                self.branches[name] = DatabaseTreeBranch(items: items, limited: limited)
+                self.branches[name] = try await self.refreshBranch(on: browse, retaining: branch.items.count)
                 if let live = self.liveObject(key, in: name) { try await self.inspect(live, in: name, using: browse) }
                 if let document = self.activeDocument, document.database == name, case let .table(table) = document.content {
                     try await self.readPage(document.id, database: name, table: table)
@@ -578,6 +624,7 @@ import WorkbenchCore
         connected = false
         databases = []
         databasesLimited = false
+        databaseCursor = nil
         branches = [:]
         expandedDatabases = []
         activeDatabase = nil
@@ -712,6 +759,7 @@ import WorkbenchCore
                 if let catalogWorker, await catalogWorker.closed {
                     guard self.generation == generation else { return }
                     self.catalogWorker = nil
+                    self.databaseCursor = nil
                 }
                 if browseWorkers.isEmpty && catalogWorker == nil {
                     connected = false

@@ -121,8 +121,23 @@ extension WorkspaceModel {
         }
     }
 
+    func openDockerExec(_ target: DockerChannelTarget, parent: UInt64, in window: UUID) {
+        guard controlsEnabled, let layout = windows[window], layout.selectedID == parent,
+              hasRemoteSession(parent), let bridge else { return }
+        let opened = bridge.openDocker(parent, container: target.containerID, socket: target.socket.rawValue, interactive: true)
+        guard opened.status == FS_OK else {
+            windowNotices[window] = DockerChannelNotice.admission(opened.status, interactive: true)
+            return
+        }
+        let terminal = TerminalConnectorSession(opened.session, bridge: bridge)
+        let title = WorkbenchLocalization.string("Docker Exec：\(target.name)")
+        addTab(terminal, title: title, in: window, destination: TabDestination(layout), docker: target)
+        focusWorkbenchPane(in: window)
+    }
+
     private func addTab(_ terminal: TerminalConnectorSession, title: String, in window: UUID, destination: TabDestination?, route: [ConnectionProfile] = [],
-                        replacing: UInt64? = nil, skipSavedPasswordHop: Int? = nil, external: ExternalConnectionProfile? = nil) {
+                        replacing: UInt64? = nil, skipSavedPasswordHop: Int? = nil, external: ExternalConnectionProfile? = nil,
+                        docker: DockerChannelTarget? = nil) {
         guard var layout = windows[window] else { terminal.close(); return }
         let id = terminal.id
         // A Mosh tab needs an SSH trust route, but its lifetime and capabilities are not those of an SSH shell.
@@ -135,6 +150,7 @@ extension WorkspaceModel {
         var tab = SessionTab(id: id, windowID: window, title: title, surface: surface, profile: profile,
                              phase: route.isEmpty ? .starting : .connecting, route: route, skipSavedPasswordHop: skipSavedPasswordHop)
         tab.externalProfile = external
+        tab.dockerTarget = docker
         let previousSelection = layout.selectedID
         let isNewWorkspace: Bool
         if let replacing {
@@ -181,51 +197,63 @@ extension WorkspaceModel {
             layout[tabsIn: pane].append(id)
             if selectInPane {
                 layout[pane] = id
-                if external != nil { layout.selectContent(.terminal, in: pane) }
+                if tab.isExternalTerminal { layout.selectContent(.terminal, in: pane) }
             }
             tabs.append(tab)
         }
         terminalSessions[id] = terminal
         windows[window] = layout
-        if isNewWorkspace && external == nil { rememberWorkspace(profile.map { .ssh($0.id) } ?? .local) }
+        if isNewWorkspace && !tab.isExternalTerminal { rememberWorkspace(profile.map { .ssh($0.id) } ?? .local) }
         if layout.selectedID != previousSelection { updateNotice(in: window, for: layout.selectedID) }
     }
 
     func openMosh(_ profile: ExternalConnectionProfile, in window: UUID, replacing: UInt64? = nil,
-                  useSavedPassword: Bool = true) {
-        guard controlsEnabled, let layout = windows[window], let bootstrap = profile.moshSSHProfile else { return }
+                  skipSavedPasswordHop: Int? = nil) {
+        guard controlsEnabled, let layout = windows[window], profile.kind == .mosh else { return }
         guard sshAvailable else {
             windowNotices[window] = WorkbenchLocalization.string("当前构建未启用 Mosh 所需的 SSH 支持。")
             return
         }
-        guard let bridge = ensureBridge() else { windowNotices[window] = WorkbenchLocalization.string("无法启动终端核心。"); return }
-        do {
-            let connector = try WorkbenchConnectorCatalog.require(MoshTerminalConnector.self)
-            let session = try connector.connect((bridge, bootstrap, .initial), credential: ())
-            addTab(session, title: profile.name, in: window, destination: TabDestination(layout), route: [bootstrap],
-                   replacing: replacing, skipSavedPasswordHop: useSavedPassword ? nil : 0, external: profile)
-        } catch {
-            windowNotices[window] = switch (error as? TerminalAdmissionError)?.status {
-            case FS_LIMIT: WorkbenchLocalization.string("会话已达上限，关闭一个标签后重试。")
-            case FS_UNAVAILABLE: WorkbenchLocalization.string("此构建未包含内置 Mosh 客户端。")
-            default: WorkbenchLocalization.string("无法开始 Mosh 连接。")
+        let destination = TabDestination(layout)
+        Task { [weak self, store] in
+            let route: [ConnectionProfile]
+            do { route = try await store.moshConnectionPlan(for: profile) }
+            catch {
+                guard let self, windows[window] != nil else { return }
+                let message = (error as? ProfileValidation)?.message ?? WorkbenchLocalization.string("无法读取跳板配置，未发起连接。")
+                if let replacing { noticeFor(replacing, message) } else { windowNotices[window] = message }
+                return
+            }
+            guard let self, controlsEnabled, windows[window] != nil else { return }
+            if let replacing {
+                guard let previous = tabs.first(where: { $0.id == replacing && !$0.phase.canStop }) else { return }
+                // A manual password retry must address the same credential and predecessor chain.
+                if skipSavedPasswordHop != nil && previous.route != route {
+                    noticeFor(replacing, WorkbenchLocalization.string("Mosh 连接配置已更改或删除，请从连接列表重新打开。"))
+                    return
+                }
+            } else {
+                guard !tabs.contains(where: { $0.windowID == window && $0.externalProfile?.id == profile.id && $0.phase.canStop }) else { return }
+            }
+            guard let bridge = ensureBridge() else { windowNotices[window] = WorkbenchLocalization.string("无法启动终端核心。"); return }
+            do {
+                let connector = try WorkbenchConnectorCatalog.require(MoshTerminalConnector.self)
+                let session = try connector.connect((bridge, route, .initial), credential: ())
+                addTab(session, title: profile.name, in: window, destination: destination, route: route,
+                       replacing: replacing, skipSavedPasswordHop: skipSavedPasswordHop, external: profile)
+            } catch {
+                windowNotices[window] = switch (error as? TerminalAdmissionError)?.status {
+                case FS_LIMIT: WorkbenchLocalization.string("会话已达上限，关闭一个标签后重试。")
+                case FS_UNAVAILABLE: WorkbenchLocalization.string("此构建未包含内置 Mosh 客户端。")
+                default: WorkbenchLocalization.string("无法开始 Mosh 连接。")
+                }
             }
         }
     }
 
     private func retryMosh(_ tab: SessionTab, useSavedPassword: Bool = true) {
-        guard let previous = tab.externalProfile, previous.kind == .mosh else { return }
-        let id = tab.id, window = tab.windowID
-        Task { [weak self, store] in
-            let current = try? await store.externalProfile(id: previous.id)
-            guard let self, controlsEnabled, windows[window] != nil,
-                  tabs.contains(where: { $0.id == id && !$0.phase.canStop }) else { return }
-            guard let current, current.binding == previous.binding else {
-                noticeFor(id, WorkbenchLocalization.string("Mosh 连接配置已更改或删除，请从连接列表重新打开。"))
-                return
-            }
-            openMosh(current, in: window, replacing: id, useSavedPassword: useSavedPassword)
-        }
+        guard let profile = tab.externalProfile, profile.kind == .mosh else { return }
+        openMosh(profile, in: tab.windowID, replacing: tab.id, skipSavedPasswordHop: useSavedPassword ? nil : tab.hop)
     }
 
     func openNativeTerminal(_ profile: ExternalConnectionProfile, in window: UUID) {
@@ -233,7 +261,7 @@ extension WorkspaceModel {
         let endpoint: NativeTerminalConnection.Endpoint
         switch profile.kind {
         case .telnet: endpoint = .telnet(host: profile.host, port: profile.port)
-        case .serial: endpoint = .serial(devicePath: profile.device, baudRate: profile.baud)
+        case .serial: endpoint = .serial(devicePath: profile.device, baudRate: profile.baud, settings: profile.serialSettings ?? SerialSettings())
         case .vnc, .mosh: return
         }
         let id = allocateAppTabID()
@@ -322,6 +350,7 @@ extension WorkspaceModel {
     }
 
     func beginShutdown(_ completion: @escaping () -> Void) -> Bool {
+        for logs in Array(dockerLogWindows.values) { logs.window?.close() }
         for tab in tabs { tab.nativeConnection?.close() }
         guard let bridge else { return false }
         if afterShutdown != nil { return true }
@@ -387,6 +416,10 @@ extension WorkspaceModel {
     private func receive(_ events: [CoreEvent]) {
         guard controlsEnabled else { return }
         for event in events {
+            if let logs = dockerLogWindows[event.session] {
+                logs.receive(event)
+                continue
+            }
             guard let index = tabs.firstIndex(where: { $0.id == event.session }) else { continue }
             let surface = tabs[index].surface
             if case .blocked = tabs[index].phase { continue }
@@ -499,6 +532,7 @@ extension WorkspaceModel {
             done()
         } else {
             controlsEnabled = false
+            for logs in dockerLogWindows.values { logs.engineStopped() }
             for i in tabs.indices where tabs[i].phase.canStop { end(i, phase: .failed(FS_FAILURE_INTERNAL)) }
             engineNotice = WorkbenchLocalization.string("终端核心已停止（\(status)）。请重新打开 FastShell。")
         }

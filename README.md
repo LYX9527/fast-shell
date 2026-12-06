@@ -162,3 +162,5 @@ python3 scripts/localize-catalog.py import sftp-ja.json --apply
 ## 许可证
 
 FastShell 采用 [MIT 许可证](LICENSE)，允许商用、修改和再分发。分发软件的副本或实质性部分时，须保留 `Copyright (c) 2026 LYX9527` 和 MIT 许可声明。第三方组件遵循各自的许可证。
+
+友情链接：[LINUXDO社区](https://linux.do/)

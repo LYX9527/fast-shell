@@ -141,7 +141,9 @@ extension WorkbenchView {
 
     private func setupCaption(_ tab: SessionTab) -> String {
         if tab.phase == .awaitingPassword { return localized("登录 SSH") }
-        if tab.isMosh && tab.phase == .authenticating && tab.submittedHop != nil { return localized("正在准备 Mosh 会话…") }
+        if tab.isMosh && tab.phase == .authenticating && tab.submittedHop == tab.route.count - 1 {
+            return localized("正在准备 Mosh 会话…")
+        }
         return tab.phase.caption
     }
 

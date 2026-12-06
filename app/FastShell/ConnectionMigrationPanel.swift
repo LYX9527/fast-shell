@@ -55,11 +55,11 @@ private struct ConnectionsDocument: FileDocument {
 @MainActor
 struct ConnectionMigrationPanel: View {
     private enum Source: Sendable {
-        case openSSH, fastShell, navicat
+        case openSSH, openSSHIncludes, fastShell, navicat
 
         var cap: Int {
             switch self {
-            case .openSSH: OpenSSHConfigImport.maxInputBytes
+            case .openSSH, .openSSHIncludes: OpenSSHConfigImport.maxInputBytes
             case .fastShell: ConnectionArchive.maxBytes
             case .navicat: NavicatConfigImport.maxBytes
             }
@@ -67,7 +67,7 @@ struct ConnectionMigrationPanel: View {
 
         var fileTypes: [UTType] {
             switch self {
-            case .openSSH: [.item]
+            case .openSSH, .openSSHIncludes: [.item]
             case .fastShell: [.json]
             case .navicat: [UTType(filenameExtension: "ncx") ?? .data]
             }
@@ -85,6 +85,7 @@ struct ConnectionMigrationPanel: View {
     @State private var exporting = false
     @State private var document: ConnectionsDocument?
     @State private var preview: OpenSSHConfigImport.Preview?
+    @State private var sshRoot: Data?
     @State private var archive: ConnectionArchive?
     @State private var ncx: [NavicatConfigImport.Entry]?
     @State private var selectedNCX: Set<Int> = []
@@ -109,6 +110,9 @@ struct ConnectionMigrationPanel: View {
                 WorkbenchAction("导出 FastShell 配置…", compact: true) { export() }
             }.disabled(busy)
             if let preview {
+                WorkbenchAction("选择 Include 文件…", compact: true) { choose(.openSSHIncludes) }
+                    .disabled(busy || sshRoot == nil)
+                note("仅支持无条件的字面绝对路径。请一次选齐所有 Include 文件；不会自动读取其他路径。")
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(Array(preview.warnings.enumerated()), id: \.offset) { _, text in note(verbatim: text, warning: true) }
@@ -153,10 +157,13 @@ struct ConnectionMigrationPanel: View {
         }.padding(18).frame(width: 600)
             .background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
             .interactiveDismissDisabled(busy)
-            .fileImporter(isPresented: $picking, allowedContentTypes: source.fileTypes) { result in
+            .fileImporter(isPresented: $picking, allowedContentTypes: source.fileTypes,
+                          allowsMultipleSelection: source == .openSSHIncludes) { result in
                 let kind = source
                 switch result {
-                case let .success(url): read(url, as: kind)
+                case let .success(urls):
+                    if kind == .openSSHIncludes { readIncludes(urls) }
+                    else if let url = urls.first { read(url, as: kind) }
                 case .failure: message = WorkbenchLocalization.string("未能打开所选文件。", locale: locale)
                 }
             }
@@ -254,6 +261,7 @@ struct ConnectionMigrationPanel: View {
         busy = true
         message = nil
         preview = nil
+        sshRoot = nil
         archive = nil
         ncx = nil
         importSummary = nil
@@ -276,13 +284,43 @@ struct ConnectionMigrationPanel: View {
                 let data = try await Task.detached(priority: .userInitiated) { try readSelectedConnectionFile(url, cap: kind.cap) }.value
                 switch kind {
                 case .openSSH:
-                    let parsed = try OpenSSHConfigImport.parse(data)
+                    let parsed = try await Task.detached(priority: .userInitiated) { try OpenSSHConfigImport.parse(data) }.value
+                    sshRoot = data
                     preview = parsed
                     selected = Set(parsed.hosts.filter(\.canImport).map(\.id))
                 case .fastShell: archive = try ConnectionArchive.decode(data)
-                case .navicat: break
+                case .navicat, .openSSHIncludes: break
                 }
             } catch { message = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("无法读取配置文件。", locale: locale) }
+        }
+    }
+
+    private func readIncludes(_ urls: [URL]) {
+        guard !busy, let sshRoot, !urls.isEmpty else { return }
+        guard urls.count <= OpenSSHConfigImport.maxIncludeFiles else {
+            message = WorkbenchLocalization.string("最多可选择 16 个 Include 文件。", locale: locale)
+            return
+        }
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            do {
+                let parsed = try await Task.detached(priority: .userInitiated) {
+                    var remaining = OpenSSHConfigImport.maxInputBytes - sshRoot.count
+                    var files: [String: Data] = [:]
+                    for url in urls where files[url.path] == nil {
+                        let bytes = try readSelectedConnectionFile(url, cap: remaining)
+                        remaining -= bytes.count
+                        files[url.path] = bytes
+                    }
+                    return try OpenSSHConfigImport.parse(sshRoot, selectedIncludes: files)
+                }.value
+                preview = parsed
+                selected = Set(parsed.hosts.filter(\.canImport).map(\.id))
+            } catch {
+                message = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("无法读取配置文件。", locale: locale)
+            }
         }
     }
 

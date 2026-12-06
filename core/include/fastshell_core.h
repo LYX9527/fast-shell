@@ -130,11 +130,27 @@ int32_t fs_open_mosh(FS_Engine *engine, FS_Size size, const uint8_t *host, size_
    uses password authentication. No authentication fallback or secrets in these
    lines. The order is first jump through final host; no trailing newline. */
 int32_t fs_open_ssh_route(FS_Engine *engine, FS_Size size, const uint8_t *route, size_t length, uint64_t *session);
+/* Same route format and per-hop SSH challenges as fs_open_ssh_route. The final hop
+   supports password, agent, or keyboard-interactive authentication. Only SSH uses
+   the jump hosts; mosh-client connects directly to the target over UDP. The target
+   must be locally resolvable and UDP-reachable for a routed bootstrap. The bundled
+   client, STARTED, and SSH tools restrictions are the same as for fs_open_mosh. */
+int32_t fs_open_mosh_route(FS_Engine *engine, FS_Size size, const uint8_t *route, size_t length,
+                          const uint8_t *client, size_t client_len, uint64_t *session);
 #define FS_SSH_DOCKER_PROBE 12
 #define FS_SSH_DOCKER_LIST 13
 #define FS_SSH_DOCKER_INSPECT 14
 #define FS_SSH_DOCKER_START 15
 #define FS_SSH_DOCKER_STOP 16
+/* Opens a child channel on the active SSH shell (no new authentication). The
+   full lowercase hex container ID and the socket from the probe are copied.
+   interactive=0 follows stdout/stderr for the last 100 lines and rejects input;
+   interactive=1 opens a container /bin/sh with a PTY (write/resize supported).
+   Each uses a regular engine session slot and STARTED/OUTPUT/final events.
+   fs_close cancels only this child; ending the SSH shell ends its children. */
+int32_t fs_open_docker(FS_Engine *engine, uint64_t parent, FS_Size size, int32_t interactive,
+                       const uint8_t *container, size_t container_len,
+                       const uint8_t *socket, size_t socket_len, uint64_t *session);
 /* 0 metrics, 1 list, 2 mkdir, 3 rename, 4 download, 5 upload, 6 delete regular file,
    7 copy regular file (independent contents, no overwrite), 8 server facts (empty path and other),
    9 list directory page (Files lane). For 9, start with other empty and path set to the
@@ -189,11 +205,23 @@ int32_t fs_cancel_ssh_tool(FS_Engine *engine, uint64_t session, int32_t id);
 int32_t fs_start_forward(FS_Engine *engine, uint64_t session, int32_t id, int32_t ipv6,
                          uint16_t local_port, const uint8_t *host, size_t host_len,
                          uint16_t remote_port, uint16_t *bound);
+/* Loopback SOCKS5 TCP CONNECT listener; no auth or UDP. The final SSH host
+   resolves any supplied DNS name. Same family/port arguments as local forwarding. */
+int32_t fs_start_dynamic_forward(FS_Engine *engine, uint64_t session, int32_t id, int32_t ipv6,
+                                 uint16_t port, uint16_t *bound);
+/* Request a loopback listener on the final SSH server; the server controls its actual
+   binding. Each client connects to the corresponding local loopback family and target port.
+   FS_OK only queues the request. Port 0 requests allocation by the server. */
+int32_t fs_start_remote_forward(FS_Engine *engine, uint64_t session, int32_t id, int32_t ipv6,
+                                uint16_t port, uint16_t target);
 /* Stop is asynchronous. Status is NOT_FOUND after the rule has fully retired.
-   last_error: 0 none, 1 channel refused/unavailable, 2 open timeout,
-   3 relay I/O or idle, 4 local listener failure. No payloads are reported. */
+   last_error: 0 none, 1 target refused/unavailable, 2 open timeout, 3 relay I/O or
+   idle, 4 local listener failure, 5 remote listen request refused. */
 int32_t fs_stop_forward(FS_Engine *engine, uint64_t session, int32_t id);
 int32_t fs_forward_status(FS_Engine *engine, uint64_t session, int32_t id, FS_ForwardStatus *out);
+/* Also reports the bound port, or zero if the remote listener has not been confirmed. */
+int32_t fs_forward_status_with_port(FS_Engine *engine, uint64_t session, int32_t id,
+                                    FS_ForwardStatus *out, uint16_t *port);
 /* Challenge IDs are scoped to the session and accepted once. Cancel via fs_close.
    Password bytes are copied on success, at most 4096 UTF-8 bytes, never held in an event. */
 int32_t fs_ssh_approve_host(FS_Engine *engine, uint64_t session, int32_t challenge);

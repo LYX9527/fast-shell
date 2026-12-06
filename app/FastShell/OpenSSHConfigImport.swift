@@ -1,12 +1,14 @@
 import Foundation
 
-/// A preview of one supplied file, not an ssh(1) config evaluator. Nothing is resolved or read from disk.
+/// A bounded static preview. It never opens a file, expands a path, or executes a command.
 enum OpenSSHConfigImport {
     static let maxInputBytes = 256 * 1024
     private static let maxLineBytes = 8 * 1024
     private static let maxLines = 4_096
     private static let maxAliases = 256
     private static let maxJumpHosts = 3
+    static let maxIncludeFiles = 16
+    private static let maxIncludeDepth = 4
 
     struct Preview {
         let hosts: [Host]
@@ -39,74 +41,102 @@ enum OpenSSHConfigImport {
         }
     }
 
-    static func parse(_ data: Data) throws -> Preview {
-        guard data.count <= maxInputBytes else { throw ParseError.tooLarge }
-        guard !data.starts(with: [0xef, 0xbb, 0xbf]), let text = String(data: data, encoding: .utf8),
-              !text.unicodeScalars.contains(where: unsupportedScalar) else { throw ParseError.invalidText }
-        let lines = text.utf8.split(separator: 0x0a, omittingEmptySubsequences: false)
-        // A final newline terminates the last line, rather than introducing another one.
-        let count = lines.count - (lines.last?.isEmpty == true ? 1 : 0)
-        guard count <= maxLines else { throw ParseError.tooManyLines }
-
+    static func parse(_ data: Data, selectedIncludes: [String: Data] = [:]) throws -> Preview {
+        var remainingBytes = maxInputBytes
+        var number = 0
         var global = Diagnostics()
         global.add(WorkbenchLocalization.string("预览只分析选中的文件，不读取系统 SSH 配置、密钥文件或 SSH Agent。"))
+        if !selectedIncludes.isEmpty {
+            global.add(WorkbenchLocalization.string("行号按展开已选 Include 文件后的顺序计数。"))
+        }
         var globalBlockers = Diagnostics()
         var discovered = [String]()
         var seen = Set<String>()
         var sections = [Section(scope: .all, line: 0)]
 
-        for (offset, line) in lines.enumerated() {
-            let number = offset + 1
-            guard line.count <= maxLineBytes else { throw ParseError.longLine(number) }
-            let bytes = Array(line.last == 0x0d ? line.dropLast() : line[...])
-            guard !bytes.contains(0x0d) else { throw ParseError.invalidText }
-            guard let head = directive(in: bytes) else { continue }
-            switch head.keyword {
-            case "include":
-                globalBlockers.add(WorkbenchLocalization.string("第 \(number) 行：Include 未读取，无法确认任何连接的有效设置。"))
-            case "match":
-                globalBlockers.add(WorkbenchLocalization.string("第 \(number) 行：Match 未求值，无法确认任何连接的有效设置。"))
-                sections.append(Section(scope: .skipped, line: number))
-            case "":
-                // An unrecognized keyword spelling (e.g. quoted "Host") may be a section boundary.
-                globalBlockers.add(WorkbenchLocalization.string("第 \(number) 行：不支持此指令的写法，无法确认其适用范围。"))
-                sections.append(Section(scope: .skipped, line: number))
-            case "host":
-                guard let patterns = arguments(in: bytes, from: head.start), !patterns.isEmpty,
-                      patterns.allSatisfy(isHostPattern) else {
-                    globalBlockers.add(WorkbenchLocalization.string("第 \(number) 行：不支持此 Host 声明，无法确认其适用范围。"))
-                    sections.append(Section(scope: .skipped, line: number))
-                    continue
-                }
-                for alias in patterns where isAlias(alias) && seen.insert(alias).inserted {
-                    guard discovered.count < maxAliases else { throw ParseError.tooManyAliases }
-                    discovered.append(alias)
-                }
-                let scope: Scope
-                if patterns == ["*"] {
-                    scope = .all
-                } else if patterns.allSatisfy(isAlias) {
-                    scope = .aliases(Set(patterns))
-                } else {
-                    scope = .unsupportedPatterns(patterns.map(Pattern.init))
-                    global.add(WorkbenchLocalization.string("第 \(number) 行：除单独的 Host * 外，不迁移通配或否定 Host 模式中的设置。"))
-                }
-                sections.append(Section(scope: scope, line: number))
-            default:
-                guard !sections[sections.count - 1].scope.ignoresRules else { continue }
-                let values: [String]?
+        func read(_ input: Data, stack: Set<String>) throws {
+            guard input.count <= remainingBytes else { throw ParseError.tooLarge }
+            remainingBytes -= input.count
+            guard !input.starts(with: [0xef, 0xbb, 0xbf]), let text = String(data: input, encoding: .utf8),
+                  !text.unicodeScalars.contains(where: unsupportedScalar) else { throw ParseError.invalidText }
+            let lines = text.utf8.split(separator: 0x0a, omittingEmptySubsequences: false)
+            // A final newline terminates the last line, rather than introducing another one.
+            let count = lines.count - (lines.last?.isEmpty == true ? 1 : 0)
+            guard count <= maxLines - number else { throw ParseError.tooManyLines }
+            for line in lines.prefix(count) {
+                number += 1
+                guard number <= maxLines else { throw ParseError.tooManyLines }
+                guard line.count <= maxLineBytes else { throw ParseError.longLine(number) }
+                let bytes = Array(line.last == 0x0d ? line.dropLast() : line[...])
+                guard !bytes.contains(0x0d) else { throw ParseError.invalidText }
+                guard let head = directive(in: bytes) else { continue }
                 switch head.keyword {
-                case "hostname", "user", "port", "identityfile", "proxyjump":
-                    values = arguments(in: bytes, from: head.start)
-                case "proxycommand":
-                    // Never tokenize or retain command bodies; only recognize whether an argument exists.
-                    values = head.start < bytes.count && bytes[head.start] != 0x23 ? [] : nil
+                case "include":
+                    let at = number
+                    guard case .all = sections[sections.count - 1].scope,
+                          let paths = arguments(in: bytes, from: head.start), !paths.isEmpty,
+                          stack.count < maxIncludeDepth,
+                          paths.allSatisfy({ isLiteralInclude($0) && selectedIncludes[$0] != nil && !stack.contains($0) }) else {
+                        globalBlockers.add(WorkbenchLocalization.string("第 \(at) 行：Include 仅支持无条件引用已选文件的字面绝对路径，不支持循环。"))
+                        continue
+                    }
+                    // OpenSSH restores the caller's active scope after each file.
+                    for path in paths {
+                        sections.append(Section(scope: .all, line: at))
+                        if let included = selectedIncludes[path] { try read(included, stack: stack.union([path])) }
+                    }
+                    sections.append(Section(scope: .all, line: at))
+                case "match":
+                    if let scope = staticMatch(arguments(in: bytes, from: head.start)) {
+                        sections.append(Section(scope: scope, line: number))
+                    } else {
+                        globalBlockers.add(WorkbenchLocalization.string("第 \(number) 行：Match 仅支持 all 或静态 originalhost 模式。不会运行命令。"))
+                        sections.append(Section(scope: .skipped, line: number))
+                    }
+                case "":
+                    // An unrecognized keyword spelling (e.g. quoted "Host") may be a section boundary.
+                    globalBlockers.add(WorkbenchLocalization.string("第 \(number) 行：不支持此指令的写法，无法确认其适用范围。"))
+                    sections.append(Section(scope: .skipped, line: number))
+                case "host":
+                    guard let patterns = arguments(in: bytes, from: head.start), !patterns.isEmpty,
+                          patterns.allSatisfy(isHostPattern) else {
+                        globalBlockers.add(WorkbenchLocalization.string("第 \(number) 行：不支持此 Host 声明，无法确认其适用范围。"))
+                        sections.append(Section(scope: .skipped, line: number))
+                        continue
+                    }
+                    for alias in patterns where isAlias(alias) && seen.insert(alias).inserted {
+                        guard discovered.count < maxAliases else { throw ParseError.tooManyAliases }
+                        discovered.append(alias)
+                    }
+                    let scope: Scope
+                    if patterns == ["*"] {
+                        scope = .all
+                    } else if patterns.allSatisfy(isAlias) {
+                        scope = .aliases(Set(patterns))
+                    } else {
+                        scope = .unsupportedPatterns(patterns.map(Pattern.init))
+                        global.add(WorkbenchLocalization.string("第 \(number) 行：除单独的 Host * 外，不迁移通配或否定 Host 模式中的设置。"))
+                    }
+                    sections.append(Section(scope: scope, line: number))
                 default:
-                    values = nil
+                    guard !sections[sections.count - 1].scope.ignoresRules else { continue }
+                    let values: [String]?
+                    switch head.keyword {
+                    case "hostname", "user", "port", "identityfile", "proxyjump":
+                        values = arguments(in: bytes, from: head.start)
+                    case "proxycommand":
+                        // Recognize only the exact disabling sentinel. Never tokenize or retain a command.
+                        let body = bytes[head.start...]
+                        if body.elementsEqual("none".utf8) { values = ["none"] }
+                        else { values = !body.isEmpty && body.first != 0x23 ? [] : nil }
+                    default:
+                        values = nil
+                    }
+                    sections[sections.count - 1].rules.append(Rule(keyword: head.keyword, values: values, line: number))
                 }
-                sections[sections.count - 1].rules.append(Rule(keyword: head.keyword, values: values, line: number))
             }
         }
+        try read(data, stack: [])
 
         if discovered.isEmpty { global.add(WorkbenchLocalization.string("未找到支持的具体 Host 别名。")) }
         // Bound wildcard matching independently of input size and fail closed if the budget runs out.
@@ -119,6 +149,12 @@ enum OpenSSHConfigImport {
                     for rule in section.rules { candidate.apply(rule) }
                 case .aliases(let aliases) where aliases.contains(alias):
                     for rule in section.rules { candidate.apply(rule) }
+                case .originalHost(let patterns) where patternBudget >= 0:
+                    switch matches(patterns, alias: alias, budget: &patternBudget) {
+                    case true?: for rule in section.rules { candidate.apply(rule) }
+                    case false?: break
+                    case nil: globalBlockers.add(WorkbenchLocalization.string("Host 模式过多或过于复杂，无法确认其适用范围。"))
+                    }
                 case .unsupportedPatterns(let patterns) where patternBudget >= 0:
                     switch matches(patterns, alias: alias, budget: &patternBudget) {
                     case true?: candidate.block(WorkbenchLocalization.string("第 \(section.line) 行：此别名匹配未迁移的 Host 模式。"))
@@ -166,12 +202,12 @@ enum OpenSSHConfigImport {
     }
 
     private enum Scope {
-        case all, aliases(Set<String>), unsupportedPatterns([Pattern]), skipped
+        case all, aliases(Set<String>), originalHost([Pattern]), unsupportedPatterns([Pattern]), skipped
 
         var ignoresRules: Bool {
             switch self {
             case .unsupportedPatterns, .skipped: true
-            case .all, .aliases: false
+            case .all, .aliases, .originalHost: false
             }
         }
     }
@@ -250,9 +286,13 @@ enum OpenSSHConfigImport {
                 }
                 if first { jumpAliases = aliases }
             case "proxycommand":
-                seenOptions.insert("route")
                 // OpenSSH leaves ProxyCommand available after ProxyJump none, unlike a real jump.
-                if rule.values == nil || jumpAliases.isEmpty {
+                // A first effective ProxyCommand none disables subsequent proxy settings.
+                if rule.values != nil && (rule.argument == "none" || seenOptions.contains("proxycommand-none")) {
+                    seenOptions.insert("route")
+                    seenOptions.insert("proxycommand-none")
+                } else if rule.values == nil || jumpAliases.isEmpty {
+                    seenOptions.insert("route")
                     block(WorkbenchLocalization.string("第 \(rule.line) 行：ProxyCommand 不迁移，也不会执行。"))
                 } else {
                     diagnostics.add(WorkbenchLocalization.string("第 \(rule.line) 行：ProxyCommand 已被较早的 ProxyJump 覆盖，不会执行。"))
@@ -293,6 +333,22 @@ enum OpenSSHConfigImport {
             guard jump.jumpAliases.isEmpty else { return WorkbenchLocalization.string("显式 ProxyJump 链与 \(alias) 自身的跳板设置冲突。") }
         }
         return nil
+    }
+
+    private static func isLiteralInclude(_ path: String) -> Bool {
+        guard path.utf8.first == 0x2f else { return false }
+        return path.utf8.dropFirst().split(separator: 0x2f, omittingEmptySubsequences: false).allSatisfy {
+            !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8) && $0.allSatisfy(isAliasByte)
+        }
+    }
+
+    private static func staticMatch(_ values: [String]?) -> Scope? {
+        guard let values else { return nil }
+        if values.count == 1 && values[0].lowercased() == "all" { return .all }
+        guard values.count == 2, values[0].lowercased() == "originalhost" else { return nil }
+        let patterns = values[1].split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+        guard !patterns.isEmpty, patterns.allSatisfy(isHostPattern) else { return nil }
+        return .originalHost(patterns.map(Pattern.init))
     }
 
     private static func unsupportedScalar(_ scalar: Unicode.Scalar) -> Bool {

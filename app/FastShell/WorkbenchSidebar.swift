@@ -25,7 +25,7 @@ extension WorkbenchView {
             }.padding(.horizontal, 9).frame(height: 35)
             rule
             ScrollView {
-                VStack(spacing: 4) {
+                LazyVStack(spacing: 4) {
                     let localTabs = tabs.filter { $0.profile == nil && !$0.isExternalTerminal && $0.restoredEntry?.profileID == nil }
                     groupHeader(localized("此 Mac"), count: localTabs.count, open: localGroupOpen) { localGroupOpen.toggle() }
                     if localGroupOpen {
@@ -35,14 +35,17 @@ extension WorkbenchView {
                                 .accessibilityValue(tab.phase.caption)
                         }
                     }
-                    let itemsByGroup = Dictionary(grouping: savedConnections.filter(matchesFilter), by: resolvedGroupID)
-                    let tree = groupTree
-                    ForEach(tree.depthFirst(expanded: { model.expandedConnectionGroups.contains($0) }), id: \.group.id) { entry in
-                        profileGroup(entry.group.name, id: entry.group.id, items: itemsByGroup[entry.group.id] ?? [],
-                                     editable: entry.group, depth: entry.depth, hasChildren: tree.children[entry.group.id] != nil)
+                    let groupIDs = Set(groups.map(\.id))
+                    let itemsByGroup = Dictionary(grouping: savedConnections.filter(matchesFilter)) { item in
+                        item.groupID.flatMap { groupIDs.contains($0) ? $0 : nil }
                     }
-                    if let ungrouped = itemsByGroup[nil] {
-                        profileGroup(localized("未分组"), id: nil, items: ungrouped)
+                    ForEach(connectionRows(itemsByGroup)) { row in
+                        switch row {
+                        case let .group(group, count, depth, hasChildren):
+                            profileGroup(group?.name ?? localized("未分组"), id: group?.id, count: count,
+                                         editable: group, depth: depth, hasChildren: hasChildren)
+                        case let .connection(item, depth): connectionRow(item, depth: depth)
+                        }
                     }
                     if let storageFailure {
                         Text(storageFailure).foregroundStyle(muted).frame(maxWidth: .infinity, alignment: .leading)
@@ -175,11 +178,40 @@ extension WorkbenchView {
         } else { model.setConnectionGroup(nil, expanded: true) }
     }
 
-    @ViewBuilder private func profileGroup(_ title: String, id: UUID?, items: [SavedConnection],
+    private enum SidebarConnectionRow: Identifiable {
+        case group(ConnectionGroup?, Int, Int, Bool)
+        case connection(SavedConnection, Int)
+        var id: String {
+            switch self {
+            case let .group(group, _, _, _): group.map { "group-\($0.id)" } ?? "group-ungrouped"
+            case let .connection(item, _): item.id
+            }
+        }
+    }
+
+    private func connectionRows(_ itemsByGroup: [UUID?: [SavedConnection]]) -> [SidebarConnectionRow] {
+        let tree = groupTree
+        let expanded = model.expandedConnectionGroups
+        var rows: [SidebarConnectionRow] = []
+        for entry in tree.depthFirst(expanded: { expanded.contains($0) }) {
+            let items = itemsByGroup[entry.group.id] ?? []
+            rows.append(.group(entry.group, items.count, entry.depth, tree.children[entry.group.id] != nil))
+            if expanded.contains(entry.group.id) {
+                rows.append(contentsOf: items.map { .connection($0, entry.depth) })
+            }
+        }
+        if let ungrouped = itemsByGroup[nil] {
+            rows.append(.group(nil, ungrouped.count, 0, false))
+            if expanded.contains(nil) { rows.append(contentsOf: ungrouped.map { .connection($0, 0) }) }
+        }
+        return rows
+    }
+
+    @ViewBuilder private func profileGroup(_ title: String, id: UUID?, count: Int,
                                            editable: ConnectionGroup? = nil, depth: Int = 0, hasChildren: Bool = false) -> some View {
         let open = model.expandedConnectionGroups.contains(id)
         let leading = CGFloat(depth) * 10
-        let header = groupHeader(title, count: items.count, open: open, icon: editable?.icon ?? .folder) {
+        let header = groupHeader(title, count: count, open: open, icon: editable?.icon ?? .folder) {
             model.setConnectionGroup(id, expanded: !open)
         }
         if let editable {
@@ -203,40 +235,38 @@ extension WorkbenchView {
             .modifier(sidebarDropTarget(editable.id))
             .padding(.leading, leading)
         } else { header.modifier(sidebarDropTarget(nil)) }
-        if open {
-            ForEach(items) { item in
-                VStack(spacing: 3) {
-                    switch item {
-                    case let .ssh(profile):
-                        let active = selected?.profile?.id == profile.id
-                        let selected = activePage == .terminal && (previewedProfileID.map { $0 == profile.id } ?? active)
-                        profileRow(profile, selected: selected, phase: active ? self.selected?.phase : nil)
-                            .workbenchContextMenu(profile.name) { profileActions(profile) }
-                            .help(connectionEndpointHelp(host: profile.host, port: profile.port)).disabled(busy)
-                            .modifier(sidebarConnectionSource(item))
-                    case let .database(profile):
-                        databaseRow(profile).modifier(sidebarConnectionSource(item))
-                        if databaseSession.connected, databaseSession.profile?.id == profile.id, !databaseTreeCollapsed {
-                            DatabaseConnectionBranches(session: databaseSession, showWorkspace: { showContent(.database) },
-                                                       showInspector: { setInspector(true) }).id(profile.id)
-                        }
-                    case let .vectorDB(profile):
-                        vectorDBRow(profile).modifier(sidebarConnectionSource(item))
-                        if vectorDBSession.connected, vectorDBSession.profile?.id == profile.id, !vectorDBTreeCollapsed {
-                            VectorDBConnectionBranches(session: vectorDBSession, showWorkspace: { showContent(.vectorDB) },
-                                                       showInspector: { setInspector(true) }).id(profile.id)
-                        }
-                    case let .rdp(profile):
-                        rdpRow(profile).modifier(sidebarConnectionSource(item))
-                    case let .service(profile):
-                        serviceRow(profile).modifier(sidebarConnectionSource(item))
-                    case let .native(profile):
-                        externalRow(profile).modifier(sidebarConnectionSource(item))
-                    }
+    }
+
+    private func connectionRow(_ item: SavedConnection, depth: Int) -> some View {
+        VStack(spacing: 3) {
+            switch item {
+            case let .ssh(profile):
+                let active = selected?.profile?.id == profile.id
+                let selected = activePage == .terminal && (previewedProfileID.map { $0 == profile.id } ?? active)
+                profileRow(profile, selected: selected, phase: active ? self.selected?.phase : nil)
+                    .workbenchContextMenu(profile.name) { profileActions(profile) }
+                    .help(connectionEndpointHelp(host: profile.host, port: profile.port)).disabled(busy)
+                    .modifier(sidebarConnectionSource(item))
+            case let .database(profile):
+                databaseRow(profile).modifier(sidebarConnectionSource(item))
+                if databaseSession.connected, databaseSession.profile?.id == profile.id, !databaseTreeCollapsed {
+                    DatabaseConnectionBranches(session: databaseSession, showWorkspace: { showContent(.database) },
+                                               showInspector: { setInspector(true) }).id(profile.id)
                 }
-                .padding(.leading, leading)
+            case let .vectorDB(profile):
+                vectorDBRow(profile).modifier(sidebarConnectionSource(item))
+                if vectorDBSession.connected, vectorDBSession.profile?.id == profile.id, !vectorDBTreeCollapsed {
+                    VectorDBConnectionBranches(session: vectorDBSession, showWorkspace: { showContent(.vectorDB) },
+                                               showInspector: { setInspector(true) }).id(profile.id)
+                }
+            case let .rdp(profile):
+                rdpRow(profile).modifier(sidebarConnectionSource(item))
+            case let .service(profile):
+                serviceRow(profile).modifier(sidebarConnectionSource(item))
+            case let .native(profile):
+                externalRow(profile).modifier(sidebarConnectionSource(item))
             }
-        }
+        }.padding(.leading, CGFloat(depth) * 10)
     }
 
     private func sidebarConnectionSource(_ item: SavedConnection) -> SidebarMoveSource {

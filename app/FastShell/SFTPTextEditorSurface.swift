@@ -10,7 +10,7 @@ final class SFTPTextWindow: NSWindow {
     init(editor: SFTPTextEditor) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 740, height: 520),
                    styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-        configureSFTPTextChrome(self)
+        configureEditorWindowChrome(self)
         contentMinSize = NSSize(width: 540, height: 320)
         isReleasedWhenClosed = false
         tabbingMode = .disallowed
@@ -23,7 +23,10 @@ final class SFTPTextWindow: NSWindow {
     }
 
     func present(editor: SFTPTextEditor) {
-        contentView = NSHostingView(rootView: SFTPTextWindowChrome(window: self, fileName: editor.name) {
+        let name = editor.name
+        contentView = NSHostingView(rootView: EditorWindowChrome(window: self, title: { locale in
+            WorkbenchLocalization.string("远端文本编辑 — \(name)", locale: locale)
+        }, caption: name) {
             SFTPTextEditorView(editor: editor)
         }.workbenchLocale())
         center()

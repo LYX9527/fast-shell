@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -43,6 +44,15 @@ import static fastshell.kafka.Protocol.string;
 final class Admin {
     private static final String ADMIN_PKG = "org.apache.kafka.clients.admin.";
     private static final String ADMIN = ADMIN_PKG + "Admin";
+    private static final String LIMITED = "limited";
+    // Leave a wire row and enough bytes for the partial-result marker.
+    private static final int MAX_LISTINGS = MAX_ROWS - 1;
+    private static final long LIMITED_BYTES = Reply.encodedSize(LIMITED);
+    private static final Comparator<Listing> LISTING_ORDER =
+            Comparator.comparing(Listing::name).thenComparing(Listing::detail);
+
+    private record Listing(String name, String detail) { }
+
     private final Deadline deadline;
     private final Reply reply;
 
@@ -132,11 +142,7 @@ final class Admin {
         invoke(optionName, options, "listInternal", signature(boolean.class), true);
         Collection<?> listings = collection(adminResult(admin, "listTopics", signature(type(optionName)),
                 "ListTopicsResult", "listings", options));
-        checkSize(listings.size(), MAX_ROWS);
-        for (Object listing : listings) {
-            String owner = ADMIN_PKG + "TopicListing";
-            reply.row("topic", string(call(owner, listing, "name")), string(call(owner, listing, "isInternal")));
-        }
+        writeListings(listings, "topic", ADMIN_PKG + "TopicListing", "name", "isInternal");
     }
 
     private void topic(Object admin, String name) throws Exception {
@@ -188,12 +194,36 @@ final class Admin {
     private void groups(Object admin) throws Exception {
         Collection<?> groups = collection(adminResult(admin, "listConsumerGroups", signature(),
                 "ListConsumerGroupsResult", "all"));
-        checkSize(groups.size(), MAX_ROWS);
-        String owner = ADMIN_PKG + "ConsumerGroupListing";
-        for (Object group : groups) {
-            Optional<?> state = (Optional<?>) call(owner, group, "state");
-            reply.row("group", string(call(owner, group, "groupId")), string(state.orElse(null)));
+        writeListings(groups, "group", ADMIN_PKG + "ConsumerGroupListing", "groupId", "state");
+    }
+
+    private void writeListings(Collection<?> rows, String kind, String owner, String nameMethod, String detailMethod)
+            throws Exception {
+        // Kafka's list APIs materialize the broker-visible collection and have no cursor.
+        // Keep only the smallest names, not a second copy of the entire result for sorting.
+        var smallest = new PriorityQueue<Listing>(LISTING_ORDER.reversed());
+        boolean limited = false;
+        for (Object row : rows) {
+            String name = string(call(owner, row, nameMethod));
+            Object detail = call(owner, row, detailMethod);
+            if (detail instanceof Optional<?> state) detail = state.orElse(null);
+            var listing = new Listing(name, string(detail));
+            if (smallest.size() == MAX_LISTINGS) {
+                limited = true;
+                if (LISTING_ORDER.compare(listing, smallest.element()) >= 0) continue;
+                smallest.remove();
+            }
+            smallest.add(listing);
         }
+        var ordered = new ArrayList<>(smallest);
+        ordered.sort(LISTING_ORDER);
+        for (Listing listing : ordered) {
+            if (!reply.tryRow(LIMITED_BYTES, kind, Protocol.bytes(listing.name()), Protocol.bytes(listing.detail()))) {
+                limited = true;
+                break; // Keep an ordered prefix, even when a long group ID exhausts the byte budget.
+            }
+        }
+        if (limited) reply.row(LIMITED);
     }
 
     private void group(Object admin, String id) throws Exception {

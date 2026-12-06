@@ -38,8 +38,8 @@ enum ExternalConnectionKind: String, CaseIterable, Codable, Sendable, Identifiab
     var guidance: LocalizedStringResource {
         switch self {
         case .telnet: "Telnet 不加密。密码不会自动发送；请勿用于传输敏感信息。"
-        case .serial: "直接打开本机 /dev/cu.* 设备，使用 8N1。串口没有连接密码。"
-        case .mosh: "远端需安装 mosh-server，并允许访问它分配的 UDP 端口（通常为 60000–61000）。"
+        case .serial: "直接打开本机 /dev/cu.* 设备。默认使用 8N1、无流控，串口没有连接密码。"
+        case .mosh: "SSH 跳板仅用于启动 Mosh。UDP 不经过跳板；Mac 必须能直接访问目标主机上 mosh-server 分配的端口（通常为 60000–61000）。"
         case .vnc: "支持标准 VNC 密码认证。VNC 不加密，请使用可信网络或 SSH 隧道。"
         }
     }
@@ -71,6 +71,11 @@ struct ExternalConnectionProfile: Identifiable, Codable, Equatable, Sendable {
     var groupID: UUID?
     // A missing value in older records means password authentication.
     var moshAuthentication: MoshAuthentication? = nil
+    var moshJumpID: UUID? = nil
+    // Missing settings in older serial records preserve 8N1 with no flow control.
+    var serialSettings: SerialSettings? = nil
+    // Older saved VNC profiles keep their original unencrypted transport.
+    var vncRequiresTLS: Bool? = nil
 
     var supportsPassword: Bool { kind != .serial && (kind != .mosh || (moshAuthentication ?? .password) == .password) }
 
@@ -78,7 +83,7 @@ struct ExternalConnectionProfile: Identifiable, Codable, Equatable, Sendable {
         guard kind == .mosh else { return nil }
         let canonicalHost = host.hasSuffix(".") ? String(host.dropLast()) : host
         return ConnectionProfile(id: id, name: name, host: canonicalHost.lowercased(), port: port, user: user,
-                                 authentication: (moshAuthentication ?? .password).ssh, icon: icon)
+                                 authentication: (moshAuthentication ?? .password).ssh, jumpID: moshJumpID, icon: icon)
     }
 
     var address: String {
@@ -87,7 +92,11 @@ struct ExternalConnectionProfile: Identifiable, Codable, Equatable, Sendable {
         return user.isEmpty ? endpoint : "\(user)@\(endpoint)"
     }
     var icon: ServerIconPreset { kind == .vnc ? .desktop : .terminal }
-    var binding: Data { Data("FastShell native profile v1\n\(id)\n\(kind.rawValue)\n\(host)\n\(port)\n\(user)".utf8) }
+    var binding: Data {
+        var text = "FastShell native profile v1\n\(id)\n\(kind.rawValue)\n\(host)\n\(port)\n\(user)"
+        if kind == .mosh, let moshJumpID { text += "\n\(moshJumpID)" }
+        return Data(text.utf8)
+    }
 
     func validated() throws -> Self {
         var value = self
@@ -96,6 +105,9 @@ struct ExternalConnectionProfile: Identifiable, Codable, Equatable, Sendable {
         value.user = user.trimmingCharacters(in: .whitespacesAndNewlines)
         value.device = device.trimmingCharacters(in: .whitespacesAndNewlines)
         if kind != .mosh || value.moshAuthentication == .password { value.moshAuthentication = nil }
+        if kind != .mosh { value.moshJumpID = nil }
+        if kind != .serial || value.serialSettings == SerialSettings() { value.serialSettings = nil }
+        if kind != .vnc || value.vncRequiresTLS != true { value.vncRequiresTLS = nil }
         guard (1...128).contains(value.name.utf8.count), value.name.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw ProfileValidation(message: WorkbenchLocalization.string("请输入连接名称。"))
         }
@@ -163,10 +175,23 @@ extension ProfileStore {
         }
     }
 
+    func moshConnectionPlan(for profile: ExternalConnectionProfile) throws -> [ConnectionProfile] {
+        try withDatabase { db in
+            try ensureExternalProfiles(on: db)
+            guard let current = try externalRows(on: db, id: profile.id).first?.profile,
+                  current.binding == profile.binding, current.moshAuthentication == profile.moshAuthentication,
+                  let bootstrap = current.moshSSHProfile else {
+                throw ProfileValidation(message: WorkbenchLocalization.string("Mosh 连接配置已更改或删除，请从连接列表重新打开。"))
+            }
+            return try connectionPlan(for: bootstrap, on: db)
+        }
+    }
+
     /// Trust-once still permits manual login, but never releases an at-rest credential.
-    func moshPassword(for profile: ExternalConnectionProfile, verifiedKey: SSHHostKey) throws -> String? {
+    func moshPassword(for profile: ExternalConnectionProfile, verifiedKey: SSHHostKey, via: [ConnectionProfile]) throws -> String? {
         guard profile.supportsPassword, let bootstrap = profile.moshSSHProfile,
-              try checkTrust(for: bootstrap, offered: verifiedKey) == .matches else { return nil }
+              try moshConnectionPlan(for: profile).dropLast().elementsEqual(via),
+              try checkTrust(for: bootstrap, offered: verifiedKey, via: via) == .matches else { return nil }
         return try externalPassword(profile)
     }
 
@@ -180,6 +205,7 @@ extension ProfileStore {
                 guard current?.profile == original, original?.kind == nil || original?.kind == profile.kind else {
                     throw ProfileValidation(message: WorkbenchLocalization.string("连接已在另一个窗口修改或移除。请重新打开编辑对话框。"))
                 }
+                if let bootstrap = profile.moshSSHProfile { _ = try connectionPlan(for: bootstrap, on: db) }
                 let sealed: String?
                 switch password {
                 case .keep: sealed = profile.supportsPassword && current?.profile.binding == profile.binding ? current?.sealed : nil
@@ -278,7 +304,10 @@ extension ProfileStore {
     }
 
     private func verifiedExternalRow(_ profile: ExternalConnectionProfile, on db: OpaquePointer) throws -> ExternalRow {
-        guard let row = try externalRows(on: db, id: profile.id).first, row.profile.binding == profile.binding else { throw PasswordError.profileChanged }
+        guard let row = try externalRows(on: db, id: profile.id).first, row.profile.binding == profile.binding,
+              profile.kind != .vnc || (row.profile.vncRequiresTLS == true) == (profile.vncRequiresTLS == true) else {
+            throw PasswordError.profileChanged
+        }
         return row
     }
 
@@ -311,6 +340,7 @@ struct ExternalConnectionEditor: View {
     let groups: [ConnectionGroup]
     let store: ProfileStore
     let chooseKind: (() -> Void)?
+    let sshProfiles: [ConnectionProfile]
     let save: (ExternalConnectionProfile, ExternalConnectionProfile?, ProfileStore.ServicePasswordChange) async throws -> Void
     @State private var name: String
     @State private var group: UUID?
@@ -320,6 +350,9 @@ struct ExternalConnectionEditor: View {
     @State private var device: String
     @State private var baud: UInt32
     @State private var moshAuthentication: MoshAuthentication
+    @State private var moshJumpID: UUID?
+    @State private var serialSettings: SerialSettings
+    @State private var vncRequiresTLS: Bool
     @State private var password = ""
     @State private var hasPassword = false
     @State private var removePassword = false
@@ -327,10 +360,10 @@ struct ExternalConnectionEditor: View {
     @State private var error: String?
 
     init(kind: ExternalConnectionKind, original: ExternalConnectionProfile? = nil, group: UUID? = nil,
-         groups: [ConnectionGroup], store: ProfileStore, chooseKind: (() -> Void)? = nil,
+         sshProfiles: [ConnectionProfile], groups: [ConnectionGroup], store: ProfileStore, chooseKind: (() -> Void)? = nil,
          save: @escaping (ExternalConnectionProfile, ExternalConnectionProfile?, ProfileStore.ServicePasswordChange) async throws -> Void) {
         self.kind = kind; self.original = original; self.groups = groups; self.store = store
-        self.chooseKind = chooseKind; self.save = save
+        self.chooseKind = chooseKind; self.save = save; self.sshProfiles = sshProfiles
         _name = State(initialValue: original?.name ?? "")
         _group = State(initialValue: original?.groupID ?? group)
         _host = State(initialValue: original?.host ?? "")
@@ -339,9 +372,21 @@ struct ExternalConnectionEditor: View {
         _device = State(initialValue: original?.device ?? "")
         _baud = State(initialValue: original?.baud ?? 115200)
         _moshAuthentication = State(initialValue: original?.moshAuthentication ?? .password)
+        _moshJumpID = State(initialValue: original?.moshJumpID)
+        _serialSettings = State(initialValue: original?.serialSettings ?? SerialSettings())
+        _vncRequiresTLS = State(initialValue: original == nil || original?.vncRequiresTLS == true)
     }
 
     private var supportsPassword: Bool { kind != .serial && (kind != .mosh || moshAuthentication == .password) }
+
+    private var moshJumpChoices: [(UUID?, String)] {
+        var choices: [(UUID?, String)] = [(nil, local("无 · 直连"))]
+        if let moshJumpID, !sshProfiles.contains(where: { $0.id == moshJumpID }) {
+            choices.append((moshJumpID, local("连接引用的跳板配置不存在。")))
+        }
+        choices += sshProfiles.sorted { $0.name < $1.name }.map { (Optional($0.id), "\($0.name) · \($0.address)") }
+        return choices
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -352,22 +397,57 @@ struct ExternalConnectionEditor: View {
                 Spacer()
                 if let chooseKind { WorkbenchAction("更换连接类型", compact: true) { chooseKind() }.disabled(saving) }
             }
-            Text(kind.guidance).font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
+            Text(kind == .vnc && vncRequiresTLS
+                 ? "服务端需启用 VeNCrypt 证书认证。证书须受 macOS 信任，且与连接的主机名或 IP 匹配。"
+                 : kind.guidance)
+                .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 GridRow { Text("名称"); WorkbenchField(label: local("名称"), text: $name, placeholder: kind.title, autofocus: true) }
                 GridRow { Text("分组"); WorkbenchDropdown(local("分组"), selection: $group, choices: ConnectionGroupTree(groups).choices) }
                 if kind == .serial {
                     GridRow { Text("串口设备"); WorkbenchField(label: local("串口设备"), text: $device, placeholder: "/dev/cu.usbserial-…") }
                     GridRow { Text("波特率"); WorkbenchDropdown(local("波特率"), selection: $baud, choices: ExternalConnectionProfile.baudRates.map { ($0, String($0)) }) }
+                    GridRow {
+                        Text("数据位")
+                        WorkbenchDropdown(local("数据位"), selection: $serialSettings.dataBits,
+                                          choices: SerialSettings.DataBits.allCases.map { ($0, String($0.rawValue)) })
+                    }
+                    GridRow {
+                        Text("校验位")
+                        WorkbenchDropdown(local("校验位"), selection: $serialSettings.parity,
+                                          choices: SerialSettings.Parity.allCases.map { ($0, local($0.title)) })
+                    }
+                    GridRow {
+                        Text("停止位")
+                        WorkbenchDropdown(local("停止位"), selection: $serialSettings.stopBits,
+                                          choices: SerialSettings.StopBits.allCases.map { ($0, String($0.rawValue)) })
+                    }
+                    GridRow {
+                        Text("流量控制")
+                        WorkbenchDropdown(local("流量控制"), selection: $serialSettings.flowControl,
+                                          choices: SerialSettings.FlowControl.allCases.map { ($0, local($0.title)) })
+                    }
                 } else {
                     GridRow { Text("主机"); WorkbenchField(label: local("主机"), text: $host, placeholder: "host.example") }
                     GridRow { Text("端口"); WorkbenchField(label: local("端口"), text: $port, placeholder: String(kind.port)) }
-                    if kind != .vnc { GridRow { Text("用户名"); WorkbenchField(label: local("用户名"), text: $user, placeholder: "") } }
+                    if kind == .vnc {
+                        GridRow {
+                            Text("连接安全")
+                            WorkbenchDropdown(local("连接安全"), selection: $vncRequiresTLS,
+                                              choices: [(true, local("要求 TLS（验证证书）")), (false, local("未加密（兼容旧服务器）"))])
+                        }
+                    } else {
+                        GridRow { Text("用户名"); WorkbenchField(label: local("用户名"), text: $user, placeholder: "") }
+                    }
                     if kind == .mosh {
                         GridRow {
                             Text("认证方式")
                             WorkbenchDropdown(local("认证方式"), selection: $moshAuthentication,
                                               choices: MoshAuthentication.allCases.map { ($0, local($0.ssh.title)) })
+                        }
+                        GridRow {
+                            Text("SSH 跳板")
+                            WorkbenchDropdown(local("SSH 跳板"), selection: $moshJumpID, choices: moshJumpChoices)
                         }
                     }
                     if supportsPassword {
@@ -413,9 +493,11 @@ struct ExternalConnectionEditor: View {
     private func submit() {
         guard !saving else { return }
         if kind != .serial && UInt16(port) == nil { error = local("请输入 1 到 65535 之间的端口。"); return }
-        let profile = ExternalConnectionProfile(id: original?.id ?? UUID(), kind: kind, name: name, host: host,
+        var profile = ExternalConnectionProfile(id: original?.id ?? UUID(), kind: kind, name: name, host: host,
             port: UInt16(port) ?? 0, user: user, device: device, baud: baud, groupID: group,
-            moshAuthentication: kind == .mosh && moshAuthentication != .password ? moshAuthentication : nil)
+            moshAuthentication: kind == .mosh && moshAuthentication != .password ? moshAuthentication : nil,
+            moshJumpID: kind == .mosh ? moshJumpID : nil, serialSettings: kind == .serial ? serialSettings : nil)
+        if kind == .vnc && vncRequiresTLS { profile.vncRequiresTLS = true }
         let change: ProfileStore.ServicePasswordChange = !supportsPassword || removePassword && password.isEmpty
             ? .remove : password.isEmpty ? .keep : .replace(password)
         saving = true; error = nil

@@ -28,8 +28,9 @@ enum KafkaBrowser: CaseIterable {
         }
     }
 
-    func emptyMessage(filtering: Bool) -> LocalizedStringResource {
-        switch self {
+    func emptyMessage(filtering: Bool, limited: Bool) -> LocalizedStringResource {
+        if limited { return filtering ? "已加载项中没有匹配结果。" : "未加载任何条目。" }
+        return switch self {
         case .brokers: filtering ? "没有匹配的节点。" : "没有可显示的节点。"
         case .topics: filtering ? "没有匹配的主题。" : "没有可显示的主题。"
         case .groups: filtering ? "没有匹配的消费组。" : "没有可显示的消费组。"
@@ -125,6 +126,7 @@ final class KafkaWorkbenchSession {
     private(set) var clusterID = ""
     private(set) var controller = ""
     private(set) var entries: [KafkaRow] = []
+    private(set) var entriesLimited = false
     private(set) var selection: String?
     private(set) var partitions: [KafkaRow]?
     private(set) var configs: [KafkaRow]?
@@ -204,6 +206,7 @@ final class KafkaWorkbenchSession {
         registryConfigured = false
         section = .brokers
         entries = []
+        entriesLimited = false
         clusterID = ""
         controller = ""
         selection = nil
@@ -213,6 +216,7 @@ final class KafkaWorkbenchSession {
         guard self.section != section else { return }
         self.section = section
         entries = []
+        entriesLimited = false
         selection = nil
         issue = nil
         notice = nil
@@ -242,8 +246,10 @@ final class KafkaWorkbenchSession {
         listLoading = true
         listTask = Task { [weak self] in
             do {
-                let rows = try await commands.listObjects(section.listing, after: nil).items
+                let page = try await commands.listObjects(section.listing, after: nil)
                 guard let self, self.context == context, self.listToken == token, !Task.isCancelled else { return }
+                let rows = page.items
+                self.entriesLimited = page.limited
                 if section == .brokers {
                     self.applyHealth(rows)
                 } else {

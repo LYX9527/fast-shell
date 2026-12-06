@@ -195,6 +195,11 @@ struct KafkaWorkbench: View {
                 }
             }
             if session.listLoading { WorkbenchActivityLine(height: 2).accessibilityLabel("正在加载列表") }
+            if session.entriesLimited {
+                Label("列表不完整；仅筛选已加载项。", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(PanelPalette.warning).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             entryList
         }
         .padding(9).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -208,7 +213,8 @@ struct KafkaWorkbench: View {
         }
         return ScrollView {
             if rows.isEmpty, !session.listLoading {
-                KafkaWorkbenchChrome.hint(localized(session.section.emptyMessage(filtering: !filter.isEmpty))).padding(6)
+                let message = session.section.emptyMessage(filtering: !filter.isEmpty, limited: session.entriesLimited)
+                KafkaWorkbenchChrome.hint(localized(message)).padding(6)
             } else {
                 LazyVStack(spacing: 2) {
                     ForEach(rows, id: \.entryID) { row in

@@ -13,7 +13,7 @@ use std::{
     future::{poll_fn, Future},
     net::{IpAddr, Shutdown, TcpStream as StdStream},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Weak},
     task::Poll,
     time::Duration,
 };
@@ -114,6 +114,7 @@ async fn connect_first(
     first: &SshEndpoint,
     changed: &watch::Sender<bool>,
     config: &Arc<client::Config>,
+    wake: Option<Weak<Wake>>,
 ) -> Result<(SocketGuard, Handle), Failure> {
     async fn attempt(
         core: &Arc<Core>,
@@ -121,6 +122,7 @@ async fn connect_first(
         first: &SshEndpoint,
         changed: &watch::Sender<bool>,
         config: &Arc<client::Config>,
+        wake: Option<Weak<Wake>>,
     ) -> Result<(SocketGuard, Handle), SshError> {
         let connect_error = SshError::Failure(Failure::SshConnect);
         let stream = timeout(
@@ -145,7 +147,7 @@ async fn connect_first(
                 .map_err(|_| SshError::Failure(Failure::SshConnect))?,
         );
         let stream = TcpStream::from_std(stream).map_err(|_| connect_error)?;
-        let handle = handshake(core, session, 0, changed, config, stream).await?;
+        let handle = handshake(core, session, 0, changed, config, stream, wake).await?;
         Ok((guard, handle))
     }
 
@@ -153,14 +155,14 @@ async fn connect_first(
     // Limit retries to the startup window instead of restarting a slow handshake.
     let retry_until = tokio::time::Instant::now() + Duration::from_secs(3);
     for delay in [Duration::from_millis(350), Duration::from_millis(900)] {
-        match attempt(core, session, first, changed, config).await {
+        match attempt(core, session, first, changed, config, wake.clone()).await {
             Err(SshError::Interrupted) if tokio::time::Instant::now() + delay < retry_until => {
                 tokio::time::sleep(delay).await;
             }
             result => return result.map_err(SshError::handshake_failure),
         }
     }
-    attempt(core, session, first, changed, config)
+    attempt(core, session, first, changed, config, wake)
         .await
         .map_err(SshError::handshake_failure)
 }
@@ -182,38 +184,64 @@ fn config() -> Arc<client::Config> {
 pub(super) async fn connect_mosh(
     core: &Arc<Core>,
     session: SessionId,
-    endpoint: SshEndpoint,
+    route: Vec<SshEndpoint>,
     changed: &watch::Sender<bool>,
 ) -> Result<(IpAddr, Bootstrap), Failure> {
-    let (socket, handle) = connect_first(core, session, &endpoint, changed, &config()).await?;
-    let peer = socket
-        .0
-        .peer_addr()
-        .map_err(|_| Failure::MoshBootstrap)?
-        .ip();
-    let handle = authenticate(core, session, 0, endpoint.user, endpoint.auth, handle).await?;
-    let bootstrap = read_bootstrap(&handle).await?;
-    // The dedicated SSH transport closes here, including on timeout, failure, and cancellation.
-    // The upstream server detaches itself; the UDP client does not need the SSH channel.
-    Ok((peer, bootstrap))
+    let routed_host = if route.len() > 1 {
+        route.last().map(|endpoint| endpoint.host.clone())
+    } else {
+        None
+    };
+    let (socket, mut parents, handle) =
+        connect_transport_route(core, session, route, changed, None).await?;
+    alongside_parents(&mut parents, async {
+        let peer = if let Some(host) = routed_host {
+            // The first TCP peer is a jump, not the destination. Only the configured final
+            // host determines the direct UDP destination, never bootstrap stdout or a jump.
+            super::mosh::resolve_udp_peer(&host).await?
+        } else {
+            socket.0.peer_addr().map_err(|_| Failure::MoshBootstrap)?.ip()
+        };
+        let bootstrap = read_bootstrap(&handle).await?;
+        // The dedicated route closes here, including on timeout, failure, and cancellation.
+        // The remote server detaches; the UDP client does not need the SSH transports.
+        Ok((peer, bootstrap))
+    })
+    .await
 }
 
 pub(super) async fn connect_route(
     core: &Arc<Core>,
     session: SessionId,
-    wake: &Wake,
+    wake: &Arc<Wake>,
     route: Vec<SshEndpoint>,
     initial: Size,
     changed: &watch::Sender<bool>,
 ) -> Result<EventKind, Failure> {
+    let (_socket, mut parents, handle) =
+        connect_transport_route(core, session, route, changed, Some(Arc::downgrade(wake))).await?;
+    alongside_parents(&mut parents, run_shell(core, session, wake, handle, initial)).await
+}
+
+async fn connect_transport_route(
+    core: &Arc<Core>,
+    session: SessionId,
+    route: Vec<SshEndpoint>,
+    changed: &watch::Sender<bool>,
+    mut final_wake: Option<Weak<Wake>>,
+) -> Result<(SocketGuard, Vec<Handle>, Handle), Failure> {
     let mut route = route.into_iter();
     let first = route.next().ok_or(Failure::Internal)?;
     let config = config();
-    let mut parents = Vec::with_capacity(route.len());
-    let (_socket, first_handle) = connect_first(core, session, &first, changed, &config).await?;
+    let jumps = route.len();
+    let mut parents = Vec::with_capacity(jumps);
+    let first_wake = if jumps == 0 { final_wake.take() } else { None };
+    let (socket, first_handle) =
+        connect_first(core, session, &first, changed, &config, first_wake).await?;
     let mut handle = authenticate(core, session, 0, first.user, first.auth, first_handle).await?;
     for (index, next) in route.enumerate() {
         let hop = (index + 1) as u8;
+        let wake = if index + 1 == jumps { final_wake.take() } else { None };
         // The preceding SSH server connects the literal destination; never resolve it here.
         let channel = alongside_parents(
             &mut parents,
@@ -225,18 +253,14 @@ pub(super) async fn connect_route(
         .await?;
         parents.push(handle);
         handle = alongside_parents(&mut parents, async {
-            let handle = handshake(core, session, hop, changed, &config, channel.into_stream())
+            let handle = handshake(core, session, hop, changed, &config, channel.into_stream(), wake)
                 .await
                 .map_err(SshError::handshake_failure)?;
             authenticate(core, session, hop, next.user, next.auth, handle).await
         })
         .await?;
     }
-    alongside_parents(
-        &mut parents,
-        run_shell(core, session, wake, handle, initial),
-    )
-    .await
+    Ok((socket, parents, handle))
 }
 
 // An earlier transport can disappear while a later hop is waiting for a prompt answer.

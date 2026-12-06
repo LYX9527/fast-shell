@@ -3,12 +3,85 @@ import Dispatch
 import Foundation
 import Network
 
+struct SerialSettings: Codable, Equatable, Sendable {
+    enum DataBits: Int, CaseIterable, Codable, Sendable { case five = 5, six, seven, eight }
+    enum StopBits: Int, CaseIterable, Codable, Sendable { case one = 1, two }
+    enum Parity: String, CaseIterable, Codable, Sendable {
+        case none, even, odd
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .none: "无"
+            case .even: "偶校验"
+            case .odd: "奇校验"
+            }
+        }
+    }
+    enum FlowControl: String, CaseIterable, Codable, Sendable {
+        case none, software, hardware
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .none: "无"
+            case .software: "软件 (XON/XOFF)"
+            case .hardware: "硬件 (RTS/CTS)"
+            }
+        }
+    }
+
+    var dataBits: DataBits = .eight
+    var parity: Parity = .none
+    var stopBits: StopBits = .one
+    var flowControl: FlowControl = .none
+
+    static func validDevicePath(_ path: String) -> Bool {
+        let prefix = "/dev/cu."
+        let suffix = path.utf8.dropFirst(prefix.utf8.count)
+        return path.hasPrefix(prefix) && (1...252).contains(suffix.count)
+            && suffix.allSatisfy { isASCIIAlphanumeric($0) || $0 == 45 || $0 == 46 || $0 == 95 }
+    }
+
+    func apply(to raw: inout termios) {
+        cfmakeraw(&raw)
+        raw.c_iflag &= ~tcflag_t(IXON | IXOFF | IXANY | INPCK | IGNPAR)
+        raw.c_cflag &= ~tcflag_t(CSIZE | PARENB | PARODD | CSTOPB | CRTSCTS | CDTR_IFLOW | CDSR_OFLOW | CCAR_OFLOW)
+        raw.c_cflag |= tcflag_t(CREAD | CLOCAL)
+        let size = switch dataBits {
+        case .five: CS5
+        case .six: CS6
+        case .seven: CS7
+        case .eight: CS8
+        }
+        raw.c_cflag |= tcflag_t(size)
+        if parity != .none {
+            raw.c_cflag |= tcflag_t(PARENB)
+            if parity == .odd { raw.c_cflag |= tcflag_t(PARODD) }
+            raw.c_iflag |= tcflag_t(INPCK | IGNPAR)
+        }
+        if stopBits == .two { raw.c_cflag |= tcflag_t(CSTOPB) }
+        switch flowControl {
+        case .none: break
+        case .software:
+            raw.c_iflag |= tcflag_t(IXON | IXOFF)
+            withUnsafeMutableBytes(of: &raw.c_cc) { cc in
+                cc[Int(VSTART)] = 0x11
+                cc[Int(VSTOP)] = 0x13
+            }
+        case .hardware: raw.c_cflag |= tcflag_t(CRTSCTS)
+        }
+        withUnsafeMutableBytes(of: &raw.c_cc) { cc in
+            cc[Int(VMIN)] = 1
+            cc[Int(VTIME)] = 0
+        }
+    }
+}
+
 /// A single-use transport. Keep the connection alive while its terminal tab is open.
 @MainActor
 final class NativeTerminalConnection {
     enum Endpoint {
         case telnet(host: String, port: UInt16)
-        case serial(devicePath: String, baudRate: UInt32)
+        case serial(devicePath: String, baudRate: UInt32, settings: SerialSettings)
     }
 
     enum Failure: LocalizedError, Sendable {
@@ -23,7 +96,7 @@ final class NativeTerminalConnection {
             case .telnetIO: "Telnet 连接读写失败。"
             case .invalidSerialDevice: "请输入已连接的 /dev/cu.* 串口设备路径。"
             case .serialOpen: "无法打开串口设备，请检查设备和访问权限。"
-            case .serialConfigure: "无法配置串口设备，请检查波特率。"
+            case .serialConfigure: "无法配置串口设备，请检查设备支持的波特率、帧格式和流控。"
             case .serialIO: "串口连接读写失败。"
             case .outputBacklog: "终端发送缓冲区已满，连接已关闭。"
             }
@@ -68,12 +141,12 @@ final class NativeTerminalConnection {
         phase = .connecting
         switch endpoint {
         case let .telnet(host, port): startTelnet(host: host, port: port)
-        case let .serial(devicePath, baudRate):
+        case let .serial(devicePath, baudRate, settings):
             let serial = SerialTerminalIO { [weak self] event in
                 Task { @MainActor in self?.handleSerial(event) }
             }
             self.serial = serial
-            serial.start(path: devicePath, baudRate: baudRate)
+            serial.start(path: devicePath, baudRate: baudRate, settings: settings)
         }
     }
 
@@ -431,12 +504,12 @@ private final class SerialTerminalIO: @unchecked Sendable {
 
     init(emit: @escaping @Sendable (Event) -> Void) { self.emit = emit }
 
-    func start(path: String, baudRate: UInt32) {
+    func start(path: String, baudRate: UInt32, settings: SerialSettings) {
         queue.async { [self] in
             guard !stopped else { return }
             let file: SerialTerminalFile
             do throws(NativeTerminalConnection.Failure) {
-                file = try SerialTerminalFile.open(path: path, baudRate: baudRate)
+                file = try SerialTerminalFile.open(path: path, baudRate: baudRate, settings: settings)
             } catch {
                 stop(.failed(error))
                 return
@@ -553,13 +626,8 @@ private final class SerialTerminalFile: @unchecked Sendable {
         self.original = original
     }
 
-    static func open(path: String, baudRate: UInt32) throws(NativeTerminalConnection.Failure) -> SerialTerminalFile {
-        let prefix = "/dev/cu."
-        let suffix = path.utf8.dropFirst(prefix.utf8.count)
-        guard path.hasPrefix(prefix), (1...252).contains(suffix.count),
-              suffix.allSatisfy({ isASCIIAlphanumeric($0) || $0 == 45 || $0 == 46 || $0 == 95 }) else {
-            throw .invalidSerialDevice
-        }
+    static func open(path: String, baudRate: UInt32, settings: SerialSettings) throws(NativeTerminalConnection.Failure) -> SerialTerminalFile {
+        guard SerialSettings.validDevicePath(path) else { throw .invalidSerialDevice }
         var before = stat()
         guard lstat(path, &before) == 0, before.st_mode & mode_t(S_IFMT) == mode_t(S_IFCHR) else {
             throw .invalidSerialDevice
@@ -579,23 +647,16 @@ private final class SerialTerminalFile: @unchecked Sendable {
               before.st_dev == after.st_dev, before.st_ino == after.st_ino,
               ioctl(fd, TIOCEXCL) == 0 else { throw .serialOpen }
         exclusive = true
-        let original = try configure(fd, baudRate: baudRate)
+        let original = try configure(fd, baudRate: baudRate, settings: settings)
         opened = true
         return SerialTerminalFile(fd: fd, original: original)
     }
 
-    static func configure(_ fd: Int32, baudRate: UInt32) throws(NativeTerminalConnection.Failure) -> termios {
+    static func configure(_ fd: Int32, baudRate: UInt32, settings: SerialSettings) throws(NativeTerminalConnection.Failure) -> termios {
         var original = termios()
         guard baudRate > 0, tcgetattr(fd, &original) == 0 else { throw .serialConfigure }
         var raw = original
-        cfmakeraw(&raw)
-        raw.c_iflag &= ~tcflag_t(IXON | IXOFF | IXANY | INPCK | IGNPAR)
-        raw.c_cflag &= ~tcflag_t(CSIZE | PARENB | PARODD | CSTOPB | CRTSCTS | CDTR_IFLOW | CDSR_OFLOW | CCAR_OFLOW)
-        raw.c_cflag |= tcflag_t(CS8 | CREAD | CLOCAL)
-        withUnsafeMutableBytes(of: &raw.c_cc) { cc in
-            cc[Int(VMIN)] = 1
-            cc[Int(VTIME)] = 0
-        }
+        settings.apply(to: &raw)
         guard cfsetspeed(&raw, speed_t(baudRate)) == 0 else { throw .serialConfigure }
         guard tcsetattr(fd, TCSANOW, &raw) == 0 else {
             _ = tcsetattr(fd, TCSANOW, &original)

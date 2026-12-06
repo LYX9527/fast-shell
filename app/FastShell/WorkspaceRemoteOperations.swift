@@ -6,20 +6,34 @@ import Foundation
 extension WorkspaceModel {
     @discardableResult
     func startForward(_ session: UInt64, ipv6: Bool, localPort: UInt16, remotePort: UInt16,
-                      label: String? = nil) throws -> LiveForward {
+                      label: String? = nil, mode: ForwardMode = .local) throws -> LiveForward {
         guard let bridge, hasRemoteSession(session) else { throw ToolFailure(message: WorkbenchLocalization.string("请先连接 SSH。")) }
-        guard remotePort > 0 else { throw ToolFailure(message: WorkbenchLocalization.string("请输入 1–65535 之间的远端端口。")) }
+        guard mode != .local || remotePort > 0 else { throw ToolFailure(message: WorkbenchLocalization.string("请输入 1–65535 之间的远端端口。")) }
+        guard mode != .remote || localPort > 0 else { throw ToolFailure(message: WorkbenchLocalization.string("请输入 1–65535 之间的本机目标端口。")) }
         guard forwardSequence < .max else { throw ToolFailure(message: WorkbenchLocalization.string("本次运行的转发编号已用完。")) }
         forwardSequence += 1
         let id = forwardSequence
-        let result = bridge.startForward(session, id: id, ipv6: ipv6, localPort: localPort,
-                                         host: ForwardPreset.sessionHost, remotePort: remotePort)
-        switch result.status {
+        let status: Int32
+        let rule: LiveForward
+        switch mode {
+        case .local, .dynamic:
+            let result = mode == .dynamic
+                ? bridge.startDynamicForward(session, id: id, ipv6: ipv6, port: localPort)
+                : bridge.startForward(session, id: id, ipv6: ipv6, localPort: localPort,
+                                      host: ForwardPreset.sessionHost, remotePort: remotePort)
+            status = result.status
+            rule = LiveForward(id: id, label: label, ipv6: ipv6, localPort: result.port, remotePort: remotePort, mode: mode)
+        case .remote:
+            status = bridge.startRemoteForward(session, id: id, ipv6: ipv6, port: remotePort, target: localPort)
+            rule = LiveForward(id: id, label: label, ipv6: ipv6, localPort: localPort, remotePort: 0, mode: mode)
+        }
+        switch status {
         case FS_OK:
-            let rule = LiveForward(id: id, label: label, ipv6: ipv6, localPort: result.port, remotePort: remotePort)
             liveForwards[session, default: []].append(rule)
             return rule
-        case FS_BUSY: throw ToolFailure(message: WorkbenchLocalization.string("这个本机端口已被占用，请换一个端口或留空自动分配。"))
+        case FS_BUSY: throw ToolFailure(message: mode == .remote
+            ? WorkbenchLocalization.string("此远端端口已有转发规则。")
+            : WorkbenchLocalization.string("这个本机端口已被占用，请换一个端口或留空自动分配。"))
         case FS_LIMIT: throw ToolFailure(message: WorkbenchLocalization.string("转发规则已达上限，请先停止一条规则。"))
         case FS_INVALID: throw ToolFailure(message: WorkbenchLocalization.string("远端端口无效。"))
         case FS_UNAVAILABLE, FS_CLOSED, FS_NOT_FOUND: throw ToolFailure(message: WorkbenchLocalization.string("当前 SSH 会话无法提供端口转发。"))
@@ -44,6 +58,7 @@ extension WorkspaceModel {
             updated.stopping = result.info.stopping != 0
             updated.connections = result.info.connections
             updated.lastError = result.info.last_error
+            if updated.mode == .remote { updated.remotePort = result.port }
             return updated
         }
         if refreshed != rules { liveForwards[session] = refreshed }

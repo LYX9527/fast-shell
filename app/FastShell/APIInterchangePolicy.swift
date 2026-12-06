@@ -36,20 +36,21 @@ enum APIInterchangePolicy {
         auth.kind == .apiKey && !auth.key.isEmpty ? [auth.key.lowercased()] : []
     }
 
-    static func finish(_ draft: Draft, path: String, notes: inout Notes) throws -> APIRequest {
+    static func finish(_ draft: Draft, path: String, notes: inout Notes, preservingHeaders: Bool = false) throws -> APIRequest {
         let method = draft.method?.uppercased() ?? "GET"
         guard validToken(method) else { throw APIProblem(localized: "无效的 HTTP 方法。") }
         let (url, inlineQuery) = try unpackURL(draft.url, path: path, notes: &notes)
         var request = APIRequest(name: draft.name, method: method, url: url, auth: APIAuth(), bodyKind: draft.bodyKind,
                                  body: draft.body, timeout: draft.timeout, followsRedirects: draft.redirects)
         request.query = try cleanFields((draft.query ?? inlineQuery) + draft.extraQuery, kind: .query, keys: draft.credentialKeys, path: path, notes: &notes)
-        request.headers = try cleanFields(draft.headers, kind: .header, keys: draft.credentialKeys, path: path, notes: &notes)
+        guard draft.headers.count <= fieldLimit else { throw limitError() }
+        request.headers = preservingHeaders ? draft.headers : try cleanFields(draft.headers, kind: .header, keys: draft.credentialKeys, path: path, notes: &notes)
         request.form = try cleanFields(draft.form, kind: .form, keys: draft.credentialKeys, path: path, notes: &notes)
         try scrubBody(&request, exporting: false, keys: draft.credentialKeys, path: path, notes: &notes)
         return request
     }
 
-    static func shareable(_ value: APIRequest, credentialKeys keys: Set<String>) throws -> APIRequest {
+    static func shareable(_ value: APIRequest, credentialKeys keys: Set<String>, preservingHeaders: Bool = false) throws -> APIRequest {
         let path = WorkbenchLocalization.string("导出")
         var notes = Notes()
         var request = value
@@ -60,7 +61,14 @@ enum APIInterchangePolicy {
         request.url = url
         request.auth = APIAuth()
         request.query = try cleanFields(inlineQuery + value.query, kind: .query, keys: keys, path: path, notes: &notes)
-        request.headers = try cleanFields(value.headers, kind: .header, keys: keys, path: path, notes: &notes)
+        if preservingHeaders {
+            guard value.headers.filter(\.enabled).allSatisfy({
+                !$0.secret && $0.filePath == nil && APITransport.isToken($0.key) && APITransport.isHeaderValue($0.value)
+            }) else { throw APIProblem(localized: "请求头无效或依赖环境凭据；请修正后再复制原始请求头。") }
+            request.headers = value.headers
+        } else {
+            request.headers = try cleanFields(value.headers, kind: .header, keys: keys, path: path, notes: &notes)
+        }
         request.form = try cleanFields(value.form, kind: .form, keys: keys, path: path, notes: &notes)
         try scrubBody(&request, exporting: true, keys: keys, path: path, notes: &notes)
         return request
@@ -150,6 +158,13 @@ enum APIInterchangePolicy {
         }
         if let string = value as? String, sensitiveValue(string, keys: keys) { changed = true; return NSNull() }
         return value
+    }
+
+    static func sensitiveHeader(_ field: APIField, keys: Set<String>) -> Bool {
+        let name = field.key.trimmingCharacters(in: .whitespaces).lowercased()
+        return sensitiveKey(name) || keys.contains(name) || sensitiveValue(field.value, keys: keys)
+            || (["referer", "origin", "location", "content-location"].contains(name)
+                && field.value.contains(where: { "?@#".contains($0) }))
     }
 
     private static func sensitiveKey(_ key: String) -> Bool {

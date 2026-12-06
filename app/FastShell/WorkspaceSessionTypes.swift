@@ -135,7 +135,8 @@ struct SessionTab: Identifiable {
     var failure: SSHFailureDetails?
     var externalProfile: ExternalConnectionProfile?
     var nativeConnection: NativeTerminalConnection?
-    var isExternalTerminal: Bool { externalProfile != nil }
+    var dockerTarget: DockerChannelTarget?
+    var isExternalTerminal: Bool { externalProfile != nil || dockerTarget != nil }
     var isMosh: Bool { externalProfile?.kind == .mosh }
     var supportsCommandInsertion: Bool { !isExternalTerminal || isMosh }
 }
@@ -146,19 +147,26 @@ struct SSHFailureDetails {
     let reason: String
 }
 
+enum ForwardMode: Hashable {
+    case local, remote, dynamic
+}
+
 struct LiveForward: Identifiable, Equatable {
     let id: Int32
     let label: String?
     let ipv6: Bool
     let localPort: UInt16
-    let remotePort: UInt16
+    var remotePort: UInt16
+    var mode: ForwardMode = .local
     var connections: UInt32 = 0
     var lastError: Int32 = 0
     var stopping = false
 
-    var localAddress: String { ipv6 ? "[::1]:\(localPort)" : "127.0.0.1:\(localPort)" }
+    var localAddress: String { loopbackAddress(localPort) }
+    var remoteAddress: String { loopbackAddress(remotePort) }
+    private func loopbackAddress(_ port: UInt16) -> String { ipv6 ? "[::1]:\(port)" : "127.0.0.1:\(port)" }
     var browserURL: URL? {
-        guard !stopping, localPort > 0 else { return nil }
+        guard mode == .local, !stopping, localPort > 0 else { return nil }
         return URL(string: "http://\(localAddress)")
     }
 }

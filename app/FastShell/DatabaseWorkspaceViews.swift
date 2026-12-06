@@ -224,7 +224,8 @@ struct DatabaseConnectionBranches: View {
                         databaseRow(name)
                         folder(name, branch: branch, views: false)
                         folder(name, branch: branch, views: true)
-                        if branch.limited { hint("只显示部分对象", depth: 2) }
+                        if branch.next != nil { loadMore("加载更多对象", depth: 2) { session.loadMoreObjects(in: name) } }
+                        if branch.limited { hint("已达到对象列表上限，仍有对象未显示。", depth: 2) }
                     }
                     .anchorPreference(key: DatabaseSidebarSections.self, value: .bounds) {
                         [.init(connection: profile.name, database: name, title: session.databaseLabel(name), bounds: $0)]
@@ -232,7 +233,8 @@ struct DatabaseConnectionBranches: View {
                 } else { databaseRow(name) }
             }
             if session.databases.isEmpty { hint("没有可打开的库", depth: 1) }
-            if session.databasesLimited { hint("只显示部分数据库", depth: 1) }
+            if session.databaseCursor != nil { loadMore("加载更多数据库", depth: 1, action: session.loadMoreDatabases) }
+            if session.databasesLimited { hint("已达到数据库列表上限，仍有数据库未显示。", depth: 1) }
         }
         .disabled(session.operation != nil || session.hasWriteDraft)
         .accessibilityElement(children: .contain).accessibilityLabel("数据库对象树")
@@ -316,6 +318,14 @@ struct DatabaseConnectionBranches: View {
             Text(verbatim: title).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 2)
         }.padding(.leading, indent).padding(.trailing, 4).frame(height: 24).contentShape(Rectangle())
+    }
+
+    private func loadMore(_ title: LocalizedStringResource, depth: Int, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label { Text(title) } icon: { Image(systemName: "plus.circle") }
+                .font(.system(size: 11)).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, CGFloat(17 + depth * 12)).frame(minHeight: 24).contentShape(Rectangle())
+        }.buttonStyle(WorkbenchButton(ink: PanelPalette.accent))
     }
 
     private func hint(_ title: LocalizedStringResource, depth: Int) -> some View {

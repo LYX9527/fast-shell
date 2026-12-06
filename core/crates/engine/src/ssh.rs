@@ -38,13 +38,15 @@ pub(super) struct Wake {
     pub(super) cancel: Notify,
     pub(super) tools: tools::Slots,
     pub(super) forwards: forward::Slots,
+    docker: docker::Channels,
     mosh_bootstrap: bool,
+    docker_child: bool,
 }
 
 impl super::Wake {
     fn ssh_tools(&self) -> Option<&Arc<Wake>> {
         match self {
-            Self::Ssh(wake) if !wake.mosh_bootstrap => Some(wake),
+            Self::Ssh(wake) if !wake.mosh_bootstrap && !wake.docker_child => Some(wake),
             _ => None,
         }
     }
@@ -53,7 +55,7 @@ impl super::Wake {
 enum Target {
     Shell(Vec<SshEndpoint>),
     Mosh {
-        endpoint: SshEndpoint,
+        route: Vec<SshEndpoint>,
         client: String,
     },
 }
@@ -103,14 +105,23 @@ impl Engine {
         client: String,
         initial: Size,
     ) -> Result<SessionId, Problem> {
+        self.open_mosh_route(vec![endpoint], client, initial)
+    }
+
+    pub fn open_mosh_route(
+        &self,
+        route: Vec<SshEndpoint>,
+        client: String,
+        initial: Size,
+    ) -> Result<SessionId, Problem> {
         if !initial.is_valid()
-            || !valid_route(std::slice::from_ref(&endpoint))
-            || matches!(endpoint.auth, SshAuth::PrivateKey)
+            || !valid_route(&route)
+            || route.last().is_some_and(|endpoint| matches!(endpoint.auth, SshAuth::PrivateKey))
             || !pty::valid_mosh_client(&client)
         {
             return Err(Problem::Invalid);
         }
-        self.open_ssh_target(Target::Mosh { endpoint, client }, initial)
+        self.open_ssh_target(Target::Mosh { route, client }, initial)
     }
 
     fn open_ssh_target(&self, target: Target, initial: Size) -> Result<SessionId, Problem> {
@@ -146,9 +157,9 @@ impl Engine {
                                 .await
                                 .map(Startup::Finished)
                         }
-                        Target::Mosh { endpoint, client } => {
+                        Target::Mosh { route, client } => {
                             let (peer, bootstrap) =
-                                connect_mosh(&connection_core, session, endpoint, &changed).await?;
+                                connect_mosh(&connection_core, session, route, &changed).await?;
                             Ok(Startup::Mosh { peer, bootstrap, client })
                         }
                     }
@@ -157,6 +168,7 @@ impl Engine {
                     biased;
                     _ = wake.cancel.notified() => Ok(Startup::Finished(EventKind::Cancelled)),
                     _ = changes.changed() => Err(Failure::SshHostChanged),
+                    _ = wake.forwards.unsafe_remote_state.notified() => Err(Failure::SshTransportLost),
                     result = connect => {
                         // A transport can close concurrently with reporting a changed key.
                         if *changes.borrow() {

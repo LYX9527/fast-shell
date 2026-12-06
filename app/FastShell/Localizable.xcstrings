@@ -1,6 +1,974 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "正在加载更多对象": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading more objects"
+          }
+        }
+      },
+      "comment": "Feature areas: database"
+    },
+    "已忽略 Cookie 文件引用或 Cookie 容器选项。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ignored a cookie file reference or cookie jar option."
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "列表不完整；仅筛选已加载项。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The list is incomplete. Filtering applies only to loaded items."
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "已加载项中没有匹配结果。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matches in the loaded items."
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "未加载任何条目。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No items were loaded."
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "加载更多对象": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load More Objects"
+          }
+        }
+      },
+      "comment": "Feature areas: database"
+    },
+    "加载更多数据库": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load More Databases"
+          }
+        }
+      },
+      "comment": "Feature areas: database"
+    },
+    "已达到对象列表上限，仍有对象未显示。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The object list reached its limit. Some objects are not shown."
+          }
+        }
+      },
+      "comment": "Feature areas: database"
+    },
+    "已达到数据库列表上限，仍有数据库未显示。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The database list reached its limit. Some databases are not shown."
+          }
+        }
+      },
+      "comment": "Feature areas: database"
+    },
+    "搜索方法或主机": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search methods or hosts"
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "SSH 端口转发": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH Port Forwarding"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "请输入 1–65535 之间的本机目标端口。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a local target port between 1 and 65535."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "此远端端口已有转发规则。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This remote port already has a forwarding rule."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "远端监听": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote listener"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "本机目标": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local target"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "SOCKS5 代理": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SOCKS5 Proxy"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "等待 SSH 服务器确认": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for the SSH server"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "无法连接本机目标端口。请检查本机服务是否运行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not connect to the local target port. Check that the local service is running."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "SSH 服务器拒绝远端监听。请检查转发权限或更换端口。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The SSH server refused the remote listener. Check forwarding permission or try another port."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "转发类型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forwarding Type"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "本地 (-L)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local (-L)"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "远端 (-R)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote (-R)"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "动态 (-D)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dynamic (-D)"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "远端监听端口": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Listen Port"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "回环地址族": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loopback Address Family"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "本机目标端口": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Target Port"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "只请求在远端回环监听，但 SSH 服务器可以扩大监听范围。请仅在受信任的服务器上转发有鉴权的本机服务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FastShell requests a remote loopback listener, but the SSH server can expose it more broadly. Only forward authenticated local services on trusted servers."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "无鉴权的 SOCKS5 仅在本机回环监听。其他本机进程可通过 SSH 服务器访问目标；仅支持 TCP。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The unauthenticated SOCKS5 proxy listens only on local loopback. Other local processes can reach destinations through the SSH server. TCP only."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "行号按展开已选 Include 文件后的顺序计数。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Line numbers follow the order after expanding the selected Include files."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "第 %lld 行：Include 仅支持无条件引用已选文件的字面绝对路径，不支持循环。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Line %lld: Include only supports unconditional literal absolute paths to selected files, without cycles."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "第 %lld 行：Match 仅支持 all 或静态 originalhost 模式。不会运行命令。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Line %lld: Match only supports all or a static originalhost pattern. No commands will run."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "选择 Include 文件…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Include Files…"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "最多可选择 16 个 Include 文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can select up to 16 Include files."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "仅支持无条件的字面绝对路径。请一次选齐所有 Include 文件；不会自动读取其他路径。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only unconditional literal absolute paths are supported. Select all Include files at once; other paths will not be read automatically."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "查看 Docker 日志": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Docker Logs"
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "打开容器终端": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Container Terminal"
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "无法打开容器终端。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open the container terminal."
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "无法打开 Docker 日志。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open Docker logs."
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "Docker Exec：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Docker Exec: %@"
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "Docker 日志：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Docker Logs: %@"
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "Docker 日志": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Docker Logs"
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "跳到最新日志": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jump to Latest"
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "正在打开 Docker 日志…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opening Docker logs…"
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "实时跟踪日志": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Following logs"
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "日志流已结束": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Log stream ended"
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "较早的日志已截断": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Older logs were truncated"
+          }
+        }
+      },
+      "comment": "Feature areas: services"
+    },
+    "取消读取": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel Reading"
+          }
+        }
+      },
+      "comment": "Feature areas: sftp"
+    },
+    "目录较大：仅扫描 %lld 项。排序和筛选仅适用于已读取的条目。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Large folder: Only %lld items were scanned. Sorting and filtering apply only to the scanned items."
+          }
+        }
+      },
+      "comment": "Feature areas: sftp"
+    },
+    "已到达 Elasticsearch 的 %lld 条结果窗口。请缩小过滤范围以继续浏览。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reached the Elasticsearch result window of %lld rows. Narrow the filter to continue browsing."
+          }
+        }
+      },
+      "comment": "Feature areas: vector"
+    },
+    "复制原始请求头？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Raw Request Headers?"
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "复制 cURL 与原始请求头": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy cURL with Raw Request Headers"
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "复制含原始请求头的 cURL…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy cURL with Raw Request Headers…"
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "原始请求头可能含令牌或 Cookie。复制会将其明文放入剪贴板，不会读取钥匙串或执行命令。URL、参数和正文仍按脱敏规则处理。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Raw request headers may contain tokens or cookies. Copying puts them on the clipboard in plain text without reading Keychain or running any commands. The URL, parameters, and body still follow the redaction rules."
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "显示 %lld 条请求头的原始值": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Raw Values for %lld Request Headers"
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "请求头已保留在草稿中，其中可能包含凭据。请在发送或复制前检查。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The draft retains these request headers, which may contain credentials. Review them before sending or copying."
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "cURL 请求头抑制": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "cURL Header Suppression"
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "cURL 导入不会读取请求头文件；请粘贴每一条请求头。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "cURL import does not read header files. Paste each header directly."
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "cURL 请求头应使用「名称:值」、「名称:」或「名称;」。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use “name:value”, “name:”, or “name;” for cURL headers."
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "已保留传输层管理或明确禁用的请求头；发送前需禁用或删除该行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The transport-managed or explicitly suppressed header was retained. Disable or remove this row before sending."
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "请求头无效或依赖环境凭据；请修正后再复制原始请求头。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A request header is invalid or depends on environment credentials. Fix it before copying raw request headers."
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "URLSession 不支持 cURL 的请求头抑制规则。请禁用或删除该行，再确认自动请求头后发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URLSession does not support cURL header suppression. Disable or remove this row, then review the automatic headers before sending."
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "无法恢复此历史请求": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can’t Restore This Request"
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "此记录只保留请求摘要。本机没有可恢复的近期草稿或已保存请求。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This entry only contains a request summary. No recent draft or saved request is available on this Mac."
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "恢复为新草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore as New Draft"
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "打开已保存版本的副本": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open a Copy of the Saved Version"
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "仅摘要，无法恢复": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Summary Only — Cannot Restore"
+          }
+        }
+      },
+      "comment": "Feature areas: api"
+    },
+    "VNC 已使用经验证的 TLS 加密。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VNC is encrypted with verified TLS."
+          }
+        }
+      },
+      "comment": "Feature areas: desktop"
+    },
+    "VNC 要求 TLS 并验证服务器证书。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VNC requires TLS and verifies the server certificate."
+          }
+        }
+      },
+      "comment": "Feature areas: desktop"
+    },
+    "VNC 服务器未提供与当前密码设置匹配的 VeNCrypt 证书认证。不会回退到未加密连接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The VNC server did not offer VeNCrypt certificate authentication compatible with the current password setting. The connection will not fall back to unencrypted VNC."
+          }
+        }
+      },
+      "comment": "Feature areas: desktop"
+    },
+    "VNC TLS 握手或证书验证失败。请检查证书是否受信任并与连接的主机名或 IP 匹配。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The VNC TLS handshake or certificate verification failed. Check that the certificate is trusted and matches the connection’s hostname or IP address."
+          }
+        }
+      },
+      "comment": "Feature areas: desktop"
+    },
+    "连接安全": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection Security"
+          }
+        }
+      },
+      "comment": "Feature areas: desktop"
+    },
+    "要求 TLS（验证证书）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Require TLS (Verify Certificate)"
+          }
+        }
+      },
+      "comment": "Feature areas: desktop"
+    },
+    "未加密（兼容旧服务器）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unencrypted (Legacy Compatibility)"
+          }
+        }
+      },
+      "comment": "Feature areas: desktop"
+    },
+    "服务端需启用 VeNCrypt 证书认证。证书须受 macOS 信任，且与连接的主机名或 IP 匹配。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server must enable VeNCrypt certificate authentication. Its certificate must be trusted by macOS and match the connection’s hostname or IP address."
+          }
+        }
+      },
+      "comment": "Feature areas: desktop"
+    },
+    "数据位": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data Bits"
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "校验位": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parity"
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "停止位": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop Bits"
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "流量控制": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flow Control"
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "无": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "偶校验": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Even"
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "奇校验": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Odd"
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "软件 (XON/XOFF)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Software (XON/XOFF)"
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "硬件 (RTS/CTS)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hardware (RTS/CTS)"
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "直接打开本机 /dev/cu.* 设备。默认使用 8N1、无流控，串口没有连接密码。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open a local /dev/cu.* device. Defaults to 8N1 with no flow control; serial connections do not use a password."
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "SSH 跳板仅用于启动 Mosh。UDP 不经过跳板；Mac 必须能直接访问目标主机上 mosh-server 分配的端口（通常为 60000–61000）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH jumps are only used to start Mosh. UDP bypasses the jumps; your Mac must be able to reach the target port assigned by mosh-server directly, usually 60000–61000."
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "无法配置串口设备，请检查设备支持的波特率、帧格式和流控。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not configure the serial device. Check which baud rates, framing, and flow control it supports."
+          }
+        }
+      },
+      "comment": "Feature areas: connections"
+    },
+    "无法刷新发布记录。当前显示上次载入的结果。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not refresh release history. Showing the last loaded results."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
+    "无法载入第 %lld 页发布记录。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not load page %lld of release history."
+          }
+        }
+      },
+      "comment": "Feature areas: software update"
+    },
     "macOS 未批准新版运行，原应用未更改。你可以仅保存已验证的 DMG。": {
       "localizations": {
         "en": {

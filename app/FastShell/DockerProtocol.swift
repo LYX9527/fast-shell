@@ -20,6 +20,49 @@ enum DockerSocket: String, Sendable {
     }
 }
 
+struct DockerChannelTarget: Equatable, Sendable {
+    let containerID: String
+    let name: String
+    let host: String
+    let socket: DockerSocket
+
+    var shortID: String { String(containerID.prefix(12)) }
+
+    init(container: DockerContainer, host: String, socket: DockerSocket) {
+        containerID = container.id
+        name = container.name
+        self.host = host
+        self.socket = socket
+    }
+}
+
+/// Decode raw SSH chunks independently of line boundaries and never interpret terminal controls.
+struct DockerLogDecoder {
+    private var pending: [UInt8] = []
+
+    mutating func decode(_ bytes: [UInt8], final: Bool = false) -> String {
+        let data = pending + bytes
+        pending.removeAll(keepingCapacity: true)
+        var end = data.count
+        if !final, let last = data.indices.last {
+            var lead = last
+            while lead > 0, last - lead < 3, data[lead] & 0xc0 == 0x80 { lead -= 1 }
+            let length = switch data[lead] {
+            case 0xc2...0xdf: 2
+            case 0xe0...0xef: 3
+            case 0xf0...0xf4: 4
+            default: 0
+            }
+            if length > last - lead + 1 {
+                pending.append(contentsOf: data[lead...])
+                end = lead
+            }
+        }
+        let scalars = String(decoding: data[..<end], as: UTF8.self).unicodeScalars
+        return String(scalars.filter { $0 == "\n" || $0 == "\t" || !CharacterSet.controlCharacters.contains($0) })
+    }
+}
+
 enum DockerState: String, Sendable {
     case created, running, paused, restarting, removing, exited, dead, unknown
 

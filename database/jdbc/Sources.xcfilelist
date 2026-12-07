@@ -5,6 +5,7 @@ $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Engine.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Grid.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/MutationRules.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Mutations.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/MySqlAISchema.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/MySqlDialect.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/PostgresDialect.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Protocol.java

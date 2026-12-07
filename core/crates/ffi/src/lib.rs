@@ -141,6 +141,24 @@ pub unsafe extern "C" fn fs_open_local(engine: *mut FsEngine, size: FsSize, out:
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn fs_open_local_integrated_bash(
+    engine: *mut FsEngine, size: FsSize, token: *const u8, token_len: usize, out: *mut u64,
+) -> i32 {
+    if out.is_null() { return INVALID; }
+    // SAFETY: caller supplies a readable nonce, writable output and a live or null handle.
+    unsafe {
+        out.write(0);
+        use_engine(engine, |engine| {
+            let Ok(token) = copy_utf8(token, token_len, 32) else { return INVALID; };
+            match engine.open_local_integrated_bash(size.into(), token) {
+                Ok(id) => { out.write(id); OK }
+                Err(problem) => code(problem),
+            }
+        })
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn fs_open_local_with_shell(
     engine: *mut FsEngine,
     size: FsSize,
@@ -385,6 +403,27 @@ pub unsafe extern "C" fn fs_open_ssh_route(
             let Ok(text) = copy_utf8(route, length, 4 * 520) else { return INVALID; };
             let Ok(endpoints) = parse_ssh_route(&text) else { return INVALID; };
             match engine.open_ssh_route(endpoints, size.into()) {
+                Ok(id) => { out.write(id); OK }
+                Err(problem) => code(problem),
+            }
+        })
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fs_open_ssh_route_integrated_bash(
+    engine: *mut FsEngine, size: FsSize, route: *const u8, length: usize,
+    token: *const u8, token_len: usize, out: *mut u64,
+) -> i32 {
+    if out.is_null() { return INVALID; }
+    // SAFETY: caller lends route, nonce, and writable output storage for this call.
+    unsafe {
+        out.write(0);
+        use_engine(engine, |engine| {
+            let Ok(text) = copy_utf8(route, length, 4 * 520) else { return INVALID; };
+            let Ok(endpoints) = parse_ssh_route(&text) else { return INVALID; };
+            let Ok(token) = copy_utf8(token, token_len, 32) else { return INVALID; };
+            match engine.open_ssh_route_integrated_bash(endpoints, size.into(), token) {
                 Ok(id) => { out.write(id); OK }
                 Err(problem) => code(problem),
             }

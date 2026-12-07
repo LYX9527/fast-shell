@@ -15,7 +15,7 @@
 
 FastShell 是为 Apple Silicon 打造的 macOS 原生工具。把本地终端和 SSH 放在左右分屏，一边运行命令，一边用 SFTP 编辑远程配置；需要核对应用行为时，用 SQL 查询、查看 Kafka 消费积压，或直接重放一条 HTTP 请求。
 
-**0.8.8（Build 34）**新增 Docker 多窗口实时日志和容器终端、SSH 远端与动态转发、VNC TLS，以及可配置的串口参数。API 历史支持分页和恢复草稿，cURL 导入保留显式请求头，软件更新发布记录支持分页。详见[中英文更新说明](docs/release-notes/0.8.8-build34.md)。
+**0.9.6（Build 42）**新增可配置的 AI 服务、Bash 提示符中的 `/ai`、分阶段 SQL 助手和本地诊断。终端行内排障只发送预设分类，不发送命令或终端输出；MySQL 助手只生成 SQL 草稿，不执行查询。详见[中英文更新说明](docs/release-notes/0.9.6-build42.md)。
 
 ## 功能
 

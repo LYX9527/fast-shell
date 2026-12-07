@@ -158,6 +158,9 @@ struct JDBCWorkspace: View {
             let qualifier = engine == .sqlite ? "main" : item.schema.isEmpty ? item.catalog : item.schema
             return DatabaseSQLRelation(object: item, qualifier: qualifier.isEmpty ? nil : qualifier)
         }
+        let aiDialect = DatabaseSQLDialect.forAI(engine)
+        let revision = session.completionRevision(in: document.database)
+        let aiScope = session.aiScope(for: document)
         return VSplitView {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
@@ -168,7 +171,14 @@ struct JDBCWorkspace: View {
                             .help("表格不支持编辑；运行 SQL 仍可写入或修改结构，取决于数据库账号权限。")
                     }
                     Spacer(minLength: 2)
-                    Text("选中语句 · ⌘↵").foregroundStyle(PanelPalette.muted).fixedSize()
+                    Text("选中语句 · ⌘↵").foregroundStyle(PanelPalette.muted).lineLimit(1)
+                    DatabaseAISQLAction(dialect: aiDialect, scope: aiScope,
+                                        connectionTitle: session.profile?.name ?? "", databaseTitle: session.databaseLabel(document.database),
+                                        current: { session.permitsAI($0) }, open: { try await session.openAIAccess($0) },
+                                        insert: { proposal, scope in
+                                            session.permitsAI(scope) && session.insertAIDraft(proposal, document: scope.document, database: scope.database, revision: scope.revision)
+                                        })
+                        .id(revision)
                     WorkbenchAction("运行 SQL", primary: true, compact: true) { session.run(query.sql, document: document.id) }
                         .disabled(session.operation != nil || query.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.font(.system(size: 11)).padding(.horizontal, 9).frame(height: 34)
@@ -387,8 +397,9 @@ struct DatabaseSQLPreview: View {
     }
 }
 
-private struct DatabaseQueryResults: View {
+struct DatabaseQueryResults: View {
     let result: TabularResult?
+    var allowsLocalEdits = true
     @State private var resizedWidths: [Int: CGFloat] = [:]
 
     var body: some View {
@@ -404,7 +415,7 @@ private struct DatabaseQueryResults: View {
                 Spacer(minLength: 0)
             }.font(.system(size: 11)).padding(.horizontal, 9).frame(height: 29)
             DatabaseRule()
-            if let result, !result.columns.isEmpty { DatabaseDataGrid(result: result, allowsLocalEdits: true, resizedWidths: $resizedWidths) }
+            if let result, !result.columns.isEmpty { DatabaseDataGrid(result: result, allowsLocalEdits: allowsLocalEdits, resizedWidths: $resizedWidths) }
             else {
                 Text(result.map { $0.updates >= 0 ? "操作完成，影响 \($0.updates) 行" : "操作完成，没有返回结果集" } ?? "运行 SQL 后在此查看结果。")
                     .font(.system(size: 12)).foregroundStyle(PanelPalette.muted).padding(8)

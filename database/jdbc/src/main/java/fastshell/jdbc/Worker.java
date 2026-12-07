@@ -138,6 +138,11 @@ public final class Worker {
                             if (request == COLUMNS) catalog.writeColumns(body, catalog.object(handle));
                             else catalog.writeDDL(body, catalog.object(handle));
                         }
+                        case MYSQL_AI_SCHEMA -> {
+                            int handle = in.readInt();
+                            requireEnd(in);
+                            MySqlAISchema.write(session, catalog.object(handle), body);
+                        }
                         case PREVIEW -> { int handle = in.readInt(); requireEnd(in); writeResult(body, grid.preview(catalog.object(handle))); }
                         case EXECUTE -> {
                             String sql = text(in, 64 * 1024);

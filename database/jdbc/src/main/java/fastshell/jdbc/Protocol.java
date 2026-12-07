@@ -17,7 +17,7 @@ final class Protocol {
             DATABASES = 7, DDL = 8, TABLE_DATA = 9, PLAN_EDIT = 10, APPLY_EDIT = 11,
             PLAN_INSERT = 12, APPLY_INSERT = 13, PLAN_DELETE = 14, APPLY_DELETE = 15;
     // Page request: i64 cursor (0 starts a new listing). Reply: bool limited, i64 next (0 at end), i32 count, rows.
-    static final int OBJECT_PAGE = 16, DATABASE_PAGE = 17;
+    static final int OBJECT_PAGE = 16, DATABASE_PAGE = 17, MYSQL_AI_SCHEMA = 18;
     static final int ERROR_INVALID = 1, ERROR_DRIVER = 2, ERROR_CONNECT = 3,
             ERROR_QUERY = 4, ERROR_RANGE = 5, ERROR_TIMEOUT = 6, ERROR_READ_ONLY = 7, ERROR_DDL_UNSUPPORTED = 8,
             ERROR_CUSTOM_CA = 9, ERROR_CERTIFICATE = 10, ERROR_TLS = 11, ERROR_AUTH_PUBLIC_KEY = 12,

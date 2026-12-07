@@ -13,6 +13,25 @@ enum TerminalReconnectInput {
     }
 }
 
+struct TerminalPromptReport: Equatable {
+    let token: String
+    let serial: UInt64
+    let status: UInt8
+    let offset: Int
+
+    init?(payload: [UInt8], offset: Int) {
+        guard let text = String(bytes: payload, encoding: .ascii) else { return nil }
+        let parts = text.split(separator: ";", omittingEmptySubsequences: false)
+        guard parts.count == 5, parts[0] == "777", parts[1] == "FastShell", parts[2].utf8.count == 32,
+              parts[2].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              !parts[3].isEmpty, parts[3].utf8.allSatisfy({ (48...57).contains($0) }),
+              let serial = UInt64(parts[3]), serial > 0,
+              (1...3).contains(parts[4].utf8.count), parts[4].utf8.allSatisfy({ (48...57).contains($0) }),
+              let status = UInt8(parts[4]) else { return nil }
+        self.token = String(parts[2]); self.serial = serial; self.status = status; self.offset = offset
+    }
+}
+
 struct TerminalOutputFilter {
     private enum State { case text, escape, utf8C2, string(osc: Bool, escaped: Bool) }
     private var state: State = .text
@@ -21,8 +40,11 @@ struct TerminalOutputFilter {
     private var directoryPayload: [UInt8] = []
     private var directoryOverflow = false
     private(set) var remoteDirectory: String?
+    private(set) var promptReports: [TerminalPromptReport] = []
+    private static let privatePromptPrefix = Array("777;FastShell;".utf8)
 
     mutating func process(_ input: [UInt8]) -> [UInt8] {
+        promptReports.removeAll(keepingCapacity: true)
         var output: [UInt8] = []
         output.reserveCapacity(input.count)
         for byte in input {
@@ -57,6 +79,10 @@ struct TerminalOutputFilter {
                         if c1Terminator && discardedC2 { dropPayloadSuffix(0xc2) }
                         if directoryPayload.starts(with: [0x37, 0x3b]) {
                             remoteDirectory = directoryOverflow ? nil : Self.decodeDirectory(directoryPayload.dropFirst(2))
+                        } else if !directoryOverflow, directoryPayload.starts(with: Self.privatePromptPrefix), promptReports.count < 16,
+                                  let report = TerminalPromptReport(payload: directoryPayload, offset: output.count) {
+                            // This bounded private marker is never rendered or included in recordings.
+                            promptReports.append(report)
                         } else if !directoryOverflow, Self.isSemanticMarker(directoryPayload) {
                             // Only bounded, option-free prompt markers reach the renderer. In
                             // particular, do not permit remote prompt mouse/cursor directives.
@@ -88,7 +114,9 @@ struct TerminalOutputFilter {
         if count == 0 {
             directoryOverflow = byte != 0x37 && byte != 0x31
         } else if directoryPayload.first == 0x37 {
-            directoryOverflow = (count == 1 && byte != 0x3b) || count >= 4098
+            if count == 1 { directoryOverflow = byte != 0x3b && byte != 0x37 }
+            else if directoryPayload[1] == 0x3b { directoryOverflow = count >= 4098 }
+            else { directoryOverflow = count >= 80 || (count < Self.privatePromptPrefix.count && byte != Self.privatePromptPrefix[count]) }
         } else {
             let prefix: [UInt8] = [0x31, 0x33, 0x33, 0x3b]
             directoryOverflow = count >= 12 || (count < prefix.count && byte != prefix[count])

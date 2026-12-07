@@ -5,6 +5,19 @@
 	objectVersion = 56;
 	objects = {
 /* Begin PBXBuildFile section */
+		B032825A000000000000000C /* DatabaseAISQL.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010C; };
+		B8DAC5090000000000000001 /* DatabaseAISQLite.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8DAC5090000000000000101; };
+		B8DAC5090000000000000002 /* DatabaseAIJDBCCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8DAC5090000000000000102; };
+		B032825A000000000000000D /* DatabaseAISQLPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010D; };
+		B032825A000000000000000E /* LocalDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010E; };
+		B032825A000000000000000F /* DiagnosticsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010F; };
+		B032825A000000000000000B /* TerminalAIDrafts.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010B; };
+		B032825A000000000000000A /* AIServiceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010A; };
+		B032825A0000000000000009 /* AIServiceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000109; };
+		B032825A0000000000000008 /* AIService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000108; };
+		B032825A0000000000000006 /* TerminalSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000106; };
+		B032825A0000000000000010 /* NativeTerminalSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000110; };
+		B032825A0000000000000007 /* TerminalSuggestionsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000107; };
 		B032825A0000000000000001 /* TerminalOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000101; };
 		B032825A0000000000000002 /* TerminalRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000102; };
 		B032825A0000000000000003 /* ExternalConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000103; };
@@ -175,7 +188,20 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		B032825A000000000000010B /* TerminalAIDrafts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAIDrafts.swift; sourceTree = "<group>"; };
+		B032825A000000000000010C /* DatabaseAISQL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAISQL.swift; sourceTree = "<group>"; };
+		B8DAC5090000000000000101 /* DatabaseAISQLite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAISQLite.swift; sourceTree = "<group>"; };
+		B8DAC5090000000000000102 /* DatabaseAIJDBCCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAIJDBCCatalog.swift; sourceTree = "<group>"; };
+		B032825A000000000000010D /* DatabaseAISQLPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAISQLPanel.swift; sourceTree = "<group>"; };
+		B032825A000000000000010E /* LocalDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalDiagnostics.swift; sourceTree = "<group>"; };
+		B032825A000000000000010F /* DiagnosticsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsSettingsView.swift; sourceTree = "<group>"; };
+		B032825A000000000000010A /* AIServiceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIServiceSettingsView.swift; sourceTree = "<group>"; };
+		B032825A0000000000000109 /* AIServiceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIServiceStore.swift; sourceTree = "<group>"; };
+		B032825A0000000000000108 /* AIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIService.swift; sourceTree = "<group>"; };
 		B032825A0000000000000101 /* TerminalOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOperations.swift; sourceTree = "<group>"; };
+		B032825A0000000000000106 /* TerminalSuggestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSuggestions.swift; sourceTree = "<group>"; };
+		B032825A0000000000000110 /* NativeTerminalSuggestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTerminalSuggestions.swift; sourceTree = "<group>"; };
+		B032825A0000000000000107 /* TerminalSuggestionsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSuggestionsPanel.swift; sourceTree = "<group>"; };
 		B032825A0000000000000102 /* TerminalRecording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalRecording.swift; sourceTree = "<group>"; };
 		B032825A0000000000000103 /* ExternalConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalConnection.swift; sourceTree = "<group>"; };
 		B032825A0000000000000104 /* NativeTerminalConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTerminalConnection.swift; sourceTree = "<group>"; };
@@ -404,6 +430,19 @@
 				D512DC52000000000000003A /* WorkbenchShortcutRecorder.swift */,
 				D512DC520000000000000039 /* WorkbenchPanelWindow.swift */,
 				B032825A0000000000000101 /* TerminalOperations.swift */,
+				B032825A0000000000000106 /* TerminalSuggestions.swift */,
+				B032825A0000000000000110 /* NativeTerminalSuggestions.swift */,
+				B032825A0000000000000107 /* TerminalSuggestionsPanel.swift */,
+				B032825A000000000000010B /* TerminalAIDrafts.swift */,
+				B032825A000000000000010C /* DatabaseAISQL.swift */,
+				B8DAC5090000000000000101 /* DatabaseAISQLite.swift */,
+				B8DAC5090000000000000102 /* DatabaseAIJDBCCatalog.swift */,
+				B032825A000000000000010D /* DatabaseAISQLPanel.swift */,
+				B032825A000000000000010E /* LocalDiagnostics.swift */,
+				B032825A000000000000010F /* DiagnosticsSettingsView.swift */,
+				B032825A000000000000010A /* AIServiceSettingsView.swift */,
+				B032825A0000000000000109 /* AIServiceStore.swift */,
+				B032825A0000000000000108 /* AIService.swift */,
 				B032825A0000000000000102 /* TerminalRecording.swift */,
 				B032825A0000000000000103 /* ExternalConnection.swift */,
 				B032825A0000000000000104 /* NativeTerminalConnection.swift */,
@@ -647,6 +686,19 @@
 				D512DC52000000000000002A /* WorkbenchShortcutRecorder.swift in Sources */,
 				D512DC520000000000000029 /* WorkbenchPanelWindow.swift in Sources */,
 				B032825A0000000000000001 /* TerminalOperations.swift in Sources */,
+				B032825A0000000000000006 /* TerminalSuggestions.swift in Sources */,
+				B032825A0000000000000010 /* NativeTerminalSuggestions.swift in Sources */,
+				B032825A0000000000000007 /* TerminalSuggestionsPanel.swift in Sources */,
+				B032825A000000000000000B /* TerminalAIDrafts.swift in Sources */,
+				B032825A000000000000000C /* DatabaseAISQL.swift in Sources */,
+				B8DAC5090000000000000001 /* DatabaseAISQLite.swift in Sources */,
+				B8DAC5090000000000000002 /* DatabaseAIJDBCCatalog.swift in Sources */,
+				B032825A000000000000000D /* DatabaseAISQLPanel.swift in Sources */,
+				B032825A000000000000000E /* LocalDiagnostics.swift in Sources */,
+				B032825A000000000000000F /* DiagnosticsSettingsView.swift in Sources */,
+				B032825A000000000000000A /* AIServiceSettingsView.swift in Sources */,
+				B032825A0000000000000009 /* AIServiceStore.swift in Sources */,
+				B032825A0000000000000008 /* AIService.swift in Sources */,
 				B032825A0000000000000002 /* TerminalRecording.swift in Sources */,
 				B032825A0000000000000003 /* ExternalConnection.swift in Sources */,
 				B032825A0000000000000004 /* NativeTerminalConnection.swift in Sources */,
@@ -738,8 +790,8 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 34;
-				MARKETING_VERSION = 0.8.8;
+				CURRENT_PROJECT_VERSION = 42;
+				MARKETING_VERSION = 0.9.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
@@ -765,8 +817,8 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 34;
-				MARKETING_VERSION = 0.8.8;
+				CURRENT_PROJECT_VERSION = 42;
+				MARKETING_VERSION = 0.9.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);

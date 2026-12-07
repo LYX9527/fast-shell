@@ -15,7 +15,7 @@
 
 FastShell is a native macOS tool built for Apple Silicon. Put a local shell next to an SSH session, edit remote configuration files over SFTP, then query a database, inspect Kafka consumer lag, or replay an HTTP request without switching apps.
 
-**Version 0.8.8 (Build 34)** adds live Docker logs in separate windows, container terminals, remote and dynamic SSH forwarding, VNC TLS, and configurable serial framing. API history supports pagination and draft restoration, cURL imports retain explicit headers, and Software Update paginates release history. See the [bilingual release notes](docs/release-notes/0.8.8-build34.md).
+**Version 0.9.6 (Build 42)** adds configurable AI providers, `/ai` at the Bash prompt, a staged SQL assistant, and local diagnostics. Inline terminal troubleshooting sends only a preset category, not commands or terminal output; the MySQL assistant drafts SQL without executing it. See the [bilingual release notes](docs/release-notes/0.9.6-build42.md).
 
 ## Features
 

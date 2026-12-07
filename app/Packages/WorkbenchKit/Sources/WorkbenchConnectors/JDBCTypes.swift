@@ -40,6 +40,33 @@ public struct JDBCObject: Identifiable, Hashable, Sendable {
     }
 }
 
+/// Bounded column/key metadata for an ordinary table in the worker's selected MySQL database.
+public struct JDBCMySQLAISchema: Sendable {
+    public struct Column: Sendable {
+        public let name: String
+        public let numeric: Bool
+        public let primaryPosition: Int // zero means the column is not in the primary key
+        /// The MySQL DATA_TYPE token, without modifiers, parameters, or literals.
+        public let type: String
+        /// A single-line column comment, capped at 512 UTF-8 bytes; empty if absent.
+        public let comment: String
+        /// Declared ENUM tokens in declaration order for a status/state column; empty if ineligible or unsupported.
+        public let declaredStatusValues: [String]
+    }
+    public struct ForeignKey: Sendable {
+        public struct Pair: Sendable {
+            public let sourceColumn: String
+            public let referencedColumn: String
+        }
+        public let referencedTable: String
+        public let pairs: [Pair]
+    }
+    public let columns: [Column]
+    /// Full primary key width, including columns not returned in `columns`.
+    public let primaryArity: Int
+    public let foreignKeys: [ForeignKey]
+}
+
 public enum JDBCGridLimits {
     public static let cellBytes = 4 * 1024 * 1024
     static let replyBytes = 8 * 1024 * 1024

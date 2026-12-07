@@ -2,6 +2,22 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct TerminalPrivateInputNotice: View {
+    @ObservedObject private var privateInput = TerminalPrivateInput.shared
+
+    var body: some View {
+        if privateInput.isLocked {
+            PanelNote("本地 AI 输入已暂停。按 Esc 取消后返回终端。", color: PanelPalette.warning)
+                .font(.system(size: 11))
+                .padding(6)
+                .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 4))
+                .padding(6)
+                .accessibilityIdentifier("native-shell-private-input-paused")
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 extension WorkbenchView {
     func focusPane(_ pane: SessionPane) {
         showSessionDetails()
@@ -249,6 +265,17 @@ extension WorkbenchView {
                     }
                     .id(tab.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .topTrailing) {
+                        if focused {
+                            if tab.phase.allowsInput, !tab.isExternalTerminal, tab.dockerTarget == nil {
+                                NativeTerminalSuggestionOverlay(surface: tab.surface, suggestions: tab.surface.nativeSuggestions,
+                                                                platform: tab.profile == nil ? .localMac : .remote(panels.sampler(for: tab.id).facts))
+                                    .id(ObjectIdentifier(tab.surface))
+                            } else {
+                                TerminalPrivateInputNotice()
+                            }
+                        }
+                    }
                 }
             } else {
                 emptyTerminal(pane)
@@ -311,6 +338,13 @@ extension WorkbenchView {
                 .help("在终端输入或按回车重连。触发重连的输入不会发送；连接后请重新输入命令。")
             }
             if let tab, tab.shellOpened, focused {
+                if tab.phase.allowsInput && !tab.isExternalTerminal && tab.dockerTarget == nil {
+                    iconButton("sparkles", localized("AI 命令建议"), size: 24, action: tab.surface.openShellAI)
+                        .accessibilityIdentifier("native-shell-ai-open")
+                    NativeTerminalSetup(suggestions: tab.surface.nativeSuggestions) { enabled in
+                        model.setBashSuggestions(enabled, in: windowID, session: tab.id)
+                    }.id(ObjectIdentifier(tab.surface))
+                }
                 if tab.isMosh && !tab.phase.canStop {
                     iconButton("arrow.clockwise", localized("重新连接"), size: 24) { model.reconnect(tab.id) }
                         .disabled(!model.controlsEnabled)

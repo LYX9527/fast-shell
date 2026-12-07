@@ -14,9 +14,13 @@ import WorkbenchCore
     @Published private(set) var databaseCursor: JDBCTreeCursor?
     @Published private(set) var branches: [String: DatabaseTreeBranch] = [:]
     @Published private(set) var expandedDatabases: Set<String> = []
-    @Published private(set) var activeDatabase: String?
+    @Published private(set) var activeDatabase: String? {
+        didSet { if oldValue.map({ Data($0.utf8) }) != activeDatabase.map({ Data($0.utf8) }) { aiSelection = UUID() } }
+    }
     @Published private(set) var documents: [DatabaseDocument] = []
-    @Published private(set) var activeDocumentID: UUID?
+    @Published private(set) var activeDocumentID: UUID? {
+        didSet { if oldValue != activeDocumentID { aiSelection = UUID() } }
+    }
     @Published private(set) var object: JDBCObject?
     @Published private(set) var inspectedDatabase: String?
     @Published private(set) var columns: TabularResult?
@@ -33,9 +37,11 @@ import WorkbenchCore
     private var browseWorkers: [String: JDBCSession] = [:]
     private var queryWorkers: [String: JDBCSession] = [:]
     private var sessionPassword: String?
+    private var sqliteAISource: DatabaseAISQLite.Source?
     private var queryNumber = 0
     private var job: Task<Void, Never>?
     private var generation = UUID()
+    private var aiSelection = UUID()
     private let useID = UUID()
     private let branchLimit = 6
     private let documentLimit = 20
@@ -64,6 +70,7 @@ import WorkbenchCore
         catalog.setInUse(useID, true)
         work("正在连接") {
             let password = try await catalog.resolvePassword(profile, entered: enteredPassword)
+            let sqliteSource = profile.engine == .sqlite ? try? DatabaseAISQLite.Source(path: profile.database) : nil
             let next = try await catalog.openWorker(for: profile, password: password)
             do {
                 if profile.isServer {
@@ -80,6 +87,9 @@ import WorkbenchCore
                     self.branches[name] = DatabaseTreeBranch(page)
                     self.activeDatabase = name
                     self.expandedDatabases.insert(name)
+                }
+                if let sqliteSource, (try? DatabaseAISQLite.Source(path: profile.database)) == sqliteSource {
+                    self.sqliteAISource = sqliteSource
                 }
                 self.sessionPassword = password
                 self.connected = true
@@ -394,6 +404,57 @@ import WorkbenchCore
         }
     }
 
+    func canUseAISQL(document id: UUID, database: String, revision: UUID?) -> Bool {
+        guard connected, job == nil, !hasWriteDraft, let active = activeDocument,
+              active.id == id, active.database.utf8.elementsEqual(database.utf8),
+              completionRevision(in: database) == revision, case .query = active.content else { return false }
+        return true
+    }
+
+    func aiScope(for document: DatabaseDocument) -> DatabaseAITaskScope? {
+        let revision = completionRevision(in: document.database)
+        guard let dialect = DatabaseSQLDialect.forAI(profile?.engine),
+              canUseAISQL(document: document.id, database: document.database, revision: revision) else { return nil }
+        return .init(generation: generation, document: document.id, database: document.database, revision: revision, selection: aiSelection, dialect: dialect)
+    }
+
+    func permitsAI(_ scope: DatabaseAITaskScope) -> Bool {
+        generation == scope.generation && aiSelection == scope.selection &&
+            DatabaseSQLDialect.forAI(profile?.engine) == scope.dialect &&
+            canUseAISQL(document: scope.document, database: scope.database, revision: scope.revision)
+    }
+
+    func openAIAccess(_ scope: DatabaseAITaskScope) async throws -> DatabaseAIAccess {
+        try Task.checkCancellation()
+        guard permitsAI(scope), let profile else { throw DatabaseAIError.scopeChanged }
+        if scope.dialect == .sqlite {
+            guard scope.database.utf8.elementsEqual(profile.database.utf8) else { throw DatabaseAIError.scopeChanged }
+            guard let sqliteAISource, let current = try? DatabaseAISQLite.Source(path: profile.database) else {
+                throw DatabaseAIError.readOnlyUnavailable
+            }
+            guard current == sqliteAISource else { throw DatabaseAIError.scopeChanged }
+            return DatabaseAISQLite(source: sqliteAISource).access()
+        }
+        guard profile.isServer || scope.database.utf8.elementsEqual(profile.database.utf8) else { throw DatabaseAIError.scopeChanged }
+        let worker = try await connect(to: scope.database)
+        guard permitsAI(scope), !Task.isCancelled else {
+            await worker.close()
+            try Task.checkCancellation()
+            throw DatabaseAIError.scopeChanged
+        }
+        return DatabaseAIJDBCCatalog(worker: worker, dialect: scope.dialect, database: scope.database).access()
+    }
+
+    @discardableResult
+    func insertAIDraft(_ proposal: DatabaseAISQLProposal, document id: UUID, database: String, revision: UUID?) -> Bool {
+        guard canUseAISQL(document: id, database: database, revision: revision),
+              let document = activeDocument, case let .query(query) = document.content else { return false }
+        setSQL(proposal.appending(to: query.sql), document: id)
+        notice = WorkbenchLocalization.string("SQL 草稿已插入，未执行。")
+        LocalDiagnostics.note(.usage(feature: .sqlDraft, action: .adopted))
+        return true
+    }
+
     func run(_ sql: String, document id: UUID) {
         guard let document = documents.first(where: { $0.id == id }), case .query = document.content,
               !hasWriteDraft else { return }
@@ -632,6 +693,7 @@ import WorkbenchCore
         documents = []
         queryNumber = 0
         sessionPassword = nil
+        sqliteAISource = nil
         failure = nil
         notice = nil
         editDraft = nil
@@ -764,6 +826,7 @@ import WorkbenchCore
                 if browseWorkers.isEmpty && catalogWorker == nil {
                     connected = false
                     sessionPassword = nil
+                    sqliteAISource = nil
                     catalog?.setInUse(useID, false)
                 }
                 if inspection && object != nil { detailFailure = message } else { failure = message }

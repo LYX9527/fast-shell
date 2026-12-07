@@ -52,10 +52,10 @@ struct TerminalAdmissionError: Error { let status: Int32 }
 
 struct LocalTerminalConnector: Connector {
     static let id = ConnectorID(rawValue: "terminal.local")
-    typealias Configuration = (bridge: CoreBridge, size: TerminalSize, shell: String?)
+    typealias Configuration = (bridge: CoreBridge, size: TerminalSize, shell: String?, bash: IntegratedBashStartup?)
 
     @MainActor func connect(_ configuration: Configuration, credential: Void) throws -> TerminalConnectorSession {
-        let opened = configuration.bridge.open(configuration.size, shell: configuration.shell)
+        let opened = configuration.bridge.open(configuration.size, shell: configuration.shell, integratedBash: configuration.bash)
         guard opened.status == FS_OK else { throw TerminalAdmissionError(status: opened.status) }
         return TerminalConnectorSession(opened.session, bridge: configuration.bridge)
     }
@@ -63,12 +63,12 @@ struct LocalTerminalConnector: Connector {
 
 struct SSHTerminalConnector: Connector {
     static let id = ConnectorID(rawValue: "terminal.ssh")
-    typealias Configuration = (bridge: CoreBridge, route: [ConnectionProfile], size: TerminalSize)
+    typealias Configuration = (bridge: CoreBridge, route: [ConnectionProfile], size: TerminalSize, bash: IntegratedBashStartup?)
 
     // Starts an SSH challenge flow. The host still verifies each host key and submits
     // proof or credentials only for the specific native session and challenge.
     @MainActor func connect(_ configuration: Configuration, credential: Void) throws -> TerminalConnectorSession {
-        let opened = configuration.bridge.openSSH(route: configuration.route, size: configuration.size)
+        let opened = configuration.bridge.openSSH(route: configuration.route, size: configuration.size, integratedBash: configuration.bash)
         guard opened.status == FS_OK else { throw TerminalAdmissionError(status: opened.status) }
         return TerminalConnectorSession(opened.session, bridge: configuration.bridge)
     }

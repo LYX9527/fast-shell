@@ -95,6 +95,10 @@ typedef struct {
 uint32_t fs_abi_version(void);
 int32_t fs_engine_create(uint32_t expected_version, FS_Engine **out);
 int32_t fs_open_local(FS_Engine *engine, FS_Size size, uint64_t *session);
+/* Fixed interactive /bin/bash startup, nonce is exactly 32 lowercase hex bytes.
+   No executable path, shell expression or arbitrary input is accepted here. */
+int32_t fs_open_local_integrated_bash(FS_Engine *engine, FS_Size size,
+                                     const uint8_t *token, size_t token_len, uint64_t *session);
 /* Like fs_open_local, but uses an executable absolute path listed in /etc/shells.
    UTF-8 bytes are copied; arguments and shell expressions are not accepted. */
 int32_t fs_open_local_with_shell(FS_Engine *engine, FS_Size size, const uint8_t *shell,
@@ -130,6 +134,10 @@ int32_t fs_open_mosh(FS_Engine *engine, FS_Size size, const uint8_t *host, size_
    uses password authentication. No authentication fallback or secrets in these
    lines. The order is first jump through final host; no trailing newline. */
 int32_t fs_open_ssh_route(FS_Engine *engine, FS_Size size, const uint8_t *route, size_t length, uint64_t *session);
+/* Same authenticated route, then request only the fixed interactive Bash startup
+   on a new SSH session channel. The nonce cannot contain command syntax. */
+int32_t fs_open_ssh_route_integrated_bash(FS_Engine *engine, FS_Size size, const uint8_t *route, size_t length,
+                                         const uint8_t *token, size_t token_len, uint64_t *session);
 /* Same route format and per-hop SSH challenges as fs_open_ssh_route. The final hop
    supports password, agent, or keyboard-interactive authentication. Only SSH uses
    the jump hosts; mosh-client connects directly to the target over UDP. The target

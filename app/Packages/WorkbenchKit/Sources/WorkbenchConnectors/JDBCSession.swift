@@ -56,6 +56,77 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
         try columns(of: object).rows.compactMap { $0.first }.filter { $0.kind == .text && !$0.value.isEmpty }.map(\.value)
     }
 
+    public func mysqlAISchema(of object: UInt32) throws -> JDBCMySQLAISchema {
+        guard transport.engine == .mysql else { throw JDBCWire.invalid }
+        var input = JDBCWire()
+        input.integer(object)
+        var wire = try transport.exchange(18, input, seconds: 8)
+        func name() throws -> String {
+            let text = try wire.text(atMost: 128)
+            guard !text.isEmpty, !text.utf8.contains(0) else { throw JDBCWire.invalid }
+            return text
+        }
+        func isLowerASCII(_ byte: UInt8) -> Bool { (97...122).contains(byte) }
+        func isASCIIAlphanumeric(_ byte: UInt8) -> Bool {
+            isLowerASCII(byte) || (65...90).contains(byte) || (48...57).contains(byte)
+        }
+        let columnCount = try wire.count(atMost: 80)
+        guard columnCount > 0 else { throw JDBCWire.invalid }
+        var columns: [JDBCMySQLAISchema.Column] = []
+        var seenColumns: Set<Data> = []
+        var positions: Set<Int> = []
+        for _ in 0..<columnCount {
+            let label = try name(), numeric = try wire.boolean(), position = try wire.count(atMost: 80)
+            let type = try wire.text(atMost: 32), comment = try wire.text(atMost: 512)
+            guard let first = type.utf8.first, isLowerASCII(first),
+                  type.utf8.dropFirst().allSatisfy({ isLowerASCII($0) || (48...57).contains($0) || $0 == 95 }),
+                  !comment.unicodeScalars.contains(where: {
+                      switch $0.properties.generalCategory {
+                      case .control, .format, .lineSeparator, .paragraphSeparator: true
+                      default: false
+                      }
+                  }),
+                  seenColumns.insert(Data(label.utf8)).inserted,
+                  position == 0 || positions.insert(position).inserted else { throw JDBCWire.invalid }
+            let statusCount = try wire.count(atMost: 16)
+            var declaredStatusValues: [String] = []
+            if statusCount > 0 {
+                let suffixStart = label.utf8.lastIndex(of: 95).map { label.utf8.index(after: $0) } ?? label.utf8.startIndex
+                let suffix = String(decoding: label.utf8[suffixStart...], as: UTF8.self).lowercased()
+                guard type == "enum", !numeric, suffix == "status" || suffix == "state" else { throw JDBCWire.invalid }
+                var seenValues: Set<String> = []
+                for _ in 0..<statusCount {
+                    let value = try wire.text(atMost: 32)
+                    guard let first = value.utf8.first, isASCIIAlphanumeric(first),
+                          value.utf8.dropFirst().allSatisfy({ isASCIIAlphanumeric($0) || $0 == 95 || $0 == 45 }),
+                          seenValues.insert(value).inserted else { throw JDBCWire.invalid }
+                    declaredStatusValues.append(value)
+                }
+            }
+            columns.append(.init(name: label, numeric: numeric, primaryPosition: position, type: type, comment: comment,
+                                 declaredStatusValues: declaredStatusValues))
+        }
+        let primaryArity = try wire.count(atMost: 80)
+        guard positions.allSatisfy({ $0 <= primaryArity }) else { throw JDBCWire.invalid }
+        var keys: [JDBCMySQLAISchema.ForeignKey] = []
+        for _ in 0..<(try wire.count(atMost: 32)) {
+            let target = try name(), count = try wire.count(atMost: 6)
+            guard count > 0 else { throw JDBCWire.invalid }
+            var pairs: [JDBCMySQLAISchema.ForeignKey.Pair] = []
+            var sources: Set<Data> = [], targets: Set<Data> = []
+            for _ in 0..<count {
+                let from = try name(), to = try name()
+                let fromBytes = Data(from.utf8)
+                guard seenColumns.contains(fromBytes), sources.insert(fromBytes).inserted,
+                      targets.insert(Data(to.utf8)).inserted else { throw JDBCWire.invalid }
+                pairs.append(.init(sourceColumn: from, referencedColumn: to))
+            }
+            keys.append(.init(referencedTable: target, pairs: pairs))
+        }
+        try wire.end()
+        return .init(columns: columns, primaryArity: primaryArity, foreignKeys: keys)
+    }
+
     public func executeQuery(_ sql: String) throws -> TabularResult {
         guard !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, sql.utf8.count <= 65536, !sql.utf8.contains(0) else {
             throw JDBCError(localizing: "请输入 SQL（最多 64 KiB）。")

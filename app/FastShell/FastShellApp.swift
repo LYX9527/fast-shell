@@ -54,9 +54,17 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
                            name: NSWindow.willCloseNotification, object: nil)
         center.addObserver(self, selector: #selector(windowDidBecomeKey(_:)),
                            name: NSWindow.didBecomeKeyNotification, object: nil)
+        center.addObserver(self, selector: #selector(windowDidResignKey(_:)),
+                           name: NSWindow.didResignKeyNotification, object: nil)
+    }
+
+    @objc private func windowDidResignKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, windows[ObjectIdentifier(window)] != nil else { return }
+        TerminalPrivateInput.shared.sealEditing()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        LocalDiagnostics.note(.runtime(component: .app, phase: .launch, outcome: .succeeded))
         if let icon = FastShellBrand.icon { NSApp.applicationIconImage = icon }
         let updater = AppUpdateCoordinator.shared
         updater.deliverReminder = { [weak self] release in
@@ -80,6 +88,13 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
         let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
         let close = modifiers == .command && event.charactersIgnoringModifiers?.lowercased() == "w"
         let id = registration.id
+        if TerminalPrivateInput.shared.isLocked {
+            if let terminal = window.firstResponder as? ShellTerminalView {
+                if terminal.consumePrivateKey(event) { return true }
+            } else {
+                TerminalPrivateInput.shared.sealEditing()
+            }
+        }
         // AppKit keyboard traversal can focus a terminal without a mouse click.
         let layout = workspace.layout(in: id)
         if let terminal = window.firstResponder as? ShellTerminalView,
@@ -395,7 +410,7 @@ struct FastShellApp: App {
 }
 
 @MainActor
-private enum TerminalSettingsWindow {
+enum TerminalSettingsWindow {
     private static let window = WorkbenchPanelWindow()
     private static let navigation = TerminalSettingsView.Navigation()
 

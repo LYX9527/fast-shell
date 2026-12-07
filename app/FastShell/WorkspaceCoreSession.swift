@@ -26,17 +26,18 @@ extension WorkspaceModel {
 
     func openLocal(in window: UUID = WorkspaceModel.primaryWindowID) { openLocal(in: window, replacing: nil, title: nil) }
 
-    func openLocal(in window: UUID, replacing: UInt64?, title: String?) {
+    func openLocal(in window: UUID, replacing: UInt64?, title: String?, integratedBash: Bool = false) {
         guard controlsEnabled, let layout = windows[window] else { return }
         guard let bridge = ensureBridge() else { windowNotices[window] = WorkbenchLocalization.string("无法启动终端核心。"); return }
         let shell = TerminalSettingsStore.shared.current.shellPath
+        let startup = integratedBash ? IntegratedBashStartup() : nil
         do {
             let connector = try WorkbenchConnectorCatalog.require(LocalTerminalConnector.self)
-            let session = try connector.connect((bridge, .initial, shell), credential: ())
+            let session = try connector.connect((bridge, .initial, shell, startup), credential: ())
             sequence += 1
             let defaultTitle = sequence == 1 ? WorkbenchLocalization.string("本地 Shell")
                 : WorkbenchLocalization.string("本地 Shell \(sequence)")
-            addTab(session, title: title ?? defaultTitle, in: window, destination: TabDestination(layout), replacing: replacing)
+            addTab(session, title: title ?? defaultTitle, in: window, destination: TabDestination(layout), replacing: replacing, bash: startup)
         } catch {
             switch (error as? TerminalAdmissionError)?.status {
             case FS_LIMIT: windowNotices[window] = WorkbenchLocalization.string("会话已达上限，关闭一个标签后重试。")
@@ -76,11 +77,13 @@ extension WorkspaceModel {
         guard let tab = tabs.first(where: { $0.id == id }), tab.phase == .savedPasswordRejected else { return }
         if tab.externalProfile?.kind == .mosh { retryMosh(tab, useSavedPassword: false); return }
         guard let profile = tab.profile else { return }
-        openSSH(profile, in: tab.windowID, replacing: id, skipSavedPasswordHop: tab.hop, fixedRoute: tab.route)
+        openSSH(profile, in: tab.windowID, replacing: id, skipSavedPasswordHop: tab.hop, fixedRoute: tab.route,
+                integratedBash: tab.wantsIntegratedBash)
     }
 
     private func openSSH(_ saved: ConnectionProfile, in window: UUID, destination: TabDestination? = nil,
-                         replacing: UInt64? = nil, skipSavedPasswordHop: Int? = nil, fixedRoute: [ConnectionProfile]? = nil) {
+                         replacing: UInt64? = nil, skipSavedPasswordHop: Int? = nil, fixedRoute: [ConnectionProfile]? = nil,
+                         integratedBash: Bool = false) {
         guard controlsEnabled else { return }
         guard sshAvailable else { windowNotices[window] = WorkbenchLocalization.string("当前构建未启用 SSH，连接配置未变更。"); return }
         guard let profile = try? ProfileDraft(saved).validated() else {
@@ -94,7 +97,7 @@ extension WorkspaceModel {
                 else { route = try await store.connectionPlan(for: profile) }
                 if let replacing, !tabs.contains(where: { $0.id == replacing && $0.phase == .savedPasswordRejected }) { return }
                 openRoute(route, title: profile.name, in: window, destination: destination, replacing: replacing,
-                          skipSavedPasswordHop: skipSavedPasswordHop)
+                          skipSavedPasswordHop: skipSavedPasswordHop, integratedBash: integratedBash)
             } catch {
                 guard windows[window] != nil else { return }
                 windowNotices[window] = (error as? ProfileValidation)?.message ?? WorkbenchLocalization.string("无法读取跳板配置，未发起连接。")
@@ -107,14 +110,15 @@ extension WorkspaceModel {
     }
 
     private func openRoute(_ route: [ConnectionProfile], title: String, in window: UUID, destination: TabDestination? = nil,
-                           replacing: UInt64? = nil, skipSavedPasswordHop: Int?) {
+                           replacing: UInt64? = nil, skipSavedPasswordHop: Int?, integratedBash: Bool = false) {
         guard controlsEnabled, windows[window] != nil else { return }
         guard let bridge = ensureBridge() else { windowNotices[window] = WorkbenchLocalization.string("无法启动终端核心。"); return }
+        let startup = integratedBash ? IntegratedBashStartup() : nil
         do {
             let connector = try WorkbenchConnectorCatalog.require(SSHTerminalConnector.self)
-            let session = try connector.connect((bridge, route, .initial), credential: ())
+            let session = try connector.connect((bridge, route, .initial, startup), credential: ())
             addTab(session, title: title, in: window, destination: destination, route: route, replacing: replacing,
-                   skipSavedPasswordHop: skipSavedPasswordHop)
+                   skipSavedPasswordHop: skipSavedPasswordHop, bash: startup)
         } catch {
             windowNotices[window] = (error as? TerminalAdmissionError)?.status == FS_LIMIT
                 ? WorkbenchLocalization.string("会话已达上限，关闭一个标签后重试。") : WorkbenchLocalization.string("无法开始 SSH 连接。")
@@ -137,13 +141,17 @@ extension WorkspaceModel {
 
     private func addTab(_ terminal: TerminalConnectorSession, title: String, in window: UUID, destination: TabDestination?, route: [ConnectionProfile] = [],
                         replacing: UInt64? = nil, skipSavedPasswordHop: Int? = nil, external: ExternalConnectionProfile? = nil,
-                        docker: DockerChannelTarget? = nil) {
+                        docker: DockerChannelTarget? = nil, bash: IntegratedBashStartup? = nil) {
         guard var layout = windows[window] else { terminal.close(); return }
         let id = terminal.id
         // A Mosh tab needs an SSH trust route, but its lifetime and capabilities are not those of an SSH shell.
         let profile = external == nil ? route.last : nil
-        let surface = TerminalSurface(remoteAddress: external?.address ?? profile?.address)
+        let surface = TerminalSurface(remoteAddress: external?.address ?? profile?.address, bash: bash)
         surface.onInput = { [weak self] in self?.send($0, to: id) }
+        surface.onDraftInput = { [weak self, weak surface] bytes in
+            guard let self, let surface else { return false }
+            return fillBashDraft(bytes, in: window, session: id, surface: surface)
+        }
         surface.onSize = { [weak terminal] size in terminal?.resize(size) }
         surface.onDirectory = { [weak self] in self?.objectWillChange.send() }
         surface.view.onNotice = { [weak self] message in self?.noticeFor(id, message) }
@@ -151,6 +159,7 @@ extension WorkspaceModel {
                              phase: route.isEmpty ? .starting : .connecting, route: route, skipSavedPasswordHop: skipSavedPasswordHop)
         tab.externalProfile = external
         tab.dockerTarget = docker
+        tab.wantsIntegratedBash = bash != nil
         let previousSelection = layout.selectedID
         let isNewWorkspace: Bool
         if let replacing {
@@ -302,22 +311,37 @@ extension WorkspaceModel {
         tabs[index].phase = phase
     }
 
+    /// Called only after explicit confirmation in the selected tab. A fresh session
+    /// carries the startup nonce; neither old input nor pending bytes are replayed.
+    func setBashSuggestions(_ enabled: Bool, in window: UUID, session id: UInt64) {
+        guard controlsEnabled, windows[window]?.selectedID == id,
+              let index = tabs.firstIndex(where: { $0.id == id && $0.windowID == window }),
+              tabs[index].phase == .active, tabs[index].shellOpened, !tabs[index].isExternalTerminal,
+              !tabs[index].isMosh, tabs[index].dockerTarget == nil, !reconnecting.contains(id) else { return }
+        tabs[index].wantsIntegratedBash = enabled
+        if enabled { reconnect(id) }
+        else { tabs[index].surface.nativeSuggestions.disable() }
+    }
+
     func reconnect(_ id: UInt64) {
         guard controlsEnabled, let tab = tabs.first(where: { $0.id == id }), tab.phase != .closing else { return }
         if tab.isMosh {
             if !tab.phase.canStop { retryMosh(tab) }
             return
         }
-        guard tab.profile != nil, !reconnecting.contains(id) else { return }
+        guard (tab.profile != nil || (tab.wantsIntegratedBash && !tab.isExternalTerminal)), !reconnecting.contains(id) else { return }
         if tab.phase.canStop {
             reconnecting.insert(id)
             stop(id)
         } else if releasingLostSessions.contains(id) {
             // The last event is visible but the core still owns the slot until its batch is released.
             reconnecting.insert(id)
-        } else {
+        } else if tab.profile != nil {
             openRoute(tab.route, title: tab.title, in: tab.windowID, replacing: id,
-                      skipSavedPasswordHop: tab.phase == .savedPasswordRejected ? tab.hop : nil)
+                      skipSavedPasswordHop: tab.phase == .savedPasswordRejected ? tab.hop : nil,
+                      integratedBash: tab.wantsIntegratedBash)
+        } else {
+            openLocal(in: tab.windowID, replacing: id, title: tab.title, integratedBash: tab.wantsIntegratedBash)
         }
     }
 
@@ -379,9 +403,21 @@ extension WorkspaceModel {
                   pending[tab.id] == nil, let terminal = terminalSessions[tab.id],
                   let bytes = tab.surface.commandBytes(text, submit: submit),
                   (try? terminal.performOperation(.init(bytes: bytes))) == FS_OK else { continue }
+            tab.surface.sentExternalInput()
             accepted += 1
         }
         return accepted
+    }
+
+    /// An explicit click fills only the verified live edit buffer. No delayed write, newline, or control bytes.
+    private func fillBashDraft(_ bytes: [UInt8], in window: UUID, session id: UInt64, surface: TerminalSurface) -> Bool {
+        guard controlsEnabled, let text = String(bytes: bytes, encoding: .utf8), TerminalSuggestionHistory.acceptsCommand(text),
+              let tab = tabs.first(where: { $0.id == id && $0.windowID == window }), tab.surface === surface,
+              tab.phase.allowsInput, tab.shellOpened, !tab.isExternalTerminal, tab.dockerTarget == nil,
+              let hostWindow = surface.view.window, hostWindow.isKeyWindow || hostWindow.attachedSheet?.isKeyWindow == true,
+              layout(in: window).selectedID == id, pending[id] == nil,
+              let terminal = terminalSessions[id] else { return false }
+        return (try? terminal.performOperation(.init(bytes: bytes))) == FS_OK
     }
 
     private func send(_ bytes: [UInt8], to id: UInt64) {
@@ -512,6 +548,15 @@ extension WorkspaceModel {
         if reconnectOnInput { releasingLostSessions.insert(id) }
         tabs[index].failure = diagnose(tab, ending: phase)
         tabs[index].canReconnectFromInput = reconnectOnInput
+        if tab.wantsIntegratedBash && !reconnecting.contains(id) && !tab.surface.nativeSuggestions.connected {
+            switch phase {
+            case .failed(FS_FAILURE_SSH_SHELL_REJECTED), .exited:
+                // Do not silently reconnect. If the user retries an unsupported startup,
+                // return to the normal shell instead of repeating the same rejected request.
+                tabs[index].wantsIntegratedBash = false
+            default: break
+            }
+        }
         tab.surface.view.acceptsShellInput = false
         if reconnectOnInput {
             tab.surface.view.onReconnectFromInput = { [weak self] in self?.reconnectFromInput(id) }

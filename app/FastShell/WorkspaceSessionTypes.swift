@@ -126,6 +126,7 @@ struct SessionTab: Identifiable {
     var rejectedKey: SSHHostKey?
     var shellOpened = false
     var canReconnectFromInput = false
+    var wantsIntegratedBash = false
     var skipSavedPasswordHop: Int?
     var usedSavedPassword = false
     var passwordMessage: String?

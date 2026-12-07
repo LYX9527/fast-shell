@@ -172,10 +172,14 @@ final class CoreBridge {
 
     deinit { handle.stop() }
 
-    func open(_ size: TerminalSize, shell: String? = nil) -> (status: Int32, session: UInt64) {
+    func open(_ size: TerminalSize, shell: String? = nil, integratedBash: IntegratedBashStartup? = nil) -> (status: Int32, session: UInt64) {
         var id: UInt64 = 0
         let status: Int32
-        if let shell {
+        if let integratedBash {
+            status = Array(integratedBash.token.utf8).withUnsafeBufferPointer { token in
+                handle.call { fs_open_local_integrated_bash($0, size.native, token.baseAddress, token.count, &id) }
+            }
+        } else if let shell {
             status = Array(shell.utf8).withUnsafeBufferPointer { path in
                 handle.call { fs_open_local_with_shell($0, size.native, path.baseAddress, path.count, &id) }
             }
@@ -198,10 +202,16 @@ final class CoreBridge {
         return (status, id)
     }
 
-    func openSSH(route: [ConnectionProfile], size: TerminalSize) -> (status: Int32, session: UInt64) {
+    func openSSH(route: [ConnectionProfile], size: TerminalSize, integratedBash: IntegratedBashStartup? = nil) -> (status: Int32, session: UInt64) {
         var id: UInt64 = 0
         let status = Self.sshRouteWire(route).withUnsafeBufferPointer { data in
-            handle.call { fs_open_ssh_route($0, size.native, data.baseAddress, data.count, &id) }
+            if let integratedBash {
+                return Array(integratedBash.token.utf8).withUnsafeBufferPointer { token in
+                    handle.call { fs_open_ssh_route_integrated_bash($0, size.native, data.baseAddress, data.count,
+                                                                    token.baseAddress, token.count, &id) }
+                }
+            }
+            return handle.call { fs_open_ssh_route($0, size.native, data.baseAddress, data.count, &id) }
         }
         return (status, id)
     }

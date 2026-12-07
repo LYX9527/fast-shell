@@ -1,8 +1,19 @@
 import Foundation
 import WorkbenchConnectors
 
-enum DatabaseSQLDialect {
-    case sqlite, postgres, mysql, mariadb
+enum DatabaseSQLDialect: String, Sendable {
+    case sqlite = "SQLite", postgres = "PostgreSQL", mysql = "MySQL", mariadb = "MariaDB"
+
+    /// Generation must not inherit the highlighter's fallback for unknown JDBC engines.
+    static func forAI(_ engine: JDBCEngine?) -> Self? {
+        switch engine {
+        case .sqlite: .sqlite
+        case .postgres: .postgres
+        case .mysql: .mysql
+        case .mariadb: .mariadb
+        default: nil
+        }
+    }
 
     var usesMySQLSyntax: Bool { self == .mysql || self == .mariadb }
 

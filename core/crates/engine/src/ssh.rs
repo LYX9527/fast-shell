@@ -53,7 +53,7 @@ impl super::Wake {
 }
 
 enum Target {
-    Shell(Vec<SshEndpoint>),
+    Shell(Vec<SshEndpoint>, Option<crate::bash_startup::BashStartup>),
     Mosh {
         route: Vec<SshEndpoint>,
         client: String,
@@ -93,10 +93,16 @@ impl Engine {
         route: Vec<SshEndpoint>,
         initial: Size,
     ) -> Result<SessionId, Problem> {
+        self.open_ssh_shell(route, initial, None)
+    }
+
+    pub(super) fn open_ssh_shell(
+        &self, route: Vec<SshEndpoint>, initial: Size, startup: Option<crate::bash_startup::BashStartup>,
+    ) -> Result<SessionId, Problem> {
         if !initial.is_valid() || !valid_route(&route) {
             return Err(Problem::Invalid);
         }
-        self.open_ssh_target(Target::Shell(route), initial)
+        self.open_ssh_target(Target::Shell(route, startup), initial)
     }
 
     pub fn open_mosh(
@@ -152,8 +158,8 @@ impl Engine {
                 let (changed, mut changes) = watch::channel(false);
                 let connect = async {
                     match target {
-                        Target::Shell(route) => {
-                            connect_route(&connection_core, session, &wake, route, initial, &changed)
+                        Target::Shell(route, startup) => {
+                            connect_route(&connection_core, session, &wake, route, initial, &changed, startup)
                                 .await
                                 .map(Startup::Finished)
                         }

@@ -1,6 +1,3954 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "只查已选表，不寻找关联表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use only the selected table"
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "向模型提供有限的表列注释": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share limited table and column comments with the model"
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "发送需求、方言和有限的表列与键结构。不发送数据行、旧 SQL、数据库地址或连接凭据。注释可能含内部信息，可关闭发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shares the request, dialect, and limited table, column, and key metadata. It does not send rows, previous SQL, database addresses, or connection credentials. Turn off comment sharing if comments contain internal information."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "例如：近一个月运行成功的模型方案列表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Example: List the model plans that ran successfully in the past month."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "指定优先参考的表和列（可选）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefer specific tables and columns (optional)"
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "首选表：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preferred table: %@"
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "选表只提供线索；除非限制为已选表，助手仍可发现同库关联表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selecting a table gives the assistant a starting point. It can still find related tables in the same database unless you restrict it to the selection."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "搜索表名或注释": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search table names or comments"
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "成功状态来自已声明的枚举、明确的列注释或你提供的条件；未读取业务行。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The success code comes from the declared enum, an explicit column comment, or your request. No data rows were read." } } }
+    },
+    "待核对的关联（未声明外键）：%@ %@": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Relationship to verify (no declared foreign key): %@ %@" } } }
+    },
+    "此草稿含未声明外键的候选关联。运行前请核对 JOIN 条件。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "This draft uses a suggested relationship without a declared foreign key. Check the JOIN before running it." } } }
+    },
+    "已发现可识别的状态字段，但模型仍未给出有效筛选。可明确指定使用 %@ 后重试。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "A success field was identified, but the model did not provide a valid filter. Ask it to use %@ and try again." } } }
+    },
+    "未发现 %@ 的成功编码。请在需求里补充此字段等于哪个实际值，不会猜测数字含义。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No success code was found for %@. Add its actual success value to your request. The assistant won't guess what a number means." } } }
+    },
+    "未发现可确认的成功编码。候选状态字段：%@。请补充具体字段及成功值。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No success code could be verified. Candidate status fields: %@. Specify the field and its success value." } } }
+    },
+    "有明确成功编码：%@.%@": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Success code identified: %@.%@" } } }
+    },
+    "另有 %lld 条候选关联，须在执行草稿前核对。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Suggested relationships to review before running the draft: %lld." } } }
+    },
+    "已有明确的成功编码，重新规划状态筛选。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "A success code is available. Retrying the status filter." } } }
+    },
+    "校验表列、外键或待核对关联，以及筛选、分组、排序和行数。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Validate tables, columns, declared or suggested relationships, filters, grouping, sorting, and row count." } } }
+    },
+    "近一月按数据库当前日期计算，含今天。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The past-month range uses the database date and includes today."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "没有足够信息确认业务表。请补充表名、业务术语或字段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is not enough information to identify the tables. Add table names, business terms, or columns."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "没有已核实的外键支持此联表。请确认表关系或缩小需求；没有生成猜测性的 JOIN。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No verified foreign key supports this join. Confirm the relationship or narrow the request. No guessed join was drafted."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "无法确认筛选条件对应的字段或编码。请补充字段名和实际取值。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The field or code for a filter could not be verified. Specify the field name and actual value."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "该需求超出当前助手的只读查询或视图草稿范围。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This request is outside the assistant’s read-query and draft-view scope."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "发现候选表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find candidate tables"
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "规划筛选与关联": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plan filters and joins"
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "读取下一页目录": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read the next catalog page"
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "需要补充业务信息": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More information needed"
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "在当前库发现表名和允许的注释，第 %lld 页。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page %lld of table names and allowed comments in the current database."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "核对可选的首选表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the optional preferred table."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "本页 %lld 张表，%lld 条可用表注释。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld tables and %lld available comments on this page."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "本地已索引 %lld 张表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld tables indexed locally."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "还有下一页候选。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another page of candidates is available."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "目录达到扫描上限，可能还有未索引的表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The scan reached its catalog limit. Other tables may not be indexed."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "%@：%lld 列，%lld 条可用列注释；%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: %lld columns and %lld available column comments; %@"
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "当前已核实的外键关系：%lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verified foreign-key relationships so far: %lld"
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "第 %lld 次：%@，%lld 张候选表、%lld 张已读表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request %lld: %@; %lld candidate tables and %lld described tables."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "本次请求未发送注释。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This request did not send comments."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "上次响应不完整；仅重试当前阶段，不采用部分输出。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The previous reply was incomplete. Retrying this stage without using the partial output."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "校验已读取的表列及外键、筛选、分组、排序和行数。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Validate described tables, columns and foreign keys, plus filters, grouping, sorting, and row count."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "只读返回 %lld 行，仅在本机显示。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The read-only query returned %lld rows, displayed only on this device."
+          }
+        }
+      },
+      "comment": "Staged database SQL assistant"
+    },
+    "%@：%lld 列；%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: %lld columns; %@"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "不勾选时可使用此表的所有可用列。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leave all boxes unchecked to allow any available column in this table."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "仅查找已选表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Look up the selected table only"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "使用 SQLite 独立只读通道；结果不会返回给模型。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runs through a separate read-only SQLite connection. Results are not sent to the model."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "候选表：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Candidate tables: %@"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "关联：%@ %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relationship: %@ %@"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "分组与所选的非聚合字段不一致。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grouping does not match the selected non-aggregate fields."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "分组：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grouped by: %@"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "列范围": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Columns"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "在已扫描的目录范围内没有匹配表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching tables in the scanned catalog."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "已扫描的目录内未找到可验证的匹配表。可在表选择器中搜索更精确的表名。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No verifiable match in the scanned catalog. Try a more specific name in the table picker."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "已核实的可用关联：%lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verified available relationships: %lld"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "已编译 CREATE VIEW 草稿。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compiled a CREATE VIEW draft."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "已编译 SELECT 草稿。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compiled a SELECT draft."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "已选 %lld 列（最多 16 列）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected %lld columns (up to 16)."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "已选择表：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected table: %@"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "当前数据库的普通表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ordinary tables in the current database"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "当前服务：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current service: %@"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "所选列已失效。请重新选择表和列。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The selected columns are no longer available. Pick the table and columns again."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "打开当前库的助手元数据通道": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open a metadata connection to the current database"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "按名称片段筛选当前数据库的普通表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search ordinary tables in the current database by name fragment"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "排序须引用已选择的输出字段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sorting must reference a selected output field."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "排序：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sorted by: %@"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "搜索当前库的表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search tables in this database"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "搜索目录": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Catalog search"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "方案中的关联未找到匹配的已核实外键。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A relationship in the plan does not match a verified foreign key."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "方案中的筛选值或操作未通过校验。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A filter value or operation did not pass validation."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "方案引用了未提供、不在查询范围内或不适用的字段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plan references a field that is unlisted, out of scope, or not valid for this operation."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "方案引用未发现或未描述的表。可选定正确的表后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plan references an undiscovered or undescribed table. Select the right table and try again."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "方案的行数上限必须为 1 到 100。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plan must limit results to between 1 and 100 rows."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "无方案": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No plan"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "无法读取此表的列。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read this table’s columns."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "无法读取表目录。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read the table catalog."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "未执行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "未指定排序，返回顺序不固定。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No sort was specified. Row order is not guaranteed."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "查询方案": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Query plan"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "核对表列 ID、关联、筛选、分组、排序和行数上限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check table and column IDs, relationships, filters, grouping, sorting, and the row limit."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "模型方案字段的类型或取值不受支持。未采用该方案。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plan uses an unsupported field type or value. The plan was not used."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "模型未返回一个完整的 JSON 决策。可重试或更换模型。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model did not return a complete JSON decision. Try again or choose a different model."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "模型没有返回可用文本。请检查模型是否支持文本生成后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model returned no usable text. Check that it supports text generation and retry."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "模型没有选出可验证的方案。请试试指定表或所需字段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model did not select a plan that can be verified. Try naming a table or the fields you need."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "模型输出被截断。可缩小问题或更换能完整返回方案的模型。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model output was cut off. Narrow the request or choose a model that returns a complete plan."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "模型返回了未知或缺失的方案字段。未采用该方案。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plan contained unknown fields or was missing required fields. The plan was not used."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "正在读取列": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading columns"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "正在读取表目录": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading the table catalog"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "没有匹配的表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching tables."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "清除选择": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear selection"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "目录或候选结果达到上限，未覆盖全部表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The catalog or candidate limit was reached. Not all tables were covered."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "目录搜索超出本任务范围。可直接选表后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Catalog search exceeded the task scope. Select a table and try again."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "目录有范围上限。可输入更具体的表名搜索。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Catalog coverage is bounded. Try a more specific table name."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "目录索引包含 %lld 张可搜索表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The catalog index includes %lld searchable tables."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "第 %lld 轮：发送需求及 %lld 张候选表的有界元数据。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Round %lld: Send the request and limited metadata for %lld candidate tables."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "筛选（不显示值）：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filters (values hidden): %@"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "行数上限：%lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Row limit: %lld"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "视图草稿方案": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View draft plan"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "视图请求未收到有效的视图草稿方案。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The view request did not return a valid view draft plan."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "识别响应类型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identify the response type"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "请求模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request a model decision"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "请输入较短的表名。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a shorter table name."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "读取指定表结构": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read the selected table structure"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "起始表：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source table: %@"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "输出字段：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Output fields: %@"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "运行过程": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run details"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "返回候选表：%lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Candidate tables returned: %lld"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "读取表：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read tables: %@"
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "这张表没有可选列。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There are no selectable columns in this table."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "选中一张表后，可勾选要使用的列。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a table to choose which columns to use."
+          }
+        }
+      },
+      "comment": "Database AI catalog and run audit"
+    },
+    "诊断": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diagnostics"
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "日志仅保存在此 Mac 上": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Logs stay on this Mac"
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "FastShell 不会上传诊断日志，也不会记录连接凭据、终端内容、SQL 或 AI 请求与响应。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FastShell does not upload diagnostic logs or record connection credentials, terminal contents, SQL, or AI requests and responses."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "记录本地诊断日志": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record Local Diagnostics"
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "默认关闭。开启后记录部分操作的成功、失败或取消状态；关闭后停止新增自动记录，已有日志保留。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default. When on, FastShell records whether selected operations succeeded, failed, or were canceled. Turning it off keeps existing logs."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "占用空间：%@ / %@ 字节": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Storage used: %1$@ of %2$@ bytes"
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "所有日志共用 50 MB 上限，达到上限前会清理最旧的日志。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Logs share one 50 MB limit. The oldest logs are removed first to stay under it."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "无法读取或写入本地日志。没有上传任何内容。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local logs could not be read or written. Nothing was uploaded."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "导入崩溃报告…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Crash Report…"
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "手动选择 FastShell 的 .ips 报告。只保留构建号、异常类别、信号和按小时取整的时间，不复制原文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a FastShell .ips report. Only the build number, exception type, signal, and time rounded down to the hour are kept. The original is not copied."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "预览诊断文件…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview Diagnostics…"
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "预览最近最多 100 条脱敏记录。只有你选择保存位置后，才会生成 JSON 文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview up to 100 recent records with sensitive details omitted. No JSON file is created until you choose where to save it."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "清空本地日志…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Local Logs…"
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "不会删除你已经另存的诊断文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previously saved diagnostic files are not deleted."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "清空本地诊断日志？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Local Diagnostic Logs?"
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "清空日志": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Logs"
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "此操作无法撤销，不会更改记录开关。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This cannot be undone. The recording setting will not change."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "诊断文件预览": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diagnostic File Preview"
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "下面是将要保存的完整文件。请核对内容，并自行决定是否分享。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This is the complete file that will be saved. Review it before deciding whether to share it."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "另存 JSON…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save JSON As…"
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "无法导入。请选择不超过 1 MB 的 FastShell .ips 崩溃报告原文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not import. Choose an original FastShell .ips crash report no larger than 1 MB."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "没有可导出的记录。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There are no records to export."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "请选择诊断存储目录以外的位置。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a location outside the diagnostics storage folder."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "无法完成本地诊断操作。请检查文件权限和可用空间。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not complete the diagnostics operation. Check file permissions and available storage."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "已清空本地日志。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local logs cleared."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "已保留崩溃摘要，未复制原报告。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crash summary kept. The original report was not copied."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "已保存诊断文件，未上传。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diagnostic file saved. Nothing was uploaded."
+          }
+        }
+      },
+      "comment": "Feature area: Local diagnostics"
+    },
+    "模型未返回可验证的查询方案。未运行 SQL。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model did not return a valid query plan. No SQL ran."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "没有找到适用的表或查询方案。试着补充业务字段或缩小需求。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching tables or query plan. Try naming the business fields or narrowing your request."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "当前范围内没有可供助手使用的表结构。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No usable table metadata in this scope."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "查询页、数据库或 AI 设置已更改。请重新确认任务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query tab, database, or AI settings changed. Review the task again."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "已达到本次任务的结构、工具或时间上限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This task reached its limit for schema, tool calls, or time."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "无法确认只读执行条件。不会自动运行 SQL。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only access could not be verified. No SQL will run automatically."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "只读引擎拒绝了查询，未运行写操作。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The read-only engine rejected the query. No writes ran."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "只读查询超时，已停止。可缩小范围后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The read-only query timed out and stopped. Try narrowing the scope."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "读取列与关系": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read columns and relationships"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "校验方案": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the plan"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "执行只读查询": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run read-only query"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "生成 SQL 草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draft SQL"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "输入业务需求，发现表结构并生成 SQL。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Describe what you need to find tables and generate SQL."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "数据库助手": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Database assistant"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "已取消任务。已发送的请求无法撤回。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task canceled. Requests already sent cannot be recalled."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "业务需求": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "例如：按部门汇总报销金额并排序；或为各班课程安排生成一个视图草稿。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For example: Rank departments by total expenses, or draft a view of class schedules."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "缩小表或列范围（可选）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limit tables or columns (optional)"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "限用这张表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use only this table"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "精确表名": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exact table name"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "限用这些列": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use only these columns"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "列名以英文逗号分隔": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comma-separated column names"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "留空时，助手在当前数据库中自行寻找表和关联。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leave blank to let the assistant find tables and relationships in this database."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "SQL 查询只读；创建视图只生成草稿。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queries are read-only. Creating a view produces a draft only."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "MySQL 支持同库联表草稿，不运行查询或 DDL。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MySQL can draft joins within this database. No queries or DDL run."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "此数据库仅生成单表 SQL 草稿，不运行查询或 DDL。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This database supports single-table drafts only. No queries or DDL run."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "请填写精确表名；如需限制列，最多填写 16 个逗号分隔的列名。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the exact table name. To limit columns, enter up to 16 comma-separated column names."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "仅发送需求、方言及有限的表列与键结构，不发送数据行、旧 SQL、数据库地址或凭据。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends your question, SQL dialect, and limited table, column, and key metadata. No data rows, existing SQL, database address, or credentials are sent."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "允许本任务运行一条只读查询": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow one read-only query for this task"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "本任务只生成草稿，不运行 SQL。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This task only drafts SQL. Nothing runs."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "助手正在处理任务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Database assistant is working"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "生成": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generate"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "结果仅在本机显示，未发送给模型服务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Results stay on this device and were not sent to the model service."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "CREATE VIEW 仅为草稿，未执行。请先审阅，再用有相应权限的查询编辑器手动执行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CREATE VIEW is a draft and was not run. Review it first, then run it manually in an editor with the required permissions."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "本任务只生成了草稿，未运行 SQL。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The assistant created a draft. No SQL ran."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "已运行的只读 SQL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Executed read-only SQL"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "复制 SQL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy SQL"
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "追加到编辑器末尾，不会执行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Append to the editor without running it."
+          }
+        }
+      },
+      "comment": "Feature area: Database AI assistant"
+    },
+    "AI 生成 SQL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generate SQL with AI"
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "AI SQL 暂仅支持 SQLite、PostgreSQL、MySQL 和 MariaDB。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI SQL currently supports only SQLite, PostgreSQL, MySQL and MariaDB."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "审阅后生成 SQL 草稿；不会执行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the request and generate a SQL draft without running it."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "请在「设置 → AI」启用 AI，并保存默认服务、所需密钥和模型 ID。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable AI in Settings → AI and save a default service, any required key, and a model ID."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "选择一张表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a Table"
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "选择一张表并勾选要发送的列，默认不选。只生成单表查询。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose one table and check the columns to send. Nothing is selected by default. Only single-table queries are supported."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "当前数据库没有可选的表。请在对象树加载表后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No eligible tables in this database. Load tables in the object tree and try again."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "查找表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find Table"
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "没有可供选择的列。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No eligible columns are available."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "查询需求": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Query Request"
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "仅发送选中的表名、列名、SQL 方言和需求，不发送数据行、旧 SQL 或连接凭据。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only the selected table name, column names, SQL dialect, and request are sent. Rows, existing SQL, and connection credentials are not included."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "审阅发送内容": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review Request"
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "发送列 · 已选 %lld/24": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Columns to Send · %lld/24 Selected"
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "以下内容与固定生成指令将发送给该服务。确认不含敏感信息后再发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The text below and fixed generation instructions go to this service. Check for sensitive information before sending."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "正在生成 SQL 草稿…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generating SQL Draft…"
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "SQL 草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Draft"
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "SQL 将追加到当前编辑器末尾，保留原文，不会执行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The draft is appended to the current editor without replacing existing text or running SQL."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "插入编辑器": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insert into Editor"
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "查询页或表结构已更改，请关闭后重新生成。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query tab or table structure changed. Close this panel and generate a new draft."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "请选择一张表和 1–24 个有效列；请缩小过大的结构范围。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a table and 1–24 eligible columns. Reduce the selection if it is too large."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "请输入需求（最多 2048 字节）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a request of up to 2,048 bytes."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "此需求没有适用的单表查询草稿。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No supported single-table query matches this request."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "模型未返回受支持的查询方案。未插入 SQL。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model did not return a supported query plan. No SQL was inserted."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "SQL 草稿已插入，未执行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL draft inserted. Nothing was run."
+          }
+        }
+      },
+      "comment": "Feature area: AI SQL drafts"
+    },
+    "AI": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "启用 AI 功能": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable AI Features"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "启用或保存不会联网。仅在发起服务检查或确认发送 AI 需求时连接服务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabling or saving does not connect. FastShell contacts a service only when you run a service check or confirm an AI request."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "终端用 /ai 生成命令建议，数据库查询页可生成 SQL 草稿；两者都不会自动执行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use /ai for terminal command suggestions or generate a SQL draft in a database query tab. Neither runs automatically."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "移除模型服务内容？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove model service data?"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "移除 API 密钥": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove API Key"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "删除模型服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Service"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "密钥会从本机钥匙串移除，服务配置会保留。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This removes the key from the local Keychain and keeps the service configuration."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "服务配置和对应的本机 API 密钥都会移除。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This removes the service configuration and its local API key."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "模型服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model Service"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "新建模型服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Model Service"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "服务名称": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Service Name"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "API 基地址": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API Base URL"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "兼容服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible API"
+          }
+        }
+      },
+      "comment": "Short badge label for a custom OpenAI-compatible service."
+    },
+    "使用 HTTPS。仅数字回环地址可使用 HTTP。请填基地址，不要填模型列表路径。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use HTTPS. HTTP is allowed only for numeric loopback addresses. Enter the base URL, not the model list URL."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "API 密钥": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API Key"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "已存入钥匙串；留空保留": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved in Keychain. Leave blank to keep it."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "输入 API 密钥": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter API key"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "保存新协议或地址时，旧密钥不会沿用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changing the protocol or address does not carry over the old key."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "模型 ID": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model ID"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "模型 ID（可稍后设置）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model ID (optional for now)"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "从服务返回的列表选择模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a Model from the Service"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "无法读取本机 AI 设置，未覆盖原配置。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read local AI settings. The previous settings have not been overwritten."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "推荐服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recommended Providers"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "其他服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other Providers"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "服务协议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Service Protocol"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "智谱 GLM": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zhipu GLM"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "自定义（OpenAI 兼容）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom (OpenAI-compatible)"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "保存服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Service"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "在已启用集成的 Bash 中键入 /ai，可生成命令建议；数据库查询页可生成 SQL 草稿。两者都不会自动执行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type /ai in an integrated Bash session for command suggestions, or draft SQL in a database query tab. Neither runs automatically."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "生成配置已就绪：%@ · %@。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ready to generate with %1$@ · %2$@."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "生成未启用：请打开 AI 开关。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on AI to generate drafts."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "生成未就绪：请为默认服务保存 API 密钥。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To generate drafts, save an API key for the default service."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "生成未就绪：请为默认服务选择或填写模型 ID，再保存。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To generate drafts, choose or enter a model ID for the default service and save."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "生成未就绪：请先保存默认服务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To generate drafts, save a default service first."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "模型 ID（生成时必填）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model ID (required to generate)"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "模型列表接口可用 · 响应头用时 %lld 毫秒。未测试生成。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model list reachable · Response headers in %lld ms. Generation was not tested."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "服务未返回模型。可手动填写模型 ID。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No models returned. You can enter a model ID manually."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "已获取 %lld 个模型，请选择后保存。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Found %lld models. Choose one, then save."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "已保存模型：%@。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved model: %@."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "本地 AI": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local AI"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "↩ 审阅 · Esc 取消": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return to review · Esc to cancel"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "提示符已更改，未填入草稿。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The prompt changed. Nothing was filled in."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "已填入终端，未运行。请核对后再手动按回车。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filled in, not run. Review the command before pressing Return."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "用 AI 修正": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fix with AI"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "Bash 提示符建议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bash prompt suggestions"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "此 Bash 会话已启用建议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggestions are on in this Bash session"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "在当前 Bash 提示符启用建议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable suggestions at this Bash prompt"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "此 Bash 会话已启用建议。直接在终端键入 /ai；不会自动运行建议。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggestions are on in this Bash session. Type /ai in the terminal. Suggestions never run automatically."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "关闭此会话的建议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn Off Suggestions for This Session"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "点选只填入当前终端，不执行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a suggestion to fill the current terminal without running it."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "请开启 AI，并为默认服务保存所需密钥和模型 ID。仅测试连接不会启用生成。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on AI and save the model ID and any required key for the default service. A connection test alone does not enable generation."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "打开 AI 设置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open AI Settings"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "提示符或 AI 设置已更改。请重新审阅请求。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The prompt or AI settings changed. Review your request again."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "路径不存在": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Path not found"
+          }
+        }
+      },
+      "comment": "Terminal error annotation"
+    },
+    "命令未找到": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command not found"
+          }
+        }
+      },
+      "comment": "Terminal error annotation"
+    },
+    "是否修正为 %@？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Correct to %@?"
+          }
+        }
+      },
+      "comment": "Terminal error annotation"
+    },
+    "是": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yes"
+          }
+        }
+      },
+      "comment": "Terminal error annotation"
+    },
+    "否": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No"
+          }
+        }
+      },
+      "comment": "Terminal error annotation"
+    },
+    "用 AI 分析此错误": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Analyze this error with AI"
+          }
+        }
+      },
+      "comment": "Terminal error annotation"
+    },
+    "当前提示符不可安全填入；可复制建议。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The prompt cannot be filled safely. You can copy the suggestion."
+          }
+        }
+      },
+      "comment": "Terminal error annotation"
+    },
+    "复制建议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Suggestion"
+          }
+        }
+      },
+      "comment": "Terminal error annotation"
+    },
+    "AI 尚未启用。请在「设置 → AI」打开开关。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI is off. Turn it on in Settings → AI."
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "还没有默认模型服务。请在「设置 → AI」保存一个服务并设为默认。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is no default AI service. Save a service and set it as default in Settings → AI."
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "默认服务的 API 基地址无效。请在 AI 设置中检查。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The default service has an invalid API base URL. Check it in AI Settings."
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "默认服务「%@」缺少 API 密钥。请在 AI 设置中保存密钥。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The default service “%@” needs an API key. Save it in AI Settings."
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "默认服务「%@」尚未选择模型。请获取模型列表并选择一项，或手动填写模型 ID 后保存。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No model is selected for the default service “%@”. Fetch models and choose one, or enter and save a model ID manually."
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "配置「%@」": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure “%@”"
+          }
+        }
+      },
+      "comment": "Heading for the selected AI service configuration"
+    },
+    "查看默认服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Default Service"
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "生成模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generation Model"
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "获取服务返回的模型列表，然后选择一项。获取列表不会测试生成。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fetch the service’s model list and choose a model. Fetching the list does not test generation."
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "手动填写模型 ID": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter Model ID Manually"
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "保存手填模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Entered Model"
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "选择一项立即保存到此服务，不发送生成请求。SQL 使用默认服务的模型。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choosing a model saves it to this service without sending a generation request. SQL uses the default service’s model."
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "请检查服务地址、所选协议和模型是否支持生成；能获取模型列表不代表生成接口可用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the endpoint, protocol, and model’s generation support. Listing models does not verify the generation endpoint."
+          }
+        }
+      },
+      "comment": "AI generation response troubleshooting"
+    },
+    "默认服务或模型设置已更改，可重新生成。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The default service or model changed. You can generate again."
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "能够获取模型列表，不代表当前账号可以用此模型生成。请检查模型权限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model list access does not grant permission to generate with this model. Check your account’s model permissions."
+          }
+        }
+      },
+      "comment": "AI generation readiness and model selection"
+    },
+    "开关控制 AI 草稿和排障。新建服务、保存和设为默认都不会联网。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The switch controls AI drafts and troubleshooting. Adding, saving, or setting a default service does not connect to the network."
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "添加供应商": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Provider"
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "已保存的模型服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved Model Services"
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "没有已保存的服务。点右上角「添加供应商」添加配置。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No saved services. Select Add Provider to create a configuration."
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "未选择模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No model selected"
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "启用此服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use This Service"
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "设为默认服务；不更改 AI 功能开关。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set this service as the default without changing the AI feature switch."
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "取消新建": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel Setup"
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "新建只保存服务配置；不会开启 AI，也不会设为默认服务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adding saves a service configuration. It does not turn on AI or set a default service."
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "编辑服务配置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Service Configuration"
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "创建服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create Service"
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "服务已添加。要用于生成，请在卡片上点「启用此服务」。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Service added. To use it for generation, select Use This Service on its card."
+          }
+        }
+      },
+      "comment": "AI provider management"
+    },
+    "自动分析终端错误": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically analyze terminal errors"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "本机建议优先。未授权时，终端错误不会发送给 AI 服务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local suggestions come first. Terminal errors are not sent to an AI service without your permission."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "本次运行已授权：%@ · %@。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allowed until you quit: %1$@ · %2$@."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "允许自动发送错误类型？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow sending error categories automatically?"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "仅发送固定指令和错误类型：命令未找到、目录不存在或列表路径不存在。不发送终端输出、命令或参数、路径、SSH 凭据、主机、历史或环境。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only fixed instructions and an error category are sent: command not found, directory not found, or listing path not found. No terminal output, commands, arguments, paths, SSH credentials, host details, history, or environment variables are sent."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "无需逐条确认。可随时在这里关闭；退出应用或更改 AI 配置后需重新授权。关闭无法撤回已发出的请求。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No per-error confirmation. Turn this off here at any time. Quitting or changing AI settings ends permission. Turning it off cannot recall requests already sent."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "尚未核验 Bash 提示符。终端仍正常工作，建议和 /ai 不会接管输入。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Bash prompt has been verified. The terminal still works, and neither suggestions nor /ai intercept input."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "要重新打开这个标签页以启用 Bash 建议吗？当前 Shell、前台任务和转发会断开。SSH 会重新连接并按现有规则验证主机和身份。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reopen this tab to enable Bash suggestions? The current shell, foreground jobs, and forwarding will disconnect. SSH reconnects with the usual host and identity checks."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "新会话启动交互式 Bash 并读取登录配置，不会修改配置文件或向终端输入脚本。核验提示符后才启用建议和 /ai。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The new session starts interactive Bash and reads login profiles. FastShell does not modify profiles or type scripts into the terminal. Suggestions and /ai start only after a prompt is verified."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "↩ 生成 · Esc 取消": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "↩ Generate · Esc Cancel"}}}
+    },
+    "当前终端环境：%@": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Current terminal: %@"}}}
+    },
+    "未知系统": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Unknown operating system"}}}
+    },
+    "未检测到 Homebrew": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Homebrew not detected"}}}
+    },
+    "检测到 Homebrew": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Homebrew detected"}}}
+    },
+    "安装草稿使用当前软件源；软件源版本可能不是 Caddy 上游最新版。请先检查可用版本。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "This draft uses your configured package source. Its version may differ from the latest Caddy release. Check the available version first."}}}
+    },
+    "由本机生成，未请求模型。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Generated on this Mac without contacting the AI provider."}}}
+    },
+    "填入终端": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Fill prompt"}}}
+    },
+    "Caddy 官方安装说明": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Official Caddy installation guide"}}}
+    },
+    "无法确认安装环境，未提供安装命令。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "No install command could be verified for this environment."}}}
+    },
+    "当前提示符未核验；可以复制草稿，不会发往终端。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The shell prompt is unverified. You can copy drafts; FastShell will not send them to the terminal."}}}
+    },
+    "生成只使用你的需求和上方系统信息，不发送终端输出、历史、主机名或环境变量。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Suggestions use your request and the system details above, not terminal output, history, hostnames, or environment variables."}}}
+    },
+    "例如：帮我安装最新的 Caddy。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "For example: Help me install the latest Caddy."}}}
+    },
+    "终端排障": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Terminal troubleshooting"}}}
+    },
+    "仅向当前 AI 服务发送预设分类和固定指令，不发送命令、输出或退出码。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Only a preset category and fixed instructions are sent to your current AI service. Commands, output, and exit codes are not sent."}}}
+    },
+    "这条命令的排障分类已不可用，未发送请求。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The troubleshooting category for this command is no longer available. Nothing was sent."}}}
+    },
+    "AI 尚未就绪，未发送请求。请在「设置 → AI」检查默认服务。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "AI isn’t ready. Nothing was sent. Check your default service in Settings → AI."}}}
+    },
+    "命令正常退出": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Command exited successfully"}}}
+    },
+    "命令失败，原因未知": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Command failed for an unknown reason"}}}
+    },
+    "目录不存在": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Directory not found"}}}
+    },
+    "列表路径不存在": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Path to list not found"}}}
+    },
+    "本地 AI 输入已暂停。按 Esc 取消后返回终端。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Local AI input is paused. Press Esc to cancel and return to the terminal."}}}
+    },
+    "AI 设置已更改，排障已停止。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "AI settings changed. Troubleshooting stopped."}}}
+    },
+    "AI 只提供排障建议，不会执行命令。": {
+      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "AI suggests what to check. It does not run commands."}}}
+    },
+    "帮我解决": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Help me fix this"
+          }
+        }
+      },
+      "comment": "Explicit terminal error troubleshooting action"
+    },
+    "使用 AI 时仅发送错误类别，不发送命令、路径或终端输出。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If AI is used, only the error category is sent. Commands, paths, and terminal output stay on this device."
+          }
+        }
+      },
+      "comment": "Terminal error troubleshooting privacy hint"
+    },
+    "本机排障": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local troubleshooting"
+          }
+        }
+      }
+    },
+    "请检查路径拼写，或用 pwd 确认当前目录。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the path spelling or use pwd to see your current directory."
+          }
+        }
+      }
+    },
+    "AI 排障": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI troubleshooting"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "这是排障草稿，不是对原命令的修正。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A troubleshooting draft, not a correction to the original command."
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "AI 分析中…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI is analyzing…"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "AI 暂无建议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No AI suggestion"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "AI 已限流": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI rate limit reached"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "AI 分析失败": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI analysis failed"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "尚未核验 Bash 提示符": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bash prompt not verified"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "重新打开会话以启用 Bash 建议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reopen the session to enable Bash suggestions"
+          }
+        }
+      },
+      "comment": "Feature areas: terminal, settings"
+    },
+    "默认服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default service"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "设为默认": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set as Default"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "服务检查": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Service Checks"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "请先保存服务及所需密钥。更改地址或密钥后需再次保存。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save the service and any required key first. Save again after changing the address or key."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "连接成功 · 响应头用时 %lld 毫秒": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected · Response headers in %lld ms"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "使用模型列表接口探测鉴权，不测试生成。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tests access to the model list. Does not test generation."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "模型列表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model List"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "获取模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fetch Models"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "服务未返回模型。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The service did not return any models."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "已获取 %lld 个模型（列表不完整）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fetched %lld models (partial list)."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "已获取 %lld 个模型，可在上方选择。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fetched %lld models. Choose one above."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "账户余额": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account Balance"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "查询余额": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check Balance"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "服务报告余额可用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The service reports an available balance."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "服务报告余额不可用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The service reports that the balance is unavailable."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "服务未返回任何币种的余额。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The service did not return a balance in any currency."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "该服务不支持查询账户余额。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account balance checks are not supported for this service."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "账户用量与余额不同；此处不查询组织用量或配额。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usage and balance are separate. This page does not check organization usage or quotas."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "正在请求模型服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requesting the model service"
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "模型服务已保存，未发送请求。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model service saved. No request was sent."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "已移除本机 API 密钥。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed the local API key."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "已删除模型服务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed the model service."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "请输入有效的模型服务名称或模型 ID。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid service name or model ID."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "API 基地址无效，不能含用户信息、查询参数或片段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid API base URL. Do not include credentials, a query, or a fragment in the URL."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "API 密钥格式无效。不能包含空格或控制字符。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid API key format. Remove spaces or control characters."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "未找到该服务的 API 密钥。请重新输入并保存。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No API key was found for this service. Re-enter it and save."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "无法访问本机钥匙串，未完成操作。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not access the local Keychain. The operation was not completed."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "最多可保存 24 个模型服务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can save up to 24 model services."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "无法保存本机 AI 设置。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not save local AI settings."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "鉴权失败（401）。请检查 API 密钥。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authentication failed (401). Check the API key."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "权限不足（403）。请检查密钥或服务权限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access denied (403). Check the key and service permissions."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "请求已被限流（429）。请稍后再试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rate limited (429). Try again later."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "模型服务请求超时。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model service request timed out."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "无法连接模型服务。请检查网络或 TLS 证书。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not connect to the model service. Check the network or TLS certificate."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "模型服务返回重定向。为保护密钥，未继续请求。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model service redirected the request. FastShell did not follow it to protect your key."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "该服务不支持此检查。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The service does not support this check."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "模型服务响应不符合所选协议。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The response did not match the selected protocol."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "模型服务返回的响应超过大小限制。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The service response exceeded the size limit."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "模型服务返回 HTTP %lld。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model service returned HTTP %lld."
+          }
+        }
+      },
+      "comment": "Feature areas: settings"
+    },
+    "打开终端命令行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Terminal Command Line"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "关闭终端命令行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Terminal Command Line"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "终端命令行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal Command Line"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "输入命令": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a command"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "建议修正": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggested correction"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "本机补全": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local completion"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "填入命令行，不运行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fill the command line without running it"
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "命令只在本标签的内存中用于补全。以空格开头可跳过记录。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Commands stay in this tab’s memory for completion. Start with a space to skip history."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "命令须为不含控制字符的单行文本（最多 4096 字节）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use one line of text without control characters (up to 4,096 bytes)."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "输入 /ai 加需求以审阅并生成建议。普通命令只在本标签内存中用于补全；以空格开头可跳过记录。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Enter /ai followed by your request to review and generate suggestions. Regular commands are remembered only in this tab; start with a space to skip history." } } }
+    },
+    "审阅 AI 请求": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Review AI Request" } } }
+    },
+    "已填入 AI 草稿，未运行。请核对命令，再点「运行」。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "AI draft inserted, not run. Review the command before clicking Run." } } }
+    },
+    "AI 服务设置已更改。请重新审阅请求。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "AI service settings changed. Review the request again." } } }
+    },
+    "请在「设置 → AI」启用 AI。请求未发送。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Enable AI in Settings → AI. Your request was not sent." } } }
+    },
+    "请在「设置 → AI」保存默认服务、所需密钥和模型 ID。请求未发送。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Save a default service, any required key, and a model ID in Settings → AI. Your request was not sent." } } }
+    },
+    "AI 命令建议": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "AI Command Suggestions" } } }
+    },
+    "没有适用的只读命令建议。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No matching read-only command suggestions." } } }
+    },
+    "点选只填入输入框，不会运行。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Choosing a suggestion fills the input without running it." } } }
+    },
+    "正在生成命令建议…": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Generating command suggestions…" } } }
+    },
+    "只发送下方内容和固定生成指令；不会自动附带终端输出、历史、主机或环境变量。请先移除敏感信息。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Only the text below and fixed instructions are sent. Terminal output, history, host and environment variables are never attached automatically. Remove anything sensitive." } } }
+    },
+    "要发送的需求": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Request to send" } } }
+    },
+    "仅生成常用只读命令；需求限 2048 字节。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Common read-only commands only. Limit: 2,048 bytes." } } }
+    },
+    "发送并生成": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Send and Generate" } } }
+    },
+    "AI 命令尚未启用。请求未发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI commands are not enabled. Nothing was sent."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
+    "请先让终端回到空白 Shell 提示符，或直接在终端中输入。命令未发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return to an empty shell prompt or type directly in the terminal. The command wasn’t sent."
+          }
+        }
+      },
+      "comment": "Feature areas: ssh-terminal"
+    },
     "正在加载更多对象": {
       "localizations": {
         "en": {

@@ -24,13 +24,15 @@ struct TerminalSettingsView: View {
     }
 
     enum Section: String, CaseIterable {
-        case general, terminal, shortcuts, configuration, updates
+        case general, terminal, shortcuts, ai, diagnostics, configuration, updates
 
         var title: LocalizedStringResource {
             switch self {
             case .general: "常规"
             case .terminal: "终端外观"
             case .shortcuts: "快捷键"
+            case .ai: "AI"
+            case .diagnostics: "诊断"
             case .configuration: "配置文件"
             case .updates: "软件更新"
             }
@@ -49,6 +51,8 @@ struct TerminalSettingsView: View {
             case .general: "slider.horizontal.3"
             case .terminal: "terminal"
             case .shortcuts: "keyboard"
+            case .ai: "sparkles"
+            case .diagnostics: "doc.text.magnifyingglass"
             case .configuration: "doc.text"
             case .updates: "arrow.clockwise.circle"
             }
@@ -97,7 +101,7 @@ struct TerminalSettingsView: View {
                             .padding(.horizontal, Self.contentInset).padding(.vertical, 16)
                     }
                     .id(section)
-                    if section != .updates { footer }
+                    if section != .updates && section != .ai && section != .diagnostics { footer }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -175,6 +179,8 @@ struct TerminalSettingsView: View {
         case .general: general
         case .terminal: terminal(wide: wide)
         case .shortcuts: shortcuts
+        case .ai: AIServiceSettingsView()
+        case .diagnostics: DiagnosticsSettingsView()
         case .configuration: configuration
         case .updates: SoftwareUpdateView(updater: updater)
         }

@@ -22,7 +22,8 @@ struct DiagnosticsSettingsView: View {
             }
             PanelRule()
             VStack(alignment: .leading, spacing: 6) {
-                Toggle("记录本地诊断日志", isOn: Binding(get: { status?.enabled == true }, set: setEnabled))
+                // Swift 6.3 IRGen crashes when Binding converts the isolated Bool method reference.
+                Toggle("记录本地诊断日志", isOn: Binding(get: { status?.enabled == true }, set: { setEnabled($0) }))
                     .disabled(busy || status == nil)
                     .accessibilityIdentifier("diagnostics-recording")
                 PanelNote("默认关闭。开启后记录部分操作的成功、失败或取消状态；关闭后停止新增自动记录，已有日志保留。")

@@ -298,6 +298,7 @@ extension WorkspaceModel {
     private func endNativeTerminal(_ id: UInt64, phase: LocalPhase) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         tabs[index].nativeConnection = nil
+        tabs[index].surface.assistant.connectionEnded()
         tabs[index].surface.view.acceptsShellInput = false
         tabs[index].phase = phase
     }
@@ -341,6 +342,7 @@ extension WorkspaceModel {
         if let native = tabs[index].nativeConnection {
             native.close()
             tabs[index].nativeConnection = nil
+            tabs[index].surface.assistant.connectionEnded()
             tabs[index].surface.view.acceptsShellInput = false
             tabs[index].phase = .cancelled
             return
@@ -351,7 +353,10 @@ extension WorkspaceModel {
 
     func beginShutdown(_ completion: @escaping () -> Void) -> Bool {
         for logs in Array(dockerLogWindows.values) { logs.window?.close() }
-        for tab in tabs { tab.nativeConnection?.close() }
+        for tab in tabs {
+            tab.surface.assistant.connectionEnded()
+            tab.nativeConnection?.close()
+        }
         guard let bridge else { return false }
         if afterShutdown != nil { return true }
         controlsEnabled = false
@@ -506,6 +511,7 @@ extension WorkspaceModel {
 
     func end(_ index: Int, phase: LocalPhase) {
         let tab = tabs[index]
+        tab.surface.assistant.connectionEnded()
         let id = tab.id
         terminalSessions.removeValue(forKey: id)?.markEnded()
         let reconnectOnInput = tab.phase == .active && tab.profile != nil && phase == .failed(FS_FAILURE_SSH_LOST)

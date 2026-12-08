@@ -162,7 +162,7 @@ impl Engine {
             return Err(Problem::Invalid);
         }
         if tool.operation == agent_exec::OPERATION {
-            if !tool.other.is_empty() || tool.file.is_some() {
+            if agent_exec::time_limit(&tool.other).is_none() || tool.file.is_some() {
                 return Err(Problem::Invalid);
             }
             // The slot only sees the command derived here from validated literal argv.
@@ -240,9 +240,10 @@ async fn run<H: client::Handler>(core: &Core, session: SessionId, slots: &Slots,
                 }
                 None => Err(REFUSED),
             },
-            Lane::AgentExec => {
-                run_on_channel(handle, &cancel, &job.path, agent_exec::TIME_LIMIT, agent_exec::collect).await
-            }
+            Lane::AgentExec => match agent_exec::time_limit(&job.other) {
+                Some(limit) => run_on_channel(handle, &cancel, &job.path, limit, agent_exec::collect).await,
+                None => Err(MALFORMED),
+            },
             Lane::Files if job.operation == 9 => {
                 run_page(open_sftp(handle), job, &cancel, &mut cursor, slots).await
             }

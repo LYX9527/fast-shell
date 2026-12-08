@@ -9,14 +9,14 @@ enum TerminalAssistantLocalProcess {
     private static let active = OSAllocatedUnfairLock(initialState: 0)
     private static let retainedPerStream = 3500
 
-    static func run(_ command: TerminalAssistantCommand) async throws -> TerminalCommandResult {
+    static func run(_ command: TerminalAssistantCommand, wait: TerminalAssistantCommandWait) async throws -> TerminalCommandResult {
         try Task.checkCancellation()
         let stop = OSAllocatedUnfairLock(initialState: false)
-        let worker = Task.detached(priority: .userInitiated) { try collect(command, stop: stop) }
+        let worker = Task.detached(priority: .userInitiated) { try collect(command, wait: wait, stop: stop) }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { stop.withLock { $0 = true } }
     }
 
-    private static func collect(_ command: TerminalAssistantCommand,
+    private static func collect(_ command: TerminalAssistantCommand, wait: TerminalAssistantCommandWait,
                                 stop: OSAllocatedUnfairLock<Bool>) throws -> TerminalCommandResult {
         func checkStop() throws { if stop.withLock({ $0 }) { throw CancellationError() } }
         try checkStop()
@@ -47,8 +47,9 @@ enum TerminalAssistantLocalProcess {
         guard (readers + writers).allSatisfy({ fcntl($0.fileDescriptor, F_SETFD, FD_CLOEXEC) == 0 }),
               readers.allSatisfy({ fcntl($0.fileDescriptor, F_SETFL, O_NONBLOCK) == 0 }) else { throw Failure.launch }
         try checkStop()
-        let deadline = ContinuousClock.now + .seconds(15)
-        try process.run()
+        let deadline = ContinuousClock.now + wait.duration
+        do { try process.run() }
+        catch { throw Failure.launch }
         for writer in writers { try? writer.close() }
 
         var fds = readers.map { pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0) }

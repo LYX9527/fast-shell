@@ -15,7 +15,7 @@
 
 FastShell is a native macOS tool built for Apple Silicon. Put a local shell next to an SSH session, edit remote configuration files over SFTP, then query a database, inspect Kafka consumer lag, or replay an HTTP request without switching apps.
 
-**Version 0.9.6 (Build 42)** introduced configurable AI providers, a staged SQL assistant, and local diagnostics. The MySQL assistant drafts SQL without executing it. See the [bilingual release notes](docs/release-notes/0.9.6-build42.md).
+**Version 0.10.8 (Build 54)** updates the terminal assistant, SQL assistant, and API workbench, and adds local terminal assistant history and command review. See the [bilingual release notes](docs/release-notes/0.10.8-build54.md).
 
 ## Features
 
@@ -40,7 +40,7 @@ FastShell verifies the host key and signs in over SSH, then connects over UDP to
 
 Open **Terminal Tools** from the top-right toolbar to reveal the drawer below the terminal. It works in single, side-by-side, and 2×2 layouts. Drag a tab into the lower left or lower right to preview and create a 2×2 grid.
 
-- **Terminal Assistant:** Open the assistant from the current terminal's toolbar. No Bash integration or reconnection is needed. Terminal content is not attached automatically; you can select and review what to send. The assistant can suggest commands to copy, but never types or runs them. With approval, it can list running Docker containers on the current SSH connection; the results stay local. See the [terminal agent design](docs/terminal-agent-design.md) (Chinese).
+- **Terminal Assistant:** Open the assistant from the toolbar of a local or SSH terminal without reconnecting. Continue a conversation, search local history, attach a terminal excerpt, or share the current pane. Troubleshooting commands go through independent review, with decisions and results available in the local audit. See the [release notes](docs/release-notes/0.10.8-build54.md).
 - **Command snippets:** Save frequently used single-line commands in **Terminal Tools**. Inserting a snippet writes it to the current terminal without pressing Return. Snippets are stored as local text; do not save passwords or tokens in them.
 - **Broadcast input:** Select connected SSH sessions in the current window, then review the command and targets before submitting it once. Keep the target selection to review and send another command. Ordinary keystrokes are not mirrored, and rejected submissions are not retried. A submission does not confirm that the remote command succeeded.
 - **Record and replay:** Start recording subsequent terminal output, up to 8 MiB or two hours. Export the recording to play it offline at 1× or 4×. Replay does not send input, connect to a host, or restore the screen from before recording. Echoed secrets may appear in the output.

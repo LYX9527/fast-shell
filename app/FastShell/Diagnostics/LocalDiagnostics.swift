@@ -141,7 +141,8 @@ actor LocalDiagnostics {
         let atParent = url.deletingLastPathComponent().resolvingSymlinksInPath()
             .appendingPathComponent(url.lastPathComponent).standardizedFileURL.path.lowercased()
         let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
-        guard [atParent, resolved].allSatisfy({ $0 != root && !$0.hasPrefix(root + "/") }) else {
+        guard [atParent, resolved].allSatisfy({ $0 != root && !$0.hasPrefix(root + "/") }),
+              !TerminalCommandAudit.isInside(url, directory: TerminalCommandAudit.directory) else {
             throw LocalDiagnosticsError.invalidDestination
         }
         do { try snapshot.data.write(to: url, options: .atomic) }

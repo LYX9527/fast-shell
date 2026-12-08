@@ -5,6 +5,23 @@ enum APIPostmanAdapter {
     private static let itemLimit = 500
     private static let schema = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
 
+    static func previewFile(_ url: URL) throws -> APIInterchange.Preview {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let limit = APIInterchangePolicy.byteLimit
+        var data = Data()
+        while data.count <= limit,
+              let chunk = try file.read(upToCount: min(64 * 1024, limit + 1 - data.count)), !chunk.isEmpty {
+            data.append(chunk)
+        }
+        guard data.count <= limit, String(data: data, encoding: .utf8) != nil else {
+            throw APIProblem(localized: "仅支持 512 KiB 内的 UTF-8 集合文件。")
+        }
+        return try importCollection(data)
+    }
+
     static func importCollection(_ data: Data) throws -> APIInterchange.Preview {
         try APIInterchangePolicy.checkSize(data.count)
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -95,7 +112,7 @@ enum APIPostmanAdapter {
                     }
                     return true
                 }
-                do { collection.requests.append(try APIInterchangePolicy.finish(draft, path: location, notes: &notes, preservingHeaders: true)) }
+                do { collection.requests.append(try APIInterchangePolicy.finishPostman(draft, path: location, notes: &notes)) }
                 catch { notes.add(location, "已跳过地址、方法或字段无效的请求。") }
             } else { notes.add(location, "已跳过没有请求或子项目的项目。") }
         }

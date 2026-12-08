@@ -36,21 +36,40 @@ enum APIInterchangePolicy {
         auth.kind == .apiKey && !auth.key.isEmpty ? [auth.key.lowercased()] : []
     }
 
-    static func finish(_ draft: Draft, path: String, notes: inout Notes, preservingHeaders: Bool = false) throws -> APIRequest {
+    private static func validatedRequest(_ draft: Draft, path: String, notes: inout Notes) throws -> APIRequest {
         let method = draft.method?.uppercased() ?? "GET"
         guard validToken(method) else { throw APIProblem(localized: "无效的 HTTP 方法。") }
         let (url, inlineQuery) = try unpackURL(draft.url, path: path, notes: &notes)
-        var request = APIRequest(name: draft.name, method: method, url: url, auth: APIAuth(), bodyKind: draft.bodyKind,
-                                 body: draft.body, timeout: draft.timeout, followsRedirects: draft.redirects)
-        request.query = try cleanFields((draft.query ?? inlineQuery) + draft.extraQuery, kind: .query, keys: draft.credentialKeys, path: path, notes: &notes)
-        guard draft.headers.count <= fieldLimit else { throw limitError() }
-        request.headers = preservingHeaders ? draft.headers : try cleanFields(draft.headers, kind: .header, keys: draft.credentialKeys, path: path, notes: &notes)
-        request.form = try cleanFields(draft.form, kind: .form, keys: draft.credentialKeys, path: path, notes: &notes)
+        let query = (draft.query ?? inlineQuery) + draft.extraQuery
+        guard query.count <= fieldLimit, draft.headers.count <= fieldLimit, draft.form.count <= fieldLimit else { throw limitError() }
+        return APIRequest(name: draft.name, method: method, url: url, query: query, headers: draft.headers,
+                          auth: APIAuth(), bodyKind: draft.bodyKind, body: draft.body, form: draft.form,
+                          timeout: draft.timeout, followsRedirects: draft.redirects)
+    }
+
+    static func finish(_ draft: Draft, path: String, notes: inout Notes, preservingHeaders: Bool = false) throws -> APIRequest {
+        var request = try validatedRequest(draft, path: path, notes: &notes)
+        request.query = try cleanFields(request.query, kind: .query, keys: draft.credentialKeys, path: path, notes: &notes)
+        if !preservingHeaders {
+            request.headers = try cleanFields(request.headers, kind: .header, keys: draft.credentialKeys, path: path, notes: &notes)
+        }
+        request.form = try cleanFields(request.form, kind: .form, keys: draft.credentialKeys, path: path, notes: &notes)
         try scrubBody(&request, exporting: false, keys: draft.credentialKeys, path: path, notes: &notes)
         return request
     }
 
-    static func shareable(_ value: APIRequest, credentialKeys keys: Set<String>, preservingHeaders: Bool = false) throws -> APIRequest {
+    /// Postman previews become local saved requests, not redacted copies. The adapter validates headers;
+    /// keep raw bodies unchanged and retain credential names only as hints for redaction elsewhere.
+    static func finishPostman(_ draft: Draft, path: String, notes: inout Notes) throws -> APIRequest {
+        var request = try validatedRequest(draft, path: path, notes: &notes)
+        request.query = request.query.filter { validField($0, path: path, notes: &notes) }
+        request.form = request.form.filter { validField($0, path: path, notes: &notes) }
+        request.postmanCredentialKeys = draft.credentialKeys
+        return request
+    }
+
+    static func shareable(_ value: APIRequest, credentialKeys: Set<String>, preservingHeaders: Bool = false) throws -> APIRequest {
+        let keys = credentialKeys.union(value.postmanCredentialKeys ?? [])
         let path = WorkbenchLocalization.string("导出")
         var notes = Notes()
         var request = value
@@ -80,15 +99,11 @@ enum APIInterchangePolicy {
         guard fields.count <= fieldLimit else { throw limitError() }
         return fields.compactMap { field in
             if field.filePath != nil { notes.add(path, "已忽略文件字段。"); return nil }
-            if field.secret || (kind == .header && field.isCredentialHeader == true)
-                || sensitiveKey(field.key) || keys.contains(field.key.lowercased()) || sensitiveValue(field.value, keys: keys) {
+            if (kind == .header && field.isCredentialHeader == true) || sensitiveField(field, keys: keys) {
                 notes.add(path, "已丢弃可识别的敏感字段。")
                 return nil
             }
-            if field.key.isEmpty || hasControl(field.key) || field.value.utf8.contains(0) {
-                notes.add(path, "已忽略无效字段。")
-                return nil
-            }
+            guard validField(field, path: path, notes: &notes) else { return nil }
             if kind == .header {
                 guard validToken(field.key), !hasControl(field.value, allowingTab: true) else {
                     notes.add(path, "已忽略无效的请求头。")
@@ -108,6 +123,18 @@ enum APIInterchangePolicy {
             }
             return field
         }
+    }
+
+    private static func validField(_ field: APIField, path: String, notes: inout Notes) -> Bool {
+        if field.key.isEmpty || hasControl(field.key) || field.value.utf8.contains(0) {
+            notes.add(path, "已忽略无效字段。")
+            return false
+        }
+        return true
+    }
+
+    static func sensitiveField(_ field: APIField, keys: Set<String>) -> Bool {
+        field.secret || sensitiveKey(field.key) || keys.contains(field.key.lowercased()) || sensitiveValue(field.value, keys: keys)
     }
 
     private static func scrubBody(_ request: inout APIRequest, exporting: Bool, keys: Set<String>, path: String, notes: inout Notes) throws {

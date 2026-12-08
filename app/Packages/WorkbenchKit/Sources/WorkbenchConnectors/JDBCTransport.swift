@@ -1,43 +1,38 @@
-import Darwin
 import Foundation
 
-/// Owns the ordered session protocol and its subprocess. Access is confined to the JDBC session actor.
+/// Owns one protocol lane on a pooled worker. Access is confined to the JDBC session actor.
 struct JDBCTransport {
     private let launch: JDBCLaunch
-    private var child: JDBCChild?
-    private var sequence: UInt32 = 0
+    private var lease: JDBCWorkerPool.Lease?
 
     init(_ launch: JDBCLaunch) { self.launch = launch }
 
     var engine: JDBCEngine { launch.engine }
-    var closed: Bool { child == nil }
-    mutating func start() throws { child = try JDBCChild(launch) }
-    mutating func close() { child = nil }
+    var closed: Bool { lease?.worker.isRunning != true }
+    mutating func start() throws { lease = try JDBCWorkerPool.shared.acquire(launch) }
+    mutating func close() { lease = nil }
 
     mutating func exchange(_ op: UInt8, _ body: JDBCWire = JDBCWire(), seconds: Double = 25) throws -> JDBCWire {
-        guard let child else { throw JDBCError(localizing: "数据库连接已关闭。请重新打开。") }
-        guard sequence != .max else { close(); throw JDBCError(localizing: "数据库连接已达到请求上限。") }
-        sequence += 1
-        var header = JDBCWire()
-        header.integer(UInt32(body.data.count + 6))
-        let version: UInt8 = 2
-        header.integer(version)
-        header.integer(sequence)
-        header.integer(op)
-        header.data.append(body.data)
+        guard let lease else { throw JDBCError(localizing: "数据库连接已关闭。请重新打开。") }
         var reply: JDBCWire
         let status: UInt8
         do {
             let limit = [4, 5, 9].contains(op) ? JDBCGridLimits.replyBytes : 1024 * 1024
-            reply = JDBCWire(data: try child.exchange(header.data, seconds: seconds, replyLimit: limit))
-            guard try reply.integer() as UInt8 == version, try reply.integer() as UInt32 == sequence else { throw JDBCWire.invalid }
+            reply = try lease.worker.exchange(session: lease.id, operation: op, payload: body.data,
+                                              seconds: seconds, replyLimit: limit)
             status = try reply.integer()
+        } catch JDBCWorkerProcess.Admission.busy {
+            throw JDBCError(localizing: "数据库工作进程繁忙。请稍后重试。")
         } catch {
             close()
             if error is CancellationError { throw JDBCError(localizing: "已取消。为避免重放请求，数据库连接已关闭。") }
             throw error
         }
         guard status != 0 else { return reply }
+        if status == 23 {
+            close()
+            throw JDBCError(localizing: "数据库连接已关闭。请重新打开。")
+        }
         let state = (try? reply.text()) ?? ""
         let vendorCode: Int32? = try? reply.integer()
         let sqlState = state.isEmpty ? "" : " (SQLSTATE \(state))"
@@ -73,6 +68,7 @@ struct JDBCTransport {
         case 19: "单行数据超过读取上限。请查询较少的列再试。"
         case 20: "原值匹配到多行，未保存。"
         case 21: "新值与另一行冲突，未保存。"
+        case 22: "数据库工作进程繁忙。请稍后重试。"
         default: "数据库工作进程返回未知状态。"
         }
         let rejectedEdit = op == 11 && (status == 4 || status == 6)
@@ -80,7 +76,7 @@ struct JDBCTransport {
     }
 }
 
-struct JDBCWire {
+struct JDBCWire: Sendable {
     static let invalid = JDBCError(localizing: "数据库工作进程返回了无效数据。")
     var data = Data()
     private var start = 0
@@ -117,76 +113,4 @@ struct JDBCWire {
         return value != 0
     }
     func end() throws { guard start == data.count else { throw Self.invalid } }
-}
-
-private final class JDBCChild {
-    private let process = Process()
-    private let pipes = (input: Pipe(), output: Pipe())
-    private let scratch: JDBCScratch
-
-    init(_ launch: JDBCLaunch) throws {
-        scratch = try JDBCScratch()
-        guard fcntl(pipes.input.fileHandleForWriting.fileDescriptor, F_SETFL, O_NONBLOCK) == 0,
-              fcntl(pipes.input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0,
-              fcntl(pipes.output.fileHandleForReading.fileDescriptor, F_SETFL, O_NONBLOCK) == 0 else {
-            throw JDBCError(localizing: "无法建立数据库工作进程通道。")
-        }
-        process.executableURL = launch.java
-        process.arguments = ["-Xmx160m", "-XX:-HeapDumpOnOutOfMemoryError", "-XX:+ExitOnOutOfMemoryError",
-                             "-Djava.io.tmpdir=\(scratch.url.path)", "-Duser.home=\(scratch.url.path)",
-                             "-cp", launch.classpath, "fastshell.jdbc.Worker", launch.engine.rawValue]
-        process.environment = ["PATH": "/usr/bin:/bin", "HOME": scratch.url.path]
-        process.currentDirectoryURL = scratch.url
-        process.standardInput = pipes.input
-        process.standardOutput = pipes.output
-        process.standardError = FileHandle.nullDevice
-        // Keep the temp directory alive until Foundation reaps the worker without blocking the JDBC actor.
-        process.terminationHandler = { [scratch] _ in withExtendedLifetime(scratch) {} }
-        do { try process.run() }
-        catch { throw JDBCError(localizing: "无法启动已安装的 Java 运行时。") }
-    }
-
-    deinit {
-        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        try? pipes.input.fileHandleForWriting.close()
-    }
-
-    func exchange(_ input: Data, seconds: Double, replyLimit: Int) throws -> Data {
-        let readFD = pipes.output.fileHandleForReading.fileDescriptor, writeFD = pipes.input.fileHandleForWriting.fileDescriptor
-        let deadline = ProcessInfo.processInfo.systemUptime + seconds
-        var offset = 0, size: Int?, result = Data()
-        var buffer = [UInt8](repeating: 0, count: 32_768)
-        while true {
-            try Task.checkCancellation()
-            guard ProcessInfo.processInfo.systemUptime < deadline else { throw JDBCError(localizing: "数据库工作进程超时，连接已关闭。") }
-            var fds = [pollfd(fd: readFD, events: Int16(POLLIN), revents: 0),
-                       pollfd(fd: offset < input.count ? writeFD : -1, events: Int16(POLLOUT), revents: 0)]
-            let events = poll(&fds, nfds_t(fds.count), 35)
-            if events < 0 {
-                if errno == EINTR { continue }
-                throw JDBCError(localizing: "数据库工作进程通道已关闭。")
-            }
-            if fds[0].revents != 0 {
-                let count = read(readFD, &buffer, buffer.count)
-                if count == 0 { throw JDBCError(localizing: "数据库工作进程已退出。") }
-                if count > 0 {
-                    result.append(contentsOf: buffer.prefix(count))
-                    if size == nil, result.count >= 4 {
-                        let length = result.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) }
-                        guard (6...replyLimit).contains(Int(length)) else { throw JDBCWire.invalid }
-                        size = Int(length) + 4
-                    }
-                    if let size, result.count >= size {
-                        guard size == result.count, offset == input.count else { throw JDBCWire.invalid }
-                        return Data(result.dropFirst(4))
-                    }
-                } else if errno != EAGAIN && errno != EINTR { throw JDBCError(localizing: "无法读取数据库结果。") }
-            }
-            if fds[1].revents != 0 {
-                let count = input.withUnsafeBytes { write(writeFD, $0.baseAddress!.advanced(by: offset), input.count - offset) }
-                if count > 0 { offset += count }
-                else if count < 0 && errno != EAGAIN && errno != EINTR { throw JDBCError(localizing: "无法将请求交给数据库工作进程。") }
-            }
-        }
-    }
 }

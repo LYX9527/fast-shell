@@ -32,7 +32,7 @@ typedef struct {
     int32_t stopping;
 } FS_ForwardStatus;
 
-#define FS_ABI_VERSION 7
+#define FS_ABI_VERSION 8
 #define FS_OK 0
 #define FS_TIMEOUT 1
 #define FS_INVALID 2
@@ -95,10 +95,6 @@ typedef struct {
 uint32_t fs_abi_version(void);
 int32_t fs_engine_create(uint32_t expected_version, FS_Engine **out);
 int32_t fs_open_local(FS_Engine *engine, FS_Size size, uint64_t *session);
-/* Fixed interactive /bin/bash startup, nonce is exactly 32 lowercase hex bytes.
-   No executable path, shell expression or arbitrary input is accepted here. */
-int32_t fs_open_local_integrated_bash(FS_Engine *engine, FS_Size size,
-                                     const uint8_t *token, size_t token_len, uint64_t *session);
 /* Like fs_open_local, but uses an executable absolute path listed in /etc/shells.
    UTF-8 bytes are copied; arguments and shell expressions are not accepted. */
 int32_t fs_open_local_with_shell(FS_Engine *engine, FS_Size size, const uint8_t *shell,
@@ -134,10 +130,6 @@ int32_t fs_open_mosh(FS_Engine *engine, FS_Size size, const uint8_t *host, size_
    uses password authentication. No authentication fallback or secrets in these
    lines. The order is first jump through final host; no trailing newline. */
 int32_t fs_open_ssh_route(FS_Engine *engine, FS_Size size, const uint8_t *route, size_t length, uint64_t *session);
-/* Same authenticated route, then request only the fixed interactive Bash startup
-   on a new SSH session channel. The nonce cannot contain command syntax. */
-int32_t fs_open_ssh_route_integrated_bash(FS_Engine *engine, FS_Size size, const uint8_t *route, size_t length,
-                                         const uint8_t *token, size_t token_len, uint64_t *session);
 /* Same route format and per-hop SSH challenges as fs_open_ssh_route. The final hop
    supports password, agent, or keyboard-interactive authentication. Only SSH uses
    the jump hosts; mosh-client connects directly to the target over UDP. The target
@@ -150,6 +142,7 @@ int32_t fs_open_mosh_route(FS_Engine *engine, FS_Size size, const uint8_t *route
 #define FS_SSH_DOCKER_INSPECT 14
 #define FS_SSH_DOCKER_START 15
 #define FS_SSH_DOCKER_STOP 16
+#define FS_SSH_AGENT_EXEC 17
 /* Opens a child channel on the active SSH shell (no new authentication). The
    full lowercase hex container ID and the socket from the probe are copied.
    interactive=0 follows stdout/stderr for the last 100 lines and rejects input;
@@ -191,8 +184,23 @@ int32_t fs_open_docker(FS_Engine *engine, uint64_t parent, FS_Size size, int32_t
    FASTSHELL_DOCKER_END and LF. 14 inspects a container (one JSON object); 15 starts
    and 16 stops it (result 'ok' or 'stale', then LF). 14–16 take a full lowercase
    hex container ID in path. Docker output is at most 8192 bytes; at most three
-   Docker jobs can be active across sessions. One operation per lane (files, metrics,
-   facts, Docker) in flight per active SSH session, except up to two opcode-4 downloads
+   Docker jobs can be active across sessions.
+   17 runs one caller-approved diagnostic on the existing authenticated SSH session.
+   Path is a UTF-8 JSON array of 1–32 literal argv strings (max 4096 encoded bytes,
+   1024 decoded bytes per string, no control characters). argv[0] is a command name
+   or absolute path: each component starts with an ASCII letter, digit or underscore,
+   and remaining characters are ASCII letters, digits, underscore, dot, plus or hyphen.
+   Other is empty and fd is -1. No PTY or stdin data (EOF); uses the server's default
+   working directory and non-interactive shell, which must support POSIX quoting.
+   Success (signal=0), even on nonzero remote exit, is u32 big-endian exit status,
+   u8 flags (bit 0 stdout truncated, bit 1 stderr truncated), u16 big-endian stdout
+   byte count, raw stdout, then raw stderr. At most 8192 bytes total (4096 stdout,
+   4089 stderr). Failure has no frame, including timeout (status 2), over 256 KiB of
+   combined channel output (status 8), or absent numeric exit status (status 1).
+   Deadline is 15 seconds. Cancellation via fs_cancel_ssh_tool (status 9 if cancelled)
+   or SSH session teardown closes the channel best-effort, not necessarily the process.
+   One operation per lane (files, metrics, facts, Docker, agent exec) in flight per
+   active SSH session, except up to two opcode-4 downloads
    in the files lane when no other file operation owns it. At most three retained
    transfer slots across sessions. Metrics and facts submissions are rate-limited
    to one per 5 and 60 seconds respectively. IDs must be positive and not reused.
@@ -291,7 +299,7 @@ void fs_release_batch(FS_Batch *batch);
 int32_t fs_shutdown(FS_Engine *engine);
 void fs_engine_destroy(FS_Engine *engine);
 
-/* Independent desktop ABI (desktop app builds only). The terminal engine ABI above is unchanged. */
+/* Independent desktop ABI (desktop app builds only). */
 typedef struct RdpSession FS_RDPSession;
 typedef struct RdpFrame FS_RDPFrame;
 typedef struct {

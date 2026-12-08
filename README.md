@@ -15,7 +15,7 @@
 
 FastShell 是为 Apple Silicon 打造的 macOS 原生工具。把本地终端和 SSH 放在左右分屏，一边运行命令，一边用 SFTP 编辑远程配置；需要核对应用行为时，用 SQL 查询、查看 Kafka 消费积压，或直接重放一条 HTTP 请求。
 
-**0.9.6（Build 42）**新增可配置的 AI 服务、Bash 提示符中的 `/ai`、分阶段 SQL 助手和本地诊断。终端行内排障只发送预设分类，不发送命令或终端输出；MySQL 助手只生成 SQL 草稿，不执行查询。详见[中英文更新说明](docs/release-notes/0.9.6-build42.md)。
+**0.9.6（Build 42）**引入了可配置的 AI 服务、分阶段 SQL 助手和本地诊断。MySQL 助手只生成 SQL 草稿，不执行查询。详见[中英文更新说明](docs/release-notes/0.9.6-build42.md)。
 
 ## 功能
 
@@ -40,6 +40,7 @@ Mosh 会先通过 FastShell 的 SSH 核对主机密钥并登录，再连接至�
 
 从右上角打开「终端工具」，在终端下方展开。单窗格、左右分屏和四宫格均可使用；将标签拖到工作区左下或右下，可预览并创建四宫格。
 
+- **终端助手：** 从当前终端的工具栏打开助手，无需 Bash 集成或重新连接。终端内容不会自动附加；可手动选取并审阅要发送的内容。助手可提供可复制的命令草稿，但不会将其写入终端或执行。对当前 SSH 会话，授权后可只读检查运行中的 Docker 容器，结果留在本机。详见[终端 Agent 设计](docs/terminal-agent-design.md)。
 - **命令片段：** 在「终端工具」中保存常用单行命令。插入时只写入当前终端，不替你按回车。片段以文本保存在本机，请勿保存密码和令牌。
 - **广播输入：** 在当前窗口勾选已连接的 SSH 会话，核对命令及目标后一次性提交。发送后保留所选会话，可继续核对并发送下一条。不会同步日常键盘输入，也不会重试未接收的会话。提交结果不代表远端执行成功。
 - **录制与回放：** 手动录制后续终端输出，最多 8 MiB 或 2 小时；导出后可离线以 1× 或 4× 回放。不会重放输入、连接主机或恢复录制前的屏幕；输出中可能含有回显的敏感信息。
@@ -133,10 +134,10 @@ FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release
 
 | 源码入口 | 内容 |
 | :--- | :--- |
-| [`WorkbenchView.swift`](app/FastShell/WorkbenchView.swift) | 连接侧栏、标签、窗格与工作台入口 |
-| [`WorkbenchKit`](app/Packages/WorkbenchKit/) · [`WorkbenchConnectorCatalog.swift`](app/FastShell/WorkbenchConnectorCatalog.swift) | `WorkbenchCore` 定义连接器协议，`WorkbenchConnectors` 提供连接与传输实现，`WorkbenchUI` 提供共用界面组件；应用内注册 11 类工作台，暂不加载第三方插件 |
-| [`DatabaseWorkbench.swift`](app/FastShell/DatabaseWorkbench.swift) · [`VectorDBWorkspaceViews.swift`](app/FastShell/VectorDBWorkspaceViews.swift) · [`ServiceWorkbenchTab.swift`](app/FastShell/ServiceWorkbenchTab.swift) | SQL、向量库和消息服务的工作台 |
-| [`APIWorkbench.swift`](app/FastShell/APIWorkbench.swift) | 请求编辑器、响应查看和流模式 |
+| [`WorkbenchView.swift`](app/FastShell/Workbench/WorkbenchView.swift) | 连接侧栏、标签、窗格与工作台入口 |
+| [`WorkbenchKit`](app/Packages/WorkbenchKit/) · [`WorkbenchConnectorCatalog.swift`](app/FastShell/Workbench/WorkbenchConnectorCatalog.swift) | `WorkbenchCore` 定义连接器协议，`WorkbenchConnectors` 提供连接与传输实现，`WorkbenchUI` 提供共用界面组件；应用内注册 11 类工作台，暂不加载第三方插件 |
+| [`DatabaseWorkbench.swift`](app/FastShell/Database/DatabaseWorkbench.swift) · [`VectorDBWorkspaceViews.swift`](app/FastShell/VectorDB/VectorDBWorkspaceViews.swift) · [`ServiceWorkbenchTab.swift`](app/FastShell/Services/ServiceWorkbenchTab.swift) | SQL、向量库和消息服务的工作台 |
+| [`APIWorkbench.swift`](app/FastShell/API/APIWorkbench.swift) | 请求编辑器、响应查看和流模式 |
 | [`core/`](core/) · [`database/`](database/) | Rust 终端和远程协议核心、JDBC 与 Kafka Java 工作进程 |
 
 ## 贡献翻译

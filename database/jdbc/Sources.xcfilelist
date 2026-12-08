@@ -9,6 +9,7 @@ $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/MySqlAISchema.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/MySqlDialect.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/PostgresDialect.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Protocol.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/RetainedMemory.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Rows.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Session.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Snapshots.java
@@ -16,3 +17,4 @@ $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/SqliteDialect.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/TableShape.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Values.java
 $(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/Worker.java
+$(SRCROOT)/../database/jdbc/src/main/java/fastshell/jdbc/WorkerBroker.java

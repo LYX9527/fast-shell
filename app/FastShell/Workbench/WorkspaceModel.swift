@@ -501,6 +501,7 @@ final class WorkspaceModel: ObservableObject {
         let closing = tabs.filter { $0.windowID == window && ids.contains($0.id) }
         guard !closing.isEmpty else { return }
         for tab in closing {
+            tab.surface.assistant.connectionEnded()
             tab.nativeConnection?.close()
             reconnecting.remove(tab.id)
             releasingLostSessions.remove(tab.id)

@@ -204,6 +204,8 @@ struct APIRequest: Codable, Identifiable, Equatable, Sendable {
     var assertions: [APIAssertion] = []
     var extractions: [APIExtraction] = []
     var environmentID: UUID? = nil
+    /// Non-nil for Postman imports. Declared API key names are redaction hints, not active authentication.
+    var postmanCredentialKeys: Set<String>? = nil
 
     func asHTTP() throws -> Self {
         guard bodyKind == .graphQL else { return self }
@@ -270,6 +272,17 @@ struct APICollection: Codable, Identifiable, Equatable, Sendable {
     mutating func remove(_ id: UUID) {
         requests.removeAll { $0.id == id }
         for index in folders.indices { folders[index].remove(id) }
+    }
+
+    static func removeGroup(_ id: UUID, from groups: inout [Self]) -> Bool {
+        if let index = groups.firstIndex(where: { $0.id == id }) {
+            groups.remove(at: index)
+            return true
+        }
+        for index in groups.indices {
+            if removeGroup(id, from: &groups[index].folders) { return true }
+        }
+        return false
     }
 }
 
@@ -389,6 +402,12 @@ final class APILibrary {
         for index in next.collections.indices { next.collections[index].remove(request) }
         try persist(next)
     }
+    func removeCollection(_ id: UUID) throws {
+        var next = archive
+        guard APICollection.removeGroup(id, from: &next.collections) else { return }
+        try persist(next)
+    }
+
     func saveEnvironment(_ environment: APIEnvironment) throws {
         var next = archive
         var safe = environment
@@ -437,7 +456,8 @@ final class APILibrary {
         // Do not retain recognizable credentials or upload paths, even in the in-memory replay cache.
         guard APIInterchangePolicy.requestSize(request) <= APIInterchangePolicy.byteLimit,
               !Self.containsRecognizablePrivateData(request, inheritedAuth: inheritedAuth),
-              !request.form.contains(where: { $0.filePath != nil }) else { return }
+              !request.form.contains(where: { $0.filePath != nil }),
+              Self.canCachePostmanDraft(request) else { return }
         var snapshot = request
         snapshot.environmentID = environmentID
         if snapshot.auth.kind == .inherit { snapshot.auth = inheritedAuth }
@@ -464,10 +484,19 @@ final class APILibrary {
         return result
     }
 
+    private static func canCachePostmanDraft(_ request: APIRequest) -> Bool {
+        guard let keys = request.postmanCredentialKeys else { return true }
+        // Raw imports can contain credentials in opaque text or in duplicate JSON members discarded by a parser.
+        // History can reopen the explicitly saved request without retaining this body in a replay snapshot.
+        if (request.bodyKind == .json || request.bodyKind == .text), !request.body.isEmpty { return false }
+        return !(request.query + request.form).contains { APIInterchangePolicy.sensitiveField($0, keys: keys) }
+    }
+
     static func containsRecognizablePrivateData(_ request: APIRequest, inheritedAuth: APIAuth = .init()) -> Bool {
         let components = URLComponents(string: request.url)
         if components?.user != nil || components?.password != nil { return true }
         let authKeys = APIInterchangePolicy.credentialKeys(request.auth.kind == .inherit ? inheritedAuth : request.auth)
+            .union(request.postmanCredentialKeys ?? [])
         if request.headers.contains(where: {
             APIInterchangePolicy.sensitiveHeader($0, keys: authKeys) && !isSecretReference($0.value)
         }) { return true }

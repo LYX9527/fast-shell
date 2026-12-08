@@ -19,7 +19,17 @@ struct APILibrarySidebar: View {
     @State private var edit: APICollection?
     @State private var collapsed: Set<UUID> = []
     @State private var failure: String?
-    @State private var pendingRemove: APIRequest?
+    @State private var pendingRemove: Removal?
+
+    private enum Removal {
+        case request(APIRequest), group(APICollection)
+        var title: LocalizedStringResource {
+            switch self {
+            case .request: "确定删除此已保存请求？"
+            case .group(let group): "删除「\(group.name)」整组？"
+            }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 7) {
@@ -49,9 +59,13 @@ struct APILibrarySidebar: View {
             }
         }.padding(7).background(PanelPalette.surface)
         .sheet(item: $edit) { value in APICollectionSheet(library: library, value: value) }
-        .confirmationDialog("确定删除此已保存请求？", isPresented: Binding(get: { pendingRemove != nil }, set: { if !$0 { pendingRemove = nil } }), titleVisibility: .visible, presenting: pendingRemove) { request in
-            Button("删除", role: .destructive) { attempt { try library.remove(request.id) } }
+        .confirmationDialog(Text(pendingRemove?.title ?? "确定删除此已保存请求？"),
+                            isPresented: Binding(get: { pendingRemove != nil }, set: { if !$0 { pendingRemove = nil } }),
+                            titleVisibility: .visible, presenting: pendingRemove) { removal in
+            Button("删除", role: .destructive) { remove(removal) }
             Button("取消", role: .cancel) {}
+        } message: { removal in
+            if case .group = removal { Text("将删除此组内的所有已保存请求和子文件夹。已打开的标签和 API 历史不会被清除。") }
         }
         .confirmationDialog("清空本地 API 历史？", isPresented: $clearingHistory) {
             Button("清空", role: .destructive) { attempt { try library.clearHistory() } }
@@ -145,19 +159,16 @@ struct APILibrarySidebar: View {
     }
 
     private func collectionHeading(_ collection: APICollection, depth: Int) -> some View {
-        HStack(spacing: 4) {
-            Button {
-                if collapsed.contains(collection.id) { collapsed.remove(collection.id) } else { collapsed.insert(collection.id) }
-            } label: {
-                Label(collection.name, systemImage: collapsed.contains(collection.id) ? "chevron.right" : "chevron.down")
-                    .lineLimit(1).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            WorkbenchMenuButton(label: localized("集合操作"), items: {
-                [WorkbenchPopupItem(localized("名称、文件夹与认证…"), icon: "pencil") { edit = collection },
-                 WorkbenchPopupItem(localized("运行集合…"), icon: "play") { run(collection) },
-                 WorkbenchPopupItem(localized("导出脱敏 Postman 集合…"), icon: "square.and.arrow.up") { export(collection) }]
-            }) { Image(systemName: "ellipsis").frame(width: 19, height: 21) }.buttonStyle(.plain)
-        }.padding(.leading, 2 + CGFloat(depth) * 7)
+        WorkbenchDisclosureRow(title: collection.name, isExpanded: !collapsed.contains(collection.id) || !query.isEmpty,
+                               locksExpansion: !query.isEmpty, menuLabel: localized("集合操作"), toggle: {
+            if !collapsed.insert(collection.id).inserted { collapsed.remove(collection.id) }
+        }, items: {
+            [WorkbenchPopupItem(localized("名称、文件夹与认证…"), icon: "pencil") { edit = collection },
+             WorkbenchPopupItem(localized("运行集合…"), icon: "play") { run(collection) },
+             WorkbenchPopupItem(localized("导出脱敏 Postman 集合…"), icon: "square.and.arrow.up") { export(collection) },
+             WorkbenchPopupItem(localized("删除整组…"), icon: "trash", destructive: true, separator: true) { pendingRemove = .group(collection) }]
+        })
+        .padding(.leading, 2 + CGFloat(depth) * 7)
     }
 
     private func requestRow(_ request: APIRequest, depth: Int) -> some View {
@@ -172,8 +183,19 @@ struct APILibrarySidebar: View {
         }.buttonStyle(.plain).accessibilityAddTraits(activeID == request.id ? .isSelected : [])
             .workbenchContextMenu(request.name) {
                 [WorkbenchPopupItem(localized("打开请求"), icon: "arrow.up.right.square") { open(request) },
-                 WorkbenchPopupItem(localized("删除已保存请求…"), icon: "trash", destructive: true) { pendingRemove = request }]
+                 WorkbenchPopupItem(localized("删除已保存请求…"), icon: "trash", destructive: true) { pendingRemove = .request(request) }]
             }.padding(.leading, 2 + CGFloat(depth) * 7)
+    }
+
+    private func remove(_ removal: Removal) {
+        attempt {
+            switch removal {
+            case .request(let request): try library.remove(request.id)
+            case .group(let group):
+                try library.removeCollection(group.id)
+                collapsed.remove(group.id)
+            }
+        }
     }
 
     private func matches(_ value: String) -> Bool { query.isEmpty || value.localizedStandardContains(query) }
@@ -204,7 +226,11 @@ struct APIPasteSheet: View {
         let collection: APICollection
         let isCollection: Bool
     }
-    let initial: String
+    enum Input {
+        case clipboard(String)
+        case postman(APIInterchange.Preview)
+    }
+    private let fromFile: Bool
     let accept: (Import) throws -> Void
     @State private var text = ""
     @State private var preview: APIInterchange.Preview?
@@ -214,13 +240,28 @@ struct APIPasteSheet: View {
     @State private var revealHeaders = false
     @Environment(\.dismiss) private var dismiss
 
+    init(input: Input, accept: @escaping (Import) throws -> Void) {
+        self.accept = accept
+        switch input {
+        case .clipboard(let value):
+            fromFile = false
+            _text = State(initialValue: value)
+        case .postman(let parsed):
+            fromFile = true
+            _preview = State(initialValue: parsed)
+            _isCollection = State(initialValue: true)
+        }
+    }
+
     var body: some View {
-        APISheetFrame(title: "导入 API 请求", note: "在浏览器网络面板复制为 cURL 或 PowerShell，再点击下方按钮；也可粘贴 Postman Collection v2.1。导入不会执行命令、脚本或请求。") {
+        APISheetFrame(title: "导入 API 请求", note: fromFile
+                      ? "请核对集合预览。确认后保存到本机，不会发送任何请求。"
+                      : "在浏览器网络面板复制为 cURL 或 PowerShell，再点击下方按钮；也可粘贴 Postman Collection v2.1。导入不会执行命令、脚本或请求。") {
             if let preview {
                 let requests = preview.collection.flattened().map(\.0)
                 HStack { Text(verbatim: preview.collection.name).fontWeight(.semibold); Spacer(); Text("\(requests.count) 个请求") }
-                if isCollection, requests.contains(where: { !$0.headers.isEmpty }) {
-                    Label("已保留支持的请求头，其中可能包含凭据。导入集合会将这些值以明文保存在此 Mac。", systemImage: "exclamationmark.circle")
+                if isCollection, !requests.isEmpty {
+                    Label("受支持的请求头、参数和正文会保留原值。导入后将在此 Mac 上以明文保存，其中可能含有凭据。", systemImage: "exclamationmark.circle")
                         .foregroundStyle(PanelPalette.warning).fixedSize(horizontal: false, vertical: true)
                 }
                 if isCurl, let request = requests.first, !request.headers.isEmpty {
@@ -254,7 +295,7 @@ struct APIPasteSheet: View {
         } actions: {
             WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() }
             if let preview {
-                WorkbenchAction("重新粘贴") { self.preview = nil; failure = nil; text = "" }
+                if !fromFile { WorkbenchAction("重新粘贴") { self.preview = nil; failure = nil; text = "" } }
                 WorkbenchAction(isCollection ? "导入集合" : "打开请求", primary: true) {
                     do { try accept(.init(collection: preview.collection, isCollection: isCollection)); dismiss() }
                     catch { failure = APISession.message(error, locale: localized.locale) }
@@ -266,7 +307,7 @@ struct APIPasteSheet: View {
                     text = value; parse()
                 }
             }
-        }.onAppear { if !initial.isEmpty { text = initial; parse() } }
+        }.onAppear { if !fromFile, preview == nil, !text.isEmpty { parse() } }
     }
     private func parse() {
         do {

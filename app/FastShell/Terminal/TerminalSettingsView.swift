@@ -179,7 +179,12 @@ struct TerminalSettingsView: View {
         case .general: general
         case .terminal: terminal(wide: wide)
         case .shortcuts: shortcuts
-        case .ai: AIServiceSettingsView()
+        case .ai:
+            VStack(alignment: .leading, spacing: 14) {
+                AIServiceSettingsView()
+                PanelRule()
+                TerminalAssistantHistoryManagement()
+            }
         case .diagnostics: DiagnosticsSettingsView()
         case .configuration: configuration
         case .updates: SoftwareUpdateView(updater: updater)

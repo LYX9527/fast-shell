@@ -203,18 +203,7 @@ final class TerminalSurface: TerminalViewDelegate {
             return AIReviewedText.accepts(selected) ? selected : nil
         }
         guard let snapshot = view.terminalContentSnapshot(region: .viewport, buffer: .normal) else { return nil }
-        var remaining = 1_800
-        var lines: [String] = []
-        for row in snapshot.rows.suffix(20).reversed() {
-            let line = row.cells.filter { !$0.attribute.style.contains(.invisible) }.map(\.text).joined()
-                .trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { continue }
-            guard line.utf8.count < remaining else { break }
-            guard AIReviewedText.accepts(line) else { continue }
-            lines.append(line)
-            remaining -= line.utf8.count + 1
-        }
-        return lines.isEmpty ? nil : lines.reversed().joined(separator: "\n")
+        return TerminalAssistantViewport.excerpt(from: snapshot.rows)
     }
 
     func showFind() {

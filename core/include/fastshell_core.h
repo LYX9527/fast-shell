@@ -190,15 +190,17 @@ int32_t fs_open_docker(FS_Engine *engine, uint64_t parent, FS_Size size, int32_t
    1024 decoded bytes per string, no control characters). argv[0] is a command name
    or absolute path: each component starts with an ASCII letter, digit or underscore,
    and remaining characters are ASCII letters, digits, underscore, dot, plus or hyphen.
-   Other is empty and fd is -1. No PTY or stdin data (EOF); uses the server's default
-   working directory and non-interactive shell, which must support POSIX quoting.
+   Other is empty, or 'user-approved' for a command explicitly approved by the user.
+   The command deadline is 180 seconds in either case. fd is -1.
+   No PTY or stdin data (EOF); uses the server's default working directory and
+   non-interactive shell, which must support POSIX quoting.
    Success (signal=0), even on nonzero remote exit, is u32 big-endian exit status,
    u8 flags (bit 0 stdout truncated, bit 1 stderr truncated), u16 big-endian stdout
-   byte count, raw stdout, then raw stderr. At most 8192 bytes total (4096 stdout,
-   4089 stderr). Failure has no frame, including timeout (status 2), over 256 KiB of
-   combined channel output (status 8), or absent numeric exit status (status 1).
-   Deadline is 15 seconds. Cancellation via fs_cancel_ssh_tool (status 9 if cancelled)
-   or SSH session teardown closes the channel best-effort, not necessarily the process.
+   byte count, raw stdout, then raw stderr. At most 8192 bytes including the header.
+   Failure has no frame: no verified result (status 1), timeout (2),
+   exec rejected (3), invalid response (5), or combined channel output over 256 KiB (8).
+   Cancellation via fs_cancel_ssh_tool (status 9 if cancelled) or SSH session
+   teardown closes the channel best-effort, not necessarily the process.
    One operation per lane (files, metrics, facts, Docker, agent exec) in flight per
    active SSH session, except up to two opcode-4 downloads
    in the files lane when no other file operation owns it. At most three retained

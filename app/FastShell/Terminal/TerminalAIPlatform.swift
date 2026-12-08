@@ -94,8 +94,6 @@ struct TerminalAIPlatform: Equatable, Sendable {
         return parts.joined(separator: " · ")
     }
 
-    var supportsGNUInspection: Bool { os == .ubuntu || os == .debian }
-
     var modelContext: String {
         var facts = ["os: \(os?.rawValue ?? "unknown")"]
         if let version { facts.append("version: \(version)") }

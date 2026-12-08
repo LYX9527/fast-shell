@@ -73,7 +73,23 @@ struct APIWorkbench: View {
             }
         }
     }
-    private enum Sheet: String, Identifiable { case paste, environments, authSecret, oauth, runner, certificate, library, save; var id: Self { self } }
+    private enum Sheet: Identifiable {
+        case paste(APIPasteSheet.Input, id: UUID = UUID())
+        case environments, authSecret, oauth, runner, certificate, library, save
+
+        var id: String {
+            switch self {
+            case .paste(_, let id): "paste-\(id)"
+            case .environments: "environments"
+            case .authSecret: "authSecret"
+            case .oauth: "oauth"
+            case .runner: "runner"
+            case .certificate: "certificate"
+            case .library: "library"
+            case .save: "save"
+            }
+        }
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -93,7 +109,7 @@ struct APIWorkbench: View {
             }
         }
         .font(.system(size: 12)).foregroundStyle(PanelPalette.ink).background(PanelPalette.surface)
-        .sheet(item: $sheet, onDismiss: { fileImportText = "" }) { active in sheets(active).preferredColorScheme(.dark) }
+        .sheet(item: $sheet) { active in sheets(active).preferredColorScheme(.dark) }
         .alert("API 工作台", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("好", role: .cancel) { failure = nil }
         } message: { Text(failure ?? "") }
@@ -131,7 +147,7 @@ struct APIWorkbench: View {
             WorkbenchAction("粘贴导入", compact: true) {
                 let value = NSPasteboard.general.string(forType: .string) ?? ""
                 guard value.utf8.count <= 512 * 1024 else { failure = localized("剪贴板内容超过 512 KiB。"); return }
-                fileImportText = value; sheet = .paste
+                sheet = .paste(.clipboard(value))
             }
                 .keyboardShortcut("v", modifiers: [.command, .shift])
             Spacer(minLength: 2)
@@ -447,7 +463,7 @@ struct APIWorkbench: View {
 
     @ViewBuilder private func sheets(_ active: Sheet) -> some View {
         switch active {
-        case .paste: APIPasteSheet(initial: fileImportText) { preview in
+        case .paste(let input, _): APIPasteSheet(input: input) { preview in
             if !preview.isCollection, let first = preview.collection.requests.first {
                 if session.request.url.isEmpty && library.request(session.request.id) == nil {
                     var incoming = first; incoming.id = session.request.id; session.request = incoming
@@ -481,15 +497,10 @@ struct APIWorkbench: View {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         attempt {
-            let file = try FileHandle(forReadingFrom: url); defer { try? file.close() }
-            let data = try file.read(upToCount: 512 * 1024 + 1) ?? Data()
-            guard data.count <= 512 * 1024, let text = String(data: data, encoding: .utf8) else { throw APIProblem(localized: "仅支持 512 KiB 内的 UTF-8 集合文件。") }
-            // The paste sheet owns the preview state; a file import never modifies the collection before acceptance.
-            fileImportText = text
-            sheet = .paste
+            // Present the parsed preview and the sheet together. No UI state is read by the importer.
+            sheet = .paste(.postman(try APIPostmanAdapter.previewFile(url)))
         }
     }
-    @State private var fileImportText = ""
 
     private var foldControls: WorkbenchLineGutter.Folding? {
         guard let document = foldDocument, !document.blocks.isEmpty else { return nil }

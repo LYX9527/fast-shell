@@ -407,7 +407,7 @@ pub unsafe extern "C" fn fs_ssh_tool(
 ) -> i32 {
     if id <= 0 || !(0..=17).contains(&operation) || (if matches!(operation, 4 | 5 | 10 | 11) { fd < 0 } else { fd != -1 })
         || (matches!(operation, 8 | 12) && (path_len != 0 || other_len != 0))
-        || (operation == 17 && (path_len == 0 || other_len != 0))
+        || (operation == 17 && path_len == 0)
         || (operation == 9 && path_len != 0 && other_len != 0) {
         return INVALID;
     }
@@ -416,6 +416,7 @@ pub unsafe extern "C" fn fs_ssh_tool(
         use_engine(engine, |engine| {
             let Ok(path) = copy_utf8(path, path_len, 4096) else { return INVALID; };
             let Ok(other) = copy_utf8(other, other_len, 4096) else { return INVALID; };
+            if operation == 17 && !matches!(other.as_str(), "" | "user-approved") { return INVALID; }
             let file = if fd >= 0 {
                 let Ok(owned) = BorrowedFd::borrow_raw(fd).try_clone_to_owned() else { return code(Problem::System); };
                 let file = std::fs::File::from(owned);
@@ -736,5 +737,26 @@ pub unsafe extern "C" fn fs_engine_destroy(engine: *mut FsEngine) {
             drop(unsafe { Box::from_raw(engine.cast::<Engine>()) });
             OK
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_exec_deadline_selector_reaches_engine() {
+        let mut engine = Engine::default();
+        let handle = ptr::from_mut(&mut engine).cast::<FsEngine>();
+        let argv = br#"["/bin/sleep","16"]"#;
+        let submit = |selector: &[u8]| {
+            // SAFETY: handle and both input buffers live for the duration of the call.
+            unsafe { fs_ssh_tool(handle, 1, 1, 17, argv.as_ptr(), argv.len(), selector.as_ptr(), selector.len(), -1) }
+        };
+        let missing_session = if cfg!(feature = "ssh") { Problem::NotFound } else { Problem::Unavailable };
+        assert_eq!(submit(b""), code(missing_session));
+        assert_eq!(submit(b"user-approved"), code(missing_session));
+        assert_eq!(submit(b"120"), INVALID);
+        assert_eq!(submit(b"user-approved "), INVALID);
     }
 }

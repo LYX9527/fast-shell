@@ -103,7 +103,7 @@ enum AIEndpoint {
     }
 }
 
-enum AIServiceError: Error, Equatable {
+enum AIServiceError: Error, Equatable, Codable {
     case invalidProfile, invalidEndpoint, invalidKey, noKey, vault, tooManyProfiles, storage
     case unauthorized, forbidden, rateLimited, timedOut, network, redirect, unsupported, malformed, tooLarge
     case generationEmpty, generationTruncated
@@ -430,7 +430,7 @@ struct AITextDraftClient: Sendable {
     func generate(instructions: String, reviewedText: String, structuredJSON: Bool = false,
                   outputBudget: OutputBudget = .standard) async throws -> String {
         let inputLimit = !structuredJSON ? 16_384
-            : outputBudget == .terminalPlan ? Self.maxTerminalInputBytes : Self.maxStructuredInputBytes
+            : (outputBudget == .terminalPlan || outputBudget == .commandReview) ? Self.maxTerminalInputBytes : Self.maxStructuredInputBytes
         guard !model.isEmpty, reviewedText.utf8.count <= inputLimit else { throw AIServiceError.invalidProfile }
         try Task.checkCancellation()
         let request = try makeRequest(reviewedText, instructions: instructions, structuredJSON: structuredJSON,

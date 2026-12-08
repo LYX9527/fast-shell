@@ -6,7 +6,12 @@ use std::{str::Chars, time::Duration};
 use tokio::time::Instant;
 
 pub(super) const OPERATION: i32 = 17;
-pub(super) const TIME_LIMIT: Duration = Duration::from_secs(15);
+pub(super) fn time_limit(selector: &str) -> Option<Duration> {
+    match selector {
+        "" | "user-approved" => Some(Duration::from_secs(180)),
+        _ => None,
+    }
+}
 const MAX_JSON: usize = 4096;
 const MAX_ARGC: usize = 32;
 const MAX_ARG_BYTES: usize = 1024;
@@ -197,6 +202,15 @@ pub(super) async fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_approval_paths_have_a_three_minute_deadline() {
+        assert_eq!(time_limit(""), Some(Duration::from_secs(180)));
+        assert_eq!(time_limit("user-approved"), Some(Duration::from_secs(180)));
+        for invalid in ["0", "120", "user-approved ", "review-allow"] {
+            assert_eq!(time_limit(invalid), None);
+        }
+    }
 
     #[test]
     fn quotes_every_word_without_expansion() {

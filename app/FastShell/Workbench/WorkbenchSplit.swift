@@ -263,7 +263,7 @@ extension WorkbenchView {
                         default: .unknown
                         }
                         let tools: TerminalAssistantTools? = switch transport {
-                        case .ssh: .remote(model: model, session: tab.id)
+                        case .ssh: .remote(model: model, session: tab.id, profile: tab.profile)
                         case .local: .local(model: model, session: tab.id)
                         default: nil
                         }
@@ -272,7 +272,8 @@ extension WorkbenchView {
                             return "\(profile.user)@\(host):\(profile.port)"
                         }
                         TerminalAssistantDock(surface: tab.surface, title: tab.title, sshTarget: sshTarget,
-                                              platform: platform, transport: transport, focused: focused, tools: tools) {
+                                              platform: platform, transport: transport, focused: focused, tools: tools,
+                                              historyScope: assistantHistoryScope(tab, transport: transport)) {
                             terminalCanvas(tab, pane: pane, focused: focused)
                         }.id(ObjectIdentifier(tab.surface))
                     } else {
@@ -284,6 +285,24 @@ extension WorkbenchView {
             }
         }
         .background(terminal)
+    }
+
+    private func assistantHistoryScope(_ tab: SessionTab, transport: TerminalAssistantTransport) -> TerminalAssistantHistoryScope {
+        var identity = [transport.rawValue]
+        if let docker = tab.dockerTarget {
+            identity += [docker.host, String(describing: docker.socket), docker.containerID]
+        } else if let external = tab.externalProfile {
+            identity += [external.id.uuidString, external.host, String(external.port), external.user, external.device,
+                         external.moshJumpID?.uuidString ?? ""]
+        } else if let profile = tab.profile {
+            let route = tab.route.isEmpty ? [profile] : tab.route
+            for hop in route {
+                identity += [hop.id.uuidString, hop.host, String(hop.port), hop.user]
+            }
+        } else {
+            identity.append(NSUserName())
+        }
+        return .init(identity: identity, title: tab.title)
     }
 
     private func assistantTransport(_ tab: SessionTab) -> TerminalAssistantTransport {

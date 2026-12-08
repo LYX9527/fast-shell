@@ -112,13 +112,6 @@ pub(crate) fn login_shell_with(override_path: Option<PathBuf>) -> io::Result<Com
     Ok(command)
 }
 
-pub(crate) fn integrated_bash(startup: crate::bash_startup::BashStartup) -> io::Result<Command> {
-    let mut command = terminal_command(Path::new("/bin/sh"), &account()?);
-    command.arg("-c").arg(startup.command()).env("SHELL", "/bin/bash");
-    inherit_absolute_path(&mut command, "SSH_AUTH_SOCK");
-    Ok(command)
-}
-
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const COMMON_UTILITY_PATH: &str = "/usr/local/bin:/opt/homebrew/bin";
 

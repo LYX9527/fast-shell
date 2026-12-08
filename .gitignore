@@ -10,7 +10,10 @@
 *.dmg
 /build/
 
-# Local tests and fixtures; keep only README assets and release notes.
+# Local development handbook
+/DEVELOPMENT.md
+
+# Local tests, fixtures, and draft docs; keep selected project documentation.
 /app/Tests/
 /core/ssh-trust-fixture/
 /core/crates/engine/src/tests.rs
@@ -21,6 +24,7 @@
 /docs/*
 !/docs/assets/
 !/docs/release-notes/
+!/docs/terminal-agent-design.md
 
 # Local connection state and credentials
 .env

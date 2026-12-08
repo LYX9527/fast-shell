@@ -26,7 +26,8 @@ final class Catalog {
     // JDBC metadata does not offer a portable seek key or cursor. Capture one bounded result,
     // close its JDBC resources, then page the captured rows without querying a changing catalog.
     private static final int LIST_MAX = 16_000, LIST_BYTES = 8 * 1024 * 1024;
-    private static final int PAGE_HEADER = 6 + 1 + Long.BYTES + 4;
+    private static final int PAGE_HEADER = HEADER_SIZE + 1 + Long.BYTES + Integer.BYTES;
+    private final RetainedMemory memory;
     private Listing<String> databases = new Listing<>();
     private Listing<Relation> objects = new Listing<>();
     private long firstHandle, nextHandle, lastCursor;
@@ -40,6 +41,9 @@ final class Catalog {
         boolean limited;
         int bytes, emitted;
         long next;
+
+        // Charge both character storage and the per-row records, strings and collection entries.
+        long retainedBytes() { return 2L * bytes + 240L * rows.size(); }
 
         boolean add(T item, int size) throws Rejected {
             if (size > REPLY_MAX - PAGE_HEADER) throw new Rejected(ERROR_RANGE);
@@ -58,9 +62,16 @@ final class Catalog {
         void write(T item, int index) throws IOException;
     }
 
-    Catalog(Session session) {
+    Catalog(Session session, RetainedMemory memory) {
         this.session = session;
+        this.memory = memory;
         dialect = CatalogDialect.forEngine(session.engine);
+    }
+
+    void clear() {
+        memory.release(databases.retainedBytes() + objects.retainedBytes());
+        databases = new Listing<>();
+        objects = new Listing<>();
     }
 
     String qualifiedName(ObjectRef object) throws SQLException, Rejected {
@@ -75,7 +86,11 @@ final class Catalog {
     }
 
     void writeDatabases(DataOutputStream out, long cursor, boolean paging) throws SQLException, IOException, Rejected {
-        if (cursor == 0) databases = readDatabases();
+        if (cursor == 0) {
+            var listing = readDatabases();
+            memory.replace(databases.retainedBytes(), listing.retainedBytes());
+            databases = listing;
+        }
         writePage(out, databases, cursor, paging, (name, index) -> text(out, name));
     }
 
@@ -111,6 +126,7 @@ final class Catalog {
         if (cursor == 0) {
             var listing = readObjects(includeComments);
             if (nextHandle + listing.rows.size() > (long) Integer.MAX_VALUE + 1) throw new Rejected(ERROR_RANGE);
+            memory.replace(objects.retainedBytes(), listing.retainedBytes());
             firstHandle = nextHandle;
             nextHandle += listing.rows.size();
             objects = listing;

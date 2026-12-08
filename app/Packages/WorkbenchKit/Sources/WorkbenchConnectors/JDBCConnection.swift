@@ -52,7 +52,7 @@ public struct JDBCError: LocalizedError, Sendable {
     }
 }
 
-public struct JDBCLaunch: Sendable {
+public struct JDBCLaunch: Hashable, Sendable {
     let java: URL
     let classpath: String
     let engine: JDBCEngine

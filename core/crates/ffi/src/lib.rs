@@ -2,26 +2,23 @@
 #![allow(clippy::missing_safety_doc)] // Pointer and concurrency contracts live in fastshell_core.h.
 
 use fastshell_engine::{
-    Batch, Engine, EventKind, ExternalTerminal, Failure, Problem, Size, SshAuth, SshEndpoint,
-    SshKeyError, SshPrompt, SshTool, MAX_KEY_PASSPHRASE, MAX_PRIVATE_KEY, MAX_SSH_AGENT_PATH,
-    MAX_SSH_AUTH_PAYLOAD, MAX_WRITE,
+    Engine, ExternalTerminal, Problem, Size, SshAuth, SshEndpoint, SshKeyError, SshTool,
+    MAX_KEY_PASSPHRASE, MAX_PRIVATE_KEY, MAX_SSH_AGENT_PATH, MAX_SSH_AUTH_PAYLOAD, MAX_WRITE,
 };
 use std::os::fd::BorrowedFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::{ptr, slice, time::Duration};
+use std::{ptr, slice};
 
-const ABI_VERSION: u32 = 7;
+mod events;
+pub use events::{fs_batch_at, fs_batch_count, fs_release_batch, fs_wait_batch, FsBatch, FsEvent};
+
+const ABI_VERSION: u32 = 8;
 const OK: i32 = 0;
-const TIMEOUT: i32 = 1;
 const INVALID: i32 = 2;
 const INTERNAL: i32 = 9;
 
 #[repr(C)]
 pub struct FsEngine {
-    _opaque: [u8; 0],
-}
-#[repr(C)]
-pub struct FsBatch {
     _opaque: [u8; 0],
 }
 
@@ -42,17 +39,6 @@ impl From<FsSize> for Size {
             pixel_height: value.pixel_height,
         }
     }
-}
-
-#[repr(C)]
-pub struct FsEvent {
-    session: u64,
-    kind: i32,
-    value: i32,
-    signal: i32,
-    hop: i32,
-    bytes: *const u8,
-    length: usize,
 }
 
 fn code(problem: Problem) -> i32 {
@@ -136,24 +122,6 @@ pub unsafe extern "C" fn fs_open_local(engine: *mut FsEngine, size: FsSize, out:
                 OK
             }
             Err(problem) => code(problem),
-        })
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn fs_open_local_integrated_bash(
-    engine: *mut FsEngine, size: FsSize, token: *const u8, token_len: usize, out: *mut u64,
-) -> i32 {
-    if out.is_null() { return INVALID; }
-    // SAFETY: caller supplies a readable nonce, writable output and a live or null handle.
-    unsafe {
-        out.write(0);
-        use_engine(engine, |engine| {
-            let Ok(token) = copy_utf8(token, token_len, 32) else { return INVALID; };
-            match engine.open_local_integrated_bash(size.into(), token) {
-                Ok(id) => { out.write(id); OK }
-                Err(problem) => code(problem),
-            }
         })
     }
 }
@@ -411,27 +379,6 @@ pub unsafe extern "C" fn fs_open_ssh_route(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn fs_open_ssh_route_integrated_bash(
-    engine: *mut FsEngine, size: FsSize, route: *const u8, length: usize,
-    token: *const u8, token_len: usize, out: *mut u64,
-) -> i32 {
-    if out.is_null() { return INVALID; }
-    // SAFETY: caller lends route, nonce, and writable output storage for this call.
-    unsafe {
-        out.write(0);
-        use_engine(engine, |engine| {
-            let Ok(text) = copy_utf8(route, length, 4 * 520) else { return INVALID; };
-            let Ok(endpoints) = parse_ssh_route(&text) else { return INVALID; };
-            let Ok(token) = copy_utf8(token, token_len, 32) else { return INVALID; };
-            match engine.open_ssh_route_integrated_bash(endpoints, size.into(), token) {
-                Ok(id) => { out.write(id); OK }
-                Err(problem) => code(problem),
-            }
-        })
-    }
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn fs_open_docker(
     engine: *mut FsEngine, parent: u64, size: FsSize, interactive: i32,
     container: *const u8, container_len: usize, socket: *const u8, socket_len: usize,
@@ -458,8 +405,9 @@ pub unsafe extern "C" fn fs_ssh_tool(
     engine: *mut FsEngine, session: u64, id: i32, operation: i32,
     path: *const u8, path_len: usize, other: *const u8, other_len: usize, fd: i32,
 ) -> i32 {
-    if id <= 0 || !(0..=16).contains(&operation) || (if matches!(operation, 4 | 5 | 10 | 11) { fd < 0 } else { fd != -1 })
+    if id <= 0 || !(0..=17).contains(&operation) || (if matches!(operation, 4 | 5 | 10 | 11) { fd < 0 } else { fd != -1 })
         || (matches!(operation, 8 | 12) && (path_len != 0 || other_len != 0))
+        || (operation == 17 && (path_len == 0 || other_len != 0))
         || (operation == 9 && path_len != 0 && other_len != 0) {
         return INVALID;
     }
@@ -766,154 +714,6 @@ pub unsafe extern "C" fn fs_close(engine: *mut FsEngine, session: u64) -> i32 {
         use_engine(engine, |engine| {
             engine.close(session).map_or_else(code, |_| OK)
         })
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn fs_wait_batch(
-    engine: *mut FsEngine,
-    max_bytes: u32,
-    timeout_ms: u32,
-    out: *mut *mut FsBatch,
-) -> i32 {
-    if out.is_null() {
-        return INVALID;
-    }
-    // SAFETY: caller provides writable output and a live or null handle.
-    unsafe {
-        out.write(ptr::null_mut());
-        if timeout_ms > 60_000 {
-            return INVALID;
-        }
-        use_engine(engine, |engine| {
-            match engine.wait_batch(max_bytes as usize, Duration::from_millis(timeout_ms.into())) {
-                Ok(Some(batch)) => {
-                    out.write(Box::into_raw(Box::new(batch)).cast());
-                    OK
-                }
-                Ok(None) => TIMEOUT,
-                Err(problem) => code(problem),
-            }
-        })
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn fs_batch_count(batch: *const FsBatch) -> usize {
-    // SAFETY: a non-null batch is live until its one release.
-    unsafe { batch.cast::<Batch>().as_ref() }.map_or(0, |batch| batch.events().len())
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn fs_batch_at(
-    batch: *const FsBatch,
-    index: usize,
-    out: *mut FsEvent,
-) -> i32 {
-    if out.is_null() {
-        return INVALID;
-    }
-    // SAFETY: a non-null batch is live until its one release.
-    let Some(event) =
-        (unsafe { batch.cast::<Batch>().as_ref() }).and_then(|batch| batch.events().get(index))
-    else {
-        return INVALID;
-    };
-    let mut view = FsEvent {
-        session: event.session,
-        kind: 0,
-        value: 0,
-        signal: 0,
-        hop: -1,
-        bytes: ptr::null(),
-        length: 0,
-    };
-    view.kind = match &event.kind {
-        EventKind::Started => 1,
-        EventKind::Output(bytes) => {
-            view.bytes = bytes.as_ptr();
-            view.length = bytes.len();
-            2
-        }
-        EventKind::InputReady => 3,
-        EventKind::Exited { code, signal } => {
-            view.value = code.unwrap_or(-1);
-            view.signal = signal.unwrap_or(0);
-            4
-        }
-        EventKind::Cancelled => 5,
-        EventKind::Failed(failure) => {
-            view.value = match failure {
-                Failure::Start => 1,
-                Failure::Read => 2,
-                Failure::Write => 3,
-                Failure::Resize => 4,
-                Failure::OutputStalled => 5,
-                Failure::DrainTimedOut => 6,
-                Failure::Internal => 7,
-                Failure::SshConnect => 8,
-                Failure::SshHostRejected => 9,
-                Failure::SshPromptExpired => 10,
-                Failure::SshAuthRejected => 11,
-                Failure::SshShellRejected => 12,
-                Failure::SshTransportLost => 13,
-                Failure::SshHostChanged => 14,
-                Failure::SshAlgorithm => 15,
-                Failure::SshKey(error) => 16 + key_error_offset(*error),
-                Failure::SshAgentUnavailable => 20,
-                Failure::MoshBootstrap => 21,
-                Failure::MoshClient => 22,
-            };
-            6
-        }
-        EventKind::SshChallenge { id, hop, prompt, bytes } => {
-            view.value = *id;
-            view.hop = i32::from(*hop);
-            view.signal = match prompt {
-                SshPrompt::HostKey => 1,
-                SshPrompt::Password => 2,
-                SshPrompt::PrivateKey => 3,
-                SshPrompt::KeyboardInteractive => 4,
-                SshPrompt::Agent => 5,
-            };
-            if !bytes.is_empty() {
-                view.bytes = bytes.as_ptr();
-                view.length = bytes.len();
-            }
-            7
-        }
-        EventKind::SshToolResult { id, status, bytes } => {
-            view.value = *id;
-            view.signal = *status;
-            if !bytes.is_empty() {
-                view.bytes = bytes.as_ptr();
-                view.length = bytes.len();
-            }
-            8
-        }
-        EventKind::SshToolProgress { id, total_known, bytes } => {
-            view.value = *id;
-            view.signal = i32::from(*total_known);
-            view.bytes = bytes.as_ptr();
-            view.length = bytes.len();
-            9
-        }
-    };
-    // SAFETY: caller supplies aligned output storage; payload borrows the batch.
-    unsafe {
-        out.write(view);
-    }
-    OK
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn fs_release_batch(batch: *mut FsBatch) {
-    if !batch.is_null() {
-        // SAFETY: ownership was transferred by fs_wait_batch and may be returned once.
-        let _ = guard(None, || {
-            drop(unsafe { Box::from_raw(batch.cast::<Batch>()) });
-            OK
-        });
     }
 }
 

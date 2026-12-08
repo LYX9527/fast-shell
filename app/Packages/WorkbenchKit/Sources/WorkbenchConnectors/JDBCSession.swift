@@ -2,7 +2,7 @@ import Dispatch
 import Foundation
 import WorkbenchCore
 
-/// A JDBC connection owns one child and one ordered wire. Cancellation closes the child before returning.
+/// One ordered JDBC session on a shared worker. Cancellation retires only this session.
 public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, OperationPreviewSession {
     private let queue = DispatchSerialQueue(label: "com.fastshell.workbench.jdbc-session", qos: .userInitiated)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
@@ -125,6 +125,59 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
         }
         try wire.end()
         return .init(columns: columns, primaryArity: primaryArity, foreignKeys: keys)
+    }
+
+    public func mysqlAIDiscovery(tables: [UInt32], terms: [String]) throws -> JDBCMySQLAIDiscovery {
+        guard transport.engine == .mysql, tables.count <= 12, terms.count <= 8,
+              terms.allSatisfy({ (1...60).contains($0.utf8.count) && !$0.utf8.contains(0) }) else { throw JDBCWire.invalid }
+        var input = JDBCWire()
+        input.integer(UInt8(tables.count))
+        for table in tables { input.integer(table) }
+        input.integer(UInt8(terms.count))
+        for term in terms { input.text(term) }
+        var wire = try transport.exchange(19, input, seconds: 6)
+        let limited = try wire.boolean()
+        var columns: [JDBCMySQLAIDiscovery.ColumnHint] = []
+        for _ in 0..<(try wire.count(atMost: 352)) {
+            let table = try wire.text(atMost: 128), column = try wire.text(atMost: 128), type = try wire.text(atMost: 32)
+            let key: UInt8 = try wire.integer()
+            guard !table.isEmpty, !column.isEmpty, !type.isEmpty, key <= 2 else { throw JDBCWire.invalid }
+            columns.append(.init(table: table, column: column, type: type, key: key))
+        }
+        try wire.end()
+        return .init(columns: columns, limited: limited)
+    }
+
+    /// A nil row limit asks MySQL for a time-bounded whole-table aggregate, without returning individual rows.
+    public func mysqlAISample(of object: UInt32, columns: [String], rowLimit: Int?) throws -> JDBCMySQLAISample {
+        guard transport.engine == .mysql, (1...80).contains(columns.count), rowLimit.map({ (1...4096).contains($0) }) != false,
+              Set(columns.map { Data($0.utf8) }).count == columns.count,
+              columns.allSatisfy({ (1...128).contains($0.utf8.count) && !$0.utf8.contains(0) }) else { throw JDBCWire.invalid }
+        var input = JDBCWire()
+        input.integer(object)
+        input.integer(UInt16(rowLimit ?? 0))
+        input.integer(UInt8(columns.count))
+        for column in columns { input.text(column) }
+        var wire = try transport.exchange(21, input, seconds: 5)
+        func counter(_ wire: inout JDBCWire) throws -> Int {
+            let value: UInt64 = try wire.integer()
+            guard let count = Int(exactly: value) else { throw JDBCWire.invalid }
+            return count
+        }
+        let rows = try counter(&wire), hasMore = try wire.boolean(), count = Int(try wire.integer() as UInt8)
+        guard rowLimit.map({ rows <= $0 }) != false, !hasMore || rows == rowLimit,
+              count <= columns.count, count != 0 || rows == 0 else { throw JDBCWire.invalid }
+        var summaries: [JDBCMySQLAISample.Column] = []
+        var indices = Set<Int>()
+        for _ in 0..<count {
+            let index = Int(try wire.integer() as UInt8), nulls = try counter(&wire)
+            let distinct = try counter(&wire), signs: UInt8 = try wire.integer()
+            guard columns.indices.contains(index), indices.insert(index).inserted, nulls <= rows, distinct <= rows - nulls,
+                  (distinct == 0) == (nulls == rows), signs <= 7, signs.nonzeroBitCount <= distinct else { throw JDBCWire.invalid }
+            summaries.append(.init(index: index, nulls: nulls, distinct: distinct, numericSigns: signs))
+        }
+        try wire.end()
+        return .init(rows: rows, hasMore: hasMore, columns: summaries)
     }
 
     public func executeQuery(_ sql: String) throws -> TabularResult {

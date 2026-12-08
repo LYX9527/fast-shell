@@ -1,4 +1,5 @@
 //! Direct and multi-hop SSH transport for the opt-in SSH build.
+mod agent_exec;
 mod auth;
 mod challenge;
 mod connection;
@@ -53,7 +54,7 @@ impl super::Wake {
 }
 
 enum Target {
-    Shell(Vec<SshEndpoint>, Option<crate::bash_startup::BashStartup>),
+    Shell(Vec<SshEndpoint>),
     Mosh {
         route: Vec<SshEndpoint>,
         client: String,
@@ -93,16 +94,10 @@ impl Engine {
         route: Vec<SshEndpoint>,
         initial: Size,
     ) -> Result<SessionId, Problem> {
-        self.open_ssh_shell(route, initial, None)
-    }
-
-    pub(super) fn open_ssh_shell(
-        &self, route: Vec<SshEndpoint>, initial: Size, startup: Option<crate::bash_startup::BashStartup>,
-    ) -> Result<SessionId, Problem> {
         if !initial.is_valid() || !valid_route(&route) {
             return Err(Problem::Invalid);
         }
-        self.open_ssh_target(Target::Shell(route, startup), initial)
+        self.open_ssh_target(Target::Shell(route), initial)
     }
 
     pub fn open_mosh(
@@ -133,9 +128,12 @@ impl Engine {
     fn open_ssh_target(&self, target: Target, initial: Size) -> Result<SessionId, Problem> {
         let mut runtime = self.ssh_runtime.lock().map_err(|_| Problem::System)?;
         if runtime.is_none() {
+            let mut builder = Builder::new_multi_thread();
+            // Unoptimized joined SSH lane futures need more worker stack than Tokio's default.
+            #[cfg(debug_assertions)]
+            builder.thread_stack_size(8 * 1024 * 1024);
             *runtime = Some(
-                Builder::new_multi_thread()
-                    .worker_threads(2)
+                builder.worker_threads(2)
                     .max_blocking_threads(MAX_SESSIONS)
                     .thread_name("fastshell-ssh")
                     .enable_all()
@@ -158,8 +156,8 @@ impl Engine {
                 let (changed, mut changes) = watch::channel(false);
                 let connect = async {
                     match target {
-                        Target::Shell(route, startup) => {
-                            connect_route(&connection_core, session, &wake, route, initial, &changed, startup)
+                        Target::Shell(route) => {
+                            connect_route(&connection_core, session, &wake, route, initial, &changed)
                                 .await
                                 .map(Startup::Finished)
                         }

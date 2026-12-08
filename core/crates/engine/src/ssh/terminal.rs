@@ -19,18 +19,11 @@ pub(super) async fn run_shell(
     wake: &Wake,
     handle: Handle,
     initial: Size,
-    startup: Option<crate::bash_startup::BashStartup>,
 ) -> Result<EventKind, Failure> {
     let mut channel = net(handle.channel_open_session(), Failure::SshShellRejected).await?;
     let mut early_output = Vec::new();
     request_pty(core, session, &mut channel, initial, &mut early_output).await?;
-    if let Some(startup) = startup {
-        // A new, authenticated SSH channel receives the fixed startup as its exec
-        // request, never as terminal data, even if a server has a forced command.
-        net(channel.exec(true, startup.command()), Failure::SshShellRejected).await?;
-    } else {
-        net(channel.request_shell(true), Failure::SshShellRejected).await?;
-    }
+    net(channel.request_shell(true), Failure::SshShellRejected).await?;
     confirm_request(&mut channel, &mut early_output).await?;
     let handle = Arc::new(handle);
     let _forwards = wake.forwards.enable(&handle);

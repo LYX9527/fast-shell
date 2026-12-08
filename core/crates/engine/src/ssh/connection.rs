@@ -217,11 +217,10 @@ pub(super) async fn connect_route(
     route: Vec<SshEndpoint>,
     initial: Size,
     changed: &watch::Sender<bool>,
-    startup: Option<crate::bash_startup::BashStartup>,
 ) -> Result<EventKind, Failure> {
     let (_socket, mut parents, handle) =
         connect_transport_route(core, session, route, changed, Some(Arc::downgrade(wake))).await?;
-    alongside_parents(&mut parents, run_shell(core, session, wake, handle, initial, startup)).await
+    alongside_parents(&mut parents, run_shell(core, session, wake, handle, initial)).await
 }
 
 async fn connect_transport_route(

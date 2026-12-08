@@ -67,6 +67,31 @@ public struct JDBCMySQLAISchema: Sendable {
     public let foreignKeys: [ForeignKey]
 }
 
+public struct JDBCMySQLAIDiscovery: Sendable {
+    public struct ColumnHint: Sendable {
+        public let table: String
+        public let column: String
+        public let type: String
+        public let key: UInt8 // 0: none, 1: primary, 2: other indexed/key evidence
+    }
+    public let columns: [ColumnHint]
+    public let limited: Bool
+}
+
+/// Advisory evidence from a bounded sample. This protocol has no per-row values.
+public struct JDBCMySQLAISample: Sendable {
+    public struct Column: Sendable {
+        public let index: Int
+        public let nulls: Int
+        public let distinct: Int
+        public let numericSigns: UInt8 // bit flags: negative, zero, positive
+    }
+    public let rows: Int
+    /// An extra row was found beyond the analyzed rows and excluded from the summaries.
+    public let hasMore: Bool
+    public let columns: [Column]
+}
+
 public enum JDBCGridLimits {
     public static let cellBytes = 4 * 1024 * 1024
     static let replyBytes = 8 * 1024 * 1024

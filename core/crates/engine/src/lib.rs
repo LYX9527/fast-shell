@@ -2,7 +2,6 @@
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!("The local PTY adapter is implemented for macOS and Linux.");
 
-mod bash_startup;
 mod pty;
 #[cfg(feature = "ssh")]
 mod ssh;
@@ -387,23 +386,6 @@ pub struct Engine {
 impl Engine {
     pub fn open_local(&self, size: Size) -> Result<SessionId, Problem> {
         self.open_with(size, pty::login_shell)
-    }
-
-    /// Only starts the fixed interactive Bash integration. The caller supplies a
-    /// session nonce, never a command or a path.
-    pub fn open_local_integrated_bash(&self, size: Size, token: String) -> Result<SessionId, Problem> {
-        let startup = bash_startup::BashStartup::new(token).ok_or(Problem::Invalid)?;
-        self.open_with(size, move || pty::integrated_bash(startup))
-    }
-
-    pub fn open_ssh_route_integrated_bash(
-        &self, route: Vec<SshEndpoint>, size: Size, token: String,
-    ) -> Result<SessionId, Problem> {
-        let startup = bash_startup::BashStartup::new(token).ok_or(Problem::Invalid)?;
-        #[cfg(feature = "ssh")]
-        { self.open_ssh_shell(route, size, Some(startup)) }
-        #[cfg(not(feature = "ssh"))]
-        { let _ = (route, size, startup); Err(Problem::Unavailable) }
     }
 
     pub fn open_local_with_shell(&self, size: Size, shell: String) -> Result<SessionId, Problem> {

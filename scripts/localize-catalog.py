@@ -139,6 +139,35 @@ def import_translations(args, data):
     print(f'{changes} translation(s) {"updated" if args.apply else "validated (use --apply to update the catalog)"}.')
 
 
+def check(args, data):
+    strings = data['strings']
+    discovered = extracted_sources(args.build_dir) if args.build_dir else {}
+    required = {key for key, entry in strings.items() if entry.get('extractionState') != 'stale'} | set(discovered)
+    issues = []
+    checked = 0
+    for key in sorted(required):
+        if not key:  # Empty labels and placeholders don't contain copy to translate.
+            continue
+        entry = strings.get(key)
+        if entry is None:
+            issues.append(f'Missing catalog key: {key!r} ({", ".join(sorted(discovered[key]))})')
+            continue
+        if entry.get('shouldTranslate') is False:
+            continue
+        checked += 1
+        for language in args.language or ['en']:
+            unit = entry.get('localizations', {}).get(language, {}).get('stringUnit', {})
+            value = unit.get('value')
+            if unit.get('state') != 'translated' or not isinstance(value, str) or not value.strip():
+                issues.append(f'{language}: missing or incomplete translation for {key!r}')
+            elif format_arguments(key) != format_arguments(value):
+                issues.append(f'{language}: format arguments differ for {key!r}')
+    if issues:
+        raise ValueError('\n'.join(issues))
+    scope = 'catalog and Xcode extraction' if args.build_dir else 'catalog only (without Xcode extraction)'
+    print(f'{checked} translated keys verified: {scope}.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
@@ -153,9 +182,14 @@ def main():
     index = commands.add_parser('index', help='Refresh feature annotations from an Xcode build.')
     index.add_argument('--build-dir', action='append', type=Path, required=True,
                        help='Folder of .stringsdata; repeat for other targets.')
+    audit = commands.add_parser('check', help='Fail on missing or incomplete translations and format drift.')
+    audit.add_argument('--build-dir', action='append', type=Path, default=[], help='Folder of app .stringsdata from Xcode.')
+    audit.add_argument('--language', action='append', help='Required target language; repeat as needed (default en).')
     args = parser.parse_args()
     data = read_json(CATALOG)
-    if args.action == 'import':
+    if args.action == 'check':
+        check(args, data)
+    elif args.action == 'import':
         import_translations(args, data)
     elif args.action == 'index':
         index_areas(data, args.build_dir)

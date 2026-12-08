@@ -5,24 +5,27 @@
 	objectVersion = 56;
 	objects = {
 /* Begin PBXBuildFile section */
+		AC2DBED932AC000000000003 /* TerminalAssistantHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2DBED932AC000000000103; };
+		AC2DBED932AC000000000004 /* TerminalAssistantTranscript.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2DBED932AC000000000104; };
+		AC2DBED932AC000000000005 /* TerminalAssistantViewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2DBED932AC000000000105; };
+		AC2DBED932AC000000000001 /* TerminalCommandAudit.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2DBED932AC000000000101; };
+		AC2DBED932AC000000000002 /* TerminalCommandReviewPrompt.txt in Resources */ = {isa = PBXBuildFile; fileRef = AC2DBED932AC000000000102; };
 		B032825A000000000000000C /* DatabaseAISQL.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010C; };
 		B8DAC5090000000000000001 /* DatabaseAISQLite.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8DAC5090000000000000101; };
 		B8DAC5090000000000000002 /* DatabaseAIJDBCCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8DAC5090000000000000102; };
 		B032825A000000000000000D /* DatabaseAISQLPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010D; };
 		B032825A000000000000000E /* LocalDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010E; };
 		B032825A000000000000000F /* DiagnosticsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010F; };
-		B032825A000000000000000B /* TerminalAIDrafts.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010B; };
+		B032825A000000000000000B /* TerminalAIPlatform.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010B; };
 		B032825A000000000000000A /* AIServiceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010A; };
 		B032825A0000000000000009 /* AIServiceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000109; };
 		B032825A0000000000000008 /* AIService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000108; };
-		B032825A0000000000000006 /* TerminalSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000106; };
-		B032825A0000000000000010 /* NativeTerminalSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000110; };
-		B032825A0000000000000007 /* TerminalSuggestionsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000107; };
 		B032825A0000000000000001 /* TerminalOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000101; };
 		B032825A0000000000000002 /* TerminalRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000102; };
 		B032825A0000000000000003 /* ExternalConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000103; };
 		B032825A0000000000000004 /* NativeTerminalConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000104; };
 		B032825A0000000000000005 /* VNCClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000105; };
+		FA6D2A6C015B4D51A787DAFE /* VNCInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92194B72DC7C43C7AECC1ADE; };
 		D512DC52000000000000002A /* WorkbenchShortcutRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC52000000000000003A; };
 		D512DC520000000000000029 /* WorkbenchPanelWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000039; };
 		D512DC520000000000000027 /* WorkbenchPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = D512DC520000000000000037; };
@@ -43,6 +46,7 @@
 		15FAA0000000000000000012 /* CoreBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000022; };
 		15FAA0000000000000000013 /* TerminalPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000023; };
 		15FAA0000000000000000014 /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000024; };
+		24872C6BFD524E47B661DB3F /* TerminalHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25E778DD94CB42CF99A870BC; };
 		15FAA0000000000000000015 /* WorkspaceModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000025; };
 		15FAA0000000000000000016 /* WorkbenchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000026; };
 		15FAA0000000000000000017 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 15FAA0000000000000000072; };
@@ -54,6 +58,7 @@
 		15FAA000000000000000001D /* ForwardingPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000002D; };
 		15FAA000000000000000001E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000002E; };
 		15FAA000000000000000001F /* WorkbenchControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000002F; };
+		AC2DBED932AC000000000006 /* WorkbenchDisclosureRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2DBED932AC000000000106; };
 		15FAA0000000000000000073 /* ServerFacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000074; };
 		15FAA0000000000000000075 /* OpenSSHConfigImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000076; };
 		15FAA0000000000000000077 /* ConnectionMigrationPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000078; };
@@ -65,10 +70,13 @@
 		15FAA00000000000000000A3 /* DatabaseWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B3; };
 		15FAA00000000000000000A4 /* NavicatConfigImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B4; };
 		15FAA00000000000000000A5 /* DatabaseSessionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B5; };
+		A725B8EE42E2468E99F053A5 /* DatabaseSessionTableNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A891389C712463ABA93FBD5; };
+		89E803347BF64073A7452443 /* DatabaseSessionWrites.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D38D3B80E3243598D769FA9; };
 		15FAA00000000000000000A6 /* DatabaseWorkspaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B6; };
 		15FAA00000000000000000A7 /* DatabaseTableBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B7; };
 		15FAA00000000000000000A8 /* DatabaseSQLEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B8; };
 		15FAA00000000000000000A9 /* DatabaseDataGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B9; };
+		6C2167095D77480FB9B1933A /* DatabaseGridPointerControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 761B4716552E452392C48B63; };
 		15FAAABC0000000000000066 /* DatabaseSchema.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAAABC0000000000000067; };
 		15FAA00000000000000000D1 /* RDPProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E1; };
 		15FAA00000000000000000D2 /* RDPSessionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E2; };
@@ -88,6 +96,7 @@
 		15FAA0000000000000000F17 /* MQTTWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F07; };
 		15FAA0000000000000000F18 /* KafkaClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F08; };
 		15FAA0000000000000000F19 /* KafkaWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F09; };
+		8B3A713C59A64BCB90A77367 /* KafkaMessageSplit.swift in Sources */ = {isa = PBXBuildFile; fileRef = D23CFE3D641847E19D41C605; };
 		15FAA0000000000000000F1A /* DockerProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F0A; };
 		15FAA0000000000000000F1B /* DockerInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F0B; };
 		15FAA0000000000000000F1C /* DockerLogsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000F0C; };
@@ -152,6 +161,8 @@
 		A9429A48BAE2E3A6F3301C65 /* RedisWorkbenchSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5E8ED421A6507A7E8028D46; };
 		63292F6893DB07E2D1394BC5 /* RemoteFilesSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739846D521870A88467F6636; };
 		E87A471097BBC54311AC6E3F /* RemotePanelControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 179916D0293DABABF6E4F617; };
+		1D0276DBB45F4ECC90B92AB0 /* WorkbenchMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97B614B17C38473E93A422FA; };
+		EEB0CF966B1D472F80B4CF62 /* WorkbenchPromptEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185BD94770F24F1DA524D688; };
 		10B14E11AEB8769C328FABEC /* RemoteResourceSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847F8D5217446E79DEC4C00A; };
 		EDB42DB6C4EDE2A077325D3A /* SFTPDirectoryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7E6DBF78027157741B1D306; };
 		D99D99E30CFE40CD1A21346A /* SFTPDirectoryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AF138FC988486BF182D0CB4; };
@@ -185,10 +196,25 @@
 		D6C9F5F9560C4BE4958B3465 /* WorkspaceSessionTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F372E8319D3AFE712EA247A; };
 		EBFF3E2E1DB5528E706570D0 /* SFTPPathSafety.swift in Sources */ = {isa = PBXBuildFile; fileRef = F589A20658EF1D795F37C134; };
 		E7035C905F818DA3556ACEBF /* SSHTransferProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA4F5C9DC20AFA2CAD2A2BD0; };
+		79B40AE971B1E526BE15A541 /* DatabaseAIAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF73FCAD788D0FA1B8B676C7; };
+		ACF93A3E946A43E5986EBBA3 /* DatabaseAIEvidence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1121381391F34F8E9083B220; };
+		1D2D30B13C1D4A48ABC84077 /* DatabaseAIDateRange.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D2D30B13C1D4A48ABC84078; };
+		44D1D237E71C323473886CC6 /* TerminalAssistantPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 609CD0107508C1E749FAFD6D; };
+		33EA8B7AD485FCE2545EA0C0 /* TerminalAssistantSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8689DA5555EC72E0CAC6DBF7; };
+		9AB580D3442A453AB8291F49 /* TerminalAssistantLocalProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB56E215D9E7431EA3AF448A; };
+		293F597FAE764896BA178400 /* TerminalAssistantCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D6AD33AA805417F9F4FB783; };
+		6AF951EDA971490CB2EE8CEB /* TerminalAssistantTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFC65D6C469F4625AB8B61A4; };
+		55F5E7DA81F2B05F6454F847 /* TerminalRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C962B1B61AC6550C60987DB9; };
+		1BF0CE86575FEE023CDE4964 /* VNCDesktopViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 397864AE3EB9D7DF25A2BFC0; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		B032825A000000000000010B /* TerminalAIDrafts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAIDrafts.swift; sourceTree = "<group>"; };
+		AC2DBED932AC000000000103 /* TerminalAssistantHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantHistory.swift; sourceTree = "<group>"; };
+		AC2DBED932AC000000000104 /* TerminalAssistantTranscript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantTranscript.swift; sourceTree = "<group>"; };
+		AC2DBED932AC000000000105 /* TerminalAssistantViewport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantViewport.swift; sourceTree = "<group>"; };
+		AC2DBED932AC000000000101 /* TerminalCommandAudit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalCommandAudit.swift; sourceTree = "<group>"; };
+		AC2DBED932AC000000000102 /* TerminalCommandReviewPrompt.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = TerminalCommandReviewPrompt.txt; sourceTree = "<group>"; };
+		B032825A000000000000010B /* TerminalAIPlatform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAIPlatform.swift; sourceTree = "<group>"; };
 		B032825A000000000000010C /* DatabaseAISQL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAISQL.swift; sourceTree = "<group>"; };
 		B8DAC5090000000000000101 /* DatabaseAISQLite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAISQLite.swift; sourceTree = "<group>"; };
 		B8DAC5090000000000000102 /* DatabaseAIJDBCCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAIJDBCCatalog.swift; sourceTree = "<group>"; };
@@ -199,13 +225,11 @@
 		B032825A0000000000000109 /* AIServiceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIServiceStore.swift; sourceTree = "<group>"; };
 		B032825A0000000000000108 /* AIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIService.swift; sourceTree = "<group>"; };
 		B032825A0000000000000101 /* TerminalOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOperations.swift; sourceTree = "<group>"; };
-		B032825A0000000000000106 /* TerminalSuggestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSuggestions.swift; sourceTree = "<group>"; };
-		B032825A0000000000000110 /* NativeTerminalSuggestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTerminalSuggestions.swift; sourceTree = "<group>"; };
-		B032825A0000000000000107 /* TerminalSuggestionsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSuggestionsPanel.swift; sourceTree = "<group>"; };
 		B032825A0000000000000102 /* TerminalRecording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalRecording.swift; sourceTree = "<group>"; };
 		B032825A0000000000000103 /* ExternalConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalConnection.swift; sourceTree = "<group>"; };
 		B032825A0000000000000104 /* NativeTerminalConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTerminalConnection.swift; sourceTree = "<group>"; };
 		B032825A0000000000000105 /* VNCClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VNCClient.swift; sourceTree = "<group>"; };
+		92194B72DC7C43C7AECC1ADE /* VNCInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VNCInput.swift; sourceTree = "<group>"; };
 		D512DC52000000000000003A /* WorkbenchShortcutRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchShortcutRecorder.swift; sourceTree = "<group>"; };
 		D512DC520000000000000039 /* WorkbenchPanelWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchPanelWindow.swift; sourceTree = "<group>"; };
 		D512DC520000000000000037 /* WorkbenchPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchPreferences.swift; sourceTree = "<group>"; };
@@ -223,6 +247,7 @@
 		15FAA0000000000000000022 /* CoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreBridge.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000023 /* TerminalPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPolicy.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000024 /* TerminalSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurface.swift; sourceTree = "<group>"; };
+		25E778DD94CB42CF99A870BC /* TerminalHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalHost.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000025 /* WorkspaceModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceModel.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000026 /* WorkbenchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchView.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000027 /* FastShell.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FastShell.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -234,6 +259,7 @@
 		15FAA000000000000000002D /* ForwardingPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForwardingPanel.swift; sourceTree = "<group>"; };
 		15FAA000000000000000002E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		15FAA000000000000000002F /* WorkbenchControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchControls.swift; sourceTree = "<group>"; };
+		AC2DBED932AC000000000106 /* WorkbenchDisclosureRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchDisclosureRow.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000074 /* ServerFacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerFacts.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000076 /* OpenSSHConfigImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenSSHConfigImport.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000078 /* ConnectionMigrationPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionMigrationPanel.swift; sourceTree = "<group>"; };
@@ -245,10 +271,13 @@
 		15FAA00000000000000000B3 /* DatabaseWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseWorkbench.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B4 /* NavicatConfigImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavicatConfigImport.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B5 /* DatabaseSessionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSessionModel.swift; sourceTree = "<group>"; };
+		0A891389C712463ABA93FBD5 /* DatabaseSessionTableNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSessionTableNavigation.swift; sourceTree = "<group>"; };
+		3D38D3B80E3243598D769FA9 /* DatabaseSessionWrites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSessionWrites.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B6 /* DatabaseWorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseWorkspaceViews.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B7 /* DatabaseTableBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseTableBrowser.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B8 /* DatabaseSQLEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSQLEditor.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B9 /* DatabaseDataGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseDataGrid.swift; sourceTree = "<group>"; };
+		761B4716552E452392C48B63 /* DatabaseGridPointerControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseGridPointerControls.swift; sourceTree = "<group>"; };
 		15FAAABC0000000000000067 /* DatabaseSchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSchema.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000E1 /* RDPProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RDPProfiles.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000E2 /* RDPSessionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RDPSessionModel.swift; sourceTree = "<group>"; };
@@ -269,6 +298,7 @@
 		15FAA0000000000000000F07 /* MQTTWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MQTTWorkbench.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000F08 /* KafkaClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaClient.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000F09 /* KafkaWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaWorkbench.swift; sourceTree = "<group>"; };
+		D23CFE3D641847E19D41C605 /* KafkaMessageSplit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KafkaMessageSplit.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000F0A /* DockerProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockerProtocol.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000F0B /* DockerInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockerInspector.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000F0C /* DockerLogsWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockerLogsWindow.swift; sourceTree = "<group>"; };
@@ -333,6 +363,8 @@
 		C5E8ED421A6507A7E8028D46 /* RedisWorkbenchSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedisWorkbenchSession.swift; sourceTree = "<group>"; };
 		739846D521870A88467F6636 /* RemoteFilesSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteFilesSession.swift; sourceTree = "<group>"; };
 		179916D0293DABABF6E4F617 /* RemotePanelControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePanelControls.swift; sourceTree = "<group>"; };
+		97B614B17C38473E93A422FA /* WorkbenchMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchMarkdown.swift; sourceTree = "<group>"; };
+		185BD94770F24F1DA524D688 /* WorkbenchPromptEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchPromptEditor.swift; sourceTree = "<group>"; };
 		847F8D5217446E79DEC4C00A /* RemoteResourceSampler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteResourceSampler.swift; sourceTree = "<group>"; };
 		C7E6DBF78027157741B1D306 /* SFTPDirectoryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPDirectoryModel.swift; sourceTree = "<group>"; };
 		2AF138FC988486BF182D0CB4 /* SFTPDirectoryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPDirectoryService.swift; sourceTree = "<group>"; };
@@ -366,6 +398,16 @@
 		4F372E8319D3AFE712EA247A /* WorkspaceSessionTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSessionTypes.swift; sourceTree = "<group>"; };
 		F589A20658EF1D795F37C134 /* SFTPPathSafety.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPPathSafety.swift; sourceTree = "<group>"; };
 		AA4F5C9DC20AFA2CAD2A2BD0 /* SSHTransferProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTransferProgress.swift; sourceTree = "<group>"; };
+		AF73FCAD788D0FA1B8B676C7 /* DatabaseAIAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAIAgent.swift; sourceTree = "<group>"; };
+		1121381391F34F8E9083B220 /* DatabaseAIEvidence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAIEvidence.swift; sourceTree = "<group>"; };
+		1D2D30B13C1D4A48ABC84078 /* DatabaseAIDateRange.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAIDateRange.swift; sourceTree = "<group>"; };
+		609CD0107508C1E749FAFD6D /* TerminalAssistantPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantPanel.swift; sourceTree = "<group>"; };
+		8689DA5555EC72E0CAC6DBF7 /* TerminalAssistantSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantSession.swift; sourceTree = "<group>"; };
+		EB56E215D9E7431EA3AF448A /* TerminalAssistantLocalProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantLocalProcess.swift; sourceTree = "<group>"; };
+		0D6AD33AA805417F9F4FB783 /* TerminalAssistantCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantCommand.swift; sourceTree = "<group>"; };
+		DFC65D6C469F4625AB8B61A4 /* TerminalAssistantTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantTools.swift; sourceTree = "<group>"; };
+		C962B1B61AC6550C60987DB9 /* TerminalRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalRenderer.swift; sourceTree = "<group>"; };
+		397864AE3EB9D7DF25A2BFC0 /* VNCDesktopViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VNCDesktopViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -386,124 +428,24 @@
 		15FAA0000000000000000042 /* FastShell */ = {
 			isa = PBXGroup;
 			children = (
-				15FAA0000000000000000021, 15FAA0000000000000000022, 15FAA0000000000000000023,
-				56CB69010000000000000011 /* AppUpdateCoordinator.swift */, 56CB69010000000000000012 /* GitHubUpdates.swift */, 56CB69010000000000000013 /* SoftwareUpdateView.swift */, 56CB69010000000000000014 /* MacUpdateInstaller.swift */,
-				15FAA0000000000000000024, 15FAA0000000000000000025, 15FAA0000000000000000026,
-				15FAA0000000000000000029, 15FAA000000000000000002A, 15FAA000000000000000002B, 15FAA000000000000000002C, 15FAA000000000000000002D,
-				15FAA000000000000000002E /* Assets.xcassets */, 15FAA000000000000000002F /* WorkbenchControls.swift */,
-				15FAA0000000000000000074 /* ServerFacts.swift */,
-				15FAA0000000000000000076, 15FAA0000000000000000078, 15FAA000000000000000007A, 15FAA000000000000000007E, 15FAA0000000000000000092, 15FAA000000000000000007C,
-				15FAA00000000000000000B1, 15FAA00000000000000000B3, 15FAA00000000000000000B4,
-				15FAA00000000000000000B5, 15FAA00000000000000000B6, 15FAA00000000000000000B7, 15FAA00000000000000000B8, 15FAA00000000000000000B9, 15FAAABC0000000000000067,
-				15FAA00000000000000000E1, 15FAA00000000000000000E2, 15FAA00000000000000000E3, 15FAA00000000000000000E5, 15FAA00000000000000000E6, 15FAA00000000000000000E7, 15FAA00000000000000000E8, 15FAA00000000000000000E9,
-				15FAA0000000000000000F00, 15FAA0000000000000000F01, 15FAA0000000000000000F02, 15FAA0000000000000000F03, 15FAA0000000000000000F04, 15FAA0000000000000000F05, 15FAA0000000000000000F06, 15FAA0000000000000000F07,
-				15FAA0000000000000000F08, 15FAA0000000000000000F09, 15FAA0000000000000000F0A, 15FAA0000000000000000F0B, 15FAA0000000000000000F0C,
-				15FAA0000000000000000E40, 15FAA0000000000000000E41, 15FAA0000000000000000E42, 15FAA0000000000000000E43, 15FAA0000000000000000E44, 15FAA0000000000000000E45, 15FAA0000000000000000E46, 15FAA0000000000000000E47, 15FAA0000000000000000E48,
-				15FAA00000000000000000F5, 15FAA00000000000000000F6, 15FAA00000000000000000F7, 15FAA00000000000000000F8, 15FAA00000000000000000FA, 15FAA00000000000000000FC, 15FAA00000000000000000FE, 15FAA0000000000000000100,
-				15FAA9220000000000000001 /* WorkbenchTabs.swift */,
-				15FAA9220000000000000002 /* WorkbenchSidebar.swift */,
-				15FAA9220000000000000003 /* WorkbenchConnectionRows.swift */,
-				15FAA9220000000000000004 /* WorkbenchCommands.swift */,
-				15FAA9220000000000000005 /* WorkbenchRouting.swift */,
-				15FAA9220000000000000006 /* WorkbenchSplit.swift */,
-				15FAA9220000000000000007 /* WorkbenchTerminal.swift */,
-				15FAA9220000000000000008 /* WorkbenchInspector.swift */,
-				15FAA9220000000000000009 /* WorkbenchConnectionEditors.swift */,
-				0E4E5D653A50AC0206D5DD05 /* APICurlAdapter.swift */,
-				7F17F7891248C15343D6FFEE /* APIInterchangePolicy.swift */,
-				C15DDF6A1A1245161F640616 /* APIPostmanAdapter.swift */,
-				F71FC62867374D66D0532AD2 /* APIPowerShellAdapter.swift */,
-				B8CD67EAB60361AEA460C4AF /* APIWorkbenchEditors.swift */,
-				CED40B541E325CF312285097 /* ConnectionArchive.swift */,
-				A961AE00983D224BE4F3837D /* ConnectionGroups.swift */,
-				E0A7A2722849FAC5665C8455 /* DatabaseConnectionEditor.swift */,
-				B91A2BE87E26CFDC5DA5EA7A /* DatabaseObjectInspector.swift */,
-				DDDF9C04E4A52915A61A34E9 /* DatabaseSQLKeywordCatalog.swift */,
-				8D9CC7B8E6C7912C139F07BB /* DatabaseSQLSyntax.swift */,
-				AC61AB86580B5220CD1E9451 /* DatabaseSessionDocuments.swift */,
-				98DC31484054C0E21BA2ABC6 /* DriverCenter.swift */,
-				1C51AFBD8F4EBE8EAD6DC1CE /* FastShellBrand.swift */,
-				8214498D28AFD8B3B94E659D /* JDBCProfiles.swift */,
-				D512DC520000000000000031 /* WorkbenchConnectorCatalog.swift */,
-				D512DC520000000000000037 /* WorkbenchPreferences.swift */,
-				D512DC520000000000000038 /* WorkbenchLocalization.swift */,
-				D512DC52000000000000003A /* WorkbenchShortcutRecorder.swift */,
-				D512DC520000000000000039 /* WorkbenchPanelWindow.swift */,
-				B032825A0000000000000101 /* TerminalOperations.swift */,
-				B032825A0000000000000106 /* TerminalSuggestions.swift */,
-				B032825A0000000000000110 /* NativeTerminalSuggestions.swift */,
-				B032825A0000000000000107 /* TerminalSuggestionsPanel.swift */,
-				B032825A000000000000010B /* TerminalAIDrafts.swift */,
-				B032825A000000000000010C /* DatabaseAISQL.swift */,
-				B8DAC5090000000000000101 /* DatabaseAISQLite.swift */,
-				B8DAC5090000000000000102 /* DatabaseAIJDBCCatalog.swift */,
-				B032825A000000000000010D /* DatabaseAISQLPanel.swift */,
-				B032825A000000000000010E /* LocalDiagnostics.swift */,
-				B032825A000000000000010F /* DiagnosticsSettingsView.swift */,
-				B032825A000000000000010A /* AIServiceSettingsView.swift */,
-				B032825A0000000000000109 /* AIServiceStore.swift */,
-				B032825A0000000000000108 /* AIService.swift */,
-				B032825A0000000000000102 /* TerminalRecording.swift */,
-				B032825A0000000000000103 /* ExternalConnection.swift */,
-				B032825A0000000000000104 /* NativeTerminalConnection.swift */,
-				B032825A0000000000000105 /* VNCClient.swift */,
-				D512DC520000000000000036 /* TerminalSettingsView.swift */,
-				D512DC520000000000000035 /* TerminalSettingsStore.swift */,
-				D512DC520000000000000034 /* TerminalSettings.swift */,
+				15FAA000000000000000002E /* Assets.xcassets */,
 				D512DC520000000000000032 /* Localizable.xcstrings */,
-				0CA9725A19EB66BF30B98594 /* KafkaPayloadJSON.swift */,
-				D364B53C2BA1679A6646E52A /* KafkaRecordInspector.swift */,
-				EB4180828C933627E4780EE7 /* KafkaWorkbenchCommands.swift */,
-				2BE2BD6ECAAAAF48009EFAE9 /* KafkaWorkbenchSession.swift */,
-				B23FFD6BA9B7212435FDE051 /* KafkaWriteSheet.swift */,
-				21215DA13D126D593421CF70 /* LocalSFTPBrowser.swift */,
-				B226DFDAF7911BFB0EEB4BEA /* LocalSFTPFilePane.swift */,
-				3F2FF7F1EF326720CC4F3E24 /* MQTTWorkbenchSession.swift */,
-				0FDEF5D0C00581367C06AEC6 /* PGSCRAMState.swift */,
-				6C1E44B2AB518F732863BF4B /* PGWireConnection.swift */,
-				CDB2E79EF1A43BD493C140FB /* PGWireTransport.swift */,
-				84C73D2815FE94D26AAEDCF3 /* ProfileStore.swift */,
-				9BC5DDF67D0EC96ED962BB73 /* RDPBridge.swift */,
-				0BBA1C4B54BFEE2AC92CC0BD /* RDPClipboardBridge.swift */,
-				3A2AE192C0E5B47A908C8C51 /* RDPDesktopWindow.swift */,
-				1680BEF0DFC5089324AA32DB /* RDPWorkbench.swift */,
-				7FD3586B770E56866D2D53BA /* RedisDisplay.swift */,
-				C5E8ED421A6507A7E8028D46 /* RedisWorkbenchSession.swift */,
-				739846D521870A88467F6636 /* RemoteFilesSession.swift */,
-				179916D0293DABABF6E4F617 /* RemotePanelControls.swift */,
-				847F8D5217446E79DEC4C00A /* RemoteResourceSampler.swift */,
-				C7E6DBF78027157741B1D306 /* SFTPDirectoryModel.swift */,
-				2AF138FC988486BF182D0CB4 /* SFTPDirectoryService.swift */,
-				61043CAB13E11DEB45A7956F /* SFTPFileActions.swift */,
-				5B16A00A955FC59971E6C946 /* SFTPFileManager.swift */,
-				81E78E025A238FC8EAEBDFAA /* SFTPFileOperations.swift */,
-				BE5F21CE5BF3473290FEBE13 /* SFTPTerminalDirectory.swift */,
-				F360E5721CA035848E1D5D86 /* SFTPTextEditorSurface.swift */,
-				BEE4D8F8A0F0D688613428C3 /* SSHHostTrust.swift */,
-				4A74105A93BA97A6311B4B86 /* SavedPasswordClipboard.swift */,
-				D605A317DD2B0868D75940CA /* SavedWorkspaces.swift */,
-				05CF4B99EABA04C5C9E11DE5 /* ServerIconPicker.swift */,
-				9D12869783BA1D30184C4549 /* ServerResourcesPanel.swift */,
-				3CE76FE78C662BF46B941649 /* SessionPanelCache.swift */,
-				51A1859D1EA15764CDB09E9D /* VectorDBClient.swift */,
-				71E8B10248B3E58AC7B83EE7 /* VectorDBConnectionDialog.swift */,
-				EB9A3C563D042DBC9DA9B396 /* VectorDBConnectionTree.swift */,
-				C5F7014193A64124C9DDC71F /* VectorDBForms.swift */,
-				64AC5A02E92D5C4EA5E77BF6 /* VectorDBHTTP.swift */,
-				50C6E5CBEF8D9B90665A07B8 /* VectorDBInspector.swift */,
-				1D0F6A8070EBF12F4CC9AD49 /* VectorDBQueryViews.swift */,
-				30633EE7E1038D49BC864AA7 /* VectorDBResultViews.swift */,
-				9DBBC99227E1E6785C8B3C8C /* WeaviateResultMapping.swift */,
-				C5BBBB4F0E57B033261A5537 /* WorkbenchFeedback.swift */,
-				51E60F1F3ACCC79F2791924A /* WorkbenchLineGutter.swift */,
-				DE0CCE655D99B7FA7EFD5C64 /* WorkbenchMenus.swift */,
-				9A0B673F09CF9918E42ECF1A /* WorkspaceCoreSession.swift */,
-				2374FF1152B5546AAD1B0782 /* WorkspaceLayout.swift */,
-				48DE1C0233483F7F3FE0B69E /* WorkspaceRemoteOperations.swift */,
-				914298280C27908C5541A6BE /* WorkspaceSSHAuthentication.swift */,
-				4F372E8319D3AFE712EA247A /* WorkspaceSessionTypes.swift */,
-				F589A20658EF1D795F37C134 /* SFTPPathSafety.swift */,
-				AA4F5C9DC20AFA2CAD2A2BD0 /* SSHTransferProgress.swift */,
+				28900E4DBEBE0BFBF0047A15 /* App */,
+				37DEEC598AC0ED2A3700D223 /* SharedUI */,
+				F9E294045A500085CBE5E8DB /* Workbench */,
+				41765F7A76DC0DFA1EB54E94 /* Connections */,
+				5A1A5860F58D1957D1A2185B /* Terminal */,
+				EB320DEBAA0E8E2DFCE2E745 /* SSH */,
+				812F242062FA3D1F4F4EC50F /* SFTP */,
+				D4116A9A5EE44C0951AD38F9 /* Drivers */,
+				9656325254EE434D23595EF6 /* Database */,
+				2C7655CD8FC236251EFB39A9 /* VectorDB */,
+				17EF8BED26C77381EDE8FDDF /* RemoteDesktop */,
+				C5FF8BB0925E7E756049B635 /* API */,
+				AA8FA56C4196BB0ED5558CB8 /* Services */,
+				12369E168102BB5A0CF54491 /* AI */,
+				F7E1D0C577B22FE4A8A20CA1 /* Diagnostics */,
+				8EA962AB79CCFD37ECFAA1AD /* Updates */,
 			);
 			path = FastShell;
 			sourceTree = "<group>";
@@ -512,6 +454,312 @@
 			isa = PBXGroup;
 			children = (15FAA0000000000000000027, 15FAA00000000000000000E4,);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		28900E4DBEBE0BFBF0047A15 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				15FAA0000000000000000021 /* FastShellApp.swift */,
+				1C51AFBD8F4EBE8EAD6DC1CE /* FastShellBrand.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		37DEEC598AC0ED2A3700D223 /* SharedUI */ = {
+			isa = PBXGroup;
+			children = (
+				15FAA00000000000000000E9 /* EditorWindowChrome.swift */,
+				179916D0293DABABF6E4F617 /* RemotePanelControls.swift */,
+				97B614B17C38473E93A422FA /* WorkbenchMarkdown.swift */,
+				185BD94770F24F1DA524D688 /* WorkbenchPromptEditor.swift */,
+				15FAA000000000000000002F /* WorkbenchControls.swift */,
+				AC2DBED932AC000000000106 /* WorkbenchDisclosureRow.swift */,
+				C5BBBB4F0E57B033261A5537 /* WorkbenchFeedback.swift */,
+				51E60F1F3ACCC79F2791924A /* WorkbenchLineGutter.swift */,
+				D512DC520000000000000038 /* WorkbenchLocalization.swift */,
+				D512DC520000000000000039 /* WorkbenchPanelWindow.swift */,
+				D512DC520000000000000037 /* WorkbenchPreferences.swift */,
+				D512DC52000000000000003A /* WorkbenchShortcutRecorder.swift */,
+			);
+			path = SharedUI;
+			sourceTree = "<group>";
+		};
+		F9E294045A500085CBE5E8DB /* Workbench */ = {
+			isa = PBXGroup;
+			children = (
+				D605A317DD2B0868D75940CA /* SavedWorkspaces.swift */,
+				15FAA000000000000000007A /* SavedWorkspacesPanel.swift */,
+				3CE76FE78C662BF46B941649 /* SessionPanelCache.swift */,
+				15FAA9220000000000000004 /* WorkbenchCommands.swift */,
+				15FAA9220000000000000009 /* WorkbenchConnectionEditors.swift */,
+				15FAA9220000000000000003 /* WorkbenchConnectionRows.swift */,
+				D512DC520000000000000031 /* WorkbenchConnectorCatalog.swift */,
+				15FAA9220000000000000008 /* WorkbenchInspector.swift */,
+				DE0CCE655D99B7FA7EFD5C64 /* WorkbenchMenus.swift */,
+				15FAA9220000000000000005 /* WorkbenchRouting.swift */,
+				15FAA9220000000000000002 /* WorkbenchSidebar.swift */,
+				15FAA9220000000000000006 /* WorkbenchSplit.swift */,
+				15FAA9220000000000000001 /* WorkbenchTabs.swift */,
+				15FAA9220000000000000007 /* WorkbenchTerminal.swift */,
+				15FAA0000000000000000026 /* WorkbenchView.swift */,
+				2374FF1152B5546AAD1B0782 /* WorkspaceLayout.swift */,
+				15FAA0000000000000000025 /* WorkspaceModel.swift */,
+				4F372E8319D3AFE712EA247A /* WorkspaceSessionTypes.swift */,
+			);
+			path = Workbench;
+			sourceTree = "<group>";
+		};
+		41765F7A76DC0DFA1EB54E94 /* Connections */ = {
+			isa = PBXGroup;
+			children = (
+				CED40B541E325CF312285097 /* ConnectionArchive.swift */,
+				A961AE00983D224BE4F3837D /* ConnectionGroups.swift */,
+				15FAA0000000000000000078 /* ConnectionMigrationPanel.swift */,
+				15FAA0000000000000000029 /* ConnectionProfiles.swift */,
+				B032825A0000000000000103 /* ExternalConnection.swift */,
+				15FAA00000000000000000B4 /* NavicatConfigImport.swift */,
+				15FAA000000000000000002A /* PasswordVault.swift */,
+				84C73D2815FE94D26AAEDCF3 /* ProfileStore.swift */,
+				4A74105A93BA97A6311B4B86 /* SavedPasswordClipboard.swift */,
+				05CF4B99EABA04C5C9E11DE5 /* ServerIconPicker.swift */,
+			);
+			path = Connections;
+			sourceTree = "<group>";
+		};
+		5A1A5860F58D1957D1A2185B /* Terminal */ = {
+			isa = PBXGroup;
+			children = (
+				B032825A0000000000000104 /* NativeTerminalConnection.swift */,
+				B032825A000000000000010B /* TerminalAIPlatform.swift */,
+				609CD0107508C1E749FAFD6D /* TerminalAssistantPanel.swift */,
+				8689DA5555EC72E0CAC6DBF7 /* TerminalAssistantSession.swift */,
+				AC2DBED932AC000000000103 /* TerminalAssistantHistory.swift */,
+				AC2DBED932AC000000000104 /* TerminalAssistantTranscript.swift */,
+				AC2DBED932AC000000000105 /* TerminalAssistantViewport.swift */,
+				EB56E215D9E7431EA3AF448A /* TerminalAssistantLocalProcess.swift */,
+				0D6AD33AA805417F9F4FB783 /* TerminalAssistantCommand.swift */,
+				AC2DBED932AC000000000102 /* TerminalCommandReviewPrompt.txt */,
+				DFC65D6C469F4625AB8B61A4 /* TerminalAssistantTools.swift */,
+				B032825A0000000000000101 /* TerminalOperations.swift */,
+				15FAA0000000000000000023 /* TerminalPolicy.swift */,
+				B032825A0000000000000102 /* TerminalRecording.swift */,
+				C962B1B61AC6550C60987DB9 /* TerminalRenderer.swift */,
+				D512DC520000000000000034 /* TerminalSettings.swift */,
+				D512DC520000000000000035 /* TerminalSettingsStore.swift */,
+				D512DC520000000000000036 /* TerminalSettingsView.swift */,
+				15FAA0000000000000000024 /* TerminalSurface.swift */,
+				25E778DD94CB42CF99A870BC /* TerminalHost.swift */,
+				9A0B673F09CF9918E42ECF1A /* WorkspaceCoreSession.swift */,
+			);
+			path = Terminal;
+			sourceTree = "<group>";
+		};
+		EB320DEBAA0E8E2DFCE2E745 /* SSH */ = {
+			isa = PBXGroup;
+			children = (
+				15FAA0000000000000000022 /* CoreBridge.swift */,
+				15FAA000000000000000002D /* ForwardingPanel.swift */,
+				15FAA0000000000000000076 /* OpenSSHConfigImport.swift */,
+				15FAA000000000000000002B /* RemotePanels.swift */,
+				847F8D5217446E79DEC4C00A /* RemoteResourceSampler.swift */,
+				BEE4D8F8A0F0D688613428C3 /* SSHHostTrust.swift */,
+				15FAA0000000000000000074 /* ServerFacts.swift */,
+				9D12869783BA1D30184C4549 /* ServerResourcesPanel.swift */,
+				914298280C27908C5541A6BE /* WorkspaceSSHAuthentication.swift */,
+			);
+			path = SSH;
+			sourceTree = "<group>";
+		};
+		812F242062FA3D1F4F4EC50F /* SFTP */ = {
+			isa = PBXGroup;
+			children = (
+				21215DA13D126D593421CF70 /* LocalSFTPBrowser.swift */,
+				B226DFDAF7911BFB0EEB4BEA /* LocalSFTPFilePane.swift */,
+				739846D521870A88467F6636 /* RemoteFilesSession.swift */,
+				C7E6DBF78027157741B1D306 /* SFTPDirectoryModel.swift */,
+				2AF138FC988486BF182D0CB4 /* SFTPDirectoryService.swift */,
+				15FAA0000000000000000092 /* SFTPDragDrop.swift */,
+				61043CAB13E11DEB45A7956F /* SFTPFileActions.swift */,
+				5B16A00A955FC59971E6C946 /* SFTPFileManager.swift */,
+				81E78E025A238FC8EAEBDFAA /* SFTPFileOperations.swift */,
+				F589A20658EF1D795F37C134 /* SFTPPathSafety.swift */,
+				BE5F21CE5BF3473290FEBE13 /* SFTPTerminalDirectory.swift */,
+				15FAA00000000000000000E7 /* SFTPTextBacking.swift */,
+				15FAA00000000000000000E8 /* SFTPTextCodec.swift */,
+				15FAA00000000000000000E5 /* SFTPTextEditor.swift */,
+				F360E5721CA035848E1D5D86 /* SFTPTextEditorSurface.swift */,
+				15FAA00000000000000000E6 /* SFTPTextSyntax.swift */,
+				AA4F5C9DC20AFA2CAD2A2BD0 /* SSHTransferProgress.swift */,
+				15FAA000000000000000007E /* TransferCenter.swift */,
+				15FAA000000000000000007C /* TransferQueue.swift */,
+				48DE1C0233483F7F3FE0B69E /* WorkspaceRemoteOperations.swift */,
+			);
+			path = SFTP;
+			sourceTree = "<group>";
+		};
+		D4116A9A5EE44C0951AD38F9 /* Drivers */ = {
+			isa = PBXGroup;
+			children = (
+				98DC31484054C0E21BA2ABC6 /* DriverCenter.swift */,
+				15FAA00000000000000000B1 /* JDBCDrivers.swift */,
+			);
+			path = Drivers;
+			sourceTree = "<group>";
+		};
+		9656325254EE434D23595EF6 /* Database */ = {
+			isa = PBXGroup;
+			children = (
+				AF73FCAD788D0FA1B8B676C7 /* DatabaseAIAgent.swift */,
+				1121381391F34F8E9083B220 /* DatabaseAIEvidence.swift */,
+				1D2D30B13C1D4A48ABC84078 /* DatabaseAIDateRange.swift */,
+				B8DAC5090000000000000102 /* DatabaseAIJDBCCatalog.swift */,
+				B032825A000000000000010C /* DatabaseAISQL.swift */,
+				B032825A000000000000010D /* DatabaseAISQLPanel.swift */,
+				B8DAC5090000000000000101 /* DatabaseAISQLite.swift */,
+				E0A7A2722849FAC5665C8455 /* DatabaseConnectionEditor.swift */,
+				15FAA00000000000000000B9 /* DatabaseDataGrid.swift */,
+				761B4716552E452392C48B63 /* DatabaseGridPointerControls.swift */,
+				B91A2BE87E26CFDC5DA5EA7A /* DatabaseObjectInspector.swift */,
+				15FAA00000000000000000B8 /* DatabaseSQLEditor.swift */,
+				DDDF9C04E4A52915A61A34E9 /* DatabaseSQLKeywordCatalog.swift */,
+				8D9CC7B8E6C7912C139F07BB /* DatabaseSQLSyntax.swift */,
+				15FAAABC0000000000000067 /* DatabaseSchema.swift */,
+				AC61AB86580B5220CD1E9451 /* DatabaseSessionDocuments.swift */,
+				15FAA00000000000000000B5 /* DatabaseSessionModel.swift */,
+				0A891389C712463ABA93FBD5 /* DatabaseSessionTableNavigation.swift */,
+				3D38D3B80E3243598D769FA9 /* DatabaseSessionWrites.swift */,
+				15FAA00000000000000000B7 /* DatabaseTableBrowser.swift */,
+				15FAA00000000000000000B3 /* DatabaseWorkbench.swift */,
+				15FAA00000000000000000B6 /* DatabaseWorkspaceViews.swift */,
+				8214498D28AFD8B3B94E659D /* JDBCProfiles.swift */,
+			);
+			path = Database;
+			sourceTree = "<group>";
+		};
+		2C7655CD8FC236251EFB39A9 /* VectorDB */ = {
+			isa = PBXGroup;
+			children = (
+				15FAA0000000000000000100 /* ElasticsearchClient.swift */,
+				15FAA00000000000000000F6 /* MilvusClient.swift */,
+				0FDEF5D0C00581367C06AEC6 /* PGSCRAMState.swift */,
+				15FAA00000000000000000FE /* PGVectorClient.swift */,
+				6C1E44B2AB518F732863BF4B /* PGWireConnection.swift */,
+				CDB2E79EF1A43BD493C140FB /* PGWireTransport.swift */,
+				15FAA00000000000000000FA /* QdrantClient.swift */,
+				51A1859D1EA15764CDB09E9D /* VectorDBClient.swift */,
+				71E8B10248B3E58AC7B83EE7 /* VectorDBConnectionDialog.swift */,
+				EB9A3C563D042DBC9DA9B396 /* VectorDBConnectionTree.swift */,
+				C5F7014193A64124C9DDC71F /* VectorDBForms.swift */,
+				64AC5A02E92D5C4EA5E77BF6 /* VectorDBHTTP.swift */,
+				50C6E5CBEF8D9B90665A07B8 /* VectorDBInspector.swift */,
+				15FAA00000000000000000F5 /* VectorDBProfiles.swift */,
+				1D0F6A8070EBF12F4CC9AD49 /* VectorDBQueryViews.swift */,
+				30633EE7E1038D49BC864AA7 /* VectorDBResultViews.swift */,
+				15FAA00000000000000000F7 /* VectorDBSessionModel.swift */,
+				15FAA00000000000000000F8 /* VectorDBWorkspaceViews.swift */,
+				15FAA00000000000000000FC /* WeaviateClient.swift */,
+				9DBBC99227E1E6785C8B3C8C /* WeaviateResultMapping.swift */,
+			);
+			path = VectorDB;
+			sourceTree = "<group>";
+		};
+		17EF8BED26C77381EDE8FDDF /* RemoteDesktop */ = {
+			isa = PBXGroup;
+			children = (
+				9BC5DDF67D0EC96ED962BB73 /* RDPBridge.swift */,
+				0BBA1C4B54BFEE2AC92CC0BD /* RDPClipboardBridge.swift */,
+				15FAA00000000000000000E3 /* RDPDesktopView.swift */,
+				3A2AE192C0E5B47A908C8C51 /* RDPDesktopWindow.swift */,
+				15FAA00000000000000000E1 /* RDPProfiles.swift */,
+				15FAA00000000000000000E2 /* RDPSessionModel.swift */,
+				1680BEF0DFC5089324AA32DB /* RDPWorkbench.swift */,
+				B032825A0000000000000105 /* VNCClient.swift */,
+				92194B72DC7C43C7AECC1ADE /* VNCInput.swift */,
+				397864AE3EB9D7DF25A2BFC0 /* VNCDesktopViews.swift */,
+			);
+			path = RemoteDesktop;
+			sourceTree = "<group>";
+		};
+		C5FF8BB0925E7E756049B635 /* API */ = {
+			isa = PBXGroup;
+			children = (
+				15FAA0000000000000000E43 /* APIAssertions.swift */,
+				0E4E5D653A50AC0206D5DD05 /* APICurlAdapter.swift */,
+				15FAA0000000000000000E42 /* APIInterchange.swift */,
+				7F17F7891248C15343D6FFEE /* APIInterchangePolicy.swift */,
+				15FAA0000000000000000E48 /* APILibraryViews.swift */,
+				15FAA0000000000000000E40 /* APIModels.swift */,
+				15FAA0000000000000000E44 /* APIOAuth.swift */,
+				C15DDF6A1A1245161F640616 /* APIPostmanAdapter.swift */,
+				F71FC62867374D66D0532AD2 /* APIPowerShellAdapter.swift */,
+				15FAA0000000000000000E46 /* APISession.swift */,
+				15FAA0000000000000000E45 /* APIStreams.swift */,
+				15FAA0000000000000000E41 /* APITransport.swift */,
+				15FAA0000000000000000E47 /* APIWorkbench.swift */,
+				B8CD67EAB60361AEA460C4AF /* APIWorkbenchEditors.swift */,
+			);
+			path = API;
+			sourceTree = "<group>";
+		};
+		AA8FA56C4196BB0ED5558CB8 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				15FAA0000000000000000F0B /* DockerInspector.swift */,
+				15FAA0000000000000000F0C /* DockerLogsWindow.swift */,
+				15FAA0000000000000000F0A /* DockerProtocol.swift */,
+				15FAA0000000000000000F08 /* KafkaClient.swift */,
+				0CA9725A19EB66BF30B98594 /* KafkaPayloadJSON.swift */,
+				D364B53C2BA1679A6646E52A /* KafkaRecordInspector.swift */,
+				15FAA0000000000000000F09 /* KafkaWorkbench.swift */,
+				D23CFE3D641847E19D41C605 /* KafkaMessageSplit.swift */,
+				EB4180828C933627E4780EE7 /* KafkaWorkbenchCommands.swift */,
+				2BE2BD6ECAAAAF48009EFAE9 /* KafkaWorkbenchSession.swift */,
+				B23FFD6BA9B7212435FDE051 /* KafkaWriteSheet.swift */,
+				15FAA0000000000000000F06 /* MQTTClient.swift */,
+				15FAA0000000000000000F07 /* MQTTWorkbench.swift */,
+				3F2FF7F1EF326720CC4F3E24 /* MQTTWorkbenchSession.swift */,
+				15FAA000000000000000002C /* NetworkActivity.swift */,
+				15FAA0000000000000000F04 /* RedisClient.swift */,
+				7FD3586B770E56866D2D53BA /* RedisDisplay.swift */,
+				15FAA0000000000000000F05 /* RedisWorkbench.swift */,
+				C5E8ED421A6507A7E8028D46 /* RedisWorkbenchSession.swift */,
+				15FAA0000000000000000F01 /* ServiceChannel.swift */,
+				15FAA0000000000000000F02 /* ServiceProfileEditor.swift */,
+				15FAA0000000000000000F00 /* ServiceProfiles.swift */,
+				15FAA0000000000000000F03 /* ServiceWorkbenchTab.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		12369E168102BB5A0CF54491 /* AI */ = {
+			isa = PBXGroup;
+			children = (
+				B032825A0000000000000108 /* AIService.swift */,
+				B032825A000000000000010A /* AIServiceSettingsView.swift */,
+				B032825A0000000000000109 /* AIServiceStore.swift */,
+			);
+			path = AI;
+			sourceTree = "<group>";
+		};
+		F7E1D0C577B22FE4A8A20CA1 /* Diagnostics */ = {
+			isa = PBXGroup;
+			children = (
+				B032825A000000000000010F /* DiagnosticsSettingsView.swift */,
+				B032825A000000000000010E /* LocalDiagnostics.swift */,
+				AC2DBED932AC000000000101 /* TerminalCommandAudit.swift */,
+			);
+			path = Diagnostics;
+			sourceTree = "<group>";
+		};
+		8EA962AB79CCFD37ECFAA1AD /* Updates */ = {
+			isa = PBXGroup;
+			children = (
+				56CB69010000000000000011 /* AppUpdateCoordinator.swift */,
+				56CB69010000000000000012 /* GitHubUpdates.swift */,
+				56CB69010000000000000014 /* MacUpdateInstaller.swift */,
+				56CB69010000000000000013 /* SoftwareUpdateView.swift */,
+			);
+			path = Updates;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -553,7 +801,7 @@
 		15FAA0000000000000000053 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (15FAA000000000000000001E /* Assets.xcassets in Resources */, D512DC520000000000000022 /* Localizable.xcstrings in Resources */,);
+			files = (15FAA000000000000000001E /* Assets.xcassets in Resources */, D512DC520000000000000022 /* Localizable.xcstrings in Resources */, AC2DBED932AC000000000002 /* TerminalCommandReviewPrompt.txt in Resources */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
@@ -642,18 +890,37 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				79B40AE971B1E526BE15A541 /* DatabaseAIAgent.swift in Sources */,
+				ACF93A3E946A43E5986EBBA3 /* DatabaseAIEvidence.swift in Sources */,
+				1D2D30B13C1D4A48ABC84077 /* DatabaseAIDateRange.swift in Sources */,
+				44D1D237E71C323473886CC6 /* TerminalAssistantPanel.swift in Sources */,
+				33EA8B7AD485FCE2545EA0C0 /* TerminalAssistantSession.swift in Sources */,
+				AC2DBED932AC000000000003 /* TerminalAssistantHistory.swift in Sources */,
+				AC2DBED932AC000000000004 /* TerminalAssistantTranscript.swift in Sources */,
+				AC2DBED932AC000000000005 /* TerminalAssistantViewport.swift in Sources */,
+				9AB580D3442A453AB8291F49 /* TerminalAssistantLocalProcess.swift in Sources */,
+				293F597FAE764896BA178400 /* TerminalAssistantCommand.swift in Sources */,
+				6AF951EDA971490CB2EE8CEB /* TerminalAssistantTools.swift in Sources */,
+				55F5E7DA81F2B05F6454F847 /* TerminalRenderer.swift in Sources */,
+				1BF0CE86575FEE023CDE4964 /* VNCDesktopViews.swift in Sources */,
 				15FAA0000000000000000011, 15FAA0000000000000000012, 15FAA0000000000000000013,
 				56CB69010000000000000001 /* AppUpdateCoordinator.swift in Sources */, 56CB69010000000000000002 /* GitHubUpdates.swift in Sources */, 56CB69010000000000000003 /* SoftwareUpdateView.swift in Sources */, 56CB69010000000000000004 /* MacUpdateInstaller.swift in Sources */,
 				15FAA0000000000000000014, 15FAA0000000000000000015, 15FAA0000000000000000016,
+				24872C6BFD524E47B661DB3F /* TerminalHost.swift in Sources */,
 				15FAA0000000000000000019, 15FAA000000000000000001A, 15FAA000000000000000001B, 15FAA000000000000000001C, 15FAA000000000000000001D,
 				15FAA000000000000000001F /* WorkbenchControls.swift in Sources */,
+				AC2DBED932AC000000000006 /* WorkbenchDisclosureRow.swift in Sources */,
 				15FAA0000000000000000073 /* ServerFacts.swift in Sources */,
 				15FAA0000000000000000075, 15FAA0000000000000000077, 15FAA0000000000000000079, 15FAA000000000000000007D, 15FAA0000000000000000091, 15FAA000000000000000007B,
 				15FAA00000000000000000A1, 15FAA00000000000000000A3, 15FAA00000000000000000A4,
 				15FAA00000000000000000A5, 15FAA00000000000000000A6, 15FAA00000000000000000A7, 15FAA00000000000000000A8, 15FAA00000000000000000A9, 15FAAABC0000000000000066,
+				A725B8EE42E2468E99F053A5 /* DatabaseSessionTableNavigation.swift in Sources */,
+				89E803347BF64073A7452443 /* DatabaseSessionWrites.swift in Sources */,
+				6C2167095D77480FB9B1933A /* DatabaseGridPointerControls.swift in Sources */,
 				15FAA00000000000000000D1, 15FAA00000000000000000D2, 15FAA00000000000000000D3, 15FAA00000000000000000D4, 15FAA00000000000000000D5, 15FAA00000000000000000D6, 15FAA00000000000000000D7, 15FAA00000000000000000D8,
 				15FAA0000000000000000F10, 15FAA0000000000000000F11, 15FAA0000000000000000F12, 15FAA0000000000000000F13, 15FAA0000000000000000F14, 15FAA0000000000000000F15, 15FAA0000000000000000F16, 15FAA0000000000000000F17,
 				15FAA0000000000000000F18, 15FAA0000000000000000F19, 15FAA0000000000000000F1A, 15FAA0000000000000000F1B, 15FAA0000000000000000F1C,
+				8B3A713C59A64BCB90A77367 /* KafkaMessageSplit.swift in Sources */,
 				15FAA0000000000000000E50, 15FAA0000000000000000E51, 15FAA0000000000000000E52, 15FAA0000000000000000E53, 15FAA0000000000000000E54, 15FAA0000000000000000E55, 15FAA0000000000000000E56, 15FAA0000000000000000E57, 15FAA0000000000000000E58,
 				15FAA00000000000000000F1, 15FAA00000000000000000F2, 15FAA00000000000000000F3, 15FAA00000000000000000F4, 15FAA00000000000000000F9, 15FAA00000000000000000FB, 15FAA00000000000000000FD, 15FAA00000000000000000FF,
 				15FAA9220000000000000101 /* WorkbenchTabs.swift in Sources */,
@@ -686,15 +953,13 @@
 				D512DC52000000000000002A /* WorkbenchShortcutRecorder.swift in Sources */,
 				D512DC520000000000000029 /* WorkbenchPanelWindow.swift in Sources */,
 				B032825A0000000000000001 /* TerminalOperations.swift in Sources */,
-				B032825A0000000000000006 /* TerminalSuggestions.swift in Sources */,
-				B032825A0000000000000010 /* NativeTerminalSuggestions.swift in Sources */,
-				B032825A0000000000000007 /* TerminalSuggestionsPanel.swift in Sources */,
-				B032825A000000000000000B /* TerminalAIDrafts.swift in Sources */,
+				B032825A000000000000000B /* TerminalAIPlatform.swift in Sources */,
 				B032825A000000000000000C /* DatabaseAISQL.swift in Sources */,
 				B8DAC5090000000000000001 /* DatabaseAISQLite.swift in Sources */,
 				B8DAC5090000000000000002 /* DatabaseAIJDBCCatalog.swift in Sources */,
 				B032825A000000000000000D /* DatabaseAISQLPanel.swift in Sources */,
 				B032825A000000000000000E /* LocalDiagnostics.swift in Sources */,
+				AC2DBED932AC000000000001 /* TerminalCommandAudit.swift in Sources */,
 				B032825A000000000000000F /* DiagnosticsSettingsView.swift in Sources */,
 				B032825A000000000000000A /* AIServiceSettingsView.swift in Sources */,
 				B032825A0000000000000009 /* AIServiceStore.swift in Sources */,
@@ -703,6 +968,7 @@
 				B032825A0000000000000003 /* ExternalConnection.swift in Sources */,
 				B032825A0000000000000004 /* NativeTerminalConnection.swift in Sources */,
 				B032825A0000000000000005 /* VNCClient.swift in Sources */,
+				FA6D2A6C015B4D51A787DAFE /* VNCInput.swift in Sources */,
 				D512DC520000000000000026 /* TerminalSettingsView.swift in Sources */,
 				D512DC520000000000000025 /* TerminalSettingsStore.swift in Sources */,
 				D512DC520000000000000024 /* TerminalSettings.swift in Sources */,
@@ -726,6 +992,8 @@
 				A9429A48BAE2E3A6F3301C65 /* RedisWorkbenchSession.swift in Sources */,
 				63292F6893DB07E2D1394BC5 /* RemoteFilesSession.swift in Sources */,
 				E87A471097BBC54311AC6E3F /* RemotePanelControls.swift in Sources */,
+				1D0276DBB45F4ECC90B92AB0 /* WorkbenchMarkdown.swift in Sources */,
+				EEB0CF966B1D472F80B4CF62 /* WorkbenchPromptEditor.swift in Sources */,
 				10B14E11AEB8769C328FABEC /* RemoteResourceSampler.swift in Sources */,
 				EDB42DB6C4EDE2A077325D3A /* SFTPDirectoryModel.swift in Sources */,
 				D99D99E30CFE40CD1A21346A /* SFTPDirectoryService.swift in Sources */,
@@ -790,8 +1058,8 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 42;
-				MARKETING_VERSION = 0.9.6;
+				CURRENT_PROJECT_VERSION = 54;
+				MARKETING_VERSION = 0.10.8;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
@@ -817,8 +1085,8 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 42;
-				MARKETING_VERSION = 0.9.6;
+				CURRENT_PROJECT_VERSION = 54;
+				MARKETING_VERSION = 0.10.8;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);

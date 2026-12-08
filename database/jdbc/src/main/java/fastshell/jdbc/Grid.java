@@ -62,13 +62,15 @@ final class Grid {
         boolean sqlite = session.engine == Engine.SQLITE;
         if (sqlite && !sql.stripLeading().matches("(?is)(SELECT|WITH)\\b.*")) throw new Rejected(ERROR_READ_ONLY);
         int limit = preview ? 100 : ROW_MAX;
-        try (var statement = session.connection().createStatement()) {
+        try (var tracked = session.trackStatement(session.connection().createStatement())) {
+            var statement = tracked.statement();
             if (!preview || !session.engine.importedDriver()) {
                 try { statement.setMaxRows(limit + 1); }
                 catch (SQLFeatureNotSupportedException ex) { if (!session.engine.importedDriver()) throw ex; }
             }
             session.queryTimeout(statement);
             if (preview) streamRows(statement);
+            session.checkCancelled();
             if (sqlite) try (var result = statement.executeQuery(sql)) { return rows.records(result, limit); }
             if (!statement.execute(sql)) return new QueryResult(List.of(), List.of(), false, statement.getLargeUpdateCount());
             try (var result = statement.getResultSet()) { return rows.records(result, limit); }
@@ -153,7 +155,8 @@ final class Grid {
         if (page.includeCellFlags) reserved += 4 + (maySnapshot ? page.size * columns : 0);
         if (page.includeMutations) reserved += 9 + edits.insertColumns.length + (edits.mayDelete ? page.size : 0);
         String browseSQL = deleteTokens == null ? query.sql : "SELECT " + edits.deleteToken + ", " + query.sql.substring(7);
-        try (var statement = session.prepared(browseSQL)) {
+        try (var tracked = session.trackStatement(session.prepared(browseSQL))) {
+            var statement = tracked.statement();
             streamRows(statement);
             int parameter = 1;
             for (Object value : query.bindings) values.bind(statement, parameter++, value);
@@ -161,6 +164,7 @@ final class Grid {
                 statement.setInt(parameter++, page.size + 1);
                 statement.setInt(parameter, page.offset);
             }
+            session.checkCancelled();
             try (var resultSet = statement.executeQuery()) {
                 QueryResult result = rows.records(resultSet, page.size, reserved, maySnapshot ? completeCells : null, deleteTokens);
                 return new PageRows(result, completeCells, deleteTokens);

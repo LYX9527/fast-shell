@@ -1,6 +1,1079 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "已取消此步。之前的结果仍可用于继续分析。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This step was cancelled. Earlier results are still available for follow-up."
+          }
+        }
+      }
+    },
+    "连接已结束，此步未完成。已有结果已保留。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The connection ended before this step finished. Earlier results are retained."
+          }
+        }
+      }
+    },
+    "AI 服务已更改，此步未完成。已有对话已保留。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The AI service changed before this step finished. The conversation is retained."
+          }
+        }
+      }
+    },
+    "已切换对话，此步未完成。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This step did not finish before switching conversations."
+          }
+        }
+      }
+    },
+    "此步已中断。可根据已有结果继续分析。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This step was interrupted. You can continue using the available results."
+          }
+        }
+      }
+    },
+    "无法读取终端助手的本地对话历史。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read the terminal assistant’s local conversation history."
+          }
+        }
+      }
+    },
+    "无法保存终端助手的本地对话历史。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not save the terminal assistant’s local conversation history."
+          }
+        }
+      }
+    },
+    "对话历史已在其他窗口更改。请从历史记录重新打开，或新建对话。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This conversation changed in another window. Reopen it from history or start a new conversation."
+          }
+        }
+      }
+    },
+    "此对话超过本地存储上限。请新建对话以保存后续消息。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This conversation exceeds its local storage limit. Start a new conversation to save subsequent messages."
+          }
+        }
+      }
+    },
+    "对话历史": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation history"
+          }
+        }
+      }
+    },
+    "续聊会使用发给当前 AI 服务的近期对话和已批准的结果，不会重新发送终端片段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow-ups use recent conversation and approved results from this AI service. Terminal excerpts are not resent."
+          }
+        }
+      }
+    },
+    "终端助手对话历史": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal assistant history"
+          }
+        }
+      }
+    },
+    "对话仅在这台 Mac 上保存。关闭连接后，你仍可在这里查找或删除历史对话。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation history stays on this Mac. You can find or delete conversations here after closing the connection."
+          }
+        }
+      }
+    },
+    "管理对话历史…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage conversation history…"
+          }
+        }
+      }
+    },
+    "搜索连接、问题或命令": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search connections, questions, or commands"
+          }
+        }
+      }
+    },
+    "没有匹配的对话。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching conversations."
+          }
+        }
+      }
+    },
+    "选择一条对话查看详情。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a conversation to see its details."
+          }
+        }
+      }
+    },
+    "删除对话…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete conversation…"
+          }
+        }
+      }
+    },
+    "继续此对话": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue this conversation"
+          }
+        }
+      }
+    },
+    "删除这条对话？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete this conversation?"
+          }
+        }
+      }
+    },
+    "删除对话": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete conversation"
+          }
+        }
+      }
+    },
+    "此操作不可撤销，只删除对话历史，不会修改命令审计。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This cannot be undone. It deletes conversation history only, not the command audit."
+          }
+        }
+      }
+    },
+    "无法重新打开这条对话。请检查它是否仍在历史记录中。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not reopen this conversation. Check whether it is still in history."
+          }
+        }
+      }
+    },
+    "无法删除对话。请检查本地存储权限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not delete the conversation. Check local storage permissions."
+          }
+        }
+      }
+    },
+    "请求批准": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request approval"
+          }
+        }
+      }
+    },
+    "帮我批准": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review before approval"
+          }
+        }
+      }
+    },
+    "审查建议批准 · 等待确认": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review recommends approval · Awaiting confirmation"
+          }
+        }
+      }
+    },
+    "审查要求确认 · 等待确认": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review flagged a concern · Awaiting confirmation"
+          }
+        }
+      }
+    },
+    "审查未完成 · 等待确认": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review unavailable · Awaiting confirmation"
+          }
+        }
+      }
+    },
+    "等待你的批准": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Awaiting your approval"
+          }
+        }
+      }
+    },
+    "确认执行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm and run"
+          }
+        }
+      }
+    },
+    "风险：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risk: %@"
+          }
+        }
+      }
+    },
+    "命令先经独立审查，再由你逐条确认。审查会发送命令、连接信息及最近步骤；审计只保存在本机。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An independent review precedes your confirmation. The reviewer receives the command, connection details, and recent steps. The audit stays on this Mac."
+          }
+        }
+      }
+    },
+    "终端命令审计写入失败。请检查本地存储权限和可用空间。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not write the terminal command audit. Check local storage permissions and free space."
+          }
+        }
+      }
+    },
+    "无法保存命令审计记录，未启动执行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not save the command audit. The command was not started."
+          }
+        }
+      }
+    },
+    "FastShell 不会上传诊断日志。普通诊断不记录连接凭据、终端内容、SQL 或 AI 请求与响应。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FastShell does not upload diagnostic logs. General diagnostics do not record credentials, terminal content, SQL, or AI requests and responses."
+          }
+        }
+      }
+    },
+    "普通诊断日志共用 50 MB 上限，达到上限前会清理最旧的普通诊断日志。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "General diagnostics share a 50 MB limit. The oldest general diagnostic logs are removed as space is needed."
+          }
+        }
+      }
+    },
+    "终端命令审计": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal command audit"
+          }
+        }
+      }
+    },
+    "终端助手的命令、送审信息和输出会完整或按已标注的捕获范围保存在本机，可能包含敏感数据。普通诊断日志的开关和清理不影响命令审计。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal assistant commands, review inputs, and captured output are kept on this Mac, with omissions marked. They may contain sensitive data. General diagnostic settings and clearing do not affect the audit."
+          }
+        }
+      }
+    },
+    "本次运行曾发生终端命令审计写入失败。请检查本地存储权限和可用空间。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A terminal command audit write failed during this run. Check local storage permissions and free space."
+          }
+        }
+      }
+    },
+    "检索终端命令审计…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search terminal command audit…"
+          }
+        }
+      }
+    },
+    "命令关键词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command keyword"
+          }
+        }
+      }
+    },
+    "审查结论": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review decision"
+          }
+        }
+      }
+    },
+    "起始日期": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start date"
+          }
+        }
+      }
+    },
+    "检索": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search"
+          }
+        }
+      }
+    },
+    "没有匹配的命令。请调整筛选条件后再检索。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching commands. Adjust the filters and search again."
+          }
+        }
+      }
+    },
+    "找到 %lld 条命令。预览最新 30 条；导出包含全部匹配命令的完整记录。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Found %lld commands. The preview shows the latest 30; the export includes complete records for every match."
+          }
+        }
+      }
+    },
+    "按日期、审查结论或命令关键词查找记录。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search by date, review decision, or command keyword."
+          }
+        }
+      }
+    },
+    "已保存审计文件，未上传。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audit file saved. Nothing was uploaded."
+          }
+        }
+      }
+    },
+    "导出匹配记录…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export matching records…"
+          }
+        }
+      }
+    },
+    "审计文件可能包含敏感信息。请选择新文件，不会覆盖现有文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The audit may contain sensitive information. Choose a new file; existing files are not overwritten."
+          }
+        }
+      }
+    },
+    "无法读取或导出审计记录。请检查文件权限；导出时请选择新文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read or export the audit. Check permissions and choose a new file when exporting."
+          }
+        }
+      }
+    },
+    "数据库工作进程繁忙。请稍后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The database worker is busy. Try again shortly."
+          }
+        }
+      }
+    },
+    "取消查询": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel query"
+          }
+        }
+      }
+    },
+    "已取消查询。已提交到数据库的操作不会自动回滚。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Query cancelled. Operations already committed to the database are not rolled back automatically."
+          }
+        }
+      }
+    },
+    "%@：未确认可读取的 InnoDB 字段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: no eligible InnoDB columns were confirmed."
+          }
+        }
+      }
+    },
+    "%@：未能完成本次字段分析，继续使用现有证据。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: column analysis did not complete. Continuing with the available evidence."
+          }
+        }
+      }
+    },
+    "%@：本地分析 %lld 行、%lld 个字段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: analyzed %lld rows and %lld columns locally."
+          }
+        }
+      }
+    },
+    "允许按需只读分析数据": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow on-demand read-only data analysis"
+          }
+        }
+      }
+    },
+    "发送需求、方言及相关表列结构；启用只读分析时可发送定性结果。不发送数据行、精确统计、旧 SQL、地址或凭据。注释默认不发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends your request, SQL dialect, and relevant table and column structure. Read-only analysis can share qualitative findings. Never sends rows, exact statistics, previous SQL, addresses, or credentials. Comments are off by default."
+          }
+        }
+      }
+    },
+    "只读分析 %lld 个字段；原始行与精确统计留在本机。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Analyze %lld columns read-only. Raw rows and exact statistics stay local."
+          }
+        }
+      }
+    },
+    "按需分析字段数据": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Analyze relevant columns on demand"
+          }
+        }
+      }
+    },
+    "本次只读分析覆盖部分行，不能代表整张表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This read-only analysis covered some rows, not the entire table."
+          }
+        }
+      }
+    },
+    "模型可按需检查相关字段、加深分析。原始行和精确统计留在本机；模型仅收到 NULL、取值变化和正负等定性结果。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model can inspect relevant columns and request a deeper analysis. Raw rows and exact statistics stay local. The model receives only qualitative findings such as NULLs, variation, and numeric signs."
+          }
+        }
+      }
+    },
+    "成功状态来自已声明的枚举、明确的列注释或你提供的条件；未根据采样推断。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Success status comes from a declared enum, an explicit column comment, or your input. It was not inferred from samples."
+          }
+        }
+      }
+    },
+    "本地只读采样": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local read-only sampling"
+          }
+        }
+      }
+    },
+    "按标识符和可用的结构线索排序，不要求注释。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ranked by identifiers and available schema clues; comments are not required."
+          }
+        }
+      }
+    },
+    "已取得 %lld 张候选表的列名、类型或键线索；完整结构另行核对。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Found column, type, or key clues for %lld candidate tables. Full schemas are verified separately."
+          }
+        }
+      }
+    },
+    "结构线索达到扫描上限，可能不完整。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schema clues may be incomplete because the scan reached its limit."
+          }
+        }
+      }
+    },
+    "未能读取结构线索，继续使用目录中的表名。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read schema clues. Continuing with table names from the catalog."
+          }
+        }
+      }
+    },
+    "已将 %lld 张已声明外键指向的表加入下一轮候选。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added %lld tables referenced by declared foreign keys to the next round of candidates."
+          }
+        }
+      }
+    },
+    "本次请求省略候选表的结构线索，以控制发送大小。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Omitted candidate schema clues to keep this request within its size limit."
+          }
+        }
+      }
+    },
+    "每表最多读取 5 行、4 个适用字段；只在本机校验，不发送行或统计。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reads up to 5 rows and 4 eligible fields per table. Validation stays on this device; neither rows nor statistics are sent."
+          }
+        }
+      }
+    },
+    "未启用本地采样。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local sampling is turned off."
+          }
+        }
+      }
+    },
+    "%@：草稿未引用适合采样的字段，未读取行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: The draft uses no eligible fields. No rows were read."
+          }
+        }
+      }
+    },
+    "%@：采样未完成，仍可查看草稿。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: Sampling did not finish. The draft is still available."
+          }
+        }
+      }
+    },
+    "%@：未确认可采样的 InnoDB 字段，未读取行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: No eligible InnoDB fields were verified. No rows were read."
+          }
+        }
+      }
+    },
+    "%@：本地采样 %lld 行、%lld 个字段；样本不代表整张表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: Sampled %2$lld rows and %3$lld fields locally. This sample does not represent the whole table."
+          }
+        }
+      }
+    },
+    "%@：%lld 个 NULL，%lld 种非空样本值或日期桶。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: %2$lld NULLs and %3$lld distinct non-null sample values or date buckets."
+          }
+        }
+      }
+    },
+    "已用样本核对筛选或聚合的 NULL 风险；未更改 SQL 或推断业务编码。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checked whether NULLs in the sample could affect filters or aggregates. No SQL was changed and no business codes were inferred."
+          }
+        }
+      }
+    },
+    "%@ 在样本中全为 NULL；请核对该筛选或聚合是否符合预期。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ is NULL in every sampled row. Check whether this filter or aggregate behaves as intended."
+          }
+        }
+      }
+    },
+    "%@ 在样本中含 NULL；该筛选或聚合可能会忽略这些行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ has NULLs in the sample. This filter or aggregate may ignore those rows."
+          }
+        }
+      }
+    },
+    "允许少量本地只读采样": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow a small local read-only sample"
+          }
+        }
+      }
+    },
+    "仅采样草稿引用的适用字段，每表最多 5 行、4 个字段。采样行与统计均不发送给模型。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Samples only eligible fields used in the draft, up to 5 rows and 4 fields per table. Neither sample rows nor statistics are sent to the model."
+          }
+        }
+      }
+    },
+    "发送需求、方言和有限的表名、列名、类型与键结构。不发送数据行、采样统计、旧 SQL、数据库地址或连接凭据。注释可能含内部信息，默认不发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends your request, SQL dialect, and a limited set of table names, column names, types, and keys. Data rows, sample statistics, previous SQL, database addresses, and credentials are not sent. Comments can contain internal information and are not sent by default."
+          }
+        }
+      }
+    },
+    "MySQL 支持同库联表草稿，不执行生成的查询或 DDL。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MySQL supports joins within the current database. Generated queries and DDL are not executed."
+          }
+        }
+      }
+    },
+    "生成的 SQL 未执行。助手只做了本地只读采样。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The generated SQL was not run. The assistant only took a local read-only sample."
+          }
+        }
+      }
+    },
+    "已生成草稿，未执行生成的 SQL。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draft generated. The generated SQL was not run."
+          }
+        }
+      }
+    },
+    "最多可同时连接 10 个数据库。请先断开一个，再重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can connect to up to 10 databases at once. Disconnect one and try again."
+          }
+        }
+      }
+    },
+    "最多可同时连接 5 个 RDP 远程桌面。请先断开一个，再重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can connect to up to 5 RDP desktops at once. Disconnect one and try again."
+          }
+        }
+      }
+    },
+    "附加终端片段": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attach terminal excerpt"
+          }
+        }
+      }
+    },
+    "终端助手": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal Assistant"
+          }
+        }
+      }
+    },
+    "新对话": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New conversation"
+          }
+        }
+      }
+    },
+    "本轮包含已审阅的终端片段，不随下轮重发。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This turn includes a reviewed terminal excerpt. It won't be sent again in later turns."
+          }
+        }
+      }
+    },
+    "本轮已取消。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This turn was cancelled."
+          }
+        }
+      }
+    },
+    "收起终端片段": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse terminal excerpt"
+          }
+        }
+      }
+    },
+    "审阅终端片段": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review terminal excerpt"
+          }
+        }
+      }
+    },
+    "移除终端片段": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove terminal excerpt"
+          }
+        }
+      }
+    },
+    "发送前请核对片段内容；其中可能含有敏感信息。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the excerpt before sending; it may contain sensitive information."
+          }
+        }
+      }
+    },
+    "当前接收不到可用的终端片段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No usable terminal excerpt is available."
+          }
+        }
+      }
+    },
+    "发送问题、系统概况和最近对话。终端输出仅在附加后发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends your question, system summary, and recent conversation. Terminal output is sent only when attached."
+          }
+        }
+      }
+    },
+    "询问当前终端": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask about this terminal"
+          }
+        }
+      }
+    },
+    "附加可见输出": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attach visible output"
+          }
+        }
+      }
+    },
+    "已忽略传输层不支持的请求头。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Headers not supported by the HTTP transport were skipped."
+          }
+        }
+      }
+    },
+    "受支持的请求头、参数和正文会保留原值。导入后将在此 Mac 上以明文保存，其中可能含有凭据。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supported headers, parameters, and bodies keep their original values. Importing saves them in plain text on this Mac, and they may contain credentials."
+          }
+        }
+      }
+    },
+    "请求保存在此 Mac。直接填写的值以明文保存，选中的上传文件不会随请求保存。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This request is saved on this Mac. Values entered directly are saved in plain text. Selected upload files aren't saved with the request."
+          }
+        }
+      }
+    },
+    "此请求可能包含凭据或其他隐私信息。仍可保存，也可以改用钥匙串环境变量。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This request may contain credentials or other private information. You can still save it or use Keychain-backed environment variables instead."
+          }
+        }
+      }
+    },
+    "%lld / %lld": {
+      "shouldTranslate": false
+    },
     "只查已选表，不寻找关联表": {
       "localizations": {
         "en": {
@@ -90,45 +1163,134 @@
       "comment": "Staged database SQL assistant"
     },
     "成功状态来自已声明的枚举、明确的列注释或你提供的条件；未读取业务行。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The success code comes from the declared enum, an explicit column comment, or your request. No data rows were read." } } }
-    },
-    "待核对的关联（未声明外键）：%@ %@": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Relationship to verify (no declared foreign key): %@ %@" } } }
-    },
-    "此草稿含未声明外键的候选关联。运行前请核对 JOIN 条件。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "This draft uses a suggested relationship without a declared foreign key. Check the JOIN before running it." } } }
-    },
-    "已发现可识别的状态字段，但模型仍未给出有效筛选。可明确指定使用 %@ 后重试。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "A success field was identified, but the model did not provide a valid filter. Ask it to use %@ and try again." } } }
-    },
-    "未发现 %@ 的成功编码。请在需求里补充此字段等于哪个实际值，不会猜测数字含义。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No success code was found for %@. Add its actual success value to your request. The assistant won't guess what a number means." } } }
-    },
-    "未发现可确认的成功编码。候选状态字段：%@。请补充具体字段及成功值。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No success code could be verified. Candidate status fields: %@. Specify the field and its success value." } } }
-    },
-    "有明确成功编码：%@.%@": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Success code identified: %@.%@" } } }
-    },
-    "另有 %lld 条候选关联，须在执行草稿前核对。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Suggested relationships to review before running the draft: %lld." } } }
-    },
-    "已有明确的成功编码，重新规划状态筛选。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "A success code is available. Retrying the status filter." } } }
-    },
-    "校验表列、外键或待核对关联，以及筛选、分组、排序和行数。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Validate tables, columns, declared or suggested relationships, filters, grouping, sorting, and row count." } } }
-    },
-    "近一月按数据库当前日期计算，含今天。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The past-month range uses the database date and includes today."
+            "value": "The success code comes from the declared enum, an explicit column comment, or your request. No data rows were read."
           }
         }
-      },
-      "comment": "Staged database SQL assistant"
+      }
+    },
+    "待核对的关联（未声明外键）：%@ %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relationship to verify (no declared foreign key): %@ %@"
+          }
+        }
+      }
+    },
+    "此草稿含未声明外键的候选关联。运行前请核对 JOIN 条件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This draft uses a suggested relationship without a declared foreign key. Check the JOIN before running it."
+          }
+        }
+      }
+    },
+    "已发现可识别的状态字段，但模型仍未给出有效筛选。可明确指定使用 %@ 后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A success field was identified, but the model did not provide a valid filter. Ask it to use %@ and try again."
+          }
+        }
+      }
+    },
+    "未发现 %@ 的成功编码。请在需求里补充此字段等于哪个实际值，不会猜测数字含义。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No success code was found for %@. Add its actual success value to your request. The assistant won't guess what a number means."
+          }
+        }
+      }
+    },
+    "未发现可确认的成功编码。候选状态字段：%@。请补充具体字段及成功值。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No success code could be verified. Candidate status fields: %@. Specify the field and its success value."
+          }
+        }
+      }
+    },
+    "有明确成功编码：%@.%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Success code identified: %@.%@"
+          }
+        }
+      }
+    },
+    "另有 %lld 条候选关联，须在执行草稿前核对。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggested relationships to review before running the draft: %lld."
+          }
+        }
+      }
+    },
+    "已有明确的成功编码，重新规划状态筛选。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A success code is available. Retrying the status filter."
+          }
+        }
+      }
+    },
+    "校验表列、外键或待核对关联，以及筛选、分组、排序和行数。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Validate tables, columns, declared or suggested relationships, filters, grouping, sorting, and row count."
+          }
+        }
+      }
+    },
+    "时间字段：%@。范围见 SQL 草稿，按数据库会话时区计算。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time field: %@. See the SQL draft for the range, which uses the database session time zone."
+          }
+        }
+      }
+    },
+    "重新核对筛选条件，不采用上次未通过的方案。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rechecking the filters without using the previous rejected plan."
+          }
+        }
+      }
+    },
+    "模型返回的时间范围或日期字段无效，未生成草稿。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model returned an invalid time range or date field. No draft was generated."
+          }
+        }
+      }
     },
     "没有足够信息确认业务表。请补充表名、业务术语或字段。": {
       "localizations": {
@@ -2110,17 +3272,6 @@
       },
       "comment": "Feature areas: settings"
     },
-    "终端用 /ai 生成命令建议，数据库查询页可生成 SQL 草稿；两者都不会自动执行。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use /ai for terminal command suggestions or generate a SQL draft in a database query tab. Neither runs automatically."
-          }
-        }
-      },
-      "comment": "Feature areas: settings"
-    },
     "移除模型服务内容？": {
       "localizations": {
         "en": {
@@ -2396,17 +3547,6 @@
       },
       "comment": "Feature areas: settings"
     },
-    "在已启用集成的 Bash 中键入 /ai，可生成命令建议；数据库查询页可生成 SQL 草稿。两者都不会自动执行。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Type /ai in an integrated Bash session for command suggestions, or draft SQL in a database query tab. Neither runs automatically."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
     "生成配置已就绪：%@ · %@。": {
       "localizations": {
         "en": {
@@ -2517,127 +3657,6 @@
       },
       "comment": "Feature areas: terminal, settings"
     },
-    "本地 AI": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local AI"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "↩ 审阅 · Esc 取消": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Return to review · Esc to cancel"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "提示符已更改，未填入草稿。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The prompt changed. Nothing was filled in."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "已填入终端，未运行。请核对后再手动按回车。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Filled in, not run. Review the command before pressing Return."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "用 AI 修正": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fix with AI"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "Bash 提示符建议": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bash prompt suggestions"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "此 Bash 会话已启用建议": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Suggestions are on in this Bash session"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "在当前 Bash 提示符启用建议": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enable suggestions at this Bash prompt"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "此 Bash 会话已启用建议。直接在终端键入 /ai；不会自动运行建议。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Suggestions are on in this Bash session. Type /ai in the terminal. Suggestions never run automatically."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "关闭此会话的建议": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Turn Off Suggestions for This Session"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "点选只填入当前终端，不执行。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose a suggestion to fill the current terminal without running it."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
     "请开启 AI，并为默认服务保存所需密钥和模型 ID。仅测试连接不会启用生成。": {
       "localizations": {
         "en": {
@@ -2660,50 +3679,6 @@
       },
       "comment": "Feature areas: terminal, settings"
     },
-    "提示符或 AI 设置已更改。请重新审阅请求。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The prompt or AI settings changed. Review your request again."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "路径不存在": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Path not found"
-          }
-        }
-      },
-      "comment": "Terminal error annotation"
-    },
-    "命令未找到": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Command not found"
-          }
-        }
-      },
-      "comment": "Terminal error annotation"
-    },
-    "是否修正为 %@？": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Correct to %@?"
-          }
-        }
-      },
-      "comment": "Terminal error annotation"
-    },
     "是": {
       "localizations": {
         "en": {
@@ -2721,39 +3696,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "No"
-          }
-        }
-      },
-      "comment": "Terminal error annotation"
-    },
-    "用 AI 分析此错误": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Analyze this error with AI"
-          }
-        }
-      },
-      "comment": "Terminal error annotation"
-    },
-    "当前提示符不可安全填入；可复制建议。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The prompt cannot be filled safely. You can copy the suggestion."
-          }
-        }
-      },
-      "comment": "Terminal error annotation"
-    },
-    "复制建议": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy Suggestion"
           }
         }
       },
@@ -2924,17 +3866,6 @@
       },
       "comment": "AI generation readiness and model selection"
     },
-    "开关控制 AI 草稿和排障。新建服务、保存和设为默认都不会联网。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The switch controls AI drafts and troubleshooting. Adding, saving, or setting a default service does not connect to the network."
-          }
-        }
-      },
-      "comment": "AI provider management"
-    },
     "添加供应商": {
       "localizations": {
         "en": {
@@ -3056,240 +3987,35 @@
       },
       "comment": "AI provider management"
     },
-    "自动分析终端错误": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Automatically analyze terminal errors"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "本机建议优先。未授权时，终端错误不会发送给 AI 服务。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local suggestions come first. Terminal errors are not sent to an AI service without your permission."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "本次运行已授权：%@ · %@。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Allowed until you quit: %1$@ · %2$@."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "允许自动发送错误类型？": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Allow sending error categories automatically?"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "仅发送固定指令和错误类型：命令未找到、目录不存在或列表路径不存在。不发送终端输出、命令或参数、路径、SSH 凭据、主机、历史或环境。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Only fixed instructions and an error category are sent: command not found, directory not found, or listing path not found. No terminal output, commands, arguments, paths, SSH credentials, host details, history, or environment variables are sent."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "无需逐条确认。可随时在这里关闭；退出应用或更改 AI 配置后需重新授权。关闭无法撤回已发出的请求。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No per-error confirmation. Turn this off here at any time. Quitting or changing AI settings ends permission. Turning it off cannot recall requests already sent."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "尚未核验 Bash 提示符。终端仍正常工作，建议和 /ai 不会接管输入。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Bash prompt has been verified. The terminal still works, and neither suggestions nor /ai intercept input."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "要重新打开这个标签页以启用 Bash 建议吗？当前 Shell、前台任务和转发会断开。SSH 会重新连接并按现有规则验证主机和身份。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reopen this tab to enable Bash suggestions? The current shell, foreground jobs, and forwarding will disconnect. SSH reconnects with the usual host and identity checks."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "新会话启动交互式 Bash 并读取登录配置，不会修改配置文件或向终端输入脚本。核验提示符后才启用建议和 /ai。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The new session starts interactive Bash and reads login profiles. FastShell does not modify profiles or type scripts into the terminal. Suggestions and /ai start only after a prompt is verified."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "↩ 生成 · Esc 取消": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "↩ Generate · Esc Cancel"}}}
-    },
-    "当前终端环境：%@": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Current terminal: %@"}}}
-    },
     "未知系统": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Unknown operating system"}}}
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unknown operating system"
+          }
+        }
+      }
     },
     "未检测到 Homebrew": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Homebrew not detected"}}}
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew not detected"
+          }
+        }
+      }
     },
     "检测到 Homebrew": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Homebrew detected"}}}
-    },
-    "安装草稿使用当前软件源；软件源版本可能不是 Caddy 上游最新版。请先检查可用版本。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "This draft uses your configured package source. Its version may differ from the latest Caddy release. Check the available version first."}}}
-    },
-    "由本机生成，未请求模型。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Generated on this Mac without contacting the AI provider."}}}
-    },
-    "填入终端": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Fill prompt"}}}
-    },
-    "Caddy 官方安装说明": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Official Caddy installation guide"}}}
-    },
-    "无法确认安装环境，未提供安装命令。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "No install command could be verified for this environment."}}}
-    },
-    "当前提示符未核验；可以复制草稿，不会发往终端。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The shell prompt is unverified. You can copy drafts; FastShell will not send them to the terminal."}}}
-    },
-    "生成只使用你的需求和上方系统信息，不发送终端输出、历史、主机名或环境变量。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Suggestions use your request and the system details above, not terminal output, history, hostnames, or environment variables."}}}
-    },
-    "例如：帮我安装最新的 Caddy。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "For example: Help me install the latest Caddy."}}}
-    },
-    "终端排障": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Terminal troubleshooting"}}}
-    },
-    "仅向当前 AI 服务发送预设分类和固定指令，不发送命令、输出或退出码。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Only a preset category and fixed instructions are sent to your current AI service. Commands, output, and exit codes are not sent."}}}
-    },
-    "这条命令的排障分类已不可用，未发送请求。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The troubleshooting category for this command is no longer available. Nothing was sent."}}}
-    },
-    "AI 尚未就绪，未发送请求。请在「设置 → AI」检查默认服务。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "AI isn’t ready. Nothing was sent. Check your default service in Settings → AI."}}}
-    },
-    "命令正常退出": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Command exited successfully"}}}
-    },
-    "命令失败，原因未知": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Command failed for an unknown reason"}}}
-    },
-    "目录不存在": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Directory not found"}}}
-    },
-    "列表路径不存在": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Path to list not found"}}}
-    },
-    "本地 AI 输入已暂停。按 Esc 取消后返回终端。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Local AI input is paused. Press Esc to cancel and return to the terminal."}}}
-    },
-    "AI 设置已更改，排障已停止。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "AI settings changed. Troubleshooting stopped."}}}
-    },
-    "AI 只提供排障建议，不会执行命令。": {
-      "localizations": {"en": {"stringUnit": {"state": "translated", "value": "AI suggests what to check. It does not run commands."}}}
-    },
-    "帮我解决": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Help me fix this"
-          }
-        }
-      },
-      "comment": "Explicit terminal error troubleshooting action"
-    },
-    "使用 AI 时仅发送错误类别，不发送命令、路径或终端输出。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "If AI is used, only the error category is sent. Commands, paths, and terminal output stay on this device."
-          }
-        }
-      },
-      "comment": "Terminal error troubleshooting privacy hint"
-    },
-    "本机排障": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local troubleshooting"
+            "value": "Homebrew detected"
           }
         }
       }
-    },
-    "请检查路径拼写，或用 pwd 确认当前目录。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Check the path spelling or use pwd to see your current directory."
-          }
-        }
-      }
-    },
-    "AI 排障": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AI troubleshooting"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "这是排障草稿，不是对原命令的修正。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A troubleshooting draft, not a correction to the original command."
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
     },
     "AI 分析中…": {
       "localizations": {
@@ -3297,61 +4023,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "AI is analyzing…"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "AI 暂无建议": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No AI suggestion"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "AI 已限流": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AI rate limit reached"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "AI 分析失败": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AI analysis failed"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "尚未核验 Bash 提示符": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bash prompt not verified"
-          }
-        }
-      },
-      "comment": "Feature areas: terminal, settings"
-    },
-    "重新打开会话以启用 Bash 建议": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reopen the session to enable Bash suggestions"
           }
         }
       },
@@ -3785,169 +4456,6 @@
         }
       },
       "comment": "Feature areas: settings"
-    },
-    "打开终端命令行": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Terminal Command Line"
-          }
-        }
-      },
-      "comment": "Feature areas: ssh-terminal"
-    },
-    "关闭终端命令行": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close Terminal Command Line"
-          }
-        }
-      },
-      "comment": "Feature areas: ssh-terminal"
-    },
-    "终端命令行": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Terminal Command Line"
-          }
-        }
-      },
-      "comment": "Feature areas: ssh-terminal"
-    },
-    "输入命令": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter a command"
-          }
-        }
-      },
-      "comment": "Feature areas: ssh-terminal"
-    },
-    "建议修正": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Suggested correction"
-          }
-        }
-      },
-      "comment": "Feature areas: ssh-terminal"
-    },
-    "本机补全": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local completion"
-          }
-        }
-      },
-      "comment": "Feature areas: ssh-terminal"
-    },
-    "填入命令行，不运行": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fill the command line without running it"
-          }
-        }
-      },
-      "comment": "Feature areas: ssh-terminal"
-    },
-    "命令只在本标签的内存中用于补全。以空格开头可跳过记录。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Commands stay in this tab’s memory for completion. Start with a space to skip history."
-          }
-        }
-      },
-      "comment": "Feature areas: ssh-terminal"
-    },
-    "命令须为不含控制字符的单行文本（最多 4096 字节）。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use one line of text without control characters (up to 4,096 bytes)."
-          }
-        }
-      },
-      "comment": "Feature areas: ssh-terminal"
-    },
-    "输入 /ai 加需求以审阅并生成建议。普通命令只在本标签内存中用于补全；以空格开头可跳过记录。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Enter /ai followed by your request to review and generate suggestions. Regular commands are remembered only in this tab; start with a space to skip history." } } }
-    },
-    "审阅 AI 请求": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Review AI Request" } } }
-    },
-    "已填入 AI 草稿，未运行。请核对命令，再点「运行」。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "AI draft inserted, not run. Review the command before clicking Run." } } }
-    },
-    "AI 服务设置已更改。请重新审阅请求。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "AI service settings changed. Review the request again." } } }
-    },
-    "请在「设置 → AI」启用 AI。请求未发送。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Enable AI in Settings → AI. Your request was not sent." } } }
-    },
-    "请在「设置 → AI」保存默认服务、所需密钥和模型 ID。请求未发送。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Save a default service, any required key, and a model ID in Settings → AI. Your request was not sent." } } }
-    },
-    "AI 命令建议": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "AI Command Suggestions" } } }
-    },
-    "没有适用的只读命令建议。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No matching read-only command suggestions." } } }
-    },
-    "点选只填入输入框，不会运行。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Choosing a suggestion fills the input without running it." } } }
-    },
-    "正在生成命令建议…": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Generating command suggestions…" } } }
-    },
-    "只发送下方内容和固定生成指令；不会自动附带终端输出、历史、主机或环境变量。请先移除敏感信息。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Only the text below and fixed instructions are sent. Terminal output, history, host and environment variables are never attached automatically. Remove anything sensitive." } } }
-    },
-    "要发送的需求": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Request to send" } } }
-    },
-    "仅生成常用只读命令；需求限 2048 字节。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Common read-only commands only. Limit: 2,048 bytes." } } }
-    },
-    "发送并生成": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Send and Generate" } } }
-    },
-    "AI 命令尚未启用。请求未发送。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AI commands are not enabled. Nothing was sent."
-          }
-        }
-      },
-      "comment": "Feature areas: ssh-terminal"
-    },
-    "请先让终端回到空白 Shell 提示符，或直接在终端中输入。命令未发送。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Return to an empty shell prompt or type directly in the terminal. The command wasn’t sent."
-          }
-        }
-      },
-      "comment": "Feature areas: ssh-terminal"
     },
     "正在加载更多对象": {
       "localizations": {
@@ -42182,6 +42690,786 @@
     },
     "＋": {
       "shouldTranslate": false
+    },
+    "仅建议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggestions only"
+          }
+        }
+      }
+    },
+    "允许一次": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow once"
+          }
+        }
+      }
+    },
+    "关闭助手、切换连接或新建对话后需重新授权。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close the assistant, switch connections, or start a new chat to revoke access."
+          }
+        }
+      }
+    },
+    "只读检查，结果留在本机，不发送给 AI。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only. Results stay on this Mac and are not sent to AI."
+          }
+        }
+      }
+    },
+    "命令草稿 · 未执行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command draft · Not run"
+          }
+        }
+      }
+    },
+    "审批模式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approval mode"
+          }
+        }
+      }
+    },
+    "展开容器列表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show all containers"
+          }
+        }
+      }
+    },
+    "已列出 %lld 个运行中的容器。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running containers listed: %lld."
+          }
+        }
+      }
+    },
+    "已扫描的部分未发现运行中的容器。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No running containers were found in the portion scanned."
+          }
+        }
+      }
+    },
+    "待审批 · 当前 SSH：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approval required · Current SSH: %@"
+          }
+        }
+      }
+    },
+    "扫描达到上限，以下仅为已扫描到的结果。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan limit reached. These results may be incomplete."
+          }
+        }
+      }
+    },
+    "拒绝": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deny"
+          }
+        }
+      }
+    },
+    "收起容器列表": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show fewer containers"
+          }
+        }
+      }
+    },
+    "无法读取 Docker 容器。请确认 Docker 正在运行且此 SSH 用户有访问权限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not list Docker containers. Check that Docker is running and this SSH user has access."
+          }
+        }
+      }
+    },
+    "未发现运行中的容器。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No running containers found."
+          }
+        }
+      }
+    },
+    "未授权，未执行检查。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not approved. No check was run."
+          }
+        }
+      }
+    },
+    "本连接允许此项检查": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow this check on this connection"
+          }
+        }
+      }
+    },
+    "查看运行中的 Docker 容器": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "List running Docker containers"
+          }
+        }
+      }
+    },
+    "正在检查 Docker 容器…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking Docker containers…"
+          }
+        }
+      }
+    },
+    "等待批准": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Awaiting approval"
+          }
+        }
+      }
+    },
+    "询问当前环境、解释终端输出，或检查当前 SSH 连接中的 Docker 容器。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask about this environment, interpret terminal output, or check Docker containers on the current SSH connection."
+          }
+        }
+      }
+    },
+    "连接内只读": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection read-only"
+          }
+        }
+      }
+    },
+    "连接或配置已变化，检查已失效。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This check is no longer valid because the connection or configuration changed."
+          }
+        }
+      }
+    },
+    "逐项询问": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask each time"
+          }
+        }
+      }
+    },
+    "开关控制终端助手和 AI 草稿。新建服务、保存和设为默认都不会联网。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This switch controls the terminal assistant and AI drafts. Adding, saving, and setting a service as default do not use the network."
+          }
+        }
+      }
+    },
+    "已授权只读项": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scoped read access"
+          }
+        }
+      }
+    },
+    "运行排障命令": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run troubleshooting command"
+          }
+        }
+      }
+    },
+    "描述你遇到的问题。助手会提出检查，在获准后执行，并根据结果继续排查。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Describe the problem. The assistant proposes checks, runs them with approval, and uses the results to investigate."
+          }
+        }
+      }
+    },
+    "第 %lld 步": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Step %lld"
+          }
+        }
+      }
+    },
+    "此步发送了已附加或共享的左侧终端片段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This step sent the attached or shared terminal excerpt."
+          }
+        }
+      }
+    },
+    "待审批 · 本机 Mac": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approval required · This Mac"
+          }
+        }
+      }
+    },
+    "审查 Agent 要求确认": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Review agent requests confirmation" } }
+      }
+    },
+    "审查未发现额外风险；当前模式要求逐项确认。": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Review found no additional risk. The current mode requires confirmation for each command." } }
+      }
+    },
+    "审查未发现额外风险；此命令不在当前连接的自动执行范围内。": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Review found no additional risk. This command is outside the current connection’s automatic execution scope." } }
+      }
+    },
+    "在 SSH 默认目录单独执行，不继承左侧终端的目录或输入。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runs separately in the SSH default directory, without the terminal’s working directory or input."
+          }
+        }
+      }
+    },
+    "在本机用户主目录单独执行，不继承左侧终端的目录或输入。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runs separately in your Mac home directory, without the terminal’s working directory or input."
+          }
+        }
+      }
+    },
+    "正在独立审查命令…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Independently reviewing command…"
+          }
+        }
+      }
+    },
+    "正在执行该步骤…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running this step…"
+          }
+        }
+      }
+    },
+    "等待命令结果超时，未能确认命令是否结束。没有自动重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timed out waiting for the command result. Its exit could not be confirmed. No automatic retry."
+          }
+        }
+      }
+    },
+    "命令输出超过了执行上限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The command exceeded the output limit."
+          }
+        }
+      }
+    },
+    "无法启动本地命令。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not start the local command."
+          }
+        }
+      }
+    },
+    "SSH 服务器拒绝了命令请求。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The SSH server rejected the command request."
+          }
+        }
+      }
+    },
+    "SSH 命令执行通道正忙，未启动命令。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The SSH command channel is busy. The command was not started."
+          }
+        }
+      }
+    },
+    "SSH 命令执行通道不可用，未启动命令。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The SSH command channel is unavailable. The command was not started."
+          }
+        }
+      }
+    },
+    "收到了无效的命令结果。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The command returned an invalid result."
+          }
+        }
+      }
+    },
+    "未收到可验证的执行结果。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No verifiable result was received."
+          }
+        }
+      }
+    },
+    "命令先经独立审查：审查放行的命令会直接执行，需确认的由你确认，未通过的不会执行。审查会发送命令、连接信息及最近步骤；审计只保存在本机。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Commands are reviewed separately. Allowed commands run automatically, commands that need confirmation wait for you, and denied commands do not run. The review receives the command, connection information, and recent steps. Audit records stay on this Mac."
+          }
+        }
+      }
+    },
+    "审查已放行 · 自动执行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allowed by review · ran automatically"
+          }
+        }
+      }
+    },
+    "审查已放行 · 自动执行，未经人工确认": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allowed by review · ran automatically, without manual confirmation"
+          }
+        }
+      }
+    },
+    "审查已放行，正在自动执行该步骤…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allowed by review. Running this step automatically…"
+          }
+        }
+      }
+    },
+    "审查放行时自动执行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run automatically when the review allows it"
+          }
+        }
+      }
+    },
+    "执行未返回可验证的结果。可能是连接中断、超时或输出超限；不自动重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No verifiable result. The connection may have dropped, timed out, or exceeded the output limit. No automatic retry."
+          }
+        }
+      }
+    },
+    "未得到有效的审查结果，命令未执行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No valid review was received. The command did not run."
+          }
+        }
+      }
+    },
+    "审查未通过，命令未执行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The review blocked this command. It did not run."
+          }
+        }
+      }
+    },
+    "发送问题、系统概况和最近对话。终端内容只在你附加或启用共享后发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends your question, system summary, and recent conversation. Terminal content is sent only if you attach it or turn on sharing."
+          }
+        }
+      }
+    },
+    "开启左侧终端共享": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share the terminal"
+          }
+        }
+      }
+    },
+    "删除整组…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete group…"
+          }
+        }
+      }
+    },
+    "删除「%@」整组？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete the entire “%@” group?"
+          }
+        }
+      }
+    },
+    "将删除此组内的所有已保存请求和子文件夹。已打开的标签和 API 历史不会被清除。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This deletes all saved requests and subfolders in the group. Open tabs and API history are not cleared."
+          }
+        }
+      }
+    },
+    "请核对集合预览。确认后保存到本机，不会发送任何请求。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the collection preview. Confirming saves the collection on this Mac without sending any requests."
+          }
+        }
+      }
+    },
+    "关闭左侧终端共享": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop sharing the terminal"
+          }
+        }
+      }
+    },
+    "仅当你发送问题或继续分析时，将当前窗格可见的命令和输出发给所选模型。可能含敏感信息；不会在后台采集或发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sending a question or continuing includes the current pane’s visible commands and output in the request to your selected AI service. It may contain sensitive information. Nothing is collected or sent in the background."
+          }
+        }
+      }
+    },
+    "开启共享": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on sharing"
+          }
+        }
+      }
+    },
+    "共享左侧终端": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share the terminal"
+          }
+        }
+      }
+    },
+    "退出码：%lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit status: %lld"
+          }
+        }
+      }
+    },
+    "命令输出超过捕获上限，后续分析只能使用已保留的部分。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command output exceeded the capture limit. Analysis can only use the captured portion."
+          }
+        }
+      }
+    },
+    "命令没有输出。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The command produced no output."
+          }
+        }
+      }
+    },
+    "收起命令输出": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide command output"
+          }
+        }
+      }
+    },
+    "查看命令输出": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show command output"
+          }
+        }
+      }
+    },
+    "标准输出": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard output"
+          }
+        }
+      }
+    },
+    "标准错误": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard error"
+          }
+        }
+      }
+    },
+    "继续时也会发送已附加或共享的左侧终端片段。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continuing also sends the attached or shared terminal excerpt."
+          }
+        }
+      }
+    },
+    "继续分析": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue investigating"
+          }
+        }
+      }
+    },
+    "执行并分析": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run and analyze"
+          }
+        }
+      }
+    },
+    "执行后会把本条命令的退出码和有限输出发给当前 AI 服务。输出可能含敏感信息。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After execution, this command’s exit status and bounded output are sent to the current AI service. Output may contain sensitive information."
+          }
+        }
+      }
+    },
+    "已执行命令": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Executed command"
+          }
+        }
+      }
+    },
+    "只读自动执行": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Auto-run read-only" } }
+      }
+    },
+    "发送后，符合条件的只读检查会自动运行，有限输出用于后续分析。": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sending runs eligible read-only checks automatically and shares limited output for analysis." } }
+      }
+    },
+    "是否开启共享控制台": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Toggle terminal sharing" } }
+      }
+    },
+    "正在重试分析…": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Retrying analysis…" } }
+      }
+    },
+    "重试分析": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Retry analysis" } }
+      }
+    },
+    "回车发送，Shift + 回车换行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press Return to send, or Shift-Return for a new line."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -1,4 +1,4 @@
-use super::{docker, facts, metrics, sftp, Core, Engine, EventKind, Problem, SessionId, Wake};
+use super::{agent_exec, docker, facts, metrics, sftp, Core, Engine, EventKind, Problem, SessionId, Wake};
 use crate::{writable_job, SshTool, MIN_BATCH};
 use russh::{client, Channel, ChannelMsg};
 use std::{future::Future, os::unix::fs::MetadataExt, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, MutexGuard}, time::Duration};
@@ -8,18 +8,18 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(15);
 const CURSOR_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const CURSOR_MISSING: i32 = 6;
-const REFUSED: i32 = 8;
+pub(super) const REFUSED: i32 = 8;
 pub(super) const UNAVAILABLE: i32 = 1;
-const TIMED_OUT: i32 = 2;
-const REJECTED: i32 = 3;
+pub(super) const TIMED_OUT: i32 = 2;
+pub(super) const REJECTED: i32 = 3;
 pub(super) const MALFORMED: i32 = 5;
 const CANCELLED: i32 = 9;
 
 #[derive(Clone, Copy)]
-enum Lane { Metrics, Files, Facts, Docker, DownloadA, DownloadB }
+enum Lane { Metrics, Files, Facts, Docker, DownloadA, DownloadB, AgentExec }
 
 const DOWNLOAD_LANES: [Lane; 2] = [Lane::DownloadA, Lane::DownloadB];
-const LANE_COUNT: usize = Lane::DownloadB as usize + 1;
+const LANE_COUNT: usize = Lane::AgentExec as usize + 1;
 const TRANSFER_LIMIT: usize = 3;
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
 const DOCKER_TIMEOUT: Duration = Duration::from_secs(25);
@@ -29,7 +29,7 @@ impl Lane {
         match self {
             Self::Metrics => Some(Duration::from_secs(5)),
             Self::Facts => Some(Duration::from_secs(60)),
-            Self::Files | Self::Docker | Self::DownloadA | Self::DownloadB => None,
+            Self::Files | Self::Docker | Self::DownloadA | Self::DownloadB | Self::AgentExec => None,
         }
     }
 }
@@ -100,6 +100,7 @@ impl Slots {
         let lane = match request.operation {
             0 => Lane::Metrics,
             8 => Lane::Facts,
+            agent_exec::OPERATION => Lane::AgentExec,
             4 => {
                 // Keep all other Files work serialized with downloads, and never
                 // permit two positional writers to the same local file in a session.
@@ -155,9 +156,18 @@ impl Slots {
 }
 
 impl Engine {
-    pub fn ssh_tool(&self, session: SessionId, tool: SshTool) -> Result<(), Problem> {
+    pub fn ssh_tool(&self, session: SessionId, mut tool: SshTool) -> Result<(), Problem> {
         let docker_tool = docker::is_operation(tool.operation);
-        if tool.id <= 0 || !(0..=docker::STOP).contains(&tool.operation)
+        if tool.id <= 0 {
+            return Err(Problem::Invalid);
+        }
+        if tool.operation == agent_exec::OPERATION {
+            if agent_exec::time_limit(&tool.other).is_none() || tool.file.is_some() {
+                return Err(Problem::Invalid);
+            }
+            // The slot only sees the command derived here from validated literal argv.
+            tool.path = agent_exec::command(&tool.path).ok_or(Problem::Invalid)?;
+        } else if !(0..=docker::STOP).contains(&tool.operation)
             || matches!(tool.operation, 4 | 5 | 10 | 11) != tool.file.is_some()
             || tool.path.len() > 4096 || tool.other.len() > 4096
             || tool.path.chars().chain(tool.other.chars()).any(char::is_control)
@@ -207,6 +217,7 @@ pub(super) async fn serve<H: client::Handler>(core: &Core, session: SessionId, w
         run(core, session, &wake.tools, handle, Lane::Docker),
         run(core, session, &wake.tools, handle, Lane::DownloadA),
         run(core, session, &wake.tools, handle, Lane::DownloadB),
+        run(core, session, &wake.tools, handle, Lane::AgentExec),
     );
 }
 
@@ -228,6 +239,10 @@ async fn run<H: client::Handler>(core: &Core, session: SessionId, slots: &Slots,
                     run_command(handle, &cancel, &command, MIN_BATCH, duration, Ok).await
                 }
                 None => Err(REFUSED),
+            },
+            Lane::AgentExec => match agent_exec::time_limit(&job.other) {
+                Some(limit) => run_on_channel(handle, &cancel, &job.path, limit, agent_exec::collect).await,
+                None => Err(MALFORMED),
             },
             Lane::Files if job.operation == 9 => {
                 run_page(open_sftp(handle), job, &cancel, &mut cursor, slots).await
@@ -259,9 +274,9 @@ async fn run<H: client::Handler>(core: &Core, session: SessionId, slots: &Slots,
     }
 }
 
-struct CloseProbeOnDrop(Option<Channel<client::Msg>>);
+struct CloseChannelOnDrop(Option<Channel<client::Msg>>);
 
-impl Drop for CloseProbeOnDrop {
+impl Drop for CloseChannelOnDrop {
     fn drop(&mut self) {
         if let Some(channel) = self.0.take() {
             // In russh 0.65.4 a dropped stream queues a best-effort channel
@@ -275,26 +290,37 @@ async fn run_command<H: client::Handler>(
     handle: &client::Handle<H>, cancel: &Notify, command: &str, max: usize, duration: Duration,
     parse: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, i32>,
 ) -> Result<Vec<u8>, i32> {
+    run_on_channel(handle, cancel, command, duration, async |channel, deadline| {
+        parse(collect_probe(channel, max, deadline).await?)
+    }).await
+}
+
+async fn run_on_channel<H: client::Handler>(
+    handle: &client::Handle<H>, cancel: &Notify, command: &str, duration: Duration,
+    collect: impl AsyncFnOnce(&mut Channel<client::Msg>, Instant) -> Result<Vec<u8>, i32>,
+) -> Result<Vec<u8>, i32> {
     let deadline = Instant::now() + duration;
     let result = tokio::select! {
         biased;
         _ = cancel.notified() => return Err(CANCELLED),
-        result = timeout_at(deadline, async {
+        _ = sleep_until(deadline) => return Err(TIMED_OUT),
+        result = async {
             let channel = handle.channel_open_session().await.map_err(|_| UNAVAILABLE)?;
-            let mut channel = CloseProbeOnDrop(Some(channel));
-            let output = collect_probe(channel.0.as_mut().unwrap(), command, max, deadline).await?;
-            parse(output)
-        }) => result.unwrap_or(Err(TIMED_OUT)),
+            let mut guard = CloseChannelOnDrop(Some(channel));
+            let channel = guard.0.as_mut().unwrap();
+            if Instant::now() >= deadline { return Err(TIMED_OUT); }
+            channel.exec(true, command).await.map_err(|_| UNAVAILABLE)?;
+            channel.eof().await.map_err(|_| UNAVAILABLE)?;
+            collect(channel, deadline).await
+        } => result,
     };
-    // Tokio's Timeout checks the inner future first; never surface a late sample.
+    // Never surface a result that became ready while the deadline passed.
     if Instant::now() >= deadline { Err(TIMED_OUT) } else { result }
 }
 
 async fn collect_probe(
-    channel: &mut Channel<client::Msg>, command: &str, max: usize, deadline: Instant,
+    channel: &mut Channel<client::Msg>, max: usize, deadline: Instant,
 ) -> Result<Vec<u8>, i32> {
-    channel.exec(true, command).await.map_err(|_| UNAVAILABLE)?;
-    channel.eof().await.map_err(|_| UNAVAILABLE)?;
     let mut stdout = Vec::new();
     let mut remaining = max;
     let (mut accepted, mut eof, mut exit) = (false, false, None);
@@ -471,7 +497,7 @@ async fn request_sftp<H: client::Handler>(handle: &client::Handle<H>) -> Result<
         russh::Error::ChannelOpenFailure(_) => OpenSftpError::Refused,
         _ => OpenSftpError::Unavailable,
     })?;
-    let mut guard = CloseProbeOnDrop(Some(channel));
+    let mut guard = CloseChannelOnDrop(Some(channel));
     let channel = guard.0.as_mut().unwrap();
     channel.request_subsystem(true, "sftp").await.map_err(|_| OpenSftpError::Unavailable)?;
     loop {
@@ -552,4 +578,32 @@ pub(super) async fn run_sftp<S: AsyncRead + AsyncWrite + Unpin>(
     // If the server acknowledged the atomic publish, cancellation/timeout of
     // temporary-name cleanup cannot turn that committed upload into a failure.
     if published { Ok(Vec::new()) } else { result }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn agent_exec_has_its_own_cancelable_slot() {
+        let slots = Slots::default();
+        let tool = |id, operation| SshTool {
+            id, operation, path: String::new(), other: String::new(), file: None,
+        };
+        slots.submit(tool(1, 4), None).unwrap();
+        slots.submit(tool(2, agent_exec::OPERATION), None).unwrap();
+        assert_eq!(slots.submit(tool(3, agent_exec::OPERATION), None), Err(Problem::Busy));
+        slots.cancel(2).unwrap();
+        let (request, cancel) = slots.next(Lane::AgentExec).await;
+        assert_eq!(request.id, 2);
+        let pending_cancel = tokio::select! {
+            biased;
+            _ = cancel.notified() => true,
+            _ = std::future::ready(()) => false,
+        };
+        assert!(pending_cancel);
+        slots.release(2);
+        slots.submit(tool(3, agent_exec::OPERATION), None).unwrap();
+        assert_eq!(slots.transfer_count(), 1);
+    }
 }

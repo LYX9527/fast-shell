@@ -78,15 +78,16 @@ final class ConnectionFactory {
         return true;
     }
 
-    static Connection open(Engine engine, String host, int port, String database, String user, String password, int tls, X509Certificate ca)
+    static Connection open(Session session, String host, int port, String database, String user, String password, int tls, X509Certificate ca)
             throws SQLException, Rejected {
+        Engine engine = session.engine;
         if (tls == TLS_MYSQL_ENCRYPT_ONLY && engine != Engine.MYSQL) throw new Rejected(ERROR_INVALID);
         var properties = new Properties();
         String url = engine == Engine.SQLITE ? sqliteUrl(database, properties)
                 : networkUrl(engine, host, port, database, user, password, tls, ca, properties);
         Path trustStore = null;
         Connection opened = null;
-        boolean accepted = false;
+        boolean tracked = false, accepted = false;
         try {
             if (engine == Engine.MYSQL && ca != null) {
                 trustStore = mysqlTrustStore(ca);
@@ -96,10 +97,14 @@ final class ConnectionFactory {
                 properties.setProperty("fallbackToSystemTrustStore", "false");
             }
             Driver driver = loadDriver(engine);
-            opened = engine == Engine.MARIADB ? connectMariaDb(driver, url, properties, tls)
+            session.checkCancelled();
+            opened = engine == Engine.MARIADB ? connectMariaDb(session, driver, url, properties, tls)
                     : driver.connect(url, properties);
             if (opened == null) throw new Rejected(ERROR_DRIVER);
+            tracked = session.track(opened);
+            session.checkCancelled();
             initializeConnection(engine, opened, database);
+            session.checkCancelled();
             if (!opened.isValid(8)) throw new Rejected(ERROR_CONNECT);
             accepted = true;
             return opened;
@@ -113,7 +118,10 @@ final class ConnectionFactory {
         } finally {
             properties.remove("password");
             deleteTrustStore(trustStore);
-            if (opened != null && !accepted) try { opened.close(); } catch (SQLException ignored) { }
+            if (opened != null && !accepted) {
+                if (!tracked) Session.abort(opened); // The lane closed before the driver returned its connection.
+                else try { session.closeTracked(opened); } catch (SQLException ignored) { }
+            }
         }
     }
 
@@ -270,13 +278,15 @@ final class ConnectionFactory {
         catch (ReflectiveOperationException | ClassCastException ex) { throw new Rejected(ERROR_DRIVER); }
     }
 
-    private static Connection connectMariaDb(Driver driver, String url, Properties properties, int tls) throws SQLException {
+    private static Connection connectMariaDb(Session session, Driver driver, String url, Properties properties, int tls)
+            throws SQLException {
         try {
             return driver.connect(url, properties);
         } catch (SQLException ex) {
             // MariaDB has no TLS preference mode. Only retry a greeting that explicitly lacked TLS,
             // not a TLS or authentication failure after the exchange began.
             if (tls != TLS_AUTOMATIC || !missingMariaDbTls(ex)) throw ex;
+            session.checkCancelled();
             properties.setProperty("sslMode", "disable");
             return driver.connect(url, properties);
         }

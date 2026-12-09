@@ -11,7 +11,7 @@ final class LocalSFTPBrowser {
     @ObservationIgnored private var refreshAfterLoad: URL?
     @ObservationIgnored private var load: (id: UUID, task: Task<Void, Never>)?
     private(set) var entries: [LocalSFTPEntry] = []
-    private(set) var listedEntries: [LocalSFTPEntry] = []
+    private var listedEntries: [LocalSFTPEntry] = []
     private(set) var limited = false
     private(set) var loading = false
     private(set) var failure: LocalizedStringResource?
@@ -31,7 +31,9 @@ final class LocalSFTPBrowser {
         guard let folder, folder.path != "/" else { return nil }
         return folder.deletingLastPathComponent()
     }
-    var selectedFiles: [LocalSFTPEntry] { listedEntries.filter { selection.contains($0.id) && $0.isTransferable } }
+    func visibleEntries(hidingHidden: Bool) -> [LocalSFTPEntry] {
+        hidingHidden ? listedEntries.filter { !$0.isHidden } : listedEntries
+    }
     static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
 
     func refreshIfNeeded() { if folder == nil { home() } }
@@ -138,7 +140,7 @@ final class LocalSFTPBrowser {
             let modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9)
             listing.entries.append(.init(url: folder.appendingPathComponent(name, isDirectory: kind == .folder),
                                          name: name, kind: kind, size: kind == .file ? UInt64(exactly: info.st_size) : nil,
-                                         modified: modified))
+                                         modified: modified, isHidden: name.utf8.first == 46 || info.st_flags & UInt32(UF_HIDDEN) != 0))
         }
         try listing.entries.sort {
             try Task.checkCancellation()
@@ -156,6 +158,7 @@ struct LocalSFTPEntry: Identifiable, Sendable {
     let kind: RemoteEntry.Kind
     let size: UInt64?
     let modified: Date?
+    let isHidden: Bool
     var id: [UInt8] { Array(name.utf8) }
     var isTransferable: Bool { kind == .file && RemoteEntry.isSafeName(name) }
 }

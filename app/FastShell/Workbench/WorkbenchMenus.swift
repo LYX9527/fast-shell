@@ -147,33 +147,42 @@ private struct PopupAnchor: NSViewRepresentable {
             popup.anchor = nil
         }
         view.onContextClick = nil
+        view.contextClick.stop()
     }
 
     final class Anchor: NSView {
         weak var popup: WorkbenchPopup?
         var onContextClick: ((NSPoint, NSPoint) -> Void)?
+        let contextClick = WorkbenchContextClick()
 
         override func hitTest(_ point: NSPoint) -> NSView? {
-            guard onContextClick != nil, let event = NSApp.currentEvent,
-                  event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
-                  bounds.contains(convert(point, from: superview)) else { return nil }
+            guard onContextClick != nil, let event = NSApp.currentEvent, event.window === window,
+                  WorkbenchContextClick.Press.Button(event) != nil,
+                  bounds.intersection(visibleRect).contains(convert(point, from: superview)) else { return nil }
             return self
         }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
             guard let event, onContextClick != nil else { return false }
-            return event.type == .rightMouseDown || event.modifierFlags.contains(.control)
+            return WorkbenchContextClick.Press.Button(event) != nil
         }
 
-        override func rightMouseDown(with event: NSEvent) { presentMenu(event) }
+        override func rightMouseDown(with event: NSEvent) { trackContextClick(event) }
         override func mouseDown(with event: NSEvent) {
-            if event.modifierFlags.contains(.control) { presentMenu(event) }
+            if event.modifierFlags.contains(.control) { trackContextClick(event) }
             else { super.mouseDown(with: event) }
         }
 
-        private func presentMenu(_ event: NSEvent) {
-            let point = event.locationInWindow
-            onContextClick?(point, convert(point, from: nil))
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if window !== newWindow { contextClick.stop() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        private func trackContextClick(_ event: NSEvent) {
+            contextClick.start(event, in: self) { [weak self] point in
+                guard let self else { return }
+                self.onContextClick?(point, self.convert(point, from: nil))
+            }
         }
     }
 }

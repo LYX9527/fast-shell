@@ -117,7 +117,8 @@ extension RemoteFilesPanel {
             }.padding(.horizontal, 14).frame(height: 56)
             PanelRule()
             HStack(spacing: 0) {
-                LocalSFTPFilePane(browser: local, canUpload: canSelectFiles, canChoose: work == nil && activeWindow != nil,
+                LocalSFTPFilePane(browser: local, hidesHiddenFiles: hidesHiddenFiles,
+                                  canUpload: canSelectFiles, canChoose: work == nil && activeWindow != nil,
                                   canDrop: canDownloadInExpanded, upload: sendLocalFiles, chooseFolder: chooseLocalFolder,
                                   dragStore: browser.dragStore, acceptDownload: acceptDownloadDrop)
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
@@ -147,14 +148,27 @@ extension RemoteFilesPanel {
         .accessibilityElement(children: .contain).accessibilityLabel("SFTP 文件管理器")
     }
 
+    var sftpDisplayOptions: some View {
+        WorkbenchMenuButton(label: WorkbenchLocalization.string("SFTP 显示选项"), items: {
+            [WorkbenchPopupItem(WorkbenchLocalization.string("隐藏文件和文件夹"), icon: "eye.slash", checked: hidesHiddenFiles) {
+                hidesHiddenFiles.toggle()
+            }]
+        }) {
+            Image(systemName: "eye").font(.system(size: 11)).frame(width: 24, height: 24)
+                .contentShape(Rectangle()).accessibilityHidden(true)
+        }
+        .buttonStyle(.borderless).controlSize(.small).foregroundStyle(PanelPalette.accent).padding(2)
+    }
+
     private var expandedRemotePane: some View {
         VStack(alignment: .leading, spacing: 0) {
             FilePaneToolbar(title: hostName, subtitle: "服务器", symbol: "server.rack") {
                 terminalDirectoryControl(inExpanded: true)
+                sftpDisplayOptions
                 PanelIconButton("folder.badge.plus", "新建远端文件夹") { editName(.mkdir) }.disabled(!canMutate)
                 PanelIconButton("checklist", selection.isBatch ? "退出远端批量选择" : "批量选取远端文件") {
                     if selection.isBatch { selection.clear() } else { selection.startBatch() }
-                }.disabled(!canSelectFiles || directory?.entries.contains(where: { $0.kind == .file }) != true)
+                }.disabled(!canSelectFiles || (!selection.isBatch && !visibleRemoteEntries.contains(where: { $0.kind == .file })))
             }.zIndex(1)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 2) {
@@ -195,14 +209,19 @@ extension RemoteFilesPanel {
     }
 
     @ViewBuilder private var expandedRemoteContents: some View {
-        let entries = directory?.entries.filter { fileFilterMatches($0.name, query: remoteFilter) } ?? []
+        let visible = visibleRemoteEntries
+        let entries = remoteFilter.isEmpty ? visible : visible.filter { fileFilterMatches($0.name, query: remoteFilter) }
         Group {
             if !connected {
                 PanelNote("SSH 会话已断开。")
             } else if directory == nil {
                 directoryPlaceholder
             } else if entries.isEmpty {
-                PanelNote(directory?.cursor != nil ? "已加载的条目中没有匹配的文件。" : (remoteFilter.isEmpty ? "此文件夹为空。" : "没有匹配的文件。"))
+                if directory?.cursor != nil {
+                    PanelNote("已加载的条目中没有匹配的文件。")
+                } else {
+                    PanelNote(remoteFilter.isEmpty ? "没有可显示的条目。" : "没有匹配的文件。")
+                }
             } else {
                 ScrollView {
                     if let directory {

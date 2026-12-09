@@ -302,6 +302,7 @@ final class ShellTerminalView: TerminalView {
     }
     private let terminalPopup = WorkbenchPopup()
     private var forwardedRightPress = false
+    private let contextClick = WorkbenchContextClick()
     private weak var workbenchFindBar: WorkbenchFindBar?
     private var ordinarySelection: (fill: NSColor, ink: NSColor)?
     private var language: WorkbenchLanguage = .system
@@ -437,7 +438,7 @@ final class ShellTerminalView: TerminalView {
 
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control), !reportsContextClick(event) {
-            showContextActions(at: event.locationInWindow)
+            trackContextClick(event)
             return
         }
         useFindSelection(false)
@@ -446,7 +447,7 @@ final class ShellTerminalView: TerminalView {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        if let event, event.type == .rightMouseDown || event.modifierFlags.contains(.control),
+        if let event, WorkbenchContextClick.Press.Button(event) != nil,
            !reportsContextClick(event) { return true }
         return super.acceptsFirstMouse(for: event)
     }
@@ -454,7 +455,7 @@ final class ShellTerminalView: TerminalView {
     override func rightMouseDown(with event: NSEvent) {
         forwardedRightPress = reportsContextClick(event)
         if forwardedRightPress { super.rightMouseDown(with: event) }
-        else { showContextActions(at: event.locationInWindow) }
+        else { trackContextClick(event) }
     }
 
     override func rightMouseUp(with event: NSEvent) {
@@ -470,6 +471,7 @@ final class ShellTerminalView: TerminalView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if window !== newWindow {
+            contextClick.stop()
             terminalPopup.dismiss()
             forwardedRightPress = false
         }
@@ -480,6 +482,12 @@ final class ShellTerminalView: TerminalView {
     // Holding Shift explicitly asks for the local panel instead.
     private func reportsContextClick(_ event: NSEvent) -> Bool {
         acceptsShellInput && allowMouseReporting && currentMouseMode.sendButtonPress() && !event.modifierFlags.contains(.shift)
+    }
+
+    private func trackContextClick(_ event: NSEvent) {
+        contextClick.start(event, in: self) { [weak self] point in
+            self?.showContextActions(at: point)
+        }
     }
 
     private func showContextActions(at location: NSPoint) {

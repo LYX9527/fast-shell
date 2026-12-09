@@ -37,6 +37,7 @@ struct RemoteFilesPanel: View {
     @State var expanded = false
     @State var expandedSize = CGSize(width: 940, height: 580)
     @State var remoteFilter = ""
+    @AppStorage("workbench.sftp.hideHiddenFiles") var hidesHiddenFiles = false
     @State var enteringExplicitPath = false
     @State var pendingDrop: UUID?
     @State private var followAnchorHovered = false
@@ -73,8 +74,9 @@ struct RemoteFilesPanel: View {
     var fileIdle: Bool { idle && !transferActive }
     var canSelectFiles: Bool { idle && directory != nil && !needsRefresh }
     var canMutate: Bool { fileIdle && canSelectFiles }
+    var visibleRemoteEntries: [RemoteEntry] { directory?.visibleEntries(hidingHidden: hidesHiddenFiles) ?? [] }
     var selectedFiles: [RemoteEntry] {
-        directory?.entries.filter { $0.kind == .file && selection.contains($0.id) } ?? []
+        visibleRemoteEntries.filter { $0.kind == .file && selection.contains($0.id) }
     }
     var clipboardForSession: SFTPRemoteClipboard? { clipboard?.session == session ? clipboard : nil }
     var canPaste: Bool { directory.map { canPaste(in: $0.path) } == true }
@@ -167,6 +169,15 @@ struct RemoteFilesPanel: View {
         .onChange(of: browser.needsTransferRefresh) { reconcile() }
         .onChange(of: terminalReport) { reconcile() }
         .onChange(of: browser.composeRequest?.token) { reconcile() }
+        .onChange(of: hidesHiddenFiles) { _, hiding in
+            if hiding {
+                selection.clearItems()
+                local.selection.clearItems()
+                if let located = browser.located, !visibleRemoteEntries.contains(where: { $0.id == located.entry }) {
+                    browser.located = nil
+                }
+            }
+        }
         .onChange(of: browser.followsTerminal) { _, enabled in
             trackTerminalPrompt(enabled)
             reconcile()
@@ -204,8 +215,9 @@ struct RemoteFilesPanel: View {
                     if let selected = selectedFiles.first { chooseDownload([selected]) }
                 }.disabled(!canSelectFiles || selectedFiles.isEmpty || window.value == nil)
                 PanelIconButton("checklist", "批量下载") { selection.startBatch() }
-                    .disabled(!canSelectFiles || directory?.entries.contains(where: { $0.kind == .file }) != true)
+                    .disabled(!canSelectFiles || !visibleRemoteEntries.contains(where: { $0.kind == .file }))
             }
+            sftpDisplayOptions
             PanelIconButton("arrow.up.left.and.arrow.down.right", "打开放大版 SFTP 文件管理器", action: openExpanded)
                 .disabled(!idle || window.value == nil)
         }
@@ -293,14 +305,15 @@ struct RemoteFilesPanel: View {
         if !connected {
             PanelNote("SSH 连接就绪后可浏览远端文件。").padding(9)
         } else if let directory {
-            if directory.entries.isEmpty {
+            let entries = visibleRemoteEntries
+            if entries.isEmpty {
                 PanelNote(directory.cursor == nil ? "没有可显示的条目。" : "这批没有可显示的条目，可继续加载。").padding(9)
             } else {
                 GeometryReader { proxy in
                     ScrollViewReader { scroll in
                         ScrollView {
                             LazyVStack(spacing: 1) {
-                                ForEach(directory.entries) { entry in fileRow(entry, in: directory, listWidth: proxy.size.width) }
+                                ForEach(entries) { entry in fileRow(entry, in: directory, listWidth: proxy.size.width) }
                             }.padding(4)
                         }.accessibilityLabel("远端文件")
                         .onChange(of: browser.located?.token, initial: true) { _, _ in

@@ -175,6 +175,9 @@ extension RemoteFilesPanel {
         for page in 0..<8 {
             if let entry = directory?.entries.first(where: { $0.id == id }) {
                 guard entry.kind == .file || entry.kind == .link else { throw PanelProblem(WorkbenchLocalization.string("标记路径不是可定位的文件。")) }
+                if hidesHiddenFiles && entry.isHidden {
+                    throw PanelProblem(WorkbenchLocalization.string("已找到该隐藏文件。请在 SFTP 显示选项中关闭隐藏，再重新定位。"))
+                }
                 selection.select(entry.id)
                 browser.located = (UUID(), entry.id)
                 return

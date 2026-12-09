@@ -74,6 +74,10 @@ struct RemoteDirectory {
         return Self(path: path, entries: entries + page.entries, cursor: page.cursor, encodedBytes: encodedBytes + page.encodedBytes)
     }
 
+    func visibleEntries(hidingHidden: Bool) -> [RemoteEntry] {
+        hidingHidden ? entries.filter { !$0.isHidden } : entries
+    }
+
     var parent: String? {
         guard path != "/", let slash = path.utf8.lastIndex(of: 47) else { return nil }
         return slash == path.utf8.startIndex ? "/" : String(decoding: path.utf8[..<slash], as: UTF8.self)
@@ -100,6 +104,7 @@ struct RemoteEntry: Identifiable {
     let modified: Date?
     let ownerUID: UInt32?
 
+    var isHidden: Bool { name.utf8.first == 46 }
     var ownerText: String? { ownerUID.map { "UID \($0)" } }
 
     var metadataDescription: String {
@@ -122,6 +127,10 @@ struct RemoteEntry: Identifiable {
 
     static func isSafeName(_ name: String) -> Bool { SFTPPathSafety.isSafeName(name) }
     static func isSafeText(_ text: String) -> Bool { SFTPPathSafety.isSafeText(text) }
+}
+
+func fileFilterMatches(_ name: String, query: String) -> Bool {
+    query.isEmpty || name.localizedStandardContains(query)
 }
 
 struct PanelProblem: LocalizedError {

@@ -188,6 +188,7 @@
 		E23773FA561954C81B02F25D /* WeaviateResultMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DBBC99227E1E6785C8B3C8C; };
 		5E176D92FC4DAEFC61CA1CEB /* WorkbenchFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5BBBB4F0E57B033261A5537; };
 		4C8391A09F85083287542655 /* WorkbenchLineGutter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51E60F1F3ACCC79F2791924A; };
+		F0E4A3D2864B42C9A6A00101 /* WorkbenchContextClick.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E4A3D2864B42C9A6A00102; };
 		37D44ED98F8B89687740E29F /* WorkbenchMenus.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE0CCE655D99B7FA7EFD5C64; };
 		72FB146EA0DF623FA3061E48 /* WorkspaceCoreSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A0B673F09CF9918E42ECF1A; };
 		0A77522203022E01C13539BF /* WorkspaceLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2374FF1152B5546AAD1B0782; };
@@ -195,6 +196,7 @@
 		68618854472245E9AB5C1610 /* WorkspaceSSHAuthentication.swift in Sources */ = {isa = PBXBuildFile; fileRef = 914298280C27908C5541A6BE; };
 		D6C9F5F9560C4BE4958B3465 /* WorkspaceSessionTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F372E8319D3AFE712EA247A; };
 		EBFF3E2E1DB5528E706570D0 /* SFTPPathSafety.swift in Sources */ = {isa = PBXBuildFile; fileRef = F589A20658EF1D795F37C134; };
+		F0E4A3D2864B42C9A6A00103 /* SFTPSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E4A3D2864B42C9A6A00104; };
 		E7035C905F818DA3556ACEBF /* SSHTransferProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA4F5C9DC20AFA2CAD2A2BD0; };
 		79B40AE971B1E526BE15A541 /* DatabaseAIAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF73FCAD788D0FA1B8B676C7; };
 		ACF93A3E946A43E5986EBBA3 /* DatabaseAIEvidence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1121381391F34F8E9083B220; };
@@ -390,6 +392,7 @@
 		9DBBC99227E1E6785C8B3C8C /* WeaviateResultMapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeaviateResultMapping.swift; sourceTree = "<group>"; };
 		C5BBBB4F0E57B033261A5537 /* WorkbenchFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchFeedback.swift; sourceTree = "<group>"; };
 		51E60F1F3ACCC79F2791924A /* WorkbenchLineGutter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchLineGutter.swift; sourceTree = "<group>"; };
+		F0E4A3D2864B42C9A6A00102 /* WorkbenchContextClick.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchContextClick.swift; sourceTree = "<group>"; };
 		DE0CCE655D99B7FA7EFD5C64 /* WorkbenchMenus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchMenus.swift; sourceTree = "<group>"; };
 		9A0B673F09CF9918E42ECF1A /* WorkspaceCoreSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceCoreSession.swift; sourceTree = "<group>"; };
 		2374FF1152B5546AAD1B0782 /* WorkspaceLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceLayout.swift; sourceTree = "<group>"; };
@@ -397,6 +400,7 @@
 		914298280C27908C5541A6BE /* WorkspaceSSHAuthentication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSSHAuthentication.swift; sourceTree = "<group>"; };
 		4F372E8319D3AFE712EA247A /* WorkspaceSessionTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSessionTypes.swift; sourceTree = "<group>"; };
 		F589A20658EF1D795F37C134 /* SFTPPathSafety.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPPathSafety.swift; sourceTree = "<group>"; };
+		F0E4A3D2864B42C9A6A00104 /* SFTPSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPSelection.swift; sourceTree = "<group>"; };
 		AA4F5C9DC20AFA2CAD2A2BD0 /* SSHTransferProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTransferProgress.swift; sourceTree = "<group>"; };
 		AF73FCAD788D0FA1B8B676C7 /* DatabaseAIAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAIAgent.swift; sourceTree = "<group>"; };
 		1121381391F34F8E9083B220 /* DatabaseAIEvidence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseAIEvidence.swift; sourceTree = "<group>"; };
@@ -494,6 +498,7 @@
 				15FAA9220000000000000009 /* WorkbenchConnectionEditors.swift */,
 				15FAA9220000000000000003 /* WorkbenchConnectionRows.swift */,
 				D512DC520000000000000031 /* WorkbenchConnectorCatalog.swift */,
+				F0E4A3D2864B42C9A6A00102 /* WorkbenchContextClick.swift */,
 				15FAA9220000000000000008 /* WorkbenchInspector.swift */,
 				DE0CCE655D99B7FA7EFD5C64 /* WorkbenchMenus.swift */,
 				15FAA9220000000000000005 /* WorkbenchRouting.swift */,
@@ -583,6 +588,7 @@
 				5B16A00A955FC59971E6C946 /* SFTPFileManager.swift */,
 				81E78E025A238FC8EAEBDFAA /* SFTPFileOperations.swift */,
 				F589A20658EF1D795F37C134 /* SFTPPathSafety.swift */,
+				F0E4A3D2864B42C9A6A00104 /* SFTPSelection.swift */,
 				BE5F21CE5BF3473290FEBE13 /* SFTPTerminalDirectory.swift */,
 				15FAA00000000000000000E7 /* SFTPTextBacking.swift */,
 				15FAA00000000000000000E8 /* SFTPTextCodec.swift */,
@@ -1019,6 +1025,7 @@
 				E23773FA561954C81B02F25D /* WeaviateResultMapping.swift in Sources */,
 				5E176D92FC4DAEFC61CA1CEB /* WorkbenchFeedback.swift in Sources */,
 				4C8391A09F85083287542655 /* WorkbenchLineGutter.swift in Sources */,
+				F0E4A3D2864B42C9A6A00101 /* WorkbenchContextClick.swift in Sources */,
 				37D44ED98F8B89687740E29F /* WorkbenchMenus.swift in Sources */,
 				72FB146EA0DF623FA3061E48 /* WorkspaceCoreSession.swift in Sources */,
 				0A77522203022E01C13539BF /* WorkspaceLayout.swift in Sources */,
@@ -1026,6 +1033,7 @@
 				68618854472245E9AB5C1610 /* WorkspaceSSHAuthentication.swift in Sources */,
 				D6C9F5F9560C4BE4958B3465 /* WorkspaceSessionTypes.swift in Sources */,
 				EBFF3E2E1DB5528E706570D0 /* SFTPPathSafety.swift in Sources */,
+				F0E4A3D2864B42C9A6A00103 /* SFTPSelection.swift in Sources */,
 				E7035C905F818DA3556ACEBF /* SSHTransferProgress.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1058,8 +1066,8 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 54;
-				MARKETING_VERSION = 0.10.8;
+				CURRENT_PROJECT_VERSION = 55;
+				MARKETING_VERSION = 0.10.9;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
@@ -1085,8 +1093,8 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 54;
-				MARKETING_VERSION = 0.10.8;
+				CURRENT_PROJECT_VERSION = 55;
+				MARKETING_VERSION = 0.10.9;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);

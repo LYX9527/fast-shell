@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 struct LocalSFTPFilePane: View {
     @Bindable var browser: LocalSFTPBrowser
+    let hidesHiddenFiles: Bool
     let canUpload: Bool
     let canChoose: Bool
     let canDrop: Bool
@@ -16,6 +17,10 @@ struct LocalSFTPFilePane: View {
     let acceptDownload: @MainActor ([NSItemProvider]) -> Bool
 
     var canBrowse: Bool { canChoose && !browser.loading }
+    private var entries: [LocalSFTPEntry] { browser.visibleEntries(hidingHidden: hidesHiddenFiles) }
+    private var selectedFiles: [LocalSFTPEntry] {
+        entries.filter { $0.isTransferable && browser.selection.contains($0.id) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -23,7 +28,7 @@ struct LocalSFTPFilePane: View {
                 PanelIconButton("folder", "选择本机目录", action: chooseFolder).disabled(!canBrowse)
                 PanelIconButton("checklist", browser.selection.isBatch ? "退出本机批量选择" : "批量选取本机文件") {
                     if browser.selection.isBatch { browser.selection.clear() } else { browser.selection.startBatch() }
-                }.disabled(!canBrowse || !browser.entries.contains(where: \.isTransferable))
+                }.disabled(!canBrowse || (!browser.selection.isBatch && !entries.contains(where: \.isTransferable)))
             }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 2) {
@@ -37,7 +42,7 @@ struct LocalSFTPFilePane: View {
                 HStack(spacing: 6) {
                     WorkbenchField(label: WorkbenchLocalization.string("筛选本机文件"), text: $browser.query,
                                    placeholder: WorkbenchLocalization.string("筛选文件名"), icon: "magnifyingglass")
-                    let files = browser.selectedFiles
+                    let files = selectedFiles
                     WorkbenchAction(files.count > 1 ? "上传 \(files.count) 项 →" : "上传到服务器 →", compact: true) { upload(files) }
                         .disabled(!canUpload || !canBrowse || files.isEmpty)
                 }.padding(.horizontal, 11).padding(.vertical, 6)
@@ -68,20 +73,20 @@ struct LocalSFTPFilePane: View {
                 PanelNote("目录较大：仅扫描 \(LocalSFTPBrowser.scanLimit) 项。排序和筛选仅适用于已读取的条目。", color: PanelPalette.warning)
                     .padding(7)
             }
-            if browser.listedEntries.isEmpty {
+            if entries.isEmpty {
                 if browser.failure == nil {
                     if browser.folder == nil {
                         PanelNote("未打开本机目录").padding(7)
                     } else if browser.limited {
                         PanelNote("已加载的条目中没有匹配的文件。").padding(7)
                     } else {
-                        PanelNote(browser.query.isEmpty ? "此文件夹为空。" : "没有匹配的文件。").padding(7)
+                        PanelNote(browser.query.isEmpty ? "没有可显示的条目。" : "没有匹配的文件。").padding(7)
                     }
                 }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 1) {
-                        ForEach(browser.listedEntries) { entry in localRow(entry) }
+                        ForEach(entries) { entry in localRow(entry) }
                     }.padding(4)
                 }.accessibilityLabel("本机文件列表")
             }
@@ -112,7 +117,7 @@ struct LocalSFTPFilePane: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .modifier(SFTPDragSource(enabled: canBrowse && canUpload, provider: {
                     guard canBrowse, canUpload, let folder = browser.destination else { return NSItemProvider() }
-                    let ids = browser.selection.isBatch && selected ? browser.selectedFiles.map(\.id) : [entry.id]
+                    let ids = browser.selection.isBatch && selected ? selectedFiles.map(\.id) : [entry.id]
                     return dragStore.provider(for: .local(folder: folder, files: ids))
                 }))
                 .workbenchContextMenu(entry.name) {
@@ -126,10 +131,6 @@ struct LocalSFTPFilePane: View {
                 .help(entry.kind == .link ? "不跟随本机符号链接" : "不支持传输此条目")
         }
     }
-}
-
-func fileFilterMatches(_ name: String, query: String) -> Bool {
-    query.isEmpty || name.localizedStandardContains(query)
 }
 
 struct FilePaneToolbar<Actions: View>: View {

@@ -1,6 +1,36 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "SFTP 显示选项": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP View Options"
+          }
+        }
+      }
+    },
+    "隐藏文件和文件夹": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide Hidden Files and Folders"
+          }
+        }
+      }
+    },
+    "已找到该隐藏文件。请在 SFTP 显示选项中关闭隐藏，再重新定位。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file was found but is hidden. Turn off hiding in SFTP View Options, then locate it again."
+          }
+        }
+      }
+    },
     "已取消此步。之前的结果仍可用于继续分析。": {
       "localizations": {
         "en": {

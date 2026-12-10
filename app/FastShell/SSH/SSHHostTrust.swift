@@ -4,7 +4,7 @@ import SQLite3
 
 struct SSHHostKey: Equatable, Sendable {
     // The engine bounds the entire fingerprint and public-key challenge to this size.
-    private static let maxChallengeBytes = 1024
+    static let maxChallengeBytes = 1024
 
     let encoded: String
     let fingerprint: String
@@ -96,14 +96,7 @@ struct SSHHostEndpoint: Hashable {
 extension ProfileStore {
     func checkTrust(for profile: ConnectionProfile, offered: SSHHostKey, remember: Bool = false,
                     via: [ConnectionProfile] = []) throws -> Trust {
-        let endpoint = try SSHHostEndpoint(profile)
-        guard via.count <= Self.maxJumpHosts else { throw ProfileValidation(message: WorkbenchLocalization.string("连接最多支持 3 个跳板。")) }
-        let prefix = try via.map { try SSHHostEndpoint($0) }
-        guard Set(prefix + [endpoint]).count == prefix.count + 1 else {
-            throw ProfileValidation(message: WorkbenchLocalization.string("连接的跳板路线不能重复使用同一主机和端口。"))
-        }
-        // Each canonical host and numeric port occupies a separate, unambiguous field. Order matters.
-        let route = prefix.isEmpty ? nil : prefix.flatMap { [$0.host, String($0.port)] }.joined(separator: "\n")
+        let (endpoint, route) = try trustScope(for: profile, via: via)
         return try withDatabase { database in
             guard remember else { return try compareTrust(on: database, endpoint: endpoint, route: route, offered: offered) }
             return try transaction(on: database) {
@@ -122,6 +115,42 @@ extension ProfileStore {
                 return .matches
             }
         }
+    }
+
+    /// Replace only the saved key that was shown to the user, under the same route and write lock.
+    func replaceTrust(for profile: ConnectionProfile, expected: SSHHostKey, offered: SSHHostKey,
+                      via: [ConnectionProfile] = []) throws -> Trust {
+        let (endpoint, route) = try trustScope(for: profile, via: via)
+        return try withDatabase { database, location in
+            try transaction(on: database) {
+                let existing = try compareTrust(on: database, endpoint: endpoint, route: route, offered: offered)
+                guard existing == .changed(expected) else { return existing }
+                try rebindPrivateKey(for: profile, via: via, from: expected, to: offered, on: database, beside: location)
+                let sql = route == nil
+                    ? "UPDATE host_trust SET public_key = ?3 WHERE host = ?1 AND port = ?2"
+                    : "UPDATE routed_host_trust SET public_key = ?3 WHERE host = ?1 AND port = ?2 AND route = ?4"
+                try statement(sql, on: database) { row in
+                    try bind(endpoint.host, at: 1, on: row)
+                    try bind(offered.encoded, at: 3, on: row)
+                    if let route { try bind(route, at: 4, on: row) }
+                    guard sqlite3_bind_int(row, 2, Int32(endpoint.port)) == SQLITE_OK,
+                          sqlite3_step(row) == SQLITE_DONE, sqlite3_changes(database) == 1 else { throw StoreError.database }
+                }
+                return .matches
+            }
+        }
+    }
+
+    private func trustScope(for profile: ConnectionProfile, via: [ConnectionProfile]) throws -> (SSHHostEndpoint, String?) {
+        let endpoint = try SSHHostEndpoint(profile)
+        guard via.count <= Self.maxJumpHosts else { throw ProfileValidation(message: WorkbenchLocalization.string("连接最多支持 3 个跳板。")) }
+        let prefix = try via.map { try SSHHostEndpoint($0) }
+        guard Set(prefix + [endpoint]).count == prefix.count + 1 else {
+            throw ProfileValidation(message: WorkbenchLocalization.string("连接的跳板路线不能重复使用同一主机和端口。"))
+        }
+        // Each canonical host and numeric port occupies a separate, unambiguous field. Order matters.
+        let route = prefix.isEmpty ? nil : prefix.flatMap { [$0.host, String($0.port)] }.joined(separator: "\n")
+        return (endpoint, route)
     }
 
     private func compareTrust(on database: OpaquePointer, endpoint: SSHHostEndpoint, route: String?,

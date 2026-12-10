@@ -245,8 +245,11 @@ actor ProfileStore {
         }
     }
 
-    func remove(_ id: UUID) throws -> [ConnectionProfile] {
+    func remove(_ id: UUID, matching expected: ConnectionProfile? = nil) throws -> [ConnectionProfile] {
         try mutate { database in
+            if let expected, try readAll(database).first(where: { $0.id == id }) != expected {
+                throw ProfileValidation(message: WorkbenchLocalization.string("连接已在另一个窗口修改或移除。请重新打开连接列表确认。"))
+            }
             try statement("SELECT 1 FROM profiles WHERE jump_profile_id = ?1 LIMIT 1", on: database) { row in
                 try bind(id.uuidString, at: 1, on: row)
                 switch sqlite3_step(row) {

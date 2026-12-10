@@ -7,7 +7,25 @@ extension WorkspaceModel {
     func decideHost(_ prompt: SSHChallenge, remember: Bool) {
         guard let index = current(prompt), tabs[index].phase == .awaitingHost else { return }
         tabs[index].phase = .checkingHost
-        checkHost(prompt, showUnknown: false, remember: remember)
+        checkHost(prompt, decision: remember ? .remember : .trustOnce)
+    }
+
+    func confirmHostReplacement(_ prompt: SSHChallenge, replacing expected: SSHHostKey) {
+        guard let index = current(prompt), tabs[index].phase == .awaitingHostReplacement,
+              tabs[index].expectedKey == expected else { return }
+        tabs[index].phase = .checkingHost
+        checkHost(prompt, decision: .replace(expected))
+    }
+
+    func declineHostReplacement(_ prompt: SSHChallenge, askToRemove: Bool) {
+        guard let index = current(prompt), tabs[index].phase == .awaitingHostReplacement else { return }
+        if askToRemove {
+            // Reject the handshake before presenting the separate, purely local deletion decision.
+            bridge?.close(prompt.session)
+            end(index, phase: .awaitingHostRemoval)
+        } else {
+            close(prompt.session)
+        }
     }
 
     func providePassword(_ password: String, for prompt: SSHChallenge, remember: Bool = false) {
@@ -67,11 +85,11 @@ extension WorkspaceModel {
         return try await store.save(profile, credential: credential)
     }
 
-    func removeProfile(_ profile: UUID) async throws -> [ConnectionProfile] {
+    func removeProfile(_ profile: UUID, matching expected: ConnectionProfile? = nil) async throws -> [ConnectionProfile] {
         guard !clearingPasswords.contains(profile) else { throw ProfileStore.PasswordError.profileChanged }
         await invalidatePassword(for: profile)
         defer { finishPasswordRemoval(for: profile) }
-        let profiles = try await store.remove(profile)
+        let profiles = try await store.remove(profile, matching: expected)
         removedProfiles.insert(profile)
         return profiles
     }
@@ -199,34 +217,48 @@ extension WorkspaceModel {
         return tabs.firstIndex { $0.id == prompt.session && $0.challenge == prompt }
     }
 
-    private func checkHost(_ prompt: SSHChallenge, showUnknown: Bool, remember: Bool) {
-        guard let index = current(prompt), case let .host(offered) = prompt.request,
-              tabs[index].route.indices.contains(prompt.hop) else { return }
+    private enum HostDecision: Equatable {
+        case inspect, trustOnce, remember, replace(SSHHostKey)
+    }
+
+    private func checkHost(_ prompt: SSHChallenge, decision: HostDecision) {
+        guard let index = current(prompt), tabs[index].phase == .checkingHost,
+              case let .host(offered) = prompt.request, tabs[index].route.indices.contains(prompt.hop) else { return }
         let profile = tabs[index].route[prompt.hop]
         let via = Array(tabs[index].route.prefix(prompt.hop))
         Task { [weak self, store] in
+            guard self?.current(prompt) != nil else { return }
             do {
-                let result = try await store.checkTrust(for: profile, offered: offered, remember: remember, via: via)
-                guard let self, let index = self.current(prompt), let bridge = self.bridge else { return }
-                switch result {
-                case let .changed(known):
+                let result: ProfileStore.Trust
+                if case let .replace(expected) = decision {
+                    result = try await store.replaceTrust(for: profile, expected: expected, offered: offered, via: via)
+                } else {
+                    result = try await store.checkTrust(for: profile, offered: offered, remember: decision == .remember, via: via)
+                }
+                guard let self, let index = self.current(prompt), self.tabs[index].phase == .checkingHost,
+                      let bridge = self.bridge else { return }
+                if case let .changed(known) = result {
                     self.tabs[index].expectedKey = known
                     self.tabs[index].rejectedKey = offered
-                    self.block(index, WorkbenchLocalization.string("主机密钥与已保存记录不符。请联系管理员核对，不能继续连接。"))
-                case .unknown where showUnknown:
-                    self.tabs[index].phase = .awaitingHost
-                case .matches, .unknown:
-                    guard bridge.approveHost(prompt.session, prompt.sequence) == FS_OK else {
-                        self.block(index, WorkbenchLocalization.string("主机密钥挑战已失效，请重新连接。"))
-                        return
-                    }
-                    self.tabs[index].hopKeys[prompt.hop] = offered
-                    // This method begins after trust without an initial credential submission.
-                    // A server may complete keyboard-interactive without prompting, or ask multiple rounds.
-                    if profile.authentication == .interactive { self.tabs[index].submittedHop = prompt.hop }
-                    self.tabs[index].challenge = nil
-                    self.tabs[index].phase = .authenticating
+                    self.tabs[index].phase = .awaitingHostReplacement
+                    return
                 }
+                self.tabs[index].expectedKey = nil
+                self.tabs[index].rejectedKey = nil
+                if result == .unknown && decision != .trustOnce {
+                    self.tabs[index].phase = .awaitingHost
+                    return
+                }
+                guard bridge.approveHost(prompt.session, prompt.sequence) == FS_OK else {
+                    self.block(index, WorkbenchLocalization.string("主机密钥挑战已失效，请重新连接。"))
+                    return
+                }
+                if case .replace = decision { self.tabs[index].skipSavedPasswordHop = prompt.hop }
+                self.tabs[index].hopKeys[prompt.hop] = offered
+                // A server may complete keyboard-interactive without prompting, or ask multiple rounds.
+                if profile.authentication == .interactive { self.tabs[index].submittedHop = prompt.hop }
+                self.tabs[index].challenge = nil
+                self.tabs[index].phase = .authenticating
             } catch {
                 guard let self, let index = self.current(prompt) else { return }
                 self.block(index, WorkbenchLocalization.string("无法读取或保存主机信任记录，连接已阻止。"))
@@ -250,7 +282,7 @@ extension WorkspaceModel {
             tabs[index].passwordMessage = nil
             tabs[index].challenge = prompt
             tabs[index].phase = .checkingHost
-            checkHost(prompt, showUnknown: true, remember: false)
+            checkHost(prompt, decision: .inspect)
         } else if tab.phase == .authenticating, tab.challenge == nil,
                   event.hop == tab.hop, tab.hopKeys[event.hop] != nil, tab.route.indices.contains(event.hop) {
             let method = tab.route[event.hop].authentication

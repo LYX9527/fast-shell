@@ -3,7 +3,7 @@ import Foundation
 
 enum LocalPhase: Equatable {
     case starting, connecting, checkingHost, awaitingHost, checkingPassword, awaitingPassword, checkingKey, authenticating
-    case awaitingKeyboard, awaitingAgent
+    case awaitingKeyboard, awaitingAgent, awaitingHostReplacement, awaitingHostRemoval
     case restored, active, closing, exited(Int32, Int32), failed(Int32), savedPasswordRejected, privateKeyFailed(String), blocked(String), cancelled
 
     var caption: String {
@@ -12,6 +12,8 @@ enum LocalPhase: Equatable {
         case .connecting: WorkbenchLocalization.string("正在建立 SSH 连接")
         case .checkingHost: WorkbenchLocalization.string("正在核对主机密钥")
         case .awaitingHost: WorkbenchLocalization.string("等待确认主机身份")
+        case .awaitingHostReplacement: WorkbenchLocalization.string("主机密钥已变更，是否继续信任？")
+        case .awaitingHostRemoval: WorkbenchLocalization.string("连接已取消，是否删除本机保存的连接？")
         case .checkingPassword: WorkbenchLocalization.string("正在读取本机密码")
         case .awaitingPassword: WorkbenchLocalization.string("等待输入密码")
         case .checkingKey: WorkbenchLocalization.string("正在读取本机私钥")
@@ -48,7 +50,7 @@ enum LocalPhase: Equatable {
 
     var canStop: Bool {
         switch self {
-        case .starting, .connecting, .checkingHost, .awaitingHost, .checkingPassword, .awaitingPassword,
+        case .starting, .connecting, .checkingHost, .awaitingHost, .awaitingHostReplacement, .checkingPassword, .awaitingPassword,
              .checkingKey, .awaitingKeyboard, .awaitingAgent, .authenticating, .active: true
         default: false
         }

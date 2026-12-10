@@ -167,8 +167,9 @@ extension WorkbenchView {
         model.catalogDidChange()
     }
 
-    func removeExternal(_ profile: ExternalConnectionProfile) async {
-        guard !busy else { return }
+    @discardableResult
+    func removeExternal(_ profile: ExternalConnectionProfile) async -> Bool {
+        guard !busy else { return false }
         busy = true
         defer { finishCatalogWork() }
         do {
@@ -176,9 +177,11 @@ extension WorkbenchView {
             nativeConnecting.remove(profile.id)
             await refreshExternalProfiles()
             model.catalogDidChange()
+            return true
         } catch {
             toasts.show(.init(text: localized("未删除连接。请检查本地连接目录或刷新后重试。"), icon: "exclamationmark.circle"))
             await refreshExternalProfiles()
+            return false
         }
     }
 
@@ -274,20 +277,23 @@ extension WorkbenchView {
         catch { throw ProfileValidation(message: localized("未保存连接。请检查本地数据库是否可写。")) }
     }
 
-    func remove(_ profile: ConnectionProfile) async {
-        guard !busy else { return }
+    @discardableResult
+    func remove(_ profile: ConnectionProfile, requireUnchanged: Bool = false) async -> Bool {
+        guard !busy else { return false }
         busy = true
         defer { finishCatalogWork() }
         do {
-            profiles = try await model.removeProfile(profile.id)
+            profiles = try await model.removeProfile(profile.id, matching: requireUnchanged ? profile : nil)
             model.catalogDidChange()
             if previewedProfileID == profile.id { showSessionDetails() }
             storageFailure = nil
+            return true
         } catch let validation as ProfileValidation {
             storageFailure = validation.message
         } catch {
             storageFailure = localized("未删除连接配置或其密码。请检查本地数据库是否可写。")
         }
+        return false
     }
 
     func copyStoredPassword(_ read: () async throws -> String?) async {

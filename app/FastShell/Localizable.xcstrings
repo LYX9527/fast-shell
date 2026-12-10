@@ -1,6 +1,39 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "连接已在另一个窗口修改或移除。请重新打开连接列表确认。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The connection was edited or removed in another window. Reopen the connection list to check." } } }
+    },
+    "主机密钥已变更，是否继续信任？": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The host key changed. Do you still trust this host?" } } }
+    },
+    "连接已取消，是否删除本机保存的连接？": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Connection cancelled. Delete the saved connection from this Mac?" } } }
+    },
+    "密钥变更的主机：%@（%@）": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Host with a changed key: %1$@ (%2$@)" } } }
+    },
+    "主机密钥变更可能是服务器重装，也可能是第三方冒充。请先通过可信渠道核对新指纹。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The server may have been reinstalled, or someone may be impersonating it. Verify the new fingerprint through a trusted channel first." } } }
+    },
+    "不信任": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Don’t Trust" } } }
+    },
+    "已核对，替换密钥并连接": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Fingerprint Verified: Replace Key and Connect" } } }
+    },
+    "删除「%@」的本机配置和凭据，不会删除远程数据或共享的主机信任记录。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "This removes the local settings and credentials for ‘%@’. It does not delete remote data or shared host trust records." } } }
+    },
+    "退出连接": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Close Connection Tab" } } }
+    },
+    "保留并退出": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Keep and Close" } } }
+    },
+    "删除并退出": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Delete and Close" } } }
+    },
     "SFTP 显示选项": {
       "localizations": {
         "en": {

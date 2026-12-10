@@ -304,7 +304,8 @@ extension WorkspaceModel {
     }
 
     func reconnect(_ id: UInt64) {
-        guard controlsEnabled, let tab = tabs.first(where: { $0.id == id }), tab.phase != .closing else { return }
+        guard controlsEnabled, let tab = tabs.first(where: { $0.id == id }),
+              tab.phase != .closing, tab.phase != .awaitingHostRemoval else { return }
         if tab.isMosh {
             if !tab.phase.canStop { retryMosh(tab) }
             return
@@ -427,6 +428,7 @@ extension WorkspaceModel {
             }
             guard let index = tabs.firstIndex(where: { $0.id == event.session }) else { continue }
             let surface = tabs[index].surface
+            if tabs[index].phase == .awaitingHostRemoval { continue }
             if case .blocked = tabs[index].phase { continue }
             if case .privateKeyFailed = tabs[index].phase { continue }
             if tabs[index].phase == .closing && event.kind != FS_EVENT_CANCELLED

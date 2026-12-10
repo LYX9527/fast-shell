@@ -122,6 +122,18 @@ extension ProfileStore {
         }
     }
 
+    /// Called only by the confirmed trust replacement transaction. Rewrap the existing
+    /// signing credential for this exact profile and route; passwords are never migrated.
+    func rebindPrivateKey(for profile: ConnectionProfile, via: [ConnectionProfile], from expected: SSHHostKey,
+                          to offered: SSHHostKey, on database: OpaquePointer, beside location: URL) throws {
+        guard profile.authentication == .key,
+              let record = try configuredRecord(for: profile, via: via, on: database), record.key == expected,
+              var secret = try unlockConfigured(record, for: profile, verifiedKey: expected, beside: location, on: database) else { return }
+        defer { secret.resetBytes(in: 0..<secret.count) }
+        guard let key = try LocalPasswordKey.read(beside: location) else { throw PasswordError.keyUnavailable }
+        try writeConfigured(secret, profile: profile, route: record.route, verifiedKey: offered, secretKey: key, on: database)
+    }
+
     func containsPassword(for profile: ConnectionProfile, verifiedKey: SSHHostKey? = nil,
                           via: [ConnectionProfile] = []) throws -> Bool {
         guard profile.authentication == .password else { return false }
@@ -261,8 +273,10 @@ extension ProfileStore {
                 let key: SSHHostKey?
                 if sqlite3_column_type(row, 0) == SQLITE_NULL { key = nil }
                 else {
-                    guard let bytes = sqlite3_column_text(row, 0), sqlite3_column_bytes(row, 0) == 68,
-                          let parsed = SSHHostKey(encoded: String(decoding: UnsafeBufferPointer(start: bytes, count: 68), as: UTF8.self)) else {
+                    let length = Int(sqlite3_column_bytes(row, 0))
+                    guard (1...SSHHostKey.maxChallengeBytes).contains(length), let bytes = sqlite3_column_text(row, 0),
+                          let encoded = String(bytes: UnsafeBufferPointer(start: bytes, count: length), encoding: .utf8),
+                          let parsed = SSHHostKey(encoded: encoded) else {
                         throw PasswordError.invalidRecord
                     }
                     key = parsed

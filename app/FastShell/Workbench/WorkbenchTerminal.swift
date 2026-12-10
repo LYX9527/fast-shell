@@ -149,10 +149,11 @@ extension WorkbenchView {
 
     func sshSetup(_ tab: SessionTab, profile: ConnectionProfile, pane: SessionPane, focused: Bool) -> some View {
         let step = SSHSetupStep(phase: tab.phase)
-        let awaitingInput = tab.phase == .awaitingHost || tab.phase == .awaitingPassword
+        let awaitingInput = tab.phase == .awaitingHost || tab.phase == .awaitingHostReplacement || tab.phase == .awaitingPassword
             || tab.phase == .awaitingKeyboard || tab.phase == .awaitingAgent
         let running = (step != nil && !awaitingInput) || tab.phase == .closing
-        let indicator = step == nil && !running && tab.phase != .cancelled ? PanelPalette.warning : accent
+        let warning = tab.phase == .awaitingHostReplacement || (step == nil && !running && tab.phase != .cancelled)
+        let indicator = warning ? PanelPalette.warning : accent
         return VStack(alignment: .leading, spacing: 13) {
             HStack(spacing: 9) {
                 ServerIconBadge(preset: profile.icon)
@@ -194,6 +195,11 @@ extension WorkbenchView {
                     HStack(spacing: 6) { trustActions(challenge) }
                     VStack(alignment: .leading, spacing: 6) { trustActions(challenge) }
                 }
+            } else if tab.phase == .awaitingHostReplacement, let challenge = tab.challenge,
+                      let expected = tab.expectedKey, case let .host(offered) = challenge.request {
+                hostReplacementPrompt(tab, challenge: challenge, expected: expected, offered: offered)
+            } else if tab.phase == .awaitingHostRemoval {
+                hostRemovalPrompt(tab)
             } else if tab.phase == .awaitingPassword, let challenge = tab.challenge {
                 PasswordEntry(canRemember: !tab.isMosh && model.canSavePassword(for: profile.id), message: tab.passwordMessage,
                               autoFocus: focused, onFocus: { if layout.focused != pane { focusPane(pane) } },
@@ -231,7 +237,8 @@ extension WorkbenchView {
                 if let expected = tab.expectedKey, let rejected = tab.rejectedKey {
                     hostFingerprint(localized("已保存"), key: expected)
                     hostFingerprint(localized("服务器提供"), key: rejected)
-                } else if tab.profile != nil || tab.isMosh {
+                }
+                if tab.profile != nil || tab.isMosh {
                     actionButton(localized("重新连接")) { model.reconnect(tab.id) }
                 }
             }
@@ -265,6 +272,85 @@ extension WorkbenchView {
         actionButton(localized("保存信任并连接"), primary: true) { model.decideHost(challenge, remember: true) }
     }
 
+    private enum HostRemovalCandidate: Equatable {
+        case ssh(ConnectionProfile), mosh(ExternalConnectionProfile)
+
+        var name: String {
+            switch self {
+            case let .ssh(profile): profile.name
+            case let .mosh(profile): profile.name
+            }
+        }
+    }
+
+    private func hostRemovalCandidate(_ tab: SessionTab) -> HostRemovalCandidate? {
+        if let profile = tab.externalProfile, profile.kind == .mosh, externalProfiles.contains(profile) { return .mosh(profile) }
+        if let profile = tab.profile, profiles.contains(profile) { return .ssh(profile) }
+        return nil
+    }
+
+    @ViewBuilder private func hostReplacementPrompt(_ tab: SessionTab, challenge: SSHChallenge,
+                                                    expected: SSHHostKey, offered: SSHHostKey) -> some View {
+        if tab.route.indices.contains(challenge.hop) {
+            let changed = tab.route[challenge.hop]
+            Text("密钥变更的主机：\(changed.name)（\(changed.address)）")
+                .foregroundStyle(PanelPalette.warning).fixedSize(horizontal: false, vertical: true)
+        }
+        Text("主机密钥变更可能是服务器重装，也可能是第三方冒充。请先通过可信渠道核对新指纹。")
+            .foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
+        hostFingerprint(localized("已保存"), key: expected)
+        hostFingerprint(localized("服务器提供"), key: offered)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) { hostReplacementActions(tab, challenge: challenge, expected: expected) }
+            VStack(alignment: .leading, spacing: 6) { hostReplacementActions(tab, challenge: challenge, expected: expected) }
+        }
+    }
+
+    @ViewBuilder private func hostReplacementActions(_ tab: SessionTab, challenge: SSHChallenge, expected: SSHHostKey) -> some View {
+        WorkbenchAction("不信任") {
+            model.declineHostReplacement(challenge, askToRemove: hostRemovalCandidate(tab) != nil)
+            refreshTerminalFocus()
+        }
+        WorkbenchAction("已核对，替换密钥并连接") { model.confirmHostReplacement(challenge, replacing: expected) }
+    }
+
+    @ViewBuilder private func hostRemovalPrompt(_ tab: SessionTab) -> some View {
+        if let candidate = hostRemovalCandidate(tab) {
+            Text("删除「\(candidate.name)」的本机配置和凭据，不会删除远程数据或共享的主机信任记录。")
+                .foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { hostRemovalActions(tab, candidate: candidate) }
+                VStack(alignment: .leading, spacing: 6) { hostRemovalActions(tab, candidate: candidate) }
+            }
+        } else {
+            WorkbenchAction("退出连接") { closeHostRemoval(tab.id) }
+        }
+    }
+
+    @ViewBuilder private func hostRemovalActions(_ tab: SessionTab, candidate: HostRemovalCandidate) -> some View {
+        WorkbenchAction("保留并退出", primary: true) { closeHostRemoval(tab.id) }
+        WorkbenchAction("删除并退出") {
+            guard !busy, let current = tabs.first(where: { $0.id == tab.id && $0.phase == .awaitingHostRemoval }),
+                  hostRemovalCandidate(current) == candidate else { return }
+            Task {
+                let removed = switch candidate {
+                case let .ssh(profile): await remove(profile, requireUnchanged: true)
+                case let .mosh(profile): await removeExternal(profile)
+                }
+                if removed { closeHostRemoval(tab.id) }
+                else if case .ssh = candidate, let storageFailure {
+                    toasts.show(.init(text: storageFailure, icon: "exclamationmark.circle"))
+                }
+            }
+        }.disabled(busy)
+    }
+
+    private func closeHostRemoval(_ id: UInt64) {
+        guard tabs.contains(where: { $0.id == id && $0.phase == .awaitingHostRemoval }) else { return }
+        model.close(id)
+        refreshTerminalFocus()
+    }
+
     private func hostFingerprint(_ title: String? = nil, key: SSHHostKey) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: title.map { "\($0) · \(key.algorithmLabel)" } ?? key.algorithmLabel).foregroundStyle(muted)
@@ -280,7 +366,7 @@ private enum SSHSetupStep: Int, CaseIterable {
     init?(phase: LocalPhase) {
         switch phase {
         case .starting, .connecting: self = .channel
-        case .checkingHost, .awaitingHost: self = .host
+        case .checkingHost, .awaitingHost, .awaitingHostReplacement: self = .host
         case .checkingPassword, .awaitingPassword, .checkingKey, .awaitingKeyboard, .awaitingAgent, .authenticating: self = .login
         default: return nil
         }

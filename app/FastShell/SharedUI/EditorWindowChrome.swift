@@ -9,8 +9,7 @@ func configureEditorWindowChrome(_ window: NSWindow) {
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
     window.titlebarSeparatorStyle = .none
-    window.appearance = NSAppearance(named: .darkAqua)
-    window.backgroundColor = NSColor(PanelPalette.surface)
+    window.backgroundColor = PanelPalette.Native.surface
     window.hasShadow = true
     window.isMovableByWindowBackground = false
 

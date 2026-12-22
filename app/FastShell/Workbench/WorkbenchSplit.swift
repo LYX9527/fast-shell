@@ -78,7 +78,7 @@ extension WorkbenchView {
             .coordinateSpace(name: "terminal-split")
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workbench-tabs")) } action: { consoleBounds = $0 }
-        .background(terminal).clipped()
+        .background(surface).clipped()
     }
 
     private func connectionOverlays(in geometry: WorkbenchPaneGeometry) -> some View {
@@ -129,7 +129,7 @@ extension WorkbenchView {
                     ForEach(SessionPane.allCases.filter { $0 != destination.pane }, id: \.self) { pane in
                         let cell = proposed.frame(for: pane)
                         RoundedRectangle(cornerRadius: 7)
-                            .fill(terminal.opacity(0.24))
+                            .fill(PanelPalette.hover.opacity(0.24))
                             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(muted.opacity(0.45)) }
                             .padding(5).frame(width: cell.width, height: cell.height).clipped()
                             .offset(x: cell.minX, y: cell.minY)
@@ -167,7 +167,7 @@ extension WorkbenchView {
             if layout.content(in: pane) == .terminal {
                 terminalPane(pane)
             } else {
-                terminal
+                surface
                     .background(WorkbenchPaneProbe(pane: pane, router: content) { activatePaneFromClick(pane, window: $0) })
                     .accessibilityHidden(true)
             }
@@ -179,7 +179,7 @@ extension WorkbenchView {
         let fraction = vertical ? $splitFraction : $rowSplitFraction
         let line: CGFloat = hovered.wrappedValue ? 2 : 1
         let percent = Double(axis.fraction(for: axis.first)).formatted(.percent.precision(.fractionLength(0)))
-        return Rectangle().fill(terminal)
+        return Rectangle().fill(surface)
             .overlay {
                 Rectangle().fill(hovered.wrappedValue ? accent : hair)
                     .frame(width: vertical ? line : nil, height: vertical ? nil : line)
@@ -252,6 +252,12 @@ extension WorkbenchView {
                                 .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                         }
                     }
+                    .background {
+                        TerminalHost(terminal: tab.surface.view, focused: false, onFocus: {})
+                            .opacity(0)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     .id(tab.id)
                     .simultaneousGesture(TapGesture().onEnded { focusPane(pane) })
                 } else {
@@ -284,7 +290,7 @@ extension WorkbenchView {
                 emptyTerminal(pane)
             }
         }
-        .background(terminal)
+        .background(surface)
     }
 
     private func assistantHistoryScope(_ tab: SessionTab, transport: TerminalAssistantTransport) -> TerminalAssistantHistoryScope {
@@ -350,7 +356,7 @@ extension WorkbenchView {
                                     .font(.system(size: 11, weight: .medium)).lineLimit(1)
                                     .padding(.horizontal, 6).frame(height: 21)
                             }
-                            .buttonStyle(WorkbenchButton(ink: verified ? good : muted, fill: Color(rgb: 0x34313a)))
+                            .buttonStyle(WorkbenchButton(ink: verified ? good : muted, fill: PanelPalette.action))
                             .accessibilityValue(verified ? localized("主机已核对") : localized("主机未核对"))
                             .help(tab.route[hop].address)
                         }
@@ -391,7 +397,7 @@ extension WorkbenchView {
                 iconButton("magnifyingglass", localized("在当前终端查找 (⌘F)"), size: 24, action: tab.surface.showFind)
             }
         }.font(.system(size: 11)).padding(.horizontal, 11).frame(height: 35)
-            .background(Color(rgb: 0x27272a)).accessibilityLabel("会话路径")
+            .background(PanelPalette.toolbar).accessibilityLabel("会话路径")
     }
 }
 

@@ -110,7 +110,6 @@ struct TransferCenter: View {
                 .padding(.horizontal, 18).frame(height: 34, alignment: .leading)
         }
         .foregroundStyle(PanelPalette.ink).background(PanelPalette.surface)
-        .preferredColorScheme(.dark)
         .onChange(of: hosts.map(\.0)) { _, ids in if !ids.contains(profile) { profile = nil } }
         .alert("取消所有未完成的传输？", isPresented: $confirmingCancel) {
             Button("保留任务", role: .cancel) {}
@@ -211,7 +210,7 @@ struct TransferCenter: View {
                 Text(title).font(.system(size: 11, weight: selected ? .semibold : .medium))
                 Text(count, format: .number).font(.system(size: 10, weight: .medium)).monospacedDigit()
                     .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(.white.opacity(0.07), in: Capsule())
+                    .background(PanelPalette.hover, in: Capsule())
             }.padding(.horizontal, 8).frame(height: 28)
                 .foregroundStyle(selected ? PanelPalette.ink : PanelPalette.muted)
                 .background(selected ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 5))

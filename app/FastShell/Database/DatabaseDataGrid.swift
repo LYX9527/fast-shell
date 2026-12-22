@@ -611,8 +611,8 @@ private struct DatabaseCellTextEditor: NSViewRepresentable {
         editor.delegate = coordinator
         editor.drawsBackground = false
         editor.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        editor.textColor = NSColor(PanelPalette.ink)
-        editor.insertionPointColor = NSColor(PanelPalette.accent)
+        editor.textColor = PanelPalette.Native.ink
+        editor.insertionPointColor = PanelPalette.Native.accent
         editor.textContainerInset = NSSize(width: 3, height: 4)
         editor.autoresizingMask = [.width]
         // With a custom text container, AppKit otherwise caps the document view at the clip view height.

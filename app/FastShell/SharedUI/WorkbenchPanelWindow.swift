@@ -22,11 +22,10 @@ final class WorkbenchPanelWindow {
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.titlebarSeparatorStyle = .none
-        panel.appearance = NSAppearance(named: .darkAqua)
-        panel.backgroundColor = NSColor(PanelPalette.surface)
+        panel.backgroundColor = PanelPalette.Native.surface
         panel.title = WorkbenchLocalization.string(title, language: settings.current.language)
         panel.contentView = NSHostingView(rootView: WorkbenchPanelChrome(window: panel, title: title, icon: icon, content: content())
-            .workbenchLocale(settings).environment(\.colorScheme, .dark))
+            .workbenchLocale(settings))
         panel.contentMinSize = minimum
         panel.setContentSize(size)
         panel.center()

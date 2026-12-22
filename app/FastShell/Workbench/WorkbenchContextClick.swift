@@ -76,6 +76,9 @@ final class WorkbenchContextClick {
             let consumed = MainActor.assumeIsolated {
                 guard let self else { return false }
                 guard let view, let window, view.window === window else { self.stop(); return false }
+                if next.type == .scrollWheel, next.scrollingDeltaX == 0, next.scrollingDeltaY == 0 {
+                    return false
+                }
                 let point = next.locationInWindow
                 switch press.handle(next.type, at: point, inWindow: next.window === window) {
                 case .pass: return false
@@ -85,11 +88,12 @@ final class WorkbenchContextClick {
                 case .consume: return true
                 case .release:
                     self.stop()
-                    return true
+                    return false
                 case .open:
                     self.stop()
                     if window.isVisible, !wasActive || NSApp.isActive, Self.contains(point, in: view) { open(point) }
-                    return true
+                    // Let AppKit deliver the button release so SwiftUI gesture/drag tracking resets.
+                    return false
                 }
             }
             return consumed ? nil : next

@@ -325,8 +325,6 @@ private struct WorkbenchPopupContents: View {
     let width: CGFloat
     let height: CGFloat
     let choose: (Int) -> Void
-    private let fill = Color(red: 45 / 255, green: 43 / 255, blue: 49 / 255)
-    private let edge = Color(red: 81 / 255, green: 75 / 255, blue: 88 / 255)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -355,9 +353,8 @@ private struct WorkbenchPopupContents: View {
         }
         .padding(6)
         .frame(width: width, height: height, alignment: .top)
-        .background(fill, in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(edge).allowsHitTesting(false) }
-        .preferredColorScheme(.dark)
+        .background(PanelPalette.popup, in: RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(PanelPalette.edge).allowsHitTesting(false) }
     }
 
     private func row(_ item: WorkbenchPopupItem, index: Int) -> some View {

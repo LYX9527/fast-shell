@@ -119,7 +119,7 @@ struct ForwardingPanel: View {
             }
         }
         .padding(7)
-        .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 5))
+        .background(PanelPalette.raised, in: RoundedRectangle(cornerRadius: 5))
         .accessibilityElement(children: .contain)
     }
 

@@ -4,7 +4,9 @@ import UniformTypeIdentifiers
 
 struct TerminalSettingsView: View {
     @ObservedObject private var store: TerminalSettingsStore
+    @ObservedObject private var appearancePreference = WorkbenchAppearanceStore.shared
     @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focusedSection: Section?
     @ObservedObject private var navigation: Navigation
     private let updater: AppUpdateCoordinator
@@ -40,7 +42,6 @@ struct TerminalSettingsView: View {
 
         var navigationTitle: LocalizedStringResource {
             switch self {
-            case .terminal: "外观"
             case .configuration: "配置"
             default: title
             }
@@ -193,6 +194,11 @@ struct TerminalSettingsView: View {
 
     private var general: some View {
         VStack(alignment: .leading, spacing: 12) {
+            row("界面外观", hint: "立即应用到 FastShell 窗口和未自定义配色的终端。") {
+                WorkbenchDropdown(label("界面外观"), selection: $appearancePreference.selection,
+                                  choices: WorkbenchAppearance.allCases.map { ($0, label($0.title)) })
+            }
+            PanelRule()
             row("界面语言", hint: "已翻译的界面随设置更新。macOS 标准菜单可能需要重新启动 FastShell。") {
                 WorkbenchDropdown(label("界面语言"), selection: $draft.language, choices: languageChoices)
             }
@@ -306,34 +312,42 @@ struct TerminalSettingsView: View {
                     swatch("选中文字", .selectionText)
                 }
             }
+            note(draft.palette.isCustomized ? "自定义配色不会随界面外观切换。" : "终端配色跟随界面外观。")
             PanelRule()
-            WorkbenchAction("导入 iTerm2 配色…", compact: true) { importing = true }
+            HStack(spacing: 8) {
+                WorkbenchAction("导入 iTerm2 配色…", compact: true) { importing = true }
+                WorkbenchAction("恢复跟随界面外观", compact: true) { draft.palette = .dark }
+                    .disabled(!draft.palette.isCustomized)
+            }
             note("仅导入颜色。可通过 JSON 修改 16 个 ANSI 颜色。")
         }
     }
 
+    private var previewPalette: TerminalPalette { draft.palette.resolved(isLight: colorScheme == .light) }
+
     private var preview: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let palette = previewPalette
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 0) {
                 Text(verbatim: "$ printf 'hello\\n'")
-                    .foregroundStyle(Color(nsColor: draft[.foreground].nsColor))
-                Rectangle().fill(Color(nsColor: draft[.cursor].nsColor)).frame(width: 2, height: CGFloat(draft.fontSize))
+                    .foregroundStyle(Color(nsColor: palette[.foreground].nsColor))
+                Rectangle().fill(Color(nsColor: palette[.cursor].nsColor)).frame(width: 2, height: CGFloat(draft.fontSize))
                     .padding(.leading, 3)
             }
             .lineLimit(1)
             Text(verbatim: "hello")
-                .foregroundStyle(Color(nsColor: draft[.selectionText].nsColor))
-                .background(Color(nsColor: draft[.selection].nsColor))
+                .foregroundStyle(Color(nsColor: palette[.selectionText].nsColor))
+                .background(Color(nsColor: palette[.selection].nsColor))
             HStack(spacing: 0) {
                 ForEach(TerminalColorRole.ansi, id: \.self) { role in
-                    Rectangle().fill(Color(nsColor: draft[role].nsColor)).frame(height: 4)
+                    Rectangle().fill(Color(nsColor: palette[role].nsColor)).frame(height: 4)
                 }
             }
             .clipShape(.rect(cornerRadius: 2))
         }
         .font(Font(draft.resolvedFont))
         .padding(11).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: draft[.background].nsColor), in: .rect(cornerRadius: 5))
+        .background(Color(nsColor: palette[.background].nsColor), in: .rect(cornerRadius: 5))
         .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(PanelPalette.track).allowsHitTesting(false) }
         .accessibilityHidden(true)
     }
@@ -490,8 +504,12 @@ struct TerminalSettingsView: View {
     }
 
     private func colorBinding(_ role: TerminalColorRole) -> Binding<Color> {
-        Binding(get: { Color(nsColor: draft[role].nsColor) }, set: { value in
-            if let rgb = TerminalRGB(color: NSColor(value)) { draft[role] = rgb }
+        Binding(get: { Color(nsColor: previewPalette[role].nsColor) }, set: { value in
+            var palette = previewPalette
+            guard let rgb = TerminalRGB(color: NSColor(value)), palette[role] != rgb else { return }
+            // Pin the palette being edited, not the legacy dark defaults behind it.
+            palette[role] = rgb
+            draft.palette = palette
         })
     }
 
@@ -528,7 +546,7 @@ struct TerminalSettingsView: View {
             guard let data = try TerminalSettingsFile.read(url, limit: TerminalITermColors.maxBytes) else {
                 throw TerminalSettingsError.readFailed
             }
-            draft = try TerminalITermColors.importColors(data, into: draft)
+            draft = try TerminalITermColors.importColors(data, into: draft, isLight: colorScheme == .light)
         } catch { actionError = error.localizedDescription }
     }
 }

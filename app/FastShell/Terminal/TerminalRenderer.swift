@@ -270,6 +270,7 @@ final class ShellTerminalView: TerminalView {
     var onClipboard: ((WorkbenchToast) -> Void)?
     var workbenchClipboard = NSPasteboard.general
     var onFocus: (() -> Void)?
+    var onGeometrySync: (() -> Void)?
     private var userPaste = false
     private(set) var deliveringTerminalReply = false
     private nonisolated let replyDelivery = ReplyDelivery()
@@ -302,9 +303,12 @@ final class ShellTerminalView: TerminalView {
     }
     private let terminalPopup = WorkbenchPopup()
     private var forwardedRightPress = false
+    private var controlContextPress = false
     private let contextClick = WorkbenchContextClick()
     private weak var workbenchFindBar: WorkbenchFindBar?
     private var ordinarySelection: (fill: NSColor, ink: NSColor)?
+    private var configuredPalette: TerminalPalette?
+    private var appliedPalette: TerminalPalette?
     private var language: WorkbenchLanguage = .system
 
     func applyLanguage(_ language: WorkbenchLanguage, remoteAddress: String?) {
@@ -341,13 +345,28 @@ final class ShellTerminalView: TerminalView {
         }
     }
 
-    func applyColors(_ settings: TerminalSettings, comparedTo previous: TerminalSettings? = nil) {
-        let background = settings[.background].nsColor
-        nativeBackgroundColor = background
-        nativeForegroundColor = settings[.foreground].nsColor
-        caretColor = settings[.cursor].nsColor
-        caretTextColor = settings[.cursorText].nsColor
-        let selection = (fill: settings[.selection].nsColor, ink: settings[.selectionText].nsColor)
+    func setPalette(_ palette: TerminalPalette) {
+        configuredPalette = palette
+        refreshColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColors()
+    }
+
+    private func refreshColors() {
+        guard let configuredPalette else { return }
+        let isLight = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
+        let palette = configuredPalette.resolved(isLight: isLight)
+        let previous = appliedPalette
+        guard previous != palette else { return }
+        appliedPalette = palette
+        nativeBackgroundColor = palette[.background].nsColor
+        nativeForegroundColor = palette[.foreground].nsColor
+        caretColor = palette[.cursor].nsColor
+        caretTextColor = palette[.cursorText].nsColor
+        let selection = (fill: palette[.selection].nsColor, ink: palette[.selectionText].nsColor)
         if ordinarySelection != nil { ordinarySelection = selection }
         else {
             selectedTextBackgroundColor = selection.fill
@@ -355,10 +374,10 @@ final class ShellTerminalView: TerminalView {
         }
         (superview as? TerminalContainer)?.matchCanvas(to: self)
 
-        if previous == nil || TerminalColorRole.ansi.contains(where: { settings[$0] != previous?[$0] }) {
+        if previous == nil || TerminalColorRole.ansi.contains(where: { palette[$0] != previous?[$0] }) {
             // Do not rewrite explicit xterm 256-color or truecolor values.
             installColors(TerminalColorRole.ansi.map { role in
-                let color = settings[role]
+                let color = palette[role]
                 return SwiftTerm.Color(red: UInt16(color.red) * 257, green: UInt16(color.green) * 257,
                                        blue: UInt16(color.blue) * 257)
             })
@@ -377,10 +396,27 @@ final class ShellTerminalView: TerminalView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil {
+            refreshColors()
+            onGeometrySync?()
+        }
         if window == nil, workbenchFindBar?.isHidden == false {
             let item = NSMenuItem()
             item.tag = NSTextFinder.Action.hideFindInterface.rawValue
             performTextFinderAction(item)
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if window != nil { onGeometrySync?() }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        if window != nil {
+            setFrameSize(frame.size)
+            onGeometrySync?()
         }
     }
 
@@ -437,13 +473,23 @@ final class ShellTerminalView: TerminalView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.control), !reportsContextClick(event) {
+        controlContextPress = event.modifierFlags.contains(.control) && !reportsContextClick(event)
+        if controlContextPress {
             trackContextClick(event)
             return
         }
         useFindSelection(false)
         if window?.makeFirstResponder(self) == true { onFocus?() }
         super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if !controlContextPress { super.mouseDragged(with: event) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { controlContextPress = false }
+        if !controlContextPress { super.mouseUp(with: event) }
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -474,6 +520,7 @@ final class ShellTerminalView: TerminalView {
             contextClick.stop()
             terminalPopup.dismiss()
             forwardedRightPress = false
+            controlContextPress = false
         }
         super.viewWillMove(toWindow: newWindow)
     }

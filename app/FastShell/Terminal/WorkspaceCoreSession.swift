@@ -24,19 +24,41 @@ extension WorkspaceModel {
         }
     }
 
+    private func preferredTerminalSize(in window: UUID, destination: TabDestination? = nil,
+                                       replacing: UInt64? = nil) -> TerminalSize {
+        if let replacing, let existing = tabs.first(where: { $0.id == replacing })?.surface.currentSize {
+            return existing
+        }
+        if let layout = windows[window] {
+            let pane = destination?.pane ?? layout.focused
+            if let activeID = layout[pane],
+               let size = tabs.first(where: { $0.id == activeID })?.surface.currentSize {
+                return size
+            }
+            for tabID in layout[tabsIn: pane].reversed() {
+                if let size = tabs.first(where: { $0.id == tabID })?.surface.currentSize {
+                    return size
+                }
+            }
+        }
+        return .initial
+    }
+
     func openLocal(in window: UUID = WorkspaceModel.primaryWindowID) { openLocal(in: window, replacing: nil, title: nil) }
 
     func openLocal(in window: UUID, replacing: UInt64?, title: String?) {
         guard controlsEnabled, let layout = windows[window] else { return }
         guard let bridge = ensureBridge() else { windowNotices[window] = WorkbenchLocalization.string("无法启动终端核心。"); return }
         let shell = TerminalSettingsStore.shared.current.shellPath
+        let destination = TabDestination(layout)
+        let initialSize = preferredTerminalSize(in: window, destination: destination, replacing: replacing)
         do {
             let connector = try WorkbenchConnectorCatalog.require(LocalTerminalConnector.self)
-            let session = try connector.connect((bridge, .initial, shell), credential: ())
+            let session = try connector.connect((bridge, initialSize, shell), credential: ())
             sequence += 1
             let defaultTitle = sequence == 1 ? WorkbenchLocalization.string("本地 Shell")
                 : WorkbenchLocalization.string("本地 Shell \(sequence)")
-            addTab(session, title: title ?? defaultTitle, in: window, destination: TabDestination(layout), replacing: replacing)
+            addTab(session, title: title ?? defaultTitle, in: window, destination: destination, replacing: replacing)
         } catch {
             switch (error as? TerminalAdmissionError)?.status {
             case FS_LIMIT: windowNotices[window] = WorkbenchLocalization.string("会话已达上限，关闭一个标签后重试。")
@@ -110,9 +132,10 @@ extension WorkspaceModel {
                            replacing: UInt64? = nil, skipSavedPasswordHop: Int?) {
         guard controlsEnabled, windows[window] != nil else { return }
         guard let bridge = ensureBridge() else { windowNotices[window] = WorkbenchLocalization.string("无法启动终端核心。"); return }
+        let initialSize = preferredTerminalSize(in: window, destination: destination, replacing: replacing)
         do {
             let connector = try WorkbenchConnectorCatalog.require(SSHTerminalConnector.self)
-            let session = try connector.connect((bridge, route, .initial), credential: ())
+            let session = try connector.connect((bridge, route, initialSize), credential: ())
             addTab(session, title: title, in: window, destination: destination, route: route, replacing: replacing,
                    skipSavedPasswordHop: skipSavedPasswordHop)
         } catch {
@@ -124,14 +147,17 @@ extension WorkspaceModel {
     func openDockerExec(_ target: DockerChannelTarget, parent: UInt64, in window: UUID) {
         guard controlsEnabled, let layout = windows[window], layout.selectedID == parent,
               hasRemoteSession(parent), let bridge else { return }
-        let opened = bridge.openDocker(parent, container: target.containerID, socket: target.socket.rawValue, interactive: true)
+        let destination = TabDestination(layout)
+        let initialSize = preferredTerminalSize(in: window, destination: destination, replacing: parent)
+        let opened = bridge.openDocker(parent, container: target.containerID, socket: target.socket.rawValue,
+                                       interactive: true, size: initialSize)
         guard opened.status == FS_OK else {
             windowNotices[window] = DockerChannelNotice.admission(opened.status, interactive: true)
             return
         }
         let terminal = TerminalConnectorSession(opened.session, bridge: bridge)
         let title = WorkbenchLocalization.string("Docker Exec：\(target.name)")
-        addTab(terminal, title: title, in: window, destination: TabDestination(layout), docker: target)
+        addTab(terminal, title: title, in: window, destination: destination, docker: target)
         focusWorkbenchPane(in: window)
     }
 
@@ -236,9 +262,10 @@ extension WorkspaceModel {
                 guard !tabs.contains(where: { $0.windowID == window && $0.externalProfile?.id == profile.id && $0.phase.canStop }) else { return }
             }
             guard let bridge = ensureBridge() else { windowNotices[window] = WorkbenchLocalization.string("无法启动终端核心。"); return }
+            let initialSize = preferredTerminalSize(in: window, destination: destination, replacing: replacing)
             do {
                 let connector = try WorkbenchConnectorCatalog.require(MoshTerminalConnector.self)
-                let session = try connector.connect((bridge, route, .initial), credential: ())
+                let session = try connector.connect((bridge, route, initialSize), credential: ())
                 addTab(session, title: profile.name, in: window, destination: destination, route: route,
                        replacing: replacing, skipSavedPasswordHop: skipSavedPasswordHop, external: profile)
             } catch {

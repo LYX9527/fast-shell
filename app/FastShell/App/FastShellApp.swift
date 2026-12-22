@@ -49,6 +49,7 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
+        if let app = notification.object as? NSApplication { WorkbenchAppearanceStore.shared.apply(to: app) }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(windowWillClose(_:)),
                            name: NSWindow.willCloseNotification, object: nil)

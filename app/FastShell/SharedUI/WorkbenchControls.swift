@@ -130,17 +130,13 @@ struct WorkbenchControlChrome: ViewModifier {
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: 28)
-            .background(Color(nsColor: WorkbenchControlSurface.field), in: RoundedRectangle(cornerRadius: 5))
+            .background(PanelPalette.field, in: RoundedRectangle(cornerRadius: 5))
             .overlay {
                 RoundedRectangle(cornerRadius: 5).strokeBorder(focused ? PanelPalette.accent : PanelPalette.track)
                     .allowsHitTesting(false)
             }
             .opacity(enabled ? 1 : 0.55)
     }
-}
-
-enum WorkbenchControlSurface {
-    static let field = NSColor(srgbRed: 33 / 255.0, green: 33 / 255.0, blue: 37 / 255.0, alpha: 1)
 }
 
 struct WorkbenchAction: View {
@@ -190,10 +186,8 @@ private struct WorkbenchActionStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 5)
-        let fill = primary ? Color(red: 82 / 255, green: 66 / 255, blue: 97 / 255)
-                           : Color(red: 47 / 255, green: 45 / 255, blue: 52 / 255)
-        let highlight = primary ? Color(red: 105 / 255, green: 86 / 255, blue: 124 / 255)
-                                : Color(red: 64 / 255, green: 60 / 255, blue: 72 / 255)
+        let fill = primary ? PanelPalette.primaryAction : PanelPalette.action
+        let highlight = primary ? PanelPalette.primaryActionHover : PanelPalette.actionHover
         let border = primary ? PanelPalette.accent.opacity(0.6) : PanelPalette.muted.opacity(0.25)
         configuration.label
             .foregroundStyle(PanelPalette.ink)

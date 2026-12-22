@@ -15,7 +15,7 @@
 
 FastShell is a native macOS tool built for Apple Silicon. Put a local shell next to an SSH session, edit remote configuration files over SFTP, then query a database, inspect Kafka consumer lag, or replay an HTTP request without switching apps.
 
-**Version 0.10.8 (Build 54)** updates the terminal assistant, SQL assistant, and API workbench, and adds local terminal assistant history and command review. See the [bilingual release notes](docs/release-notes/0.10.8-build54.md).
+**Version 0.10.15 (Build 61)** adds Light, Dark, and Follow System app appearance, SFTP hidden-file view options, and SSH host key rotation confirmation, and fixes terminal PTY size synchronization and context menu clicks. See the [bilingual release notes](docs/release-notes/0.10.15-build61.md).
 
 ## Features
 

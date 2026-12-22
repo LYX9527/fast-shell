@@ -74,9 +74,9 @@ struct APICodeEditor: NSViewRepresentable {
         input.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         input.textContainerInset = NSSize(width: 6, height: 7)
         input.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        input.textColor = NSColor(PanelPalette.ink)
-        input.insertionPointColor = NSColor(PanelPalette.ink)
-        input.backgroundColor = NSColor(PanelPalette.listing)
+        input.textColor = PanelPalette.Native.ink
+        input.insertionPointColor = PanelPalette.Native.ink
+        input.backgroundColor = PanelPalette.Native.listing
         input.setAccessibilityLabel(WorkbenchLocalization.string(label, locale: context.environment.locale))
         scroll.documentView = input
         let gutter = WorkbenchLineGutter(scroll: scroll, text: input)
@@ -231,10 +231,10 @@ struct APICodeEditor: NSViewRepresentable {
 
         private static func color(_ role: SFTPTextSyntax.ColorRole) -> NSColor {
             switch role {
-            case .key, .section, .keyword: NSColor(PanelPalette.accent)
-            case .string: NSColor(PanelPalette.good)
-            case .number: NSColor(PanelPalette.warning)
-            case .comment: NSColor(PanelPalette.muted)
+            case .key, .section, .keyword: PanelPalette.Native.accent
+            case .string: PanelPalette.Native.good
+            case .number: PanelPalette.Native.warning
+            case .comment: PanelPalette.Native.muted
             }
         }
     }

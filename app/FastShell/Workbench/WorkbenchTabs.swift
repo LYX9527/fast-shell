@@ -64,7 +64,7 @@ extension WorkbenchView {
             .padding(.horizontal, 8)
         }
         .frame(height: 42)
-        .background(Color(rgb: 0x2b2b2e))
+        .background(PanelPalette.toolbar)
     }
 
     @ViewBuilder private func auxiliaryTabs(in pane: SessionPane) -> some View {
@@ -123,7 +123,7 @@ extension WorkbenchView {
             iconButton("xmark", localized("关闭 \(title)"), size: 20) { closeContent(page) }
         }
         .font(.system(size: 12))
-        .background(visible ? terminal : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .background(visible ? surface : .clear, in: RoundedRectangle(cornerRadius: 5))
         .overlay(alignment: .top) {
             if visible { Capsule().fill(active ? copper : hair).frame(height: 2).padding(.horizontal, 5).allowsHitTesting(false) }
         }
@@ -164,7 +164,7 @@ extension WorkbenchView {
                         .padding(.horizontal, 6).frame(height: 22)
                 }
                 .buttonStyle(WorkbenchButton(ink: layout.focused == pane ? copper : muted,
-                                             fill: layout.focused == pane ? Color(rgb: 0x3d322e) : .clear))
+                                             fill: layout.focused == pane ? PanelPalette.copperFill : .clear))
                 .padding(.horizontal, 6)
                 .accessibilityLabel("聚焦\(title)")
                 .accessibilityAddTraits(layout.focused == pane ? .isSelected : [])
@@ -186,7 +186,7 @@ extension WorkbenchView {
             if split { newLocalTab(in: pane).padding(.horizontal, 4) }
         }
         .frame(height: split ? Self.paneTabHeight : 42)
-        .background(Color(rgb: 0x2b2b2e))
+        .background(PanelPalette.toolbar)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(split ? localized("\(title)标签栏") : localized("工作台标签"))
     }
@@ -227,7 +227,7 @@ extension WorkbenchView {
                 .padding(.trailing, 3).disabled(!model.controlsEnabled)
         }
         .font(.system(size: layout.isSplit ? 12 : 13))
-        .background(visible ? terminal : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .background(visible ? surface : .clear, in: RoundedRectangle(cornerRadius: 5))
         .overlay(alignment: .top) {
             if visible {
                 Capsule().fill(active ? (tab.dockerTarget == nil ? copper : DockerUI.ink) : hair)

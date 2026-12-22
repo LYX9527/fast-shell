@@ -150,7 +150,7 @@ struct KafkaSelectablePreview: NSViewRepresentable {
         editor.autoresizingMask = json ? [] : [.width]
         editor.maxSize = NSSize(width: unlimited, height: unlimited)
         editor.textContainerInset = NSSize(width: 7, height: 6)
-        editor.backgroundColor = NSColor(PanelPalette.listing)
+        editor.backgroundColor = PanelPalette.Native.listing
         let scroll = NSScrollView()
         scroll.backgroundColor = editor.backgroundColor
         scroll.hasVerticalScroller = true
@@ -171,7 +171,7 @@ struct KafkaSelectablePreview: NSViewRepresentable {
         guard editor.string != text else { return }
         editor.string = text
         editor.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        editor.textColor = NSColor(PanelPalette.ink)
+        editor.textColor = PanelPalette.Native.ink
         editor.setSelectedRange(NSRange(location: 0, length: 0))
         guard json else { return }
         let lines = SFTPTextLines(lfSeparated: text)
@@ -181,9 +181,9 @@ struct KafkaSelectablePreview: NSViewRepresentable {
             guard let range = match?.range else { return }
             let end = NSMaxRange(range)
             let color = ns.character(at: range.location) == 34
-                ? (end < ns.length && ns.character(at: end) == 58 ? PanelPalette.accent : PanelPalette.good)
-                : PanelPalette.warning
-            editor.layoutManager?.addTemporaryAttribute(.foregroundColor, value: NSColor(color), forCharacterRange: range)
+                ? (end < ns.length && ns.character(at: end) == 58 ? PanelPalette.Native.accent : PanelPalette.Native.good)
+                : PanelPalette.Native.warning
+            editor.layoutManager?.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: range)
         }
     }
 

@@ -4,7 +4,7 @@ import SwiftUI
 
 // Workbench neutrals for all chrome; blue identifies operations inside Docker.
 enum DockerUI {
-    static let ink = Color(rgb: 0x97bfd9)
+    static let ink = PanelPalette.info
 }
 
 @MainActor
@@ -145,11 +145,11 @@ private final class DockerLogsDisplay {
         scroll = NSTextView.scrollableTextView()
         editor = scroll.documentView as! NSTextView // AppKit's factory installs a text view.
         scroll.drawsBackground = true
-        scroll.backgroundColor = NSColor(PanelPalette.listing)
+        scroll.backgroundColor = PanelPalette.Native.listing
         scroll.borderType = .noBorder
         editor.backgroundColor = scroll.backgroundColor
         editor.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        editor.textColor = NSColor(PanelPalette.ink)
+        editor.textColor = PanelPalette.Native.ink
         editor.textContainerInset = NSSize(width: 12, height: 9)
         editor.isEditable = false
         editor.isSelectable = true
@@ -166,7 +166,7 @@ private final class DockerLogsDisplay {
         storage.beginEditing()
         storage.append(NSAttributedString(string: text, attributes: [
             .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
-            .foregroundColor: NSColor(PanelPalette.ink)
+            .foregroundColor: PanelPalette.Native.ink
         ]))
         let excess = storage.length - 512 * 1024 // UTF-16 units, independent of incoming chunk sizes.
         if excess > 0 {
@@ -224,7 +224,7 @@ private struct DockerLogsContent: View {
                 if display.truncated { Text("较早的日志已截断") }
             }.font(.system(size: 10)).foregroundStyle(PanelPalette.muted).lineLimit(1)
                 .padding(.horizontal, 13).frame(height: 26)
-        }.background(PanelPalette.surface).preferredColorScheme(.dark)
+        }.background(PanelPalette.surface)
     }
 }
 

@@ -217,25 +217,26 @@ extension WorkbenchView {
             model.setConnectionGroup(id, expanded: !open)
         }
         if let editable {
-            header.workbenchContextMenu(title) {
-                [
-                    WorkbenchPopupItem(localized("在此组新建连接"), icon: "plus", enabled: !busy) {
-                        var connection = ProfileDraft()
-                        connection.groupID = editable.id
-                        draft = connection
-                    },
-                    WorkbenchPopupItem(localized("新建子分组"), icon: "folder.badge.plus", enabled: !busy && depth + 1 < ConnectionGroup.maxDepth) {
-                        groupEdit = .create(parent: editable.id)
-                    },
-                    WorkbenchPopupItem(localized("编辑分组"), icon: "pencil", enabled: !busy) { groupEdit = .edit(editable) },
-                    WorkbenchPopupItem(localized("删除分组…"), icon: "trash", enabled: !busy && !hasChildren, destructive: true, separator: true) {
-                        groupDelete = editable
-                    },
-                ]
-            }
-            .modifier(SidebarMoveSource(enabled: profileReady && !busy) { sidebarDragProvider(.group(editable.id)) })
-            .modifier(sidebarDropTarget(editable.id))
-            .padding(.leading, leading)
+            header
+                .modifier(SidebarMoveSource(enabled: profileReady && !busy) { sidebarDragProvider(.group(editable.id)) })
+                .workbenchContextMenu(title) {
+                    [
+                        WorkbenchPopupItem(localized("在此组新建连接"), icon: "plus", enabled: !busy) {
+                            var connection = ProfileDraft()
+                            connection.groupID = editable.id
+                            draft = connection
+                        },
+                        WorkbenchPopupItem(localized("新建子分组"), icon: "folder.badge.plus", enabled: !busy && depth + 1 < ConnectionGroup.maxDepth) {
+                            groupEdit = .create(parent: editable.id)
+                        },
+                        WorkbenchPopupItem(localized("编辑分组"), icon: "pencil", enabled: !busy) { groupEdit = .edit(editable) },
+                        WorkbenchPopupItem(localized("删除分组…"), icon: "trash", enabled: !busy && !hasChildren, destructive: true, separator: true) {
+                            groupDelete = editable
+                        },
+                    ]
+                }
+                .modifier(sidebarDropTarget(editable.id))
+                .padding(.leading, leading)
         } else { header.modifier(sidebarDropTarget(nil)) }
     }
 
@@ -246,9 +247,9 @@ extension WorkbenchView {
                 let active = selected?.profile?.id == profile.id
                 let selected = activePage == .terminal && (previewedProfileID.map { $0 == profile.id } ?? active)
                 profileRow(profile, selected: selected, phase: active ? self.selected?.phase : nil)
+                    .modifier(sidebarConnectionSource(item))
                     .workbenchContextMenu(profile.name) { profileActions(profile) }
                     .help(connectionEndpointHelp(host: profile.host, port: profile.port)).disabled(busy)
-                    .modifier(sidebarConnectionSource(item))
             case let .database(profile):
                 databaseRow(profile).modifier(sidebarConnectionSource(item))
                 if let session = connections.databases[profile.id], session.connected, !collapsedDatabaseTrees.contains(profile.id) {
@@ -385,7 +386,7 @@ extension WorkbenchView {
                 Text("\(count)").font(.system(size: 11, design: .monospaced)).foregroundStyle(dim)
             }.padding(.horizontal, 5).frame(height: 27)
         }
-        .buttonStyle(WorkbenchButton(ink: Color(rgb: 0xd7d3df)))
+        .buttonStyle(WorkbenchButton(ink: PanelPalette.ink))
         .accessibilityValue(open ? localized("已展开") : localized("已折叠"))
     }
 
@@ -398,7 +399,7 @@ extension WorkbenchView {
                 phaseMark(phase)
             }.padding(.leading, 19).padding(.trailing, 6).frame(height: 28)
         }
-        .buttonStyle(WorkbenchButton(ink: ink, fill: selected ? Color(rgb: 0x38333b) : .clear))
+        .buttonStyle(WorkbenchButton(ink: ink, fill: selected ? PanelPalette.selected : .clear))
         .overlay(alignment: .leading) {
             if selected { Capsule().fill(copper).frame(width: 2).padding(.vertical, 2).allowsHitTesting(false) }
         }
@@ -414,7 +415,7 @@ extension WorkbenchView {
             if let phase { phaseMark(phase) }
         }
         .padding(.leading, 19).padding(.trailing, 6).frame(height: 28)
-        .background(selected ? Color(rgb: 0x38333b) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .background(selected ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
         .overlay {
             if focusedProfileID == profile.id {
                 RoundedRectangle(cornerRadius: 5)

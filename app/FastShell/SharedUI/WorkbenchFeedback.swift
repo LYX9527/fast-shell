@@ -11,7 +11,7 @@ struct WorkbenchToastHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content.modifier(WorkbenchToastOverlay(center: center, foreground: PanelPalette.ink,
-                                              background: Color(nsColor: WorkbenchSearchAppearance.color(0x352e3d)),
+                                              background: PanelPalette.selected,
                                               border: PanelPalette.accent.opacity(0.65)))
     }
 }

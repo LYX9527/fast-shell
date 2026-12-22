@@ -6,6 +6,7 @@ import WorkbenchUI
 final class TerminalContainer: NSView {
     private weak var mounted: ShellTerminalView?
     private var wantsTerminalFocus = false
+    private(set) var isMounting = false
     var onTerminalFocus: (() -> Void)?
 
     func update(_ terminal: ShellTerminalView, focused: Bool, onClipboard: ((WorkbenchToast) -> Void)?, onFocus: @escaping () -> Void) {
@@ -17,8 +18,26 @@ final class TerminalContainer: NSView {
         if changed && focused { requestFocus() }
     }
 
+    var hasValidTerminalGeometry: Bool {
+        guard window != nil, !isMounting, let mounted,
+              bounds.width > 24, bounds.height > 19 else { return false }
+        return abs(mounted.frame.width - (bounds.width - 24)) <= 1
+            && abs(mounted.frame.height - (bounds.height - 19)) <= 1
+    }
+
+    override func layout() {
+        super.layout()
+        if let mounted, !mounted.inLiveResize, hasValidTerminalGeometry {
+            mounted.onGeometrySync?()
+        }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil, bounds.width > 24, bounds.height > 19 {
+            layoutSubtreeIfNeeded()
+            mounted?.onGeometrySync?()
+        }
         if wantsTerminalFocus { requestFocus() }
     }
 
@@ -40,6 +59,7 @@ final class TerminalContainer: NSView {
         unmount()
         view.removeFromSuperview()
         view.translatesAutoresizingMaskIntoConstraints = false
+        isMounting = true
         addSubview(view)
         matchCanvas(to: view)
         NSLayoutConstraint.activate([
@@ -48,7 +68,12 @@ final class TerminalContainer: NSView {
             view.topAnchor.constraint(equalTo: topAnchor, constant: 11),
             view.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
         ])
+        isMounting = false
         mounted = view
+        if window != nil, bounds.width > 24, bounds.height > 19 {
+            layoutSubtreeIfNeeded()
+            view.onGeometrySync?()
+        }
         view.onFocus = { [weak self] in
             DispatchQueue.main.async { [weak self] in
                 guard let self, let mounted, let window = mounted.window, window.firstResponder === mounted else { return }
@@ -76,7 +101,6 @@ struct TerminalHost: NSViewRepresentable {
     func makeNSView(context: Context) -> TerminalContainer {
         let container = TerminalContainer()
         container.wantsLayer = true
-        container.layer?.backgroundColor = TerminalSurface.canvas.cgColor
         container.update(terminal, focused: focused, onClipboard: onClipboard, onFocus: onFocus)
         return container
     }

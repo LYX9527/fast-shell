@@ -101,11 +101,11 @@ struct WorkbenchView: View {
     var selectedID: UInt64? { layout.selectedID }
     var selected: SessionTab? { model.selected(in: windowID) }
 
-    let surface = Color(rgb: 0x262628), terminal = Color(nsColor: TerminalSurface.canvas)
-    let raised = Color(rgb: 0x2d2d30), ink = Color(rgb: 0xece9ee)
-    let muted = Color(rgb: 0xb9b5bf), dim = Color(rgb: 0xa8a4af)
-    let hair = Color(rgb: 0x3b3a40), accent = Color(rgb: 0xb8a7d9)
-    let copper = Color(rgb: 0xf39c75), good = Color(rgb: 0x87cbb0)
+    let surface = PanelPalette.surface
+    let raised = PanelPalette.raised, ink = PanelPalette.ink
+    let muted = PanelPalette.muted, dim = PanelPalette.dim
+    let hair = PanelPalette.track, accent = PanelPalette.accent
+    let copper = PanelPalette.copper, good = PanelPalette.good
 
     init(model: WorkspaceModel, windowID: UUID, content: WorkbenchContentRouter, connections: WorkbenchWindowConnections) {
         self.model = model
@@ -201,7 +201,7 @@ struct WorkbenchView: View {
                         drawer(width: drawerWidth, open: showsInspector, alignment: .leading) {
                             if canResizeRight && showsInspector {
                                 WorkbenchPaneDivider(label: localized("右栏分隔线"), width: drawerWidth, growsRight: false, drag: $inspectorDrag,
-                                                     fill: terminal, hair: hair, accent: accent, resize: { delta in
+                                                     fill: surface, hair: hair, accent: accent, resize: { delta in
                                     let newWidth = rightLimits.clamp(restingRight + delta)
                                     if database { databaseInspectorWidth = newWidth } else { shellInspectorWidth = newWidth }
                                 }, reset: {
@@ -231,7 +231,6 @@ struct WorkbenchView: View {
         .frame(minWidth: 560, minHeight: 460)
         .background(surface)
         .foregroundStyle(ink)
-        .preferredColorScheme(.dark)
         .modifier(WorkbenchToastHost(center: toasts))
     }
 
@@ -479,7 +478,7 @@ struct WorkbenchView: View {
             Text("FastShell").font(.system(size: 10)).foregroundStyle(accent)
         }
         .font(.system(size: 11)).foregroundStyle(muted).padding(.horizontal, 9).frame(height: 28)
-        .background(Color(rgb: 0x29292c)).accessibilityLabel("会话状态")
+        .background(PanelPalette.toolbar).accessibilityLabel("会话状态")
     }
 
     @ViewBuilder private var terminalStatus: some View {
@@ -496,7 +495,7 @@ struct WorkbenchView: View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: size > 24 ? 14 : 11)).frame(width: size, height: size)
         }
-        .buttonStyle(WorkbenchButton(ink: active ? accent : muted, fill: active ? Color(rgb: 0x39373f) : .clear))
+        .buttonStyle(WorkbenchButton(ink: active ? accent : muted, fill: active ? PanelPalette.selected : .clear))
         .accessibilityLabel(title).accessibilityAddTraits(active ? .isSelected : []).help(title)
     }
 
@@ -630,11 +629,5 @@ private struct WorkbenchPaneMouseHandle: NSViewRepresentable {
             defer { startX = nil; dragging = false }
             if dragging, let startX { onFinish?(event.locationInWindow.x - startX) }
         }
-    }
-}
-extension Color {
-    init(rgb: UInt32) {
-        self.init(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255,
-                  blue: Double(rgb & 255) / 255)
     }
 }

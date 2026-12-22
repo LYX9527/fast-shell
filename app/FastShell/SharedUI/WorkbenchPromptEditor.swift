@@ -23,9 +23,9 @@ struct WorkbenchPromptEditor: NSViewRepresentable {
         let editor = WorkbenchPromptTextView(usingTextLayoutManager: false)
         editor.delegate = context.coordinator
         editor.font = .systemFont(ofSize: 12)
-        editor.textColor = NSColor(PanelPalette.ink)
-        editor.insertionPointColor = NSColor(PanelPalette.accent)
-        editor.selectedTextAttributes = [.backgroundColor: NSColor(PanelPalette.selected)]
+        editor.textColor = PanelPalette.Native.ink
+        editor.insertionPointColor = PanelPalette.Native.accent
+        editor.selectedTextAttributes = [.backgroundColor: PanelPalette.Native.selected]
         editor.drawsBackground = false
         editor.isRichText = false
         editor.importsGraphics = false

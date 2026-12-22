@@ -1,6 +1,16 @@
 {
   "images": [
     {
+      "filename": "glyph-light.svg",
+      "idiom": "universal"
+    },
+    {
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ],
       "filename": "glyph.svg",
       "idiom": "universal"
     }

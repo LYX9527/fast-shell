@@ -57,7 +57,7 @@ struct ConnectionGroupEditor: View {
                     }
                 }
             }.font(.system(size: 12)).disabled(saving)
-            if let failure { Text(failure).font(.system(size: 11)).foregroundStyle(Color(rgb: 0xf6a49c)) }
+            if let failure { Text(failure).font(.system(size: 11)).foregroundStyle(PanelPalette.error) }
             WorkbenchFormActions {
                 WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() }.disabled(saving)
                 WorkbenchAction(edit.group == nil ? "新建分组" : "保存分组", primary: true,
@@ -65,7 +65,7 @@ struct ConnectionGroupEditor: View {
                     .disabled(saving || !validName)
             }
         }
-        .padding(16).frame(width: 340).background(Color(rgb: 0x2c2b30))
+        .padding(16).frame(width: 340).background(PanelPalette.popup)
         .interactiveDismissDisabled(saving)
     }
 
@@ -497,7 +497,7 @@ struct ProfileEditor: View {
                         .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                 }
             }.font(.system(size: 12)).disabled(saving)
-            if let failure { Text(failure).font(.system(size: 11)).foregroundStyle(Color(rgb: 0xf6a49c)) }
+            if let failure { Text(failure).font(.system(size: 11)).foregroundStyle(PanelPalette.error) }
             WorkbenchFormActions {
                 WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() }.disabled(saving)
                 WorkbenchAction("保存连接", primary: true, shortcut: .defaultAction, action: submit).disabled(saving)

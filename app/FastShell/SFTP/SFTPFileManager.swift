@@ -138,7 +138,6 @@ extension RemoteFilesPanel {
         .frame(width: expandedSize.width, height: expandedSize.height)
         .font(.system(size: 11)).foregroundStyle(PanelPalette.ink).background(PanelPalette.surface)
         .environment(\.fileTableWide, expandedSize.width >= 770)
-        .preferredColorScheme(.dark)
         .background(PanelWindowProbe { host, _ in expandedWindow.value = host })
         .modifier(WorkbenchToastHost(center: expandedToasts))
         .sheet(item: editBinding(inExpanded: true)) { editing in nameSheet(editing) }

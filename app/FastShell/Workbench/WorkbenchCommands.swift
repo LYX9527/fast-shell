@@ -58,7 +58,7 @@ extension WorkbenchView {
                 actionButton(localized("本地终端")) { paletteOpen = false; openLocal() }.disabled(!model.controlsEnabled)
             }
         }
-        .padding(14).frame(width: 480, height: 338).background(Color(rgb: 0x2c2b30)).foregroundStyle(ink)
+        .padding(14).frame(width: 480, height: 338).background(PanelPalette.popup).foregroundStyle(ink)
     }
 
     private func searchLabel(_ value: String, search: ConnectionSearch) -> Text {

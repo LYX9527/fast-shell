@@ -15,7 +15,7 @@
 
 FastShell 是为 Apple Silicon 打造的 macOS 原生工具。把本地终端和 SSH 放在左右分屏，一边运行命令，一边用 SFTP 编辑远程配置；需要核对应用行为时，用 SQL 查询、查看 Kafka 消费积压，或直接重放一条 HTTP 请求。
 
-**0.10.8（Build 54）**更新了终端助手、SQL 助手和 API 工作台，新增终端本地会话历史与命令审查。详见[中英文更新说明](docs/release-notes/0.10.8-build54.md)。
+**0.10.15（Build 61）**新增浅色／深色／跟随系统界面外观、SFTP 隐藏文件显示选项与 SSH 主机密钥变更确认，并修复终端 PTY 尺寸同步与右键菜单点击响应。详见[中英文更新说明](docs/release-notes/0.10.15-build61.md)。
 
 ## 功能
 

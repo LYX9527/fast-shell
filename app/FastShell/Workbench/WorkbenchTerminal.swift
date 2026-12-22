@@ -513,8 +513,8 @@ private struct PasswordEntry: View {
     @State private var password = ""
     @State private var remember = false
 
-    private let muted = Color(rgb: 0xb9b5bf)
-    private let accent = Color(rgb: 0xb8a7d9)
+    private let muted = PanelPalette.muted
+    private let accent = PanelPalette.accent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -527,9 +527,9 @@ private struct PasswordEntry: View {
                     .toggleStyle(.checkbox).tint(accent).font(.system(size: 11)).foregroundStyle(muted)
             }
             if password.utf8.count > 4096 {
-                Text("密码过长，不能发送。").foregroundStyle(Color(rgb: 0xf6a49c))
+                Text("密码过长，不能发送。").foregroundStyle(PanelPalette.error)
             } else if let message {
-                Text(message).foregroundStyle(Color(rgb: 0xf6a49c))
+                Text(message).foregroundStyle(PanelPalette.error)
             }
             WorkbenchFormActions {
                 WorkbenchAction("取消连接") { password = ""; cancel() }

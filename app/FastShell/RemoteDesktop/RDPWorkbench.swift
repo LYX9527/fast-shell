@@ -66,7 +66,7 @@ struct RDPWorkbench: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help("\(profile.name) · \(profile.address) · TLS / NLA")
                 if session.passwordSaveFailed {
-                    Image(systemName: "exclamationmark.lock").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.lock").foregroundStyle(PanelPalette.warning)
                         .help("已连接，但未能在本机加密保存密码。")
                         .accessibilityLabel("未能保存密码")
                 }
@@ -86,7 +86,7 @@ struct RDPWorkbench: View {
                     Label(session.isFullScreen ? "退出全屏" : "全屏",
                           systemImage: session.isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                         .padding(.horizontal, 7).padding(.vertical, 4)
-                        .background(.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 4))
+                        .background(PanelPalette.action, in: RoundedRectangle(cornerRadius: 4))
                 }.fixedSize().help("\(fullScreenTitle)（⌃⌘F）").accessibilityLabel(fullScreenTitle)
                 WorkbenchAction("断开", compact: true) { session.cancelConnection() }.fixedSize()
             } else {
@@ -95,10 +95,10 @@ struct RDPWorkbench: View {
             }
         }
         .font(.system(size: 11)).buttonStyle(.borderless)
-        .foregroundStyle(.white.opacity(0.91)).environment(\.colorScheme, .dark)
+        .foregroundStyle(PanelPalette.ink)
         .padding(.horizontal, 10).frame(height: 34)
         .frame(maxWidth: .infinity)
-        .background(Color(red: 0.15, green: 0.15, blue: 0.17))
+        .background(PanelPalette.surface)
     }
 
     private var clipboardMenu: some View {

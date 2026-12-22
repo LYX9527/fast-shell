@@ -191,9 +191,9 @@ private struct SFTPPlainTextInput: NSViewRepresentable {
         text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         text.autoresizingMask = [.width]
         text.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        text.textColor = NSColor(PanelPalette.ink)
-        text.insertionPointColor = NSColor(PanelPalette.accent)
-        text.backgroundColor = NSColor(PanelPalette.listing)
+        text.textColor = PanelPalette.Native.ink
+        text.insertionPointColor = PanelPalette.Native.accent
+        text.backgroundColor = PanelPalette.Native.listing
         text.textContainerInset = NSSize(width: 10, height: 11)
         text.isAutomaticQuoteSubstitutionEnabled = false
         text.isAutomaticDashSubstitutionEnabled = false
@@ -418,9 +418,9 @@ private final class SFTPTextDecoration: NSObject, NSTextViewDelegate {
         }
     }
 
-    private static let keys = NSColor(srgbRed: 0.62, green: 0.81, blue: 0.95, alpha: 1)
-    private static let keywords = NSColor(PanelPalette.accent)
-    private static let strings = NSColor(PanelPalette.good)
-    private static let numbers = NSColor(PanelPalette.warning)
-    private static let comments = NSColor(srgbRed: 0.55, green: 0.56, blue: 0.62, alpha: 1)
+    private static let keys = PanelPalette.Native.syntaxKey
+    private static let keywords = PanelPalette.Native.accent
+    private static let strings = PanelPalette.Native.good
+    private static let numbers = PanelPalette.Native.warning
+    private static let comments = PanelPalette.Native.syntaxComment
 }

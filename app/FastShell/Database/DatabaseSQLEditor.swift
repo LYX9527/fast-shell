@@ -47,9 +47,9 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
     private var firstChoice = 0
     private var visibleChoices = 0
     private var scrollRemainder: CGFloat = 0
-    private let ink = NSColor(PanelPalette.ink)
-    private let accent = NSColor(PanelPalette.accent)
-    private let track = NSColor(PanelPalette.track)
+    private let ink = PanelPalette.Native.ink
+    private let accent = PanelPalette.Native.accent
+    private let track = PanelPalette.Native.track
     private var dialect: DatabaseSQLDialect = .sqlite
     private var document = SQLLexedText("", dialect: .sqlite)
     private var relations: [DatabaseSQLRelation] = []
@@ -73,7 +73,6 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = NSColor(PanelPalette.listing).cgColor
         layer?.cornerRadius = 6
         layer?.masksToBounds = true
 
@@ -97,7 +96,7 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
         editor.font = font
         editor.textColor = ink
         editor.insertionPointColor = accent
-        editor.selectedTextAttributes = [.backgroundColor: NSColor(PanelPalette.selected)]
+        editor.selectedTextAttributes = [.backgroundColor: PanelPalette.Native.selected]
         editor.textContainerInset = NSSize(width: 12, height: 10)
         editor.defaultParagraphStyle = {
             let style = NSMutableParagraphStyle()
@@ -115,7 +114,7 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
         editor.handleKey = { [weak self] event in self?.handleKey(event) ?? false }
         editor.compositionChanged = { [weak self] in self?.compositionChanged() }
         editor.focusChanged = { [weak self] focused in
-            self?.outline.borderColor = (focused ? self?.accent : self?.track)?.cgColor
+            self?.updateOutline(focused: focused)
             if !focused { self?.closeCompletions() }
         }
 
@@ -129,23 +128,43 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
         addSubview(scroll)
 
         popup.wantsLayer = true
-        popup.layer?.backgroundColor = NSColor(PanelPalette.surface).cgColor
-        popup.layer?.borderColor = track.cgColor
         popup.layer?.borderWidth = 1
         popup.layer?.cornerRadius = 6
         popup.isHidden = true
         addSubview(popup)
         for row in rows { popup.addSubview(row) }
         completionCount.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-        completionCount.textColor = NSColor(PanelPalette.muted)
+        completionCount.textColor = PanelPalette.Native.muted
         completionCount.alignment = .right
         popup.addSubview(completionCount)
         popup.onScroll = { [weak self] event in self?.scrollChoices(event) ?? false }
 
         outline.cornerRadius = 6
         outline.borderWidth = 1
-        outline.borderColor = track.cgColor
         layer?.addSublayer(outline)
+        updateLayerColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateLayerColors()
+        editor.needsDisplay = true
+    }
+
+    private func updateLayerColors() {
+        // Core Animation retains concrete CGColors, not appearance-aware NSColors.
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = PanelPalette.Native.listing.cgColor
+            popup.layer?.backgroundColor = PanelPalette.Native.surface.cgColor
+            popup.layer?.borderColor = track.cgColor
+        }
+        updateOutline(focused: window?.firstResponder === editor)
+    }
+
+    private func updateOutline(focused: Bool) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            outline.borderColor = (focused ? accent : track).cgColor
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -237,9 +256,9 @@ private final class SQLTextPane: NSView, NSTextViewDelegate {
         guard let layout = editor.layoutManager else { return }
         let entire = NSRange(location: 0, length: document.length)
         layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: entire)
-        let comment = NSColor(PanelPalette.muted).blended(withFraction: 0.26, of: NSColor(PanelPalette.listing)) ?? ink
-        let literal = NSColor(PanelPalette.good)
-        let number = NSColor(PanelPalette.warning)
+        let comment = PanelPalette.Native.syntaxComment
+        let literal = PanelPalette.Native.good
+        let number = PanelPalette.Native.warning
         for token in document.tokens {
             let color: NSColor
             switch token.kind {
@@ -506,7 +525,7 @@ private final class SQLCompletionRow: NSButton {
         lineBreakMode = .byTruncatingTail
         wantsLayer = true
         layer?.cornerRadius = 3
-        marker.backgroundColor = NSColor(PanelPalette.accent).cgColor
+        marker.isHidden = true
         marker.cornerRadius = 1
         layer?.addSublayer(marker)
         target = self
@@ -520,19 +539,32 @@ private final class SQLCompletionRow: NSButton {
         paragraph.lineBreakMode = .byTruncatingTail
         let title = NSMutableAttributedString(string: "\u{2002}\(choice.title)", attributes: [
             .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: NSColor(choice.kind == .keyword ? PanelPalette.accent : PanelPalette.ink),
+            .foregroundColor: choice.kind == .keyword ? PanelPalette.Native.accent : PanelPalette.Native.ink,
             .paragraphStyle: paragraph
         ])
         title.append(NSAttributedString(string: "\(tab ? "  ⇥" : "")\u{2002}\u{2002}\(choice.detail)", attributes: [
-            .font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor(PanelPalette.muted)
+            .font: NSFont.systemFont(ofSize: 10), .foregroundColor: PanelPalette.Native.muted
         ]))
         attributedTitle = title
-        layer?.backgroundColor = selected ? NSColor(PanelPalette.selected).cgColor : nil
         marker.frame = CGRect(x: 1, y: 5, width: 2, height: bounds.height - 10)
         marker.isHidden = !selected
+        updateLayerColors()
         toolTip = "\(choice.title) · \(choice.detail)"
         setAccessibilityLabel(WorkbenchLocalization.string("\(choice.title)，\(choice.detail)"))
         setAccessibilityHelp(tab ? WorkbenchLocalization.string("按 Tab 补全") : nil)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateLayerColors()
+        needsDisplay = true
+    }
+
+    private func updateLayerColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            marker.backgroundColor = PanelPalette.Native.accent.cgColor
+            layer?.backgroundColor = marker.isHidden ? nil : PanelPalette.Native.selected.cgColor
+        }
     }
 
     @objc private func activate() { actionHandler?() }

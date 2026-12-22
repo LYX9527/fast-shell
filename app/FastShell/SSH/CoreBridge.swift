@@ -230,11 +230,12 @@ final class CoreBridge {
         return Array(wire.utf8)
     }
 
-    func openDocker(_ parent: UInt64, container: String, socket: String, interactive: Bool) -> (status: Int32, session: UInt64) {
+    func openDocker(_ parent: UInt64, container: String, socket: String, interactive: Bool,
+                    size: TerminalSize = .initial) -> (status: Int32, session: UInt64) {
         var id: UInt64 = 0
         let status = Array(container.utf8).withUnsafeBufferPointer { container in
             Array(socket.utf8).withUnsafeBufferPointer { socket in
-                handle.call { fs_open_docker($0, parent, TerminalSize.initial.native, interactive ? 1 : 0,
+                handle.call { fs_open_docker($0, parent, size.native, interactive ? 1 : 0,
                                              container.baseAddress, container.count, socket.baseAddress, socket.count, &id) }
             }
         }

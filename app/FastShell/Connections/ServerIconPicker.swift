@@ -6,25 +6,20 @@ struct ServerIconBadge: View {
 
     private var palette: (ink: Color, fill: Color) {
         switch preset {
-        case .terminal: (rgb(0xffc7aa), rgb(0x473732))
-        case .bastion: (rgb(0xd1bbf0), PanelPalette.selected)
-        case .database: (rgb(0xa1dac7), rgb(0x2d443e))
-        case .server: (rgb(0xaed1f4), rgb(0x303e50))
+        case .terminal: (PanelPalette.copperInk, PanelPalette.copperFill)
+        case .database: (PanelPalette.good, PanelPalette.goodBadgeFill)
+        case .server: (PanelPalette.info, PanelPalette.infoBadgeFill)
         case .some: (PanelPalette.accent, PanelPalette.selected)
-        case nil: (rgb(0xd8d5de), rgb(0x38383e))
+        case nil: (PanelPalette.muted, PanelPalette.hover)
         }
     }
 
-    private func rgb(_ hex: UInt32) -> Color {
-        Color(red: Double((hex >> 16) & 255) / 255, green: Double((hex >> 8) & 255) / 255,
-              blue: Double(hex & 255) / 255)
-    }
-
     var body: some View {
+        let colors = palette
         ServerIconGlyph(preset: preset ?? .terminal, size: 13)
-            .foregroundStyle(palette.ink)
+            .foregroundStyle(colors.ink)
             .frame(width: 17, height: 17)
-            .background(palette.fill, in: RoundedRectangle(cornerRadius: 4))
+            .background(colors.fill, in: RoundedRectangle(cornerRadius: 4))
             .accessibilityHidden(true)
     }
 }
@@ -216,7 +211,7 @@ private struct ServerIconCellStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(selected ? PanelPalette.selected : hovering || configuration.isPressed
-                        ? PanelPalette.track : Color(nsColor: WorkbenchControlSurface.field))
+                        ? PanelPalette.track : PanelPalette.field)
             .overlay {
                 Rectangle().strokeBorder(focused ? PanelPalette.ink : selected ? PanelPalette.accent : .clear,
                                          lineWidth: focused ? 2 : 1)

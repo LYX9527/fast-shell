@@ -10,34 +10,151 @@ permissions:
   contents: read
 
 jobs:
-  build-macos:
-    name: Build and verify macOS packages
+  plan:
+    name: Plan build and validate release metadata
     if: github.ref_type != 'tag' || (github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced)
-    runs-on: macos-26
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      version: ${{ steps.package.outputs.version }}
-      build: ${{ steps.package.outputs.build }}
-      commit: ${{ steps.package.outputs.commit }}
+      version: ${{ steps.inspect.outputs.version }}
+      build: ${{ steps.inspect.outputs.build }}
+      commit: ${{ steps.inspect.outputs.commit }}
+      tree: ${{ steps.inspect.outputs.tree }}
+      reuse_run_id: ${{ steps.inspect.outputs.reuse_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
 
-      - name: Verify release tag and runner
+      - name: Inspect version, release notes, and reusable artifact
+        id: inspect
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
         run: |
-          [[ $(uname -m) == arm64 ]] || { printf '%s\n' 'An arm64 runner is required' >&2; exit 1; }
-          xcodebuild -version
+          commit=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
           if [[ "$REF_TYPE" == tag ]]; then
             [[ "$REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
               || { printf 'Invalid release tag: %s\n' "$REF_NAME" >&2; exit 1; }
             git merge-base --is-ancestor HEAD refs/remotes/origin/main \
               || { printf '%s\n' 'The tagged commit is not on main' >&2; exit 1; }
           fi
+
+          python3 - "$commit" "$tree" <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          commit, tree = sys.argv[1], sys.argv[2]
+          pbxproj = pathlib.Path("app/FastShell.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
+          versions = sorted(set(re.findall(r"\bMARKETING_VERSION\s*=\s*([^;\s]+)\s*;", pbxproj)))
+          builds = sorted(set(re.findall(r"\bCURRENT_PROJECT_VERSION\s*=\s*([^;\s]+)\s*;", pbxproj)))
+          if len(versions) != 1 or not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", versions[0]):
+              raise SystemExit(f"Invalid or inconsistent MARKETING_VERSION in project.pbxproj: {versions}")
+          if len(builds) != 1 or not re.fullmatch(r"[1-9][0-9]*", builds[0]):
+              raise SystemExit(f"Invalid or inconsistent CURRENT_PROJECT_VERSION in project.pbxproj: {builds}")
+          version, build = versions[0], builds[0]
+
+          ref_type = os.environ["REF_TYPE"]
+          ref_name = os.environ["REF_NAME"]
+          if ref_type == "tag":
+              if ref_name != f"v{version}":
+                  raise SystemExit(f"Tag {ref_name} does not match bundle version {version}")
+              notes_path = pathlib.Path(f"docs/release-notes/{version}-build{build}.md")
+              if not notes_path.is_file():
+                  raise SystemExit(f"Missing release notes: {notes_path}")
+              expected = ["## 中文", "### feat", "### fix", "## English", "### feat", "### fix"]
+              sections = [
+                  line.strip()
+                  for line in notes_path.read_text(encoding="utf-8").splitlines()
+                  if line.strip().startswith(("## ", "### "))
+              ]
+              if sections != expected:
+                  raise SystemExit(f"Missing or out-of-order bilingual feat/fix notes: {sections}")
+
+          reuse_run_id = ""
+          if os.environ["EVENT_NAME"] == "push":
+              repo = os.environ["GH_REPO"]
+              current_run_id = str(os.environ["CURRENT_RUN_ID"])
+              try:
+                  runs_raw = subprocess.check_output(
+                      ["gh", "api", f"repos/{repo}/actions/workflows/release-macos.yml/runs?status=completed&per_page=25"],
+                      text=True,
+                  )
+                  runs = json.loads(runs_raw).get("workflow_runs", [])
+                  tree_cache: dict[str, str] = {commit: tree}
+                  for run in runs:
+                      run_id = str(run.get("id", ""))
+                      if not run_id or run_id == current_run_id or run.get("conclusion") != "success":
+                          continue
+                      event = run.get("event")
+                      head_repo = (run.get("head_repository") or {}).get("full_name")
+                      # Reuse only trusted runs produced from this repository (never external fork PRs).
+                      if event == "push":
+                          pass
+                      elif event == "pull_request" and head_repo == repo:
+                          pass
+                      else:
+                          continue
+                      head_sha = run.get("head_sha") or ""
+                      if not head_sha:
+                          continue
+                      if head_sha not in tree_cache:
+                          commit_raw = subprocess.check_output(
+                              ["gh", "api", f"repos/{repo}/git/commits/{head_sha}"],
+                              text=True,
+                          )
+                          tree_cache[head_sha] = (json.loads(commit_raw).get("tree") or {}).get("sha", "")
+                      if tree_cache[head_sha] != tree:
+                          continue
+                      artifacts_raw = subprocess.check_output(
+                          ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts"],
+                          text=True,
+                      )
+                      artifacts = json.loads(artifacts_raw).get("artifacts", [])
+                      if any(a.get("name") == "fastshell-macos-arm64" and not a.get("expired", True) for a in artifacts):
+                          reuse_run_id = run_id
+                          print(f"Reusing verified macOS package from run {reuse_run_id} (commit {head_sha}, tree {tree})")
+                          break
+              except Exception as exc:
+                  print(f"Note: could not query reusable artifact ({exc}); falling back to fresh macOS build.", file=sys.stderr)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+              out.write(f"build={build}\n")
+              out.write(f"commit={commit}\n")
+              out.write(f"tree={tree}\n")
+              out.write(f"reuse_run_id={reuse_run_id}\n")
+          PY
+
+  build-macos:
+    name: Build and verify macOS packages
+    needs: plan
+    if: needs.plan.outputs.reuse_run_id == ''
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify runner toolchain
+        run: |
+          [[ $(uname -m) == arm64 ]] || { printf '%s\n' 'An arm64 runner is required' >&2; exit 1; }
+          xcodebuild -version
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -47,6 +164,25 @@ jobs:
 
       - name: Install pinned Rust toolchain
         run: rustup toolchain install --profile minimal --target aarch64-apple-darwin --no-self-update
+
+      - name: Cache verified Mosh build products
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/mosh-macos
+          key: mosh-macos26-arm64-${{ hashFiles('scripts/build-mosh-macos.sh', 'MOSH-NOTICES.txt') }}
+
+      - name: Cache Rust dependencies and target artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/rust
+            build/rdp-rust
+          key: rust-macos26-arm64-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/rdp/Cargo.lock', 'scripts/prepare-russh.sh', 'scripts/build-rust-macos.sh', 'scripts/build-rdp-macos.sh') }}-${{ hashFiles('core/**/Cargo.toml', 'core/**/*.rs') }}
+          restore-keys: |
+            rust-macos26-arm64-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/rdp/Cargo.lock', 'scripts/prepare-russh.sh', 'scripts/build-rust-macos.sh', 'scripts/build-rdp-macos.sh') }}-
 
       - name: Build the local-only Rust core
         env:
@@ -61,42 +197,35 @@ jobs:
         run: FASTSHELL_JDK_HOME="$JAVA_HOME" bash scripts/build-macos.sh Release
 
       - name: Package and verify app versions and assets
-        id: package
         env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+          EXPECTED_BUILD: ${{ needs.plan.outputs.build }}
+          EXPECTED_TREE: ${{ needs.plan.outputs.tree }}
         run: |
           app=build/macos-ssh/Build/Products/Release/FastShell.app
           plist="$app/Contents/Info.plist"
           version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
           build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
-          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
-            || { printf 'Invalid bundle version: %s\n' "$version" >&2; exit 1; }
-          [[ "$build" =~ ^[1-9][0-9]*$ ]] || { printf 'Invalid build number: %s\n' "$build" >&2; exit 1; }
-          if [[ "$REF_TYPE" == tag ]]; then
-            if [[ "$REF_NAME" != "v$version" ]]; then
-              printf 'Tag %s does not match bundle version %s\n' "$REF_NAME" "$version" >&2
-              exit 1
-            fi
-            notes="docs/release-notes/$version-build$build.md"
-            [[ -f "$notes" ]] || { printf 'Missing release notes: %s\n' "$notes" >&2; exit 1; }
-            ruby -E UTF-8 -e '# coding: UTF-8
-              expected = ["## 中文", "### feat", "### fix", "## English", "### feat", "### fix"]
-              sections = File.read(ARGV.fetch(0)).lines.map(&:strip).select { |s| s.start_with?("## ", "### ") }
-              abort "Missing or out-of-order bilingual feat/fix notes" unless sections == expected
-            ' "$notes"
-          fi
+          [[ "$version" == "$EXPECTED_VERSION" && "$build" == "$EXPECTED_BUILD" ]] \
+            || { printf 'Built bundle %s (%s) does not match planned %s (%s)\n' "$version" "$build" "$EXPECTED_VERSION" "$EXPECTED_BUILD" >&2; exit 1; }
+          commit=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          [[ "$tree" == "$EXPECTED_TREE" ]] || { printf '%s\n' 'Checked-out tree does not match planned tree' >&2; exit 1; }
           mkdir dist
-          if [[ "$REF_TYPE" == tag ]]; then
-            cp "$notes" dist/RELEASE_NOTES.md
-          fi
           stem="FastShell-$version-build$build-macos-arm64"
           bash scripts/package-macos.sh "$app" "dist/$stem.dmg"
           ditto -c -k --sequesterRsrc --keepParent "$app" "dist/$stem.zip"
           ditto -x -k "dist/$stem.zip" "$RUNNER_TEMP/fastshell-zip-check"
           codesign --verify --strict --deep "$RUNNER_TEMP/fastshell-zip-check/FastShell.app"
           (cd dist && shasum -a 256 "$stem.dmg" "$stem.zip" > SHA256SUMS.txt)
-          printf 'version=%s\nbuild=%s\ncommit=%s\n' "$version" "$build" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          python3 - "$version" "$build" "$commit" "$tree" <<'PY'
+          import json, pathlib, sys
+          version, build, commit, tree = sys.argv[1:5]
+          pathlib.Path("dist/BUILD_INFO.json").write_text(
+              json.dumps({"version": version, "build": build, "commit": commit, "tree": tree}, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -105,40 +234,109 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish:
-    name: Publish matching version tag
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced
-    needs: build-macos
+  verify-reused-package:
+    name: Verify reused same-tree macOS package
+    needs: plan
+    if: github.ref_type != 'tag' && needs.plan.outputs.reuse_run_id != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
-      contents: write
-    concurrency:
-      group: macos-release-${{ github.ref }}
-      cancel-in-progress: false
+      contents: read
+      actions: read
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fastshell-macos-arm64
           path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.reuse_run_id }}
+
+      - name: Verify artifact manifest and SHA-256 digests
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.build }}
+          TREE: ${{ needs.plan.outputs.tree }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          info = json.loads(pathlib.Path("dist/BUILD_INFO.json").read_text(encoding="utf-8"))
+          for key, env_name in (("version", "VERSION"), ("build", "BUILD"), ("tree", "TREE")):
+              if info.get(key) != os.environ[env_name]:
+                  raise SystemExit(f"BUILD_INFO {key} mismatch: {info.get(key)!r} != {os.environ[env_name]!r}")
+          PY
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+  publish:
+    name: Publish matching version tag
+    needs: [plan, build-macos]
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      github.ref_type == 'tag' &&
+      github.event.created &&
+      !github.event.deleted &&
+      !github.event.forced &&
+      needs.plan.result == 'success' &&
+      (needs.build-macos.result == 'success' || (needs.build-macos.result == 'skipped' && needs.plan.outputs.reuse_run_id != ''))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: macos-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Download newly built macOS artifact
+        if: needs.plan.outputs.reuse_run_id == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fastshell-macos-arm64
+          path: dist
+
+      - name: Download verified same-tree macOS artifact
+        if: needs.plan.outputs.reuse_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fastshell-macos-arm64
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.reuse_run_id }}
 
       - name: Publish without overwriting an existing release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.build-macos.outputs.version }}
-          BUILD: ${{ needs.build-macos.outputs.build }}
-          COMMIT: ${{ needs.build-macos.outputs.commit }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.build }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          TREE: ${{ needs.plan.outputs.tree }}
         run: |
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && "$TAG" == "v$VERSION" ]] \
             || { printf '%s\n' 'Release tag does not match the built bundle version' >&2; exit 1; }
-          [[ "$BUILD" =~ ^[1-9][0-9]*$ && "$COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-            || { printf '%s\n' 'Invalid build number or commit' >&2; exit 1; }
+          [[ "$BUILD" =~ ^[1-9][0-9]*$ && "$COMMIT" =~ ^[0-9a-f]{40}$ && "$TREE" =~ ^[0-9a-f]{40}$ ]] \
+            || { printf '%s\n' 'Invalid build number, commit, or tree' >&2; exit 1; }
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" && "$(git rev-parse 'HEAD^{tree}')" == "$TREE" ]] \
+            || { printf '%s\n' 'Checked-out tag does not match planned commit or tree' >&2; exit 1; }
+          notes="$GITHUB_WORKSPACE/docs/release-notes/$VERSION-build$BUILD.md"
+          [[ -f "$notes" ]] || { printf 'Missing release notes: %s\n' "$notes" >&2; exit 1; }
+          python3 - <<'PY'
+          import json, os, pathlib
+          info = json.loads(pathlib.Path("dist/BUILD_INFO.json").read_text(encoding="utf-8"))
+          for key, env_name in (("version", "VERSION"), ("build", "BUILD"), ("tree", "TREE")):
+              if info.get(key) != os.environ[env_name]:
+                  raise SystemExit(f"BUILD_INFO {key} mismatch: {info.get(key)!r} != {os.environ[env_name]!r}")
+          PY
           live_commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha) || exit 1
-          [[ "$live_commit" == "$COMMIT" ]] || { printf '%s\n' 'The release tag no longer points to the built commit' >&2; exit 1; }
+          [[ "$live_commit" == "$COMMIT" ]] || { printf '%s\n' 'The release tag no longer points to the verified commit' >&2; exit 1; }
           stem="FastShell-$VERSION-build$BUILD-macos-arm64"
           cd dist
           sha256sum -c SHA256SUMS.txt || exit 1
           gh release create "$TAG" "$stem.dmg" "$stem.zip" SHA256SUMS.txt \
-            --verify-tag --title "FastShell $VERSION (Build $BUILD)" --notes-file RELEASE_NOTES.md
+            --verify-tag --title "FastShell $VERSION (Build $BUILD)" --notes-file "$notes"

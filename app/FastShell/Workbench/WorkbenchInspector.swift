@@ -257,8 +257,8 @@ extension WorkbenchView {
                 else { Label(title, systemImage: symbol) }
             }.font(.system(size: 11)).lineLimit(1).padding(.horizontal, 7).frame(height: 25)
         }
-        .buttonStyle(WorkbenchButton(ink: selected ? Color(rgb: 0xedc6b4) : muted,
-                                     fill: selected ? Color(rgb: 0x3d322e) : .clear))
+        .buttonStyle(WorkbenchButton(ink: selected ? PanelPalette.copperInk : muted,
+                                     fill: selected ? PanelPalette.copperFill : .clear))
         .help(title).accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -291,13 +291,13 @@ private struct SavedProfileDetails: View {
     }
 
     private var credentialIdentity: CredentialIdentity { .init(profile: profile, version: credentialVersion) }
-    private let muted = Color(rgb: 0xb9b5bf)
+    private let muted = PanelPalette.muted
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             Label { Text(profile.name) } icon: { ServerIconBadge(preset: profile.icon) }
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(Color(rgb: 0xece9ee))
-            Text("已保存的连接配置").foregroundStyle(Color(rgb: 0xb9b5bf))
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(PanelPalette.ink)
+            Text("已保存的连接配置").foregroundStyle(PanelPalette.muted)
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                 field(WorkbenchLocalization.string("分组"), groupName)
                 field(WorkbenchLocalization.string("主机"), profile.host, monospaced: true)
@@ -351,8 +351,8 @@ private struct SavedProfileDetails: View {
                 }
                 .font(.system(size: 11, design: .monospaced))
                 .padding(.leading, 8).padding(.trailing, 3).frame(height: 30)
-                .background(Color(rgb: 0x212123), in: RoundedRectangle(cornerRadius: 5))
-                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Color(rgb: 0x4c4854)).allowsHitTesting(false) }
+                .background(PanelPalette.field, in: RoundedRectangle(cornerRadius: 5))
+                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(PanelPalette.edge).allowsHitTesting(false) }
             } else if passwordMessage == nil {
                 Text(passwordStatus == false ? WorkbenchLocalization.string("未保存") : WorkbenchLocalization.string("正在读取…")).foregroundStyle(muted)
             }
@@ -366,8 +366,8 @@ private struct SavedProfileDetails: View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 11)).frame(width: 24, height: 24)
         }
-        .buttonStyle(WorkbenchButton(ink: Color(rgb: 0xb8a7d9)))
-        .tint(Color(rgb: 0xb8a7d9)).help(title).accessibilityLabel(title)
+        .buttonStyle(WorkbenchButton(ink: PanelPalette.accent))
+        .tint(PanelPalette.accent).help(title).accessibilityLabel(title)
     }
 
     private func refreshPasswordStatus() async {
@@ -430,7 +430,7 @@ private struct SavedProfileDetails: View {
 
     private func field(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
         GridRow(alignment: .top) {
-            Text(label).foregroundStyle(Color(rgb: 0xb9b5bf)).fixedSize()
+            Text(label).foregroundStyle(PanelPalette.muted).fixedSize()
             Text(value).font(.system(size: 11, design: monospaced ? .monospaced : .default))
                 .textSelection(.enabled)
         }

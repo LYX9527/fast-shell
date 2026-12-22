@@ -99,6 +99,53 @@ enum TerminalColorRole: String, CaseIterable {
     ] + ansi.enumerated().map { ("Ansi \($0.offset) Color", $0.element) }
 }
 
+struct TerminalPalette: Equatable {
+    static let dark = Self()
+    static let light: Self = {
+        var palette = Self()
+        for role in TerminalColorRole.allCases {
+            let hex: UInt32 = switch role {
+            case .background, .cursorText: 0xf7f7fa
+            case .foreground, .selectionText: 0x26232e
+            case .cursor: 0x5e448e
+            case .selection: 0xe8e0f4
+            case .black: 0x24222b
+            case .red: 0xa13035
+            case .green: 0x216650
+            case .yellow: 0x7e5015
+            case .blue: 0x244a9c
+            case .magenta: 0x733a85
+            case .cyan: 0x16606a
+            case .white: 0x56515d
+            case .brightBlack: 0x625c6f
+            case .brightRed: 0xb52743
+            case .brightGreen: 0x1c6950
+            case .brightYellow: 0x87501c
+            case .brightBlue: 0x2b54a8
+            case .brightMagenta: 0x7d3995
+            case .brightCyan: 0x176575
+            case .brightWhite: 0x463f51
+            }
+            palette[role] = TerminalRGB(hex)
+        }
+        return palette
+    }()
+
+    private var overrides: [TerminalColorRole: TerminalRGB] = [:]
+
+    subscript(_ role: TerminalColorRole) -> TerminalRGB {
+        get { overrides[role] ?? role.defaultColor }
+        set { overrides[role] = newValue == role.defaultColor ? nil : newValue }
+    }
+
+    var isCustomized: Bool { !overrides.isEmpty }
+
+    func resolved(isLight: Bool) -> Self {
+        // Older settings serialize all the dark defaults. Only meaningful overrides pin the palette.
+        isLight && !isCustomized ? .light : self
+    }
+}
+
 struct TerminalSettings: Equatable {
     // v1 remains readable. v2 adds preferences while retaining existing terminal keys and paths.
     static let version = 2
@@ -113,11 +160,12 @@ struct TerminalSettings: Equatable {
     var shellPath: String?
     var language: WorkbenchLanguage = .system
     var keybindings: [WorkbenchBinding: String] = [:]
-    private var colors: [TerminalColorRole: TerminalRGB] = [:]
+    var palette = TerminalPalette.dark
 
+    // JSON and existing custom palettes continue to use the original dark defaults as their base.
     subscript(_ role: TerminalColorRole) -> TerminalRGB {
-        get { colors[role] ?? role.defaultColor }
-        set { colors[role] = newValue == role.defaultColor ? nil : newValue }
+        get { palette[role] }
+        set { palette[role] = newValue }
     }
 
     var customFont: NSFont? {
@@ -251,22 +299,24 @@ struct TerminalSettings: Equatable {
 enum TerminalITermColors {
     static let maxBytes = 256 * 1024
 
-    static func importColors(_ data: Data, into settings: TerminalSettings) throws -> TerminalSettings {
+    static func importColors(_ data: Data, into settings: TerminalSettings, isLight: Bool = false) throws -> TerminalSettings {
         guard data.count <= maxBytes else { throw TerminalSettingsError.tooLarge }
         guard let preset = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] else {
             throw TerminalSettingsError.invalidPreset
         }
-        var result = settings
+        var palette = settings.palette.resolved(isLight: isLight)
         var imported = false
         for (key, role) in TerminalColorRole.iTermRoles {
             guard let raw = preset[key] else { continue }
             guard let components = raw as? [String: Any], let color = parseColor(components) else {
                 throw TerminalSettingsError.invalidPresetColor(key)
             }
-            result[role] = color
+            palette[role] = color
             imported = true
         }
         guard imported else { throw TerminalSettingsError.invalidPreset }
+        var result = settings
+        result.palette = palette
         return result
     }
 

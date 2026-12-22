@@ -109,7 +109,7 @@ struct APIWorkbench: View {
             }
         }
         .font(.system(size: 12)).foregroundStyle(PanelPalette.ink).background(PanelPalette.surface)
-        .sheet(item: $sheet) { active in sheets(active).preferredColorScheme(.dark) }
+        .sheet(item: $sheet) { active in sheets(active) }
         .alert("API 工作台", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("好", role: .cancel) { failure = nil }
         } message: { Text(failure ?? "") }

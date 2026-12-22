@@ -5,6 +5,8 @@
 	objectVersion = 56;
 	objects = {
 /* Begin PBXBuildFile section */
+		FA4A0A730000000000000002 /* WorkbenchPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA4A0A730000000000000102; };
+		FA4A0A730000000000000001 /* WorkbenchAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA4A0A730000000000000101; };
 		AC2DBED932AC000000000003 /* TerminalAssistantHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2DBED932AC000000000103; };
 		AC2DBED932AC000000000004 /* TerminalAssistantTranscript.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2DBED932AC000000000104; };
 		AC2DBED932AC000000000005 /* TerminalAssistantViewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2DBED932AC000000000105; };
@@ -211,6 +213,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		FA4A0A730000000000000102 /* WorkbenchPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchPalette.swift; sourceTree = "<group>"; };
+		FA4A0A730000000000000101 /* WorkbenchAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchAppearance.swift; sourceTree = "<group>"; };
 		AC2DBED932AC000000000103 /* TerminalAssistantHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantHistory.swift; sourceTree = "<group>"; };
 		AC2DBED932AC000000000104 /* TerminalAssistantTranscript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantTranscript.swift; sourceTree = "<group>"; };
 		AC2DBED932AC000000000105 /* TerminalAssistantViewport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantViewport.swift; sourceTree = "<group>"; };
@@ -483,6 +487,8 @@
 				D512DC520000000000000038 /* WorkbenchLocalization.swift */,
 				D512DC520000000000000039 /* WorkbenchPanelWindow.swift */,
 				D512DC520000000000000037 /* WorkbenchPreferences.swift */,
+				FA4A0A730000000000000102 /* WorkbenchPalette.swift */,
+				FA4A0A730000000000000101 /* WorkbenchAppearance.swift */,
 				D512DC52000000000000003A /* WorkbenchShortcutRecorder.swift */,
 			);
 			path = SharedUI;
@@ -955,6 +961,8 @@
 				1879714F0F5CB59A6B293AE9 /* JDBCProfiles.swift in Sources */,
 				D512DC520000000000000021 /* WorkbenchConnectorCatalog.swift in Sources */,
 				D512DC520000000000000027 /* WorkbenchPreferences.swift in Sources */,
+				FA4A0A730000000000000002 /* WorkbenchPalette.swift in Sources */,
+				FA4A0A730000000000000001 /* WorkbenchAppearance.swift in Sources */,
 				D512DC520000000000000028 /* WorkbenchLocalization.swift in Sources */,
 				D512DC52000000000000002A /* WorkbenchShortcutRecorder.swift in Sources */,
 				D512DC520000000000000029 /* WorkbenchPanelWindow.swift in Sources */,
@@ -1066,8 +1074,8 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 56;
-				MARKETING_VERSION = 0.10.10;
+				CURRENT_PROJECT_VERSION = 61;
+				MARKETING_VERSION = 0.10.15;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
@@ -1093,8 +1101,8 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FastShell;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				CURRENT_PROJECT_VERSION = 56;
-				MARKETING_VERSION = 0.10.10;
+				CURRENT_PROJECT_VERSION = 61;
+				MARKETING_VERSION = 0.10.15;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fastshell.workbench;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);

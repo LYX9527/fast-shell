@@ -9,8 +9,6 @@ struct TerminalDirectoryReport: Equatable {
 
 @MainActor
 final class TerminalSurface: TerminalViewDelegate {
-    static let canvas = TerminalColorRole.background.defaultColor.nsColor
-
     let view: ShellTerminalView
     let assistant = TerminalAssistantSession()
     private var feedingTerminal = false
@@ -18,9 +16,15 @@ final class TerminalSurface: TerminalViewDelegate {
     private let remoteAddress: String?
     private var settingsSubscription: AnyCancellable?
     var onInput: (([UInt8]) -> Void)?
-    var onSize: ((TerminalSize) -> Void)?
+    var onSize: ((TerminalSize) -> Void)? {
+        didSet {
+            if let lastSize { onSize?(lastSize) }
+            else { syncSize() }
+        }
+    }
     var onDirectory: (() -> Void)?
     var currentRemoteDirectory: String? { filter.remoteDirectory }
+    var currentSize: TerminalSize? { lastSize }
     private(set) var directoryReport: TerminalDirectoryReport?
     private var filter = TerminalOutputFilter()
     private var lastSize: TerminalSize?
@@ -105,13 +109,14 @@ final class TerminalSurface: TerminalViewDelegate {
         view = ShellTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 400),
                                  font: settings.resolvedFont, options: options)
         view.terminalDelegate = self
+        view.onGeometrySync = { [weak self] in self?.syncSize() }
         view.linkReporting = .none
         view.semanticPromptClickBehavior = .disabled
         view.bellStyle = .none
         view.copyOnSelect = .off
         view.configureFind()
         view.collapseBrightColorsToBase = false
-        view.applyColors(settings)
+        view.setPalette(settings.palette)
         view.applyLanguage(settings.language, remoteAddress: remoteAddress)
         settingsSubscription = settingsStore.$current.dropFirst().sink { [weak self] settings in
             self?.updateSettings(settings)
@@ -126,8 +131,8 @@ final class TerminalSurface: TerminalViewDelegate {
             let font = settings.resolvedFont
             if font != view.font { view.font = font }
         }
-        if TerminalColorRole.allCases.contains(where: { settings[$0] != appliedSettings[$0] }) {
-            view.applyColors(settings, comparedTo: appliedSettings)
+        if settings.palette != appliedSettings.palette {
+            view.setPalette(settings.palette)
         }
         appliedSettings = settings
     }
@@ -220,10 +225,27 @@ final class TerminalSurface: TerminalViewDelegate {
     }
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-        guard source.window != nil, newCols > 0, newRows > 0, source.bounds.width > 1, source.bounds.height > 1 else { return }
-        let pixels = source.convertToBacking(source.bounds).size
-        let size = TerminalSize(rows: UInt16(min(512, newRows)), cols: UInt16(min(512, newCols)),
-                                width: UInt16(clamping: Int(pixels.width)), height: UInt16(clamping: Int(pixels.height)))
+        syncSize(cols: newCols, rows: newRows)
+    }
+
+    func syncSize(cols: Int? = nil, rows: Int? = nil) {
+        guard view.window != nil,
+              view.bounds.width > 1, view.bounds.height > 1 else { return }
+        if let container = view.superview as? TerminalContainer {
+            guard container.hasValidTerminalGeometry else { return }
+        }
+        if cols == nil || rows == nil {
+            guard !view.inLiveResize else { return }
+        }
+        let dimensions = (cols != nil && rows != nil)
+            ? TerminalDimensions(cols: cols!, rows: rows!)
+            : view.terminalDimensions
+        guard dimensions.cols > 0, dimensions.rows > 0 else { return }
+        let pixels = view.convertToBacking(view.bounds).size
+        let size = TerminalSize(rows: UInt16(min(512, dimensions.rows)),
+                                cols: UInt16(min(512, dimensions.cols)),
+                                width: UInt16(clamping: Int(pixels.width)),
+                                height: UInt16(clamping: Int(pixels.height)))
         guard lastSize != size else { return }
         lastSize = size
         onSize?(size)

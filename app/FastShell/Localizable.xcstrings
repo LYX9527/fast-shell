@@ -1,6 +1,27 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "界面外观": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "App Appearance" } } }
+    },
+    "立即应用到 FastShell 窗口和未自定义配色的终端。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Applies immediately to FastShell windows and terminals without custom colors." } } }
+    },
+    "自定义配色不会随界面外观切换。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Custom terminal colors stay the same when app appearance changes." } } }
+    },
+    "终端配色跟随界面外观。": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Terminal colors follow the app appearance." } } }
+    },
+    "恢复跟随界面外观": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Follow App Appearance" } } }
+    },
+    "浅色": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Light" } } }
+    },
+    "深色": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Dark" } } }
+    },
     "连接已在另一个窗口修改或移除。请重新打开连接列表确认。": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The connection was edited or removed in another window. Reopen the connection list to check." } } }
     },

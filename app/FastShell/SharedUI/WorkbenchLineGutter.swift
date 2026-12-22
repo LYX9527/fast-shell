@@ -95,9 +95,9 @@ final class WorkbenchLineGutter: NSRulerView {
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: bounds).addClip()
         defer { NSGraphicsContext.restoreGraphicsState() }
-        NSColor(PanelPalette.surface).setFill()
+        PanelPalette.Native.surface.setFill()
         rect.fill()
-        NSColor(PanelPalette.track).setFill()
+        PanelPalette.Native.track.setFill()
         NSRect(x: bounds.maxX - 1, y: rect.minY, width: 1, height: rect.height).fill()
         guard let text, let scrollView, let layout = text.layoutManager, let container = text.textContainer,
               let lines, lines.length == text.textStorage?.length else { return }
@@ -128,11 +128,11 @@ final class WorkbenchLineGutter: NSRulerView {
         let row = NSRect(x: bounds.minX, y: y, width: bounds.width - 1, height: fragment.height)
         guard row.intersects(dirty) else { return }
         if line == activeLine {
-            NSColor(PanelPalette.selected).setFill()
+            PanelPalette.Native.selected.setFill()
             row.fill()
         }
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: labelFont, .foregroundColor: NSColor(line == activeLine ? PanelPalette.accent : PanelPalette.muted),
+            .font: labelFont, .foregroundColor: line == activeLine ? PanelPalette.Native.accent : PanelPalette.Native.muted,
         ]
         let original = sourceLine(for: line)
         let label = String(firstLine + original) as NSString
@@ -154,7 +154,7 @@ final class WorkbenchLineGutter: NSRulerView {
             marker.line(to: NSPoint(x: x, y: mid + 1.5))
             marker.line(to: NSPoint(x: x + 3, y: mid - 1.5))
         }
-        NSColor(closed ? PanelPalette.accent : PanelPalette.muted).setStroke()
+        (closed ? PanelPalette.Native.accent : PanelPalette.Native.muted).setStroke()
         marker.stroke()
     }
 }

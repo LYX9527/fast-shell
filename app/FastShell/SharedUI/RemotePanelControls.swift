@@ -20,24 +20,6 @@ struct FileTransferMeter: View {
     }
 }
 
-enum PanelPalette {
-    static let surface = rgb(0x262628)
-    static let listing = rgb(0x212125)
-    static let ink = rgb(0xece9ee)
-    static let muted = rgb(0xb9b5bf)
-    static let track = rgb(0x3b3a40)
-    static let accent = rgb(0xb8a7d9)
-    static let selected = rgb(0x3b334b)
-    static let hover = rgb(0x35343a)
-    static let good = rgb(0x87cbb0)
-    static let warning = rgb(0xf2cb8e)
-    static let error = rgb(0xf6a49c)
-
-    private static func rgb(_ hex: UInt32) -> Color {
-        Color(red: Double((hex >> 16) & 255) / 255, green: Double((hex >> 8) & 255) / 255, blue: Double(hex & 255) / 255)
-    }
-}
-
 struct PanelRule: View {
     var body: some View { Rectangle().fill(PanelPalette.track).frame(height: 1).accessibilityHidden(true) }
 }

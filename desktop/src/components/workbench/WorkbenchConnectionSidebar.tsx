@@ -1,21 +1,14 @@
 import React, { useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
-  Cable,
   ChevronDown,
   ChevronRight,
-  Cpu,
-  Database,
   Download,
   FolderPlus,
-  Layers,
   ListFilter,
-  Monitor,
   Package,
   Plus,
-  Radio,
-  RadioTower,
   Server,
-  SquareTerminal,
   Zap,
 } from "lucide-react";
 import { Backend } from "../../api";
@@ -30,12 +23,15 @@ import type {
   WorkspaceTab,
 } from "../../types";
 import {
-  defaultIconForProfile,
   GroupIconGlyph,
   ServerIconBadge,
   WorkbenchMenuButton,
 } from "../WorkbenchChrome";
-import { SidebarDatabaseBranch } from "./SidebarDatabaseBranch";
+import { SidebarProfileRow } from "./SidebarProfileRow";
+import {
+  buildSidebarFilterChoices,
+  useSidebarPointerDrag,
+} from "./useSidebarPointerDrag";
 import {
   buildGroupChildrenMap,
   countProfilesInGroupTree,
@@ -43,7 +39,6 @@ import {
   getUngroupedProfiles,
   type DbTabCatalogState,
   type WorkbenchConfirmAlertState,
-  type WorkbenchContextMenuItem,
   type WorkbenchContextMenuState,
 } from "./workbenchHelpers";
 
@@ -78,7 +73,11 @@ export interface WorkbenchConnectionSidebarProps {
     obj: DbObjectEntry | null
   ) => Promise<void>;
   onActivateTab: (tab: WorkspaceTab) => void;
-  onOpenProfileTab: (profile: ConnectionProfile, targetPane?: PaneSlot) => string;
+  onOpenProfileTab: (
+    profile: ConnectionProfile,
+    targetPane?: PaneSlot,
+    opts?: { openInNewSplit?: boolean }
+  ) => string;
   onOpenLocalTerminalTab: (
     targetPane?: PaneSlot,
     shellOverride?: string
@@ -96,6 +95,8 @@ export interface WorkbenchConnectionSidebarProps {
     parentId?: string | null;
   }) => void;
   onOpenMigrationModal: () => void;
+  onCopySavedPassword: (profileId: string) => Promise<boolean>;
+  onToast: (msg: string) => void;
   onSetConfirmAlert: (alert: WorkbenchConfirmAlertState | null) => void;
   onSetCtxMenu: (menu: WorkbenchContextMenuState | null) => void;
 }
@@ -131,6 +132,8 @@ export const WorkbenchConnectionSidebar: React.FC<
   onOpenConnModal,
   onOpenGroupModal,
   onOpenMigrationModal,
+  onCopySavedPassword,
+  onToast,
   onSetConfirmAlert,
   onSetCtxMenu,
 }) => {
@@ -152,184 +155,94 @@ export const WorkbenchConnectionSidebar: React.FC<
     {}
   );
 
+  const { dragState, suppressClickRef, startPointerDrag } =
+    useSidebarPointerDrag({
+      profiles,
+      groups,
+      onSetProfiles,
+      onSetGroups,
+      onRevealGroup: (gid) =>
+        setCollapsedGroups((prev) => ({ ...prev, [gid]: false })),
+      onToast,
+    });
+
   const filteredProfiles = useMemo(
     () => filterConnectionProfiles(profiles, connectionFilters),
     [profiles, connectionFilters]
   );
-
   const localTerminalTabs = useMemo(
     () => tabs.filter((x) => x.kind === "localTerminal"),
     [tabs]
   );
-
   const groupChildrenMap = useMemo(
     () => buildGroupChildrenMap(groups),
     [groups]
   );
-
   const ungroupedProfiles = useMemo(
     () => getUngroupedProfiles(filteredProfiles, groups),
     [filteredProfiles, groups]
   );
+  const filterChoices = useMemo(() => buildSidebarFilterChoices(t), [t]);
 
-  if (!showSidebar) return null;
-
-  const renderProfileRow = (prof: ConnectionProfile, depth: number) => {
-    const openDbTab = tabs.find(
-      (x) => x.profileId === prof.id && x.kind === "database"
-    );
-    const dbCatalog = openDbTab ? dbCatalogByTab[openDbTab.id] : undefined;
-    const isConnected =
-      prof.kind === "database"
-        ? Boolean(dbCatalog?.session)
-        : tabs.some((x) => x.profileId === prof.id && x.connected);
-    const isSelected =
-      selectedSidebarId === prof.id || focusedTab?.profileId === prof.id;
-    const markClass = prof.kind === "ssh" ? "copper-mark" : "accent-mark";
-    const expandedConn = Boolean(expandedConnections[prof.id]);
-
-    return (
-      <React.Fragment key={prof.id}>
-        <div
-          className={`fs-tree-row ${isSelected ? `selected ${markClass}` : ""}`}
-          style={{ paddingLeft: 6 + depth * 12 }}
-          onClick={() => {
-            onSelectSidebarId(prof.id);
-            if (prof.kind === "ssh" && !focusedTab) {
-              onSetPreviewedProfileId(prof.id);
-            } else if (prof.kind === "database" && openDbTab) {
-              onActivateTab(openDbTab);
-            } else {
-              onSetPreviewedProfileId(prof.id);
-            }
-          }}
-          onDoubleClick={() => onOpenProfileTab(prof)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const items: WorkbenchContextMenuItem[] = [
-              {
-                label: t("打开连接"),
-                run: () => onOpenProfileTab(prof),
-              },
-              {
-                label: t("wb.editConnection"),
-                run: () => onOpenConnModal({ initial: prof }),
-              },
-            ];
-            if (prof.kind === "database" && openDbTab && dbCatalog?.session) {
-              items.push(
-                {
-                  label: t("db.newDatabase"),
-                  separatorBefore: true,
-                  run: () => {
-                    onActivateTab(openDbTab);
-                    onSetDbCatalogByTab((prev) => ({
-                      ...prev,
-                      [openDbTab.id]: {
-                        ...prev[openDbTab.id],
-                        action: { kind: "newDb", nonce: Date.now() },
-                      },
-                    }));
-                  },
-                },
-                {
-                  label: t("db.userManagement"),
-                  run: () => {
-                    onActivateTab(openDbTab);
-                    onSetDbCatalogByTab((prev) => ({
-                      ...prev,
-                      [openDbTab.id]: {
-                        ...prev[openDbTab.id],
-                        action: { kind: "users", nonce: Date.now() },
-                      },
-                    }));
-                  },
-                }
-              );
-            }
-            items.push({
-              label: t("删除…"),
-              danger: true,
-              separatorBefore: true,
-              run: () => {
-                onSetConfirmAlert({
-                  title: `${t("删除连接")}「${prof.name}」？`,
-                  message: t("将移除此连接配置及其保存在本机的凭据。"),
-                  confirmLabel: t("common.delete"),
-                  danger: true,
-                  run: async () => {
-                    const next = await Backend.deleteProfile(prof.id);
-                    onSetProfiles(next);
-                  },
-                });
-              },
-            });
-            onSetCtxMenu({ x: e.clientX, y: e.clientY, items });
-          }}
-        >
-          {prof.kind === "database" && dbCatalog?.session ? (
-            <span
-              onClick={(e) => {
-                e.stopPropagation();
-                onSetExpandedConnections((prev) => ({
-                  ...prev,
-                  [prof.id]: !prev[prof.id],
-                }));
-              }}
-              style={{ display: "inline-flex", color: "var(--fs-muted)" }}
-            >
-              {expandedConn ? (
-                <ChevronDown size={11} />
-              ) : (
-                <ChevronRight size={11} />
-              )}
-            </span>
-          ) : (
-            <span style={{ width: 11, flexShrink: 0 }} />
-          )}
-
-          <ServerIconBadge
-            preset={prof.icon || defaultIconForProfile(prof.kind)}
-          />
-          <span
-            style={{
-              flex: 1,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {prof.name}
-          </span>
-          {isConnected && <span className="fs-online-dot" />}
-        </div>
-
-        {prof.kind === "database" &&
-          openDbTab &&
-          dbCatalog?.session &&
-          expandedConn && (
-            <SidebarDatabaseBranch
-              profile={prof}
-              depth={depth}
-              openDbTab={openDbTab}
-              dbCatalog={dbCatalog}
-              inspectedDbObject={inspectedDbObject}
-              expandedDatabases={expandedDatabases}
-              onSetExpandedDatabases={onSetExpandedDatabases}
-              foldedObjectFolders={foldedObjectFolders}
-              onSetFoldedObjectFolders={setFoldedObjectFolders}
-              dbObjectFilter={dbObjectFilter}
-              onSetDbObjectFilter={setDbObjectFilter}
-              onActivateTab={onActivateTab}
-              onSetDbCatalogByTab={onSetDbCatalogByTab}
-              onSelectDbObjectForInspector={onSelectDbObjectForInspector}
-              onSetCtxMenu={onSetCtxMenu}
-            />
-          )}
-      </React.Fragment>
-    );
+  const duplicateProfile = async (prof: ConnectionProfile) => {
+    try {
+      const dup: ConnectionProfile = {
+        ...prof,
+        id: `conn-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        name: `${prof.name} (${t("副本")})`,
+        updatedAt: Math.floor(Date.now() / 1000),
+      };
+      const [pw, pp] = await Promise.all([
+        Backend.getProfileSecret(prof.id, "password").catch(() => null),
+        Backend.getProfileSecret(prof.id, "passphrase").catch(() => null),
+      ]);
+      const next = await Backend.saveProfile(
+        dup,
+        pw ?? undefined,
+        pp ?? undefined
+      );
+      onSetProfiles(next);
+      onToast(`${t("已复制连接")}：${dup.name}`);
+    } catch (err) {
+      onToast(String(err));
+    }
   };
+
+  const renderProfileRow = (prof: ConnectionProfile, depth: number) => (
+    <SidebarProfileRow
+      key={prof.id}
+      prof={prof}
+      depth={depth}
+      tabs={tabs}
+      focusedTab={focusedTab}
+      selectedSidebarId={selectedSidebarId}
+      dragState={dragState}
+      suppressClickRef={suppressClickRef}
+      expandedConnections={expandedConnections}
+      onSetExpandedConnections={onSetExpandedConnections}
+      expandedDatabases={expandedDatabases}
+      onSetExpandedDatabases={onSetExpandedDatabases}
+      foldedObjectFolders={foldedObjectFolders}
+      onSetFoldedObjectFolders={setFoldedObjectFolders}
+      dbObjectFilter={dbObjectFilter}
+      onSetDbObjectFilter={setDbObjectFilter}
+      dbCatalogByTab={dbCatalogByTab}
+      onSetDbCatalogByTab={onSetDbCatalogByTab}
+      inspectedDbObject={inspectedDbObject}
+      onSelectDbObjectForInspector={onSelectDbObjectForInspector}
+      onSelectSidebarId={onSelectSidebarId}
+      onSetPreviewedProfileId={onSetPreviewedProfileId}
+      onActivateTab={onActivateTab}
+      onOpenProfileTab={onOpenProfileTab}
+      onOpenConnModal={onOpenConnModal}
+      onSetProfiles={onSetProfiles}
+      onDuplicateProfile={duplicateProfile}
+      onCopySavedPassword={onCopySavedPassword}
+      onSetConfirmAlert={onSetConfirmAlert}
+      onSetCtxMenu={onSetCtxMenu}
+      onStartPointerDrag={startPointerDrag}
+    />
+  );
 
   const renderGroupBranch = (
     group: ConnectionGroup,
@@ -348,23 +261,45 @@ export const WorkbenchConnectionSidebar: React.FC<
 
     if (connectionFilters.length > 0 && totalCount === 0) return null;
 
+    const isDropOver =
+      dragState?.dropTarget?.kind === "group" &&
+      dragState.dropTarget.groupId === group.id;
+
     return (
       <React.Fragment key={group.id}>
         <div
-          className="fs-tree-group"
-          style={{ paddingLeft: 6 + depth * 12 }}
-          onClick={() =>
+          data-sidebar-drop-kind="group"
+          data-sidebar-drop-id={group.id}
+          className={`fs-tree-group ${isDropOver ? "fs-drop-zone-active" : ""}`}
+          style={{
+            paddingLeft: 6 + depth * 12,
+            opacity:
+              dragState?.kind === "group" && dragState.id === group.id
+                ? 0.55
+                : 1,
+          }}
+          onMouseDown={(e) =>
+            startPointerDrag(e, {
+              kind: "group",
+              id: group.id,
+              label: group.name,
+              groupIcon: group.icon,
+            })
+          }
+          onClick={() => {
+            if (suppressClickRef.current) return;
             setCollapsedGroups((prev) => ({
               ...prev,
               [group.id]: !prev[group.id],
-            }))
-          }
+            }));
+          }}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
             onSetCtxMenu({
               x: e.clientX,
               y: e.clientY,
+              title: group.name,
               items: [
                 {
                   label: t("wb.newConnInGroup"),
@@ -373,6 +308,7 @@ export const WorkbenchConnectionSidebar: React.FC<
                 },
                 {
                   label: t("wb.newSubGroup"),
+                  disabled: depth + 1 >= 8,
                   run: () =>
                     onOpenGroupModal({
                       mode: "subgroup",
@@ -441,44 +377,28 @@ export const WorkbenchConnectionSidebar: React.FC<
     );
   };
 
-  const filterChoices: {
-    id: ConnectionFilterValue;
-    label: string;
-    icon: React.ReactNode;
-    sep?: boolean;
-  }[] = [
-    { id: "ssh", label: t("SSH 服务器"), icon: <SquareTerminal size={12} />, sep: true },
-    { id: "rdp", label: t("远程桌面 (RDP)"), icon: <Monitor size={12} /> },
-    { id: "postgres", label: "PostgreSQL", icon: <Database size={12} /> },
-    { id: "mysql", label: "MySQL", icon: <Database size={12} /> },
-    { id: "mariadb", label: "MariaDB", icon: <Database size={12} /> },
-    { id: "sqlite", label: "SQLite", icon: <Database size={12} /> },
-    { id: "sqlserver", label: "SQL Server", icon: <Database size={12} /> },
-    { id: "oracle", label: "Oracle", icon: <Database size={12} /> },
-    { id: "clickhouse", label: "ClickHouse", icon: <Database size={12} /> },
-    { id: "dm", label: t("达梦 DM8"), icon: <Database size={12} /> },
-    { id: "kingbase", label: t("人大金仓 KingbaseES"), icon: <Database size={12} /> },
-    { id: "vdb:milvus", label: `Milvus（${t("向量库")}）`, icon: <Cpu size={12} /> },
-    { id: "vdb:qdrant", label: `Qdrant（${t("向量库")}）`, icon: <Cpu size={12} /> },
-    { id: "vdb:weaviate", label: `Weaviate（${t("向量库")}）`, icon: <Cpu size={12} /> },
-    { id: "vdb:pgvector", label: `pgvector（${t("向量库")}）`, icon: <Cpu size={12} /> },
-    { id: "vdb:elasticsearch", label: `Elasticsearch（${t("向量库")}）`, icon: <Cpu size={12} /> },
-    { id: "redis", label: "Redis", icon: <Server size={12} /> },
-    { id: "mqtt", label: "MQTT", icon: <Radio size={12} /> },
-    { id: "kafka", label: "Kafka", icon: <Layers size={12} /> },
-    { id: "telnet", label: "Telnet", icon: <SquareTerminal size={12} /> },
-    { id: "serial", label: t("串口"), icon: <Cable size={12} /> },
-    { id: "mosh", label: "Mosh", icon: <RadioTower size={12} /> },
-    { id: "vnc", label: "VNC", icon: <Monitor size={12} /> },
-  ];
+  const isUngroupedDropOver = dragState?.dropTarget?.kind === "ungrouped";
+  const isTopDropOver = dragState?.dropTarget?.kind === "top";
 
   return (
     <>
-      <aside className="fs-sidebar" style={{ width: sidebarWidth }}>
+      <aside
+        className="fs-sidebar fs-collapsible-pane"
+        style={
+          showSidebar
+            ? { width: sidebarWidth }
+            : {
+                width: 0,
+                minWidth: 0,
+                opacity: 0,
+                overflow: "hidden",
+                pointerEvents: "none",
+              }
+        }
+      >
         <div className="fs-sidebar-hdr">
           <span>{t("wb.connections")}</span>
           <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
-            {/* '+' Menu: 新建连接 | 新建 API 请求 */}
             <WorkbenchMenuButton
               ariaLabel={t("新建")}
               style={{ color: "var(--fs-accent)" }}
@@ -499,7 +419,6 @@ export const WorkbenchConnectionSidebar: React.FC<
               <Plus size={14} />
             </WorkbenchMenuButton>
 
-            {/* 新建分组 */}
             <button
               className="fs-btn-icon sm"
               title={t("wb.newGroup")}
@@ -508,7 +427,6 @@ export const WorkbenchConnectionSidebar: React.FC<
               <FolderPlus size={13} />
             </button>
 
-            {/* 配置导入与导出 */}
             <button
               className="fs-btn-icon sm"
               title={t("wb.importExport")}
@@ -517,7 +435,6 @@ export const WorkbenchConnectionSidebar: React.FC<
               <Download size={13} />
             </button>
 
-            {/* 筛选连接 Multi-Select Popup Menu (WorkbenchSidebar.swift:121-144) */}
             <WorkbenchMenuButton
               ariaLabel={t("wb.filterConnections")}
               align="right"
@@ -557,9 +474,7 @@ export const WorkbenchConnectionSidebar: React.FC<
           </div>
         </div>
 
-        {/* Clean Nested Connection Tree (WorkbenchSidebar.swift:28-72) */}
         <div ref={sidebarTreeRef} className="fs-tree">
-          {/* 1. Built-in Local Host Group Row: `> 📁 此电脑  0` (`此 Mac  0` on macOS) */}
           <div
             className="fs-tree-group"
             onClick={() => setLocalGroupExpanded((v) => !v)}
@@ -614,14 +529,15 @@ export const WorkbenchConnectionSidebar: React.FC<
               </div>
             ))}
 
-          {/* 2. Nested User Connection Groups */}
           {(groupChildrenMap.get("") || []).map((g) => renderGroupBranch(g, 0))}
 
-          {/* 3. Expandable "未分组" Group (WorkbenchSidebar.swift:204-207) */}
-          {ungroupedProfiles.length > 0 && (
+          {(ungroupedProfiles.length > 0 || dragState?.kind === "profile") && (
             <>
               <div
-                className="fs-tree-group"
+                data-sidebar-drop-kind="ungrouped"
+                className={`fs-tree-group ${
+                  isUngroupedDropOver ? "fs-drop-zone-active" : ""
+                }`}
                 onClick={() => setUngroupedCollapsed((v) => !v)}
               >
                 {ungroupedCollapsed ? (
@@ -655,11 +571,16 @@ export const WorkbenchConnectionSidebar: React.FC<
           )}
         </div>
 
-        {/* Sidebar Footer (WorkbenchSidebar.swift:269-280) */}
-        <div className="fs-sidebar-footer">
+        <div
+          data-sidebar-drop-kind="top"
+          className={`fs-sidebar-footer ${
+            isTopDropOver ? "fs-drop-zone-active" : ""
+          }`}
+        >
           <span>{t("wb.savedConnectionsCount", profiles.length)}</span>
           <button
             type="button"
+            data-sidebar-drop-kind="top"
             style={{
               background: "transparent",
               border: "none",
@@ -680,26 +601,43 @@ export const WorkbenchConnectionSidebar: React.FC<
         </div>
       </aside>
 
-      {/* Resizable Left Sidebar Divider */}
-      <div
-        className="fs-pane-divider"
-        onDoubleClick={() => onChangeSidebarWidth(205)}
-        onMouseDown={(e) => {
-          const startX = e.clientX;
-          const startW = sidebarWidth;
-          const onMove = (ev: MouseEvent) => {
-            onChangeSidebarWidth(
-              Math.min(460, Math.max(150, startW + (ev.clientX - startX)))
-            );
-          };
-          const onUp = () => {
-            window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", onUp);
-          };
-          window.addEventListener("mousemove", onMove);
-          window.addEventListener("mouseup", onUp);
-        }}
-      />
+      {showSidebar && (
+        <div
+          className="fs-pane-divider"
+          onDoubleClick={() => onChangeSidebarWidth(205)}
+          onMouseDown={(e) => {
+            const startX = e.clientX;
+            const startW = sidebarWidth;
+            const onMove = (ev: MouseEvent) => {
+              onChangeSidebarWidth(
+                Math.min(460, Math.max(150, startW + (ev.clientX - startX)))
+              );
+            };
+            const onUp = () => {
+              window.removeEventListener("mousemove", onMove);
+              window.removeEventListener("mouseup", onUp);
+            };
+            window.addEventListener("mousemove", onMove);
+            window.addEventListener("mouseup", onUp);
+          }}
+        />
+      )}
+
+      {dragState &&
+        createPortal(
+          <div
+            className="fs-drag-ghost-pill"
+            style={{ left: dragState.x + 12, top: dragState.y + 12 }}
+          >
+            {dragState.kind === "group" ? (
+              <GroupIconGlyph icon={dragState.groupIcon || "folder"} size={12} />
+            ) : (
+              <ServerIconBadge preset={dragState.iconPreset || "server"} />
+            )}
+            <span>{dragState.label}</span>
+          </div>,
+          document.body
+        )}
     </>
   );
 };

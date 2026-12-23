@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { AlertCircle, CheckCircle2, Info, Layers, Lock } from "lucide-react";
-import { Backend, callBackend } from "../../api";
+import { AlertCircle, Info, Layers, Lock } from "lucide-react";
+import { callBackend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile, PluginStatusItem } from "../../types";
-import { WorkbenchSegmented } from "../WorkbenchChrome";
+import { formatJsonLossless, WorkbenchSegmented } from "../WorkbenchChrome";
 import { KafkaWriteSheetModal } from "./KafkaModals";
+import { KafkaDisconnectedSetupCard } from "./KafkaRecordDetailPane";
 import { KafkaSidebarBrowser } from "./KafkaSidebarBrowser";
 import { KafkaTopicMessagesView } from "./KafkaTopicMessagesView";
 import {
@@ -20,12 +21,14 @@ import {
   type KafkaPartitionInfo,
   type KafkaRecordItem,
   type KafkaSectionKind,
+  type KafkaStartMode,
   type KafkaTopicConfigItem,
   type KafkaTopicItem,
   type KafkaTopicPageKind,
   type KafkaWriteDraftState,
   type KafkaWriteKind,
   ServicePageHeader,
+  textToEncodedBytes,
 } from "./ServicePageHeader";
 
 export interface KafkaWorkbenchPaneProps {
@@ -34,6 +37,14 @@ export interface KafkaWorkbenchPaneProps {
   onPluginsChanged?: (next: PluginStatusItem[]) => void;
   onOpenPluginCenter: () => void;
   onStatusMessage: (msg: string) => void;
+}
+
+function defaultLocalDateTimeInput(minutesAgo = 15): string {
+  const d = new Date(Date.now() - minutesAgo * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
 }
 
 export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
@@ -63,21 +74,19 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
   const [partitions, setPartitions] = useState<KafkaPartitionInfo[]>([]);
   const [topicConfigs, setTopicConfigs] = useState<KafkaTopicConfigItem[]>([]);
 
-  // Message fetch controls (`KafkaWorkbench.swift:320-421`)
   const [fetchPartition, setFetchPartition] = useState("");
-  const [fetchStart, setFetchStart] = useState<
-    "earliest" | "latest" | "offset"
-  >("earliest");
+  const [fetchStart, setFetchStart] = useState<KafkaStartMode>("earliest");
   const [fetchOffset, setFetchOffset] = useState("0");
+  const [fetchTimestampInput, setFetchTimestampInput] = useState(() =>
+    defaultLocalDateTimeInput(15)
+  );
   const [fetchMax, setFetchMax] = useState("100");
   const [fetching, setFetching] = useState(false);
+  const [livePolling, setLivePolling] = useState(false);
   const [records, setRecords] = useState<KafkaRecordItem[]>([]);
   const [recordFilter, setRecordFilter] = useState("");
-  const [selectedRecordKey, setSelectedRecordKey] = useState<string | null>(
-    null
-  );
+  const [selectedRecordKey, setSelectedRecordKey] = useState<string | null>(null);
 
-  // `筛选消息` Popover (`280px`, `KafkaWorkbench.swift:402-421`)
   const [showMsgFilterPopover, setShowMsgFilterPopover] = useState(false);
   const [msgFilter, setMsgFilter] = useState<KafkaMsgFilterState>({
     enabled: false,
@@ -86,15 +95,10 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
     value: "",
   });
 
-  // Consumer groups
   const [groups, setGroups] = useState<KafkaConsumerGroupItem[]>([]);
   const [selectedGroup, setSelectedGroup] = useState<string>("");
   const [groupDetail, setGroupDetail] = useState<KafkaGroupDetail | null>(null);
-
-  // `KafkaWriteSheet` (`460px` 2-step modal, `KafkaWriteSheet.swift:16-181`)
-  const [writeDraft, setWriteDraft] = useState<KafkaWriteDraftState | null>(
-    null
-  );
+  const [writeDraft, setWriteDraft] = useState<KafkaWriteDraftState | null>(null);
 
   const connectCluster = async () => {
     if (!kafkaReady) return;
@@ -103,12 +107,8 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
     setNotice(null);
     try {
       const [h, tp, gr] = await Promise.all([
-        callBackend<KafkaHealthInfo | null>("kafka_health", {
-          profileId: profile.id,
-        }),
-        callBackend<KafkaTopicItem[]>("kafka_list_topics", {
-          profileId: profile.id,
-        }),
+        callBackend<KafkaHealthInfo | null>("kafka_health", { profileId: profile.id }),
+        callBackend<KafkaTopicItem[]>("kafka_list_topics", { profileId: profile.id }),
         callBackend<KafkaConsumerGroupItem[]>("kafka_list_groups", {
           profileId: profile.id,
         }).catch(() => []),
@@ -117,9 +117,7 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
       setTopics(tp);
       setGroups(gr);
       setConnected(true);
-      if (!selectedTopic && tp.length > 0) {
-        setSelectedTopic(tp[0].name);
-      }
+      if (!selectedTopic && tp.length > 0) setSelectedTopic(tp[0].name);
     } catch (err) {
       setIssue(String(err));
       onStatusMessage(String(err));
@@ -129,6 +127,7 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
   };
 
   useEffect(() => {
+    setLivePolling(false);
     if (!connected || !selectedTopic) return;
     void callBackend<[KafkaPartitionInfo[], unknown[]]>("kafka_describe_topic", {
       profileId: profile.id,
@@ -137,41 +136,30 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
       .then(([p, rawCfg]) => {
         setPartitions(p);
         if (Array.isArray(rawCfg) && rawCfg.length > 0) {
-          const parsed = rawCfg.map((item) => {
-            if (Array.isArray(item)) {
+          setTopicConfigs(
+            rawCfg.map((item) => {
+              if (Array.isArray(item)) {
+                return {
+                  name: String(item[0] ?? ""),
+                  value: String(item[1] ?? ""),
+                  source: String(item[2] ?? "DEFAULT_CONFIG"),
+                  sensitive: Boolean(item[3]),
+                };
+              }
+              const obj = item as Record<string, unknown>;
               return {
-                name: String(item[0] ?? ""),
-                value: String(item[1] ?? ""),
-                source: String(item[2] ?? "DEFAULT_CONFIG"),
-                sensitive: Boolean(item[3]),
+                name: String(obj.name ?? obj.key ?? ""),
+                value: String(obj.value ?? ""),
+                source: String(obj.source ?? "DEFAULT_CONFIG"),
+                sensitive: Boolean(obj.sensitive),
               };
-            }
-            const obj = item as Record<string, unknown>;
-            return {
-              name: String(obj.name ?? ""),
-              value: String(obj.value ?? ""),
-              source: String(obj.source ?? "DEFAULT_CONFIG"),
-              sensitive: Boolean(obj.sensitive),
-            };
-          });
-          setTopicConfigs(parsed);
+            })
+          );
         } else {
           setTopicConfigs([
-            {
-              name: "cleanup.policy",
-              value: "delete",
-              source: "DEFAULT_CONFIG",
-            },
-            {
-              name: "retention.ms",
-              value: "604800000",
-              source: "DEFAULT_CONFIG",
-            },
-            {
-              name: "compression.type",
-              value: "producer",
-              source: "DEFAULT_CONFIG",
-            },
+            { name: "cleanup.policy", value: "delete", source: "DEFAULT_CONFIG" },
+            { name: "retention.ms", value: "604800000", source: "DEFAULT_CONFIG" },
+            { name: "compression.type", value: "producer", source: "DEFAULT_CONFIG" },
           ]);
         }
       })
@@ -184,24 +172,56 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
     setFetching(true);
     try {
       const limitNum = Math.min(500, Math.max(1, Number(fetchMax) || 100));
+      let position = "";
+      if (fetchStart === "offset") {
+        position = fetchOffset.trim() || "0";
+      } else if (fetchStart === "time") {
+        const parsedMs = /^\d+$/.test(fetchTimestampInput.trim())
+          ? Number(fetchTimestampInput.trim())
+          : Date.parse(fetchTimestampInput);
+        if (!Number.isFinite(parsedMs) || parsedMs < 0) {
+          throw new Error(t("请输入有效的起始日期时间或毫秒时间戳。"));
+        }
+        position = String(Math.floor(parsedMs));
+      }
       const list = await callBackend<KafkaRecordItem[]>("kafka_fetch_messages", {
         profileId: profile.id,
         topic: selectedTopic,
         partition: fetchPartition ? Number(fetchPartition) : null,
         mode: fetchStart,
-        position: fetchStart === "offset" ? fetchOffset.trim() : "",
+        position,
         limit: limitNum,
       });
       setRecords(list);
-      if (list[0]) {
-        setSelectedRecordKey(`P${list[0].partition}/${list[0].offset}`);
-      }
+      setSelectedRecordKey((prev) =>
+        prev && list.some((r) => `P${r.partition}/${r.offset}` === prev)
+          ? prev
+          : list[0]
+          ? `P${list[0].partition}/${list[0].offset}`
+          : null
+      );
     } catch (err) {
       setIssue(String(err));
+      setLivePolling(false);
     } finally {
       setFetching(false);
     }
   };
+
+  useEffect(() => {
+    if (!connected || !selectedTopic || !livePolling) return;
+    const timer = window.setInterval(() => void fetchTopicMessages(), 2500);
+    return () => window.clearInterval(timer);
+  }, [
+    connected,
+    selectedTopic,
+    livePolling,
+    fetchPartition,
+    fetchStart,
+    fetchOffset,
+    fetchTimestampInput,
+    fetchMax,
+  ]);
 
   const isInternalTopic = useMemo(
     () => Boolean(topics.find((tp) => tp.name === selectedTopic)?.internal),
@@ -209,28 +229,20 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
   );
 
   const msgFilterActive =
-    msgFilter.enabled &&
-    (msgFilter.key.length > 0 || msgFilter.value.length > 0);
+    msgFilter.enabled && (msgFilter.key.length > 0 || msgFilter.value.length > 0);
 
   const filteredRecords = useMemo(() => {
     const matchStr = (text: string, pat: string) => {
       if (!pat) return true;
-      switch (msgFilter.mode) {
-        case "contains":
-          return text.includes(pat);
-        case "equals":
-          return text === pat;
-        case "startsWith":
-          return text.startsWith(pat);
-        case "endsWith":
-          return text.endsWith(pat);
-      }
+      if (msgFilter.mode === "equals") return text === pat;
+      if (msgFilter.mode === "startsWith") return text.startsWith(pat);
+      if (msgFilter.mode === "endsWith") return text.endsWith(pat);
+      return text.includes(pat);
     };
     const q = recordFilter.trim().toLowerCase();
     return records.filter((r) => {
       if (msgFilterActive) {
-        if (msgFilter.key && !matchStr(r.key || "", msgFilter.key))
-          return false;
+        if (msgFilter.key && !matchStr(r.key || "", msgFilter.key)) return false;
         if (msgFilter.value && !matchStr(r.value || "", msgFilter.value))
           return false;
       }
@@ -253,8 +265,7 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
   );
 
   const openWriteSheet = (kind: KafkaWriteKind) => {
-    const targetName =
-      kind === "deleteGroup" ? selectedGroup : selectedTopic;
+    const targetName = kind === "deleteGroup" ? selectedGroup : selectedTopic;
     setWriteDraft({
       kind,
       targetName,
@@ -267,7 +278,7 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
       keyEncoding: "UTF-8",
       valueNull: false,
       value: '{\n  "event": "ping"\n}',
-      valueEncoding: "UTF-8",
+      valueEncoding: "JSON",
       pendingSummary:
         kind === "deleteTopic"
           ? `${t("目标主题")}：${targetName}`
@@ -319,15 +330,55 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
         )}：${nm}`,
       });
     } else if (writeDraft.kind === "publish") {
+      let keyByteLen = 0;
+      if (!writeDraft.keyNull) {
+        if (writeDraft.keyEncoding === "JSON") {
+          const chk = formatJsonLossless(writeDraft.key);
+          if (!chk.ok) {
+            setWriteDraft({
+              ...writeDraft,
+              validation: `${t("键")} ${t("JSON 格式错误")}：${chk.error}`,
+            });
+            return;
+          }
+        }
+        const enc = textToEncodedBytes(writeDraft.key, writeDraft.keyEncoding);
+        if (!enc.ok) {
+          setWriteDraft({ ...writeDraft, validation: `${t("键")}：${enc.error}` });
+          return;
+        }
+        keyByteLen = enc.bytes.length;
+      }
+
+      let valByteLen = 0;
+      if (!writeDraft.valueNull) {
+        if (writeDraft.valueEncoding === "JSON") {
+          const chk = formatJsonLossless(writeDraft.value);
+          if (!chk.ok) {
+            setWriteDraft({
+              ...writeDraft,
+              validation: `${t("值")} ${t("JSON 格式错误")}：${chk.error}`,
+            });
+            return;
+          }
+        }
+        const enc = textToEncodedBytes(writeDraft.value, writeDraft.valueEncoding);
+        if (!enc.ok) {
+          setWriteDraft({ ...writeDraft, validation: `${t("值")}：${enc.error}` });
+          return;
+        }
+        valByteLen = enc.bytes.length;
+      }
+
       const partDesc = writeDraft.partition
         ? `${t("分区")} ${writeDraft.partition}`
         : t("由生产者选择分区");
       const kDesc = writeDraft.keyNull
         ? "null"
-        : `${new TextEncoder().encode(writeDraft.key).length} ${t("字节")}`;
+        : `${keyByteLen} ${t("字节")} (${writeDraft.keyEncoding})`;
       const vDesc = writeDraft.valueNull
         ? "null"
-        : `${new TextEncoder().encode(writeDraft.value).length} ${t("字节")}`;
+        : `${valByteLen} ${t("字节")} (${writeDraft.valueEncoding})`;
       setWriteDraft({
         ...writeDraft,
         validation: null,
@@ -352,12 +403,24 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
         setWriteDraft(null);
         await connectCluster();
       } else if (writeDraft.kind === "publish") {
+        const encKey = writeDraft.keyNull
+          ? null
+          : (() => {
+              const r = textToEncodedBytes(writeDraft.key, writeDraft.keyEncoding);
+              return r.ok ? r.utf8Lossy : writeDraft.key;
+            })();
+        const encVal = writeDraft.valueNull
+          ? null
+          : (() => {
+              const r = textToEncodedBytes(writeDraft.value, writeDraft.valueEncoding);
+              return r.ok ? r.utf8Lossy : writeDraft.value;
+            })();
         await callBackend("kafka_produce_message", {
           profileId: profile.id,
           topic: writeDraft.targetName,
           partition: writeDraft.partition ? Number(writeDraft.partition) : null,
-          key: writeDraft.keyNull ? null : writeDraft.key,
-          value: writeDraft.valueNull ? null : writeDraft.value,
+          key: encKey,
+          value: encVal,
         });
         setNotice(`${t("已发布消息到")} ${writeDraft.targetName}`);
         setWriteDraft(null);
@@ -406,6 +469,7 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
         canConnect={kafkaReady && !installing}
         onConnect={() => void connectCluster()}
         onDisconnect={() => {
+          setLivePolling(false);
           setConnected(false);
           setHealth(null);
           setTopics([]);
@@ -413,7 +477,7 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
         }}
       />
 
-      {issue && (
+      {(issue || notice) && (
         <div
           style={{
             display: "flex",
@@ -422,99 +486,23 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
             padding: "7px 12px",
             background: "var(--fs-listing)",
             borderBottom: "1px solid var(--fs-track)",
-            color: "var(--fs-error)",
+            color: issue ? "var(--fs-error)" : "var(--fs-accent)",
           }}
         >
-          <AlertCircle size={13} />
-          <span>{issue}</span>
-        </div>
-      )}
-      {!issue && notice && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "7px 12px",
-            background: "var(--fs-listing)",
-            borderBottom: "1px solid var(--fs-track)",
-            color: "var(--fs-accent)",
-          }}
-        >
-          <Info size={13} />
-          <span>{notice}</span>
+          {issue ? <AlertCircle size={13} /> : <Info size={13} />}
+          <span>{issue || notice}</span>
         </div>
       )}
 
       {!connected ? (
-        /* 1:1 `KafkaWorkbench.swift` offline view (lines 82-112) */
-        <div
-          style={{
-            padding: 14,
-            maxWidth: 600,
-            display: "flex",
-            flexDirection: "column",
-            gap: 9,
-          }}
-        >
-          <div style={{ fontSize: 13, fontWeight: 600 }}>
-            {t("Kafka 工作台")}
-          </div>
-          <div style={{ fontSize: 11.5, color: "var(--fs-muted)" }}>
-            {t(
-              "连接后可浏览节点、主题和消费组。消息读取不加入消费组，也不会提交偏移量。"
-            )}
-          </div>
-          {installing ? (
-            <>
-              <div style={{ color: "var(--fs-accent)", fontSize: 12 }}>
-                {t("正在安装插件…")}
-              </div>
-              <div className="fs-activity-line" />
-            </>
-          ) : kafkaReady ? (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                color: "var(--fs-good)",
-                fontSize: 12,
-              }}
-            >
-              <CheckCircle2 size={13} />
-              <span>{t("wb.plugin.ready")}</span>
-            </div>
-          ) : (
-            <div style={{ color: "var(--fs-warning)", fontSize: 12 }}>
-              {t("未安装 Kafka 插件，安装后即可连接。")}
-            </div>
-          )}
-          <div style={{ display: "flex", gap: 8 }}>
-            {!kafkaReady && !installing && (
-              <button
-                className="fs-btn fs-btn-primary compact"
-                onClick={async () => {
-                  setInstalling(true);
-                  try {
-                    await Backend.downloadPlugin("kafka");
-                    const list = await Backend.listPlugins();
-                    onPluginsChanged?.(list);
-                  } catch (e) {
-                    setIssue(String(e));
-                  } finally {
-                    setInstalling(false);
-                  }
-                }}
-              >
-                {t("安装插件")}
-              </button>
-            )}
-            <button className="fs-btn compact" onClick={onOpenPluginCenter}>
-              {t("wb.pluginManager")}
-            </button>
-          </div>
-        </div>
+        <KafkaDisconnectedSetupCard
+          kafkaReady={kafkaReady}
+          installing={installing}
+          setInstalling={setInstalling}
+          setIssue={setIssue}
+          onPluginsChanged={onPluginsChanged}
+          onOpenPluginCenter={onOpenPluginCenter}
+        />
       ) : (
         <div
           style={{
@@ -546,7 +534,6 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
             openWriteSheet={openWriteSheet}
           />
 
-          {/* Right Detail Area (`KafkaWorkbench.swift:208-615`) */}
           <div
             style={{
               display: "flex",
@@ -568,7 +555,6 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
             {section === "topics" &&
               (selectedTopic ? (
                 <>
-                  {/* Topic Header + 4-tab Segmented Control (`消息 | 分区 | 配置 | 分布`) */}
                   <div
                     style={{
                       display: "flex",
@@ -621,9 +607,13 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
                       setFetchStart={setFetchStart}
                       fetchOffset={fetchOffset}
                       setFetchOffset={setFetchOffset}
+                      fetchTimestampInput={fetchTimestampInput}
+                      setFetchTimestampInput={setFetchTimestampInput}
                       fetchMax={fetchMax}
                       setFetchMax={setFetchMax}
                       fetching={fetching}
+                      livePolling={livePolling}
+                      setLivePolling={setLivePolling}
                       fetchTopicMessages={fetchTopicMessages}
                       showMsgFilterPopover={showMsgFilterPopover}
                       setShowMsgFilterPopover={setShowMsgFilterPopover}
@@ -637,6 +627,7 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
                       selectedRecordKey={selectedRecordKey}
                       setSelectedRecordKey={setSelectedRecordKey}
                       inspectedRecord={inspectedRecord}
+                      onStatusMessage={onStatusMessage}
                     />
                   ) : (
                     <KafkaTopicMetaTabsView

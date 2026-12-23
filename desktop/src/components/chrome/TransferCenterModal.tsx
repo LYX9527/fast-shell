@@ -1,21 +1,15 @@
-import React, { useMemo, useState } from "react";
-import {
-  AlertCircle,
-  ArrowUpDown,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  Download,
-  FileText,
-  Inbox,
-  Search,
-  Server,
-  Upload,
-  XCircle,
-} from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpDown, Search } from "lucide-react";
+import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { TransferJobItem } from "../../types";
+import { sftpTransferQueue } from "../terminal/sftpTransferQueue";
+import {
+  normalizeTransferPhase,
+  TransferCenterRowList,
+  type TransferPhaseKey,
+  TransferSummaryCard,
+} from "../terminal/TransferCenterRowList";
 import {
   type DropdownChoice,
   WorkbenchConfirmAlert,
@@ -24,36 +18,128 @@ import {
 
 /* ============================================================================
    1:1 TRANSFER CENTER (TransferCenter.swift:61-445)
-   width: 930px, height: 610px, 3-col summary, 6 status tabs, 3 filters
+   width: 930px, height: 610px, live progress, EWMA speed, ETA, Pause/Cancel/Retry
    ============================================================================ */
 
-type TransferPhaseKey =
-  | "running"
-  | "queued"
-  | "completed"
-  | "failed"
-  | "cancelled";
+interface LiveSessionProgress {
+  copiedBytes: number;
+  totalBytes?: number;
+  ewmaRate: number;
+  lastSampleMs: number;
+  lastCopied: number;
+}
 
-export const TransferCenterModal: React.FC<{
+export interface TransferCenterModalProps {
   jobs: TransferJobItem[];
   onClearHistory: () => void;
   onCancelAll?: () => void;
+  onCancelJob?: (job: TransferJobItem) => void;
+  onRetryJob?: (job: TransferJobItem) => void;
   onRemoveJob?: (id: string) => void;
   onClose: () => void;
-}> = ({ jobs, onClearHistory, onCancelAll, onRemoveJob, onClose }) => {
+}
+
+export const TransferCenterModal: React.FC<TransferCenterModalProps> = ({
+  jobs,
+  onClearHistory,
+  onCancelAll,
+  onCancelJob,
+  onRetryJob,
+  onRemoveJob,
+  onClose,
+}) => {
   const { t } = useI18n();
   const [section, setSection] = useState<TransferPhaseKey | "all">("all");
   const [profileFilter, setProfileFilter] = useState<string>("all");
   const [directionFilter, setDirectionFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
-  const [paused, setPaused] = useState(false);
+  const [paused, setPaused] = useState<boolean>(() =>
+    sftpTransferQueue.isPaused()
+  );
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [confirmCancelAll, setConfirmCancelAll] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [liveTick, setLiveTick] = useState(0);
+  const liveBySessionRef = useRef<Map<number, LiveSessionProgress>>(new Map());
+
+  useEffect(() => {
+    const unsubQueue = sftpTransferQueue.subscribe(() => {
+      setPaused(sftpTransferQueue.isPaused());
+      setLiveTick((n) => n + 1);
+    });
+
+    let unlisten: (() => void) | null = null;
+    void Backend.onTerminalEvent((ev) => {
+      if (ev.kind !== "toolProgress" || !ev.toolProgress) return;
+      const now = performance.now();
+      const prev = liveBySessionRef.current.get(ev.sessionId);
+      const copied = ev.toolProgress.copiedBytes;
+      const total = ev.toolProgress.totalBytes;
+      let ewma = prev?.ewmaRate ?? 0;
+      if (prev) {
+        const dt = (now - prev.lastSampleMs) / 1000;
+        if (dt >= 0.08 && copied >= prev.lastCopied) {
+          const inst = (copied - prev.lastCopied) / dt;
+          ewma = ewma > 0 ? 0.35 * inst + 0.65 * ewma : inst;
+        }
+      }
+      liveBySessionRef.current.set(ev.sessionId, {
+        copiedBytes: copied,
+        totalBytes: total ?? prev?.totalBytes,
+        ewmaRate: ewma,
+        lastSampleMs: now,
+        lastCopied: copied,
+      });
+      setLiveTick((n) => n + 1);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    return () => {
+      unsubQueue();
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const mergedJobs = useMemo<TransferJobItem[]>(() => {
+    const queueJobs = sftpTransferQueue.getJobs();
+    const seen = new Set<string>();
+    const combined: TransferJobItem[] = [];
+
+    const enrich = (job: TransferJobItem): TransferJobItem => {
+      const overlay = sftpTransferQueue.getTaskOverlay(job.id);
+      const base = overlay ? { ...job, ...overlay } : job;
+      if (base.state === "running" && base.sessionId != null) {
+        const live = liveBySessionRef.current.get(base.sessionId);
+        if (live) {
+          return {
+            ...base,
+            copiedBytes: live.copiedBytes ?? base.copiedBytes,
+            sizeBytes: live.totalBytes ?? base.sizeBytes,
+            bytesPerSec: live.ewmaRate > 0 ? live.ewmaRate : base.bytesPerSec,
+          };
+        }
+      }
+      return base;
+    };
+
+    for (const j of jobs) {
+      seen.add(j.id);
+      combined.push(enrich(j));
+    }
+    for (const qj of queueJobs) {
+      if (!seen.has(qj.id)) {
+        seen.add(qj.id);
+        combined.push(enrich(qj));
+      }
+    }
+    return combined;
+  }, [jobs, paused, liveTick]);
 
   const hostChoices = useMemo<DropdownChoice<string>[]>(() => {
     const seen = new Map<string, string>();
-    for (const j of jobs) {
+    for (const j of mergedJobs) {
       if (j.profileId && j.hostName) seen.set(j.profileId, j.hostName);
     }
     return [
@@ -63,7 +149,7 @@ export const TransferCenterModal: React.FC<{
         label: name,
       })),
     ];
-  }, [jobs, t]);
+  }, [mergedJobs, t]);
 
   const directionChoices = useMemo<DropdownChoice<string>[]>(
     () => [
@@ -74,29 +160,51 @@ export const TransferCenterModal: React.FC<{
     [t]
   );
 
-  const runningJobs = jobs.filter((j) => j.state === "running");
-  const queuedJobs = jobs.filter((j) => j.state === "queued");
+  const runningJobs = mergedJobs.filter((j) => j.state === "running");
+  const queuedJobs = mergedJobs.filter((j) => j.state === "queued");
   const pendingCount = runningJobs.length + queuedJobs.length;
-  const hasTerminalHistory = jobs.some(
-    (j) =>
-      j.state === "completed" ||
-      j.state === "failed" ||
-      j.state === "cancelled"
+  const hasTerminalHistory = mergedJobs.some(
+    (j) => j.state !== "running" && j.state !== "queued"
   );
 
   const countsByPhase: Record<TransferPhaseKey, number> = {
     running: runningJobs.length,
     queued: queuedJobs.length,
-    completed: jobs.filter((j) => j.state === "completed").length,
-    failed: jobs.filter((j) => j.state === "failed").length,
-    cancelled: jobs.filter((j) => j.state === "cancelled").length,
+    completed: mergedJobs.filter((j) => j.state === "completed").length,
+    failed: mergedJobs.filter(
+      (j) => j.state === "failed" || j.state === "skipped"
+    ).length,
+    cancelled: mergedJobs.filter((j) => j.state === "cancelled").length,
   };
 
-  const filtered = jobs.filter((j) => {
-    if (section !== "all" && j.state !== section) return false;
-    if (profileFilter !== "all" && j.profileId !== profileFilter) return false;
-    if (directionFilter !== "all" && j.direction !== directionFilter)
+  const totalCopiedRunning = runningJobs.reduce(
+    (acc, j) => acc + (j.copiedBytes || 0),
+    0
+  );
+  const allRunningKnownTotal =
+    runningJobs.length > 0 &&
+    runningJobs.every((j) => j.sizeBytes != null && j.sizeBytes > 0);
+  const totalBytesRunning = runningJobs.reduce(
+    (acc, j) => acc + (j.sizeBytes || 0),
+    0
+  );
+  const aggregateFraction =
+    allRunningKnownTotal && totalBytesRunning > 0
+      ? Math.min(1, totalCopiedRunning / totalBytesRunning)
+      : null;
+  const aggregateSpeed = runningJobs.reduce(
+    (acc, j) => acc + (j.bytesPerSec || 0),
+    0
+  );
+
+  const filtered = mergedJobs.filter((j) => {
+    if (section !== "all" && normalizeTransferPhase(j.state) !== section) {
       return false;
+    }
+    if (profileFilter !== "all" && j.profileId !== profileFilter) return false;
+    if (directionFilter !== "all" && j.direction !== directionFilter) {
+      return false;
+    }
     if (
       query.trim() &&
       !j.name.toLowerCase().includes(query.trim().toLowerCase())
@@ -106,44 +214,18 @@ export const TransferCenterModal: React.FC<{
     return true;
   });
 
-  const phaseOrder: {
-    id: TransferPhaseKey;
-    title: string;
-    icon: React.ReactNode;
+  const statusTabs: {
+    id: TransferPhaseKey | "all";
+    label: string;
+    count: number;
   }[] = [
-    {
-      id: "running",
-      title: t("传输中"),
-      icon: <ArrowUpDown size={13} color="var(--fs-accent)" />,
-    },
-    {
-      id: "queued",
-      title: t("排队"),
-      icon: <Clock size={13} color="var(--fs-muted)" />,
-    },
-    {
-      id: "completed",
-      title: t("已完成"),
-      icon: <CheckCircle2 size={13} color="var(--fs-good)" />,
-    },
-    {
-      id: "failed",
-      title: t("失败／跳过"),
-      icon: <AlertCircle size={13} color="var(--fs-warning)" />,
-    },
-    {
-      id: "cancelled",
-      title: t("已取消"),
-      icon: <XCircle size={13} color="var(--fs-muted)" />,
-    },
+    { id: "all", label: t("全部"), count: mergedJobs.length },
+    { id: "running", label: t("传输中"), count: countsByPhase.running },
+    { id: "queued", label: t("排队"), count: countsByPhase.queued },
+    { id: "completed", label: t("已完成"), count: countsByPhase.completed },
+    { id: "failed", label: t("失败／跳过"), count: countsByPhase.failed },
+    { id: "cancelled", label: t("已取消"), count: countsByPhase.cancelled },
   ];
-
-  const formatBytes = (n?: number) => {
-    if (!n || n <= 0) return "";
-    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
-    return `${n} B`;
-  };
 
   return (
     <div className="fs-modal-backdrop" onClick={onClose}>
@@ -157,7 +239,6 @@ export const TransferCenterModal: React.FC<{
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Heading */}
         <div
           style={{
             display: "flex",
@@ -194,95 +275,24 @@ export const TransferCenterModal: React.FC<{
           </button>
         </div>
 
-        {/* 3-Column Summary Card */}
-        <div style={{ padding: "0 18px 14px" }}>
-          <div
-            style={{
-              padding: 12,
-              borderRadius: 7,
-              background: "var(--fs-listing)",
-              border: "1px solid var(--fs-track)",
-              display: "flex",
-              alignItems: "center",
-              gap: 18,
-            }}
-          >
-            <div style={{ width: 197, flexShrink: 0 }}>
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 600,
-                  fontVariantNumeric: "tabular-nums",
-                }}
-              >
-                {`${runningJobs.length} ${t("项传输中")} · ${queuedJobs.length} ${t(
-                  "项排队"
-                )}`}
-              </div>
-              <div
-                style={{
-                  fontSize: 11,
-                  color: "var(--fs-muted)",
-                  marginTop: 3,
-                }}
-              >
-                {runningJobs.length === 0
-                  ? paused
-                    ? t("排队已暂停，当前没有运行的任务")
-                    : t("没有正在传输的任务")
-                  : t("正在传输文件…")}
-              </div>
-            </div>
+        <TransferSummaryCard
+          runningCount={runningJobs.length}
+          queuedCount={queuedJobs.length}
+          paused={paused}
+          allRunningKnownTotal={allRunningKnownTotal}
+          totalCopiedRunning={totalCopiedRunning}
+          totalBytesRunning={totalBytesRunning}
+          aggregateFraction={aggregateFraction}
+          aggregateSpeed={aggregateSpeed}
+          pendingCount={pendingCount}
+          onTogglePause={() => {
+            const next = !paused;
+            sftpTransferQueue.setPaused(next);
+            setPaused(next);
+          }}
+          onRequestCancelAll={() => setConfirmCancelAll(true)}
+        />
 
-            <div
-              style={{
-                flex: 1,
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-              }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  fontSize: 11,
-                  fontWeight: 500,
-                  fontVariantNumeric: "tabular-nums",
-                }}
-              >
-                <span>{runningJobs.length > 0 ? "50%" : "—"}</span>
-                <span>—</span>
-              </div>
-              <div className="fs-transfer-meter">
-                <div
-                  className="fs-transfer-meter-fill"
-                  style={{ width: runningJobs.length > 0 ? "50%" : "0%" }}
-                />
-              </div>
-            </div>
-
-            <div style={{ display: "flex", gap: 7, flexShrink: 0 }}>
-              <button
-                type="button"
-                className="fs-btn compact"
-                onClick={() => setPaused((v) => !v)}
-              >
-                {paused ? t("继续排队") : t("暂停排队")}
-              </button>
-              <button
-                type="button"
-                className="fs-btn compact"
-                disabled={pendingCount === 0}
-                onClick={() => setConfirmCancelAll(true)}
-              >
-                {t("取消全部")}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* 6 Status Filter Tabs with Count Pills */}
         <div
           style={{
             display: "flex",
@@ -291,16 +301,7 @@ export const TransferCenterModal: React.FC<{
             padding: "0 18px 8px",
           }}
         >
-          {(
-            [
-              { id: "all", label: t("全部"), count: jobs.length },
-              ...phaseOrder.map((p) => ({
-                id: p.id,
-                label: p.title,
-                count: countsByPhase[p.id],
-              })),
-            ] as { id: TransferPhaseKey | "all"; label: string; count: number }[]
-          ).map((tab) => {
+          {statusTabs.map((tab) => {
             const selected = section === tab.id;
             return (
               <button
@@ -341,7 +342,6 @@ export const TransferCenterModal: React.FC<{
 
         <div className="fs-rule" />
 
-        {/* Filter Bar */}
         <div
           style={{
             display: "flex",
@@ -383,7 +383,18 @@ export const TransferCenterModal: React.FC<{
           </button>
         </div>
 
-        {/* Listing Area */}
+        {feedback && (
+          <div
+            style={{
+              padding: "0 18px 8px",
+              fontSize: 11,
+              color: "var(--fs-warning)",
+            }}
+          >
+            {feedback}
+          </div>
+        )}
+
         <div
           style={{
             flex: 1,
@@ -394,239 +405,42 @@ export const TransferCenterModal: React.FC<{
             flexDirection: "column",
           }}
         >
-          {filtered.length === 0 ? (
-            <div
-              style={{
-                flex: 1,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 7,
-              }}
-            >
-              {jobs.length === 0 ? (
-                <Inbox size={24} strokeWidth={1.5} color="var(--fs-accent)" />
-              ) : (
-                <Search size={22} strokeWidth={1.5} color="var(--fs-accent)" />
-              )}
-              <div style={{ fontSize: 14, fontWeight: 600 }}>
-                {jobs.length === 0
-                  ? t("还没有传输任务")
-                  : t("没有匹配的任务")}
-              </div>
-              <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-                {jobs.length === 0
-                  ? t("在 SFTP 选择文件上传或下载，即可在这里查看。")
-                  : t("试试调整筛选条件或更换文件名关键词。")}
-              </div>
-            </div>
-          ) : (
-            <div style={{ padding: "0 18px 9px" }}>
-              {phaseOrder.map((ph) => {
-                const items = filtered.filter((j) => j.state === ph.id);
-                if (items.length === 0) return null;
-                const isCol = Boolean(collapsed[ph.id]);
-                return (
-                  <React.Fragment key={ph.id}>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCollapsed((prev) => ({
-                          ...prev,
-                          [ph.id]: !prev[ph.id],
-                        }))
-                      }
-                      style={{
-                        width: "100%",
-                        height: 32,
-                        padding: "0 6px",
-                        border: "none",
-                        background: "transparent",
-                        color: "var(--fs-ink)",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 8,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {isCol ? (
-                        <ChevronRight size={11} color="var(--fs-muted)" />
-                      ) : (
-                        <ChevronDown size={11} color="var(--fs-muted)" />
-                      )}
-                      {ph.icon}
-                      <span style={{ fontSize: 12, fontWeight: 600 }}>
-                        {ph.title}
-                      </span>
-                      <span
-                        className="fs-mono"
-                        style={{ fontSize: 11, color: "var(--fs-muted)" }}
-                      >
-                        {items.length}
-                      </span>
-                    </button>
-
-                    {!isCol &&
-                      items.map((job) => (
-                        <div
-                          key={job.id}
-                          style={{
-                            minHeight: 48,
-                            padding: "6px",
-                            borderBottom: "1px solid var(--fs-track)",
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 11,
-                          }}
-                        >
-                          {/* File Identity */}
-                          <div
-                            style={{
-                              flex: 1,
-                              minWidth: 155,
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 8,
-                            }}
-                          >
-                            <FileText size={14} color="var(--fs-accent)" />
-                            <div style={{ minWidth: 0, flex: 1 }}>
-                              <div
-                                style={{
-                                  fontSize: 12,
-                                  fontWeight: 500,
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                {job.name}
-                              </div>
-                              <div
-                                style={{
-                                  fontSize: 10,
-                                  color: "var(--fs-muted)",
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 4,
-                                }}
-                              >
-                                <Server size={10} />
-                                <span>{job.hostName}</span>
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Direction */}
-                          <div
-                            style={{
-                              width: 58,
-                              fontSize: 11,
-                              color: "var(--fs-muted)",
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 4,
-                            }}
-                          >
-                            {job.direction === "upload" ? (
-                              <Upload size={11} />
-                            ) : (
-                              <Download size={11} />
-                            )}
-                            <span>
-                              {job.direction === "upload"
-                                ? t("上传")
-                                : t("下载")}
-                            </span>
-                          </div>
-
-                          {/* Details */}
-                          <div style={{ width: 184 }}>
-                            <div
-                              style={{
-                                fontSize: 11,
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 5,
-                                color:
-                                  job.state === "completed"
-                                    ? "var(--fs-good)"
-                                    : job.state === "failed"
-                                    ? "var(--fs-error)"
-                                    : "var(--fs-ink)",
-                              }}
-                            >
-                              <span>
-                                {job.state === "completed"
-                                  ? t("已完成")
-                                  : job.state === "failed"
-                                  ? t("失败")
-                                  : job.state === "cancelled"
-                                  ? t("已取消")
-                                  : job.state === "queued"
-                                  ? t("等待传输")
-                                  : t("正在传输…")}
-                              </span>
-                            </div>
-                            {(job.error || job.sizeBytes) && (
-                              <div
-                                style={{
-                                  fontSize: 10,
-                                  color: "var(--fs-muted)",
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                {job.error || formatBytes(job.sizeBytes)}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Timing */}
-                          <div
-                            className="fs-mono"
-                            style={{
-                              width: 88,
-                              fontSize: 11,
-                              color: "var(--fs-muted)",
-                            }}
-                          >
-                            {job.state === "completed" ? t("已完成") : ""}
-                          </div>
-
-                          {/* Row Actions */}
-                          <div
-                            style={{
-                              width: 145,
-                              display: "flex",
-                              justifyContent: "flex-end",
-                              gap: 5,
-                            }}
-                          >
-                            {onRemoveJob && (
-                              <button
-                                type="button"
-                                className="fs-btn compact"
-                                onClick={() => onRemoveJob(job.id)}
-                              >
-                                {t("移除")}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                  </React.Fragment>
-                );
-              })}
-            </div>
-          )}
+          <TransferCenterRowList
+            totalJobCount={mergedJobs.length}
+            filtered={filtered}
+            paused={paused}
+            collapsed={collapsed}
+            onToggleCollapse={(ph) =>
+              setCollapsed((prev) => ({ ...prev, [ph]: !prev[ph] }))
+            }
+            onCancelRow={(job) => {
+              void sftpTransferQueue.cancelJob(job);
+              onCancelJob?.(job);
+            }}
+            onRetryRow={(job) => {
+              if (onRetryJob) {
+                onRetryJob(job);
+              } else if (!sftpTransferQueue.retryJob(job)) {
+                setFeedback(t("原 SSH 会话或路径信息缺失，请重新发起传输。"));
+              } else {
+                setFeedback(null);
+              }
+            }}
+            onRevealRow={(job) => {
+              if (!job.localPath) return;
+              void Backend.revealPathInExplorer(job.localPath).catch((err) =>
+                setFeedback(String(err))
+              );
+            }}
+            onRemoveRow={(id) => {
+              sftpTransferQueue.removeJob(id);
+              onRemoveJob?.(id);
+            }}
+          />
         </div>
 
         <div className="fs-rule" />
 
-        {/* Footer */}
         <div
           style={{
             height: 34,
@@ -651,6 +465,7 @@ export const TransferCenterModal: React.FC<{
           onCancel={() => setConfirmCancelAll(false)}
           onConfirm={() => {
             setConfirmCancelAll(false);
+            void sftpTransferQueue.cancelAll(mergedJobs);
             onCancelAll?.();
           }}
         />
@@ -668,6 +483,7 @@ export const TransferCenterModal: React.FC<{
           onCancel={() => setConfirmClear(false)}
           onConfirm={() => {
             setConfirmClear(false);
+            sftpTransferQueue.clearHistory();
             onClearHistory();
           }}
         />

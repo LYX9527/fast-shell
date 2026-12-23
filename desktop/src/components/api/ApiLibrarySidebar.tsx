@@ -5,6 +5,7 @@ import {
   ChevronRight,
   MoreHorizontal,
   Pencil,
+  Play,
   Search,
   Share,
   Trash2,
@@ -29,6 +30,7 @@ export const ApiLibrarySidebar: React.FC<{
   >;
   onOpenRequestInTab: (req: ApiRequestModel) => void;
   onOpenCollectionModal: (state: CollectionModalState) => void;
+  onOpenRunnerModal: (collectionId: string) => void;
   onConfirmRemoval: (state: ConfirmRemovalState) => void;
   onToast: (msg: string) => void;
 }> = ({
@@ -39,6 +41,7 @@ export const ApiLibrarySidebar: React.FC<{
   onSetReqCtxMenu,
   onOpenRequestInTab,
   onOpenCollectionModal,
+  onOpenRunnerModal,
   onConfirmRemoval,
   onToast,
 }) => {
@@ -140,6 +143,11 @@ export const ApiLibrarySidebar: React.FC<{
               style={{ width: 20, height: 20 }}
               items={[
                 {
+                  label: t("运行集合…"),
+                  icon: <Play size={12} />,
+                  onClick: () => onOpenRunnerModal(col.id),
+                },
+                {
                   label: t("名称、文件夹与认证…"),
                   icon: <Pencil size={12} />,
                   onClick: () =>
@@ -232,7 +240,6 @@ export const ApiLibrarySidebar: React.FC<{
 
   return (
     <>
-      {/* LEFT 201px APILibrarySidebar (APIWorkbench.swift:97-100 & APILibraryViews.swift:34-60) */}
       {showLibrary && (
         <div
           style={{

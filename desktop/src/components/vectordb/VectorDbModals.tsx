@@ -1,53 +1,20 @@
-import React from "react";
-import { AlertCircle, Bolt, Box } from "lucide-react";
-import { callBackend } from "../../api";
+import React, { useMemo } from "react";
+import { AlertCircle, Bolt, Box, Sparkles } from "lucide-react";
+import { Backend, callBackend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile } from "../../types";
 import {
-  LineNumberedCodeEditor,
+  formatJsonLossless,
+  SyntaxCodeEditor,
   WorkbenchCheckbox,
   WorkbenchConfirmAlert,
   WorkbenchDropdown,
 } from "../WorkbenchChrome";
-
-export const VDB_ENGINE_TITLES: Record<string, string> = {
-  milvus: "Milvus",
-  qdrant: "Qdrant",
-  weaviate: "Weaviate",
-  pgvector: "pgvector",
-  elasticsearch: "Elasticsearch",
-};
-
-export const VDB_METRIC_CHOICES: Record<
-  string,
-  { value: string; label: string }[]
-> = {
-  milvus: [
-    { value: "COSINE", label: "COSINE" },
-    { value: "L2", label: "L2 (Euclid)" },
-    { value: "IP", label: "IP (Inner Product)" },
-  ],
-  qdrant: [
-    { value: "Cosine", label: "Cosine" },
-    { value: "Euclid", label: "Euclid" },
-    { value: "Dot", label: "Dot" },
-  ],
-  pgvector: [
-    { value: "COSINE", label: "Cosine (<=>)" },
-    { value: "L2", label: "L2 (<->)" },
-    { value: "IP", label: "Inner Product (<#>)" },
-  ],
-  elasticsearch: [
-    { value: "cosine", label: "cosine" },
-    { value: "l2_norm", label: "l2_norm" },
-    { value: "dot_product", label: "dot_product" },
-  ],
-  weaviate: [
-    { value: "cosine", label: "cosine" },
-    { value: "l2-squared", label: "l2-squared" },
-    { value: "dot", label: "dot" },
-  ],
-};
+import {
+  buildVectorTemplateJson,
+  inspectJsonVectorDimensions,
+  VDB_METRIC_CHOICES,
+} from "./vdbSchemaHelpers";
 
 export interface VectorCreateModalState {
   name: string;
@@ -64,27 +31,9 @@ export interface VectorCreateModalState {
 export interface VectorInsertModalState {
   collection: string;
   dim: number;
+  vectorField?: string;
   jsonText: string;
   error: string | null;
-}
-
-export function buildVectorTemplateJson(
-  engineKey: string,
-  dim: number,
-  random: boolean
-): string {
-  const previewCount = random ? Math.min(dim, 8) : Math.min(dim, 4);
-  const nums = Array.from({ length: previewCount }, () =>
-    random ? Number((Math.random() * 2 - 1).toFixed(4)) : 0.1
-  );
-  const vecStr = `[${nums.join(", ")}]`;
-  if (engineKey === "qdrant") {
-    return `[\n  {\n    "id": 1,\n    "vector": ${vecStr},\n    "payload": {\n      "text": "sample"\n    }\n  }\n]`;
-  }
-  if (engineKey === "elasticsearch") {
-    return `[\n  {\n    "_id": "doc-1",\n    "text": "sample",\n    "embedding": ${vecStr}\n  }\n]`;
-  }
-  return `[\n  {\n    "vector": ${vecStr},\n    "text": "sample"\n  }\n]`;
 }
 
 export const VectorDbDisconnectedCard: React.FC<{
@@ -108,7 +57,6 @@ export const VectorDbDisconnectedCard: React.FC<{
 }) => {
   const { t } = useI18n();
   return (
-    /* 1:1 Disconnected View (VectorDBWorkspaceViews.swift:69-88) */
     <div
       style={{
         flex: 1,
@@ -183,7 +131,6 @@ export const VectorDbEmptyWorkspace: React.FC<{
 }> = ({ databaseName, onNewSearch, onCreateCollection }) => {
   const { t } = useI18n();
   return (
-    /* 1:1 Empty Workbench (`VectorDBWorkspaceViews.swift:148-164`) */
     <div
       style={{
         flex: 1,
@@ -259,9 +206,19 @@ export const VectorDbModals: React.FC<{
 }) => {
   const { t } = useI18n();
 
+  const actualInsertDim = useMemo(
+    () =>
+      insertModal
+        ? inspectJsonVectorDimensions(
+            insertModal.jsonText,
+            insertModal.vectorField
+          )
+        : null,
+    [insertModal?.jsonText, insertModal?.vectorField]
+  );
+
   return (
     <>
-      {/* 1:1 `VectorCreateCollectionSheet` (`VectorDBForms.swift:5-138` — width 440px, 94px label column) */}
       {createModal && (
         <div
           className="fs-modal-backdrop"
@@ -516,7 +473,6 @@ export const VectorDbModals: React.FC<{
         </div>
       )}
 
-      {/* 1:1 `VectorInsertEntitySheet` (`VectorDBForms.swift:142-289` — width 520px) */}
       {insertModal && (
         <div
           className="fs-modal-backdrop"
@@ -525,10 +481,10 @@ export const VectorDbModals: React.FC<{
           <div
             className="fs-modal"
             style={{
-              width: 520,
+              width: 540,
               background: "var(--fs-surface)",
               padding: 16,
-              gap: 11,
+              gap: 10,
             }}
             onClick={(e) => e.stopPropagation()}
           >
@@ -537,47 +493,106 @@ export const VectorDbModals: React.FC<{
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
+                gap: 8,
               }}
             >
               <span style={{ fontSize: 15, fontWeight: 600 }}>
                 {t("插入数据到「%@」", insertModal.collection)}
               </span>
-              <button
-                className="fs-btn compact"
-                onClick={() =>
-                  setInsertModal({
-                    ...insertModal,
-                    jsonText: buildVectorTemplateJson(
-                      engineKey,
-                      insertModal.dim,
-                      true
-                    ),
-                  })
-                }
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <button
+                  type="button"
+                  className="fs-btn compact"
+                  onClick={() => {
+                    const res = formatJsonLossless(insertModal.jsonText);
+                    if (res.ok) {
+                      setInsertModal({
+                        ...insertModal,
+                        jsonText: res.formatted,
+                        error: null,
+                      });
+                    } else {
+                      setInsertModal({
+                        ...insertModal,
+                        error: `${t("JSON 格式错误")}：${res.error}`,
+                      });
+                    }
+                  }}
+                >
+                  {t("格式化")}
+                </button>
+                <button
+                  type="button"
+                  className="fs-btn compact"
+                  title={t("生成单位归一化随机向量 (||v|| = 1)")}
+                  onClick={() =>
+                    setInsertModal({
+                      ...insertModal,
+                      jsonText: buildVectorTemplateJson(
+                        engineKey,
+                        insertModal.dim,
+                        true,
+                        insertModal.vectorField
+                      ),
+                      error: null,
+                    })
+                  }
+                >
+                  <Sparkles size={11} />{" "}
+                  {t("填入随机 %@D 归一化向量", insertModal.dim)}
+                </button>
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                fontSize: 11,
+              }}
+            >
+              <span style={{ color: "var(--fs-muted)" }}>
+                {engineKey === "qdrant"
+                  ? t(
+                      "输入 JSON 对象或数组。指定已有 ID 会覆盖对应 Point；省略 ID 则创建新 Point。"
+                    )
+                  : t("输入单个 JSON 对象 `{...}` 或对象数组 `[{...}]`。")}
+              </span>
+              <span
+                className="fs-mono"
+                style={{
+                  fontWeight: 600,
+                  color:
+                    actualInsertDim === null
+                      ? "var(--fs-muted)"
+                      : actualInsertDim === insertModal.dim
+                      ? "var(--fs-good)"
+                      : "var(--fs-warning)",
+                }}
               >
-                {t("填入随机 %@D 模板", insertModal.dim)}
-              </button>
+                {actualInsertDim !== null
+                  ? `${t("已输入")} ${actualInsertDim} / ${insertModal.dim} ${t("维")}`
+                  : `${t("目标维度")}：${insertModal.dim}D`}
+              </span>
             </div>
-            <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-              {engineKey === "qdrant"
-                ? t(
-                    "输入 JSON 对象或数组。指定已有 ID 会覆盖对应 Point；省略 ID 则创建新 Point。"
-                  )
-                : t("输入单个 JSON 对象 `{...}` 或对象数组 `[{...}]`。")}
-            </div>
-            <div style={{ height: 240, display: "flex" }}>
-              <LineNumberedCodeEditor
-                value={insertModal.jsonText}
-                onChange={(jsonText) =>
-                  setInsertModal({ ...insertModal, jsonText })
-                }
-              />
-            </div>
+
+            <SyntaxCodeEditor
+              language="json"
+              minHeight={230}
+              maxHeight={290}
+              value={insertModal.jsonText}
+              onChange={(jsonText) =>
+                setInsertModal({ ...insertModal, jsonText, error: null })
+              }
+            />
+
             {insertModal.error && (
-              <div style={{ fontSize: 11, color: "var(--fs-error)" }}>
+              <div style={{ fontSize: 11.5, color: "var(--fs-error)" }}>
                 {insertModal.error}
               </div>
             )}
+
             <div
               style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}
             >
@@ -589,13 +604,13 @@ export const VectorDbModals: React.FC<{
                 onClick={async () => {
                   try {
                     JSON.parse(insertModal.jsonText);
-                    await callBackend("vdb_insert_entities", {
+                    const count = await Backend.vdbInsertEntities(
                       profileId,
-                      collection: insertModal.collection,
-                      jsonText: insertModal.jsonText,
-                    }).catch(() => {});
+                      insertModal.collection,
+                      insertModal.jsonText
+                    );
                     setInsertModal(null);
-                    onStatusMessage(t("已插入向量数据"));
+                    onStatusMessage(`${t("已插入向量数据")} (${count})`);
                     await onRunSearch(insertModal.collection);
                   } catch (e) {
                     setInsertModal({ ...insertModal, error: String(e) });

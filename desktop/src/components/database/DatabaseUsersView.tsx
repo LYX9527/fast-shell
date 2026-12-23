@@ -1,9 +1,20 @@
-import React from "react";
-import { Crown, Lock, RefreshCw, User as UserIcon, Users } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  Crown,
+  Lock,
+  RefreshCw,
+  Unlock,
+  User as UserIcon,
+  Users,
+} from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { DbSessionSummary, DbUserAccount } from "../../types";
-import type { DbUserModalState } from "./dbUtils";
+import {
+  type DbUserModalState,
+  supportsAccountLockForEngine,
+} from "./dbUtils";
 
 export interface DatabaseUsersViewProps {
   session: DbSessionSummary;
@@ -33,6 +44,20 @@ export const DatabaseUsersView: React.FC<DatabaseUsersViewProps> = ({
   setUserModal,
 }) => {
   const { t } = useI18n();
+  const [userCtxMenu, setUserCtxMenu] = useState<{
+    x: number;
+    y: number;
+    user: DbUserAccount;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!userCtxMenu) return;
+    const close = () => setUserCtxMenu(null);
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, [userCtxMenu]);
+
+  const supportsLock = supportsAccountLockForEngine(engine);
 
   const filteredUsers = users.filter((u) => {
     const q = userSearch.trim().toLowerCase();
@@ -173,6 +198,12 @@ export const DatabaseUsersView: React.FC<DatabaseUsersViewProps> = ({
                     key={key}
                     type="button"
                     onClick={() => setSelectedUserKey(key)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setSelectedUserKey(key);
+                      setUserCtxMenu({ x: e.clientX, y: e.clientY, user: u });
+                    }}
                     style={{
                       width: "100%",
                       padding: "6px 10px",
@@ -276,9 +307,10 @@ export const DatabaseUsersView: React.FC<DatabaseUsersViewProps> = ({
                   display: "flex",
                   alignItems: "center",
                   gap: 8,
+                  flexWrap: "wrap",
                 }}
               >
-                <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ flex: 1, minWidth: 160 }}>
                   <div
                     className="fs-mono"
                     style={{ fontSize: 14, fontWeight: 600 }}
@@ -339,6 +371,32 @@ export const DatabaseUsersView: React.FC<DatabaseUsersViewProps> = ({
                 >
                   {t("权限授权…")}
                 </button>
+                {supportsLock && (
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    onClick={() =>
+                      setUserModal({
+                        kind: "lock",
+                        username: activeUser.username,
+                        host: activeUser.host || "%",
+                        lock: activeUser.canLogin,
+                      })
+                    }
+                  >
+                    {activeUser.canLogin ? (
+                      <>
+                        <Lock size={11} color="var(--fs-warning)" />
+                        <span>{t("锁定账号")}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Unlock size={11} color="var(--fs-good)" />
+                        <span>{t("解锁账号")}</span>
+                      </>
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="fs-btn fs-btn-danger compact"
@@ -416,6 +474,89 @@ export const DatabaseUsersView: React.FC<DatabaseUsersViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* User Row Right-Click Context Menu */}
+      {userCtxMenu &&
+        createPortal(
+          <div
+            className="fs-ctx-menu"
+            style={{
+              left: Math.min(userCtxMenu.x, window.innerWidth - 210),
+              top: Math.min(userCtxMenu.y, window.innerHeight - 180),
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="fs-ctx-item"
+              onClick={() => {
+                setUserModal({
+                  kind: "password",
+                  username: userCtxMenu.user.username,
+                  host: userCtxMenu.user.host || "%",
+                  password: "",
+                  confirmPassword: "",
+                });
+                setUserCtxMenu(null);
+              }}
+            >
+              <span>{t("修改密码…")}</span>
+            </button>
+            <button
+              type="button"
+              className="fs-ctx-item"
+              onClick={() => {
+                setUserModal({
+                  kind: "grant",
+                  username: userCtxMenu.user.username,
+                  host: userCtxMenu.user.host || "%",
+                  isRevoke: false,
+                  targetDb: session.database || "*",
+                  allPrivileges: false,
+                  selectedPrivileges: ["SELECT", "INSERT", "UPDATE", "DELETE"],
+                });
+                setUserCtxMenu(null);
+              }}
+            >
+              <span>{t("权限授权…")}</span>
+            </button>
+            {supportsLock && (
+              <button
+                type="button"
+                className="fs-ctx-item"
+                onClick={() => {
+                  setUserModal({
+                    kind: "lock",
+                    username: userCtxMenu.user.username,
+                    host: userCtxMenu.user.host || "%",
+                    lock: userCtxMenu.user.canLogin,
+                  });
+                  setUserCtxMenu(null);
+                }}
+              >
+                <span>
+                  {userCtxMenu.user.canLogin ? t("锁定账号") : t("解锁账号")}
+                </span>
+              </button>
+            )}
+            <div className="fs-ctx-sep" />
+            <button
+              type="button"
+              className="fs-ctx-item danger"
+              onClick={() => {
+                setUserModal({
+                  kind: "drop",
+                  username: userCtxMenu.user.username,
+                  host: userCtxMenu.user.host || "%",
+                });
+                setUserCtxMenu(null);
+              }}
+            >
+              <span>{t("删除用户…")}</span>
+            </button>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

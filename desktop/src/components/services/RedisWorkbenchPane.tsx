@@ -9,6 +9,7 @@ import {
   RedisOverviewAndConsole,
 } from "./RedisOverviewConsoleAndModal";
 import {
+  parseBase64ToBytes,
   type RedisEditActionKind,
   type RedisEditSheetState,
   type RedisKeyDataType,
@@ -45,7 +46,6 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
   const [keys, setKeys] = useState<RedisKeySummary[]>([]);
 
   const [selectedKey, setSelectedKey] = useState<RedisKeyDetail | null>(null);
-  const [viewBase64, setViewBase64] = useState(false);
 
   // `实例概览` (`RedisWorkbench.swift:388-459`)
   const [showOverview, setShowOverview] = useState(true);
@@ -57,8 +57,18 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
   const [cliOutput, setCliOutput] = useState("");
   const [pendingWriteCmd, setPendingWriteCmd] = useState<string | null>(null);
 
-  // `RedisEditSheet` (`430px` 2-step modal, `RedisWorkbench.swift:565-743`)
+  // `RedisEditSheet` (`450px` 2-step modal)
   const [editSheet, setEditSheet] = useState<RedisEditSheetState | null>(null);
+
+  const decodeInputIfBase64 = (
+    raw: string,
+    encoding: "UTF-8" | "Base64"
+  ): string => {
+    if (encoding !== "Base64") return raw;
+    const b = parseBase64ToBytes(raw);
+    if (!b.ok) throw new Error(b.error);
+    return new TextDecoder("utf-8", { fatal: false }).decode(b.bytes);
+  };
 
   const loadInfoOverview = async (sid: number) => {
     try {
@@ -83,13 +93,17 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
   const scanKeys = async (sid: number, matchPattern: string, cursor = "0") => {
     setError(null);
     try {
+      const effectivePattern =
+        patternEncoding === "Base64" && matchPattern.trim()
+          ? decodeInputIfBase64(matchPattern.trim(), "Base64")
+          : matchPattern.trim();
       const page = await callBackend<{
         nextCursor: string;
         keys: RedisKeySummary[];
       }>("redis_scan", {
         sessionId: sid,
         cursor,
-        pattern: matchPattern.trim() || "*",
+        pattern: effectivePattern || "*",
         count: 200,
       });
       setKeys(page.keys);
@@ -99,14 +113,26 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
     }
   };
 
-  const inspectKey = async (sid: number, key: string) => {
+  const inspectKey = async (
+    sid: number,
+    key: string,
+    cursor?: string | null,
+    append = false
+  ) => {
     try {
       const detail = await callBackend<RedisKeyDetail>("redis_get_key", {
         sessionId: sid,
         key,
+        cursor: cursor ?? null,
       });
-      setSelectedKey(detail);
-      setViewBase64(false);
+      setSelectedKey((prev) =>
+        append && prev && prev.key === detail.key
+          ? {
+              ...detail,
+              entries: [...prev.entries, ...detail.entries],
+            }
+          : detail
+      );
     } catch (err) {
       setError(String(err));
     }
@@ -163,7 +189,32 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
     }
   }, [externalSearchKey?.nonce]);
 
-  const openEditSheet = (action: RedisEditActionKind) => {
+  const mutateRedisEntry = async (
+    action: "hdel" | "srem" | "zrem" | "lset" | "rpop" | "xdel",
+    target: string,
+    value?: string
+  ) => {
+    if (sessionId === null || !selectedKey) return;
+    setError(null);
+    try {
+      await callBackend("redis_mutate_entry", {
+        sessionId,
+        key: selectedKey.key,
+        action,
+        target,
+        value: value ?? null,
+      });
+      await inspectKey(sessionId, selectedKey.key);
+      onStatusMessage(t("已保存键值"));
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const openEditSheet = (
+    action: RedisEditActionKind,
+    prefill?: { fieldOrScore?: string; value?: string }
+  ) => {
     const curType = (selectedKey?.keyType?.toLowerCase() ||
       "string") as RedisKeyDataType;
     setEditSheet({
@@ -172,11 +223,16 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
       keyType: action === "create" ? "string" : curType,
       encoding: "UTF-8",
       keyName: "",
-      fieldOrScore: "",
+      fieldOrScore:
+        prefill?.fieldOrScore ??
+        (curType === "stream" && (action === "put" || action === "create")
+          ? "payload"
+          : ""),
       value:
-        action === "put" && curType === "string"
+        prefill?.value ??
+        (action === "put" && curType === "string"
           ? selectedKey?.stringValue || ""
-          : "",
+          : ""),
       ttlSeconds:
         selectedKey && selectedKey.ttl > 0 ? String(selectedKey.ttl) : "3600",
       pendingSummary: null,
@@ -196,7 +252,11 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
           ? t("替换值")
           : kType === "list"
           ? t("追加到末尾")
+          : kType === "stream"
+          ? t("新增 Stream 条目")
           : t("添加或更新条目");
+      case "lset":
+        return t("修改列表元素");
       case "rename":
         return t("重命名键");
       case "expire":
@@ -227,6 +287,15 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
       setEditSheet({ ...editSheet, error: t("请输入整数秒。") });
       return;
     }
+    if (editSheet.encoding === "Base64") {
+      try {
+        if (editSheet.keyName) decodeInputIfBase64(editSheet.keyName, "Base64");
+        if (editSheet.value) decodeInputIfBase64(editSheet.value, "Base64");
+      } catch (e) {
+        setEditSheet({ ...editSheet, error: String(e) });
+        return;
+      }
+    }
 
     const target =
       editSheet.action === "create"
@@ -235,6 +304,8 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
     const cmdName =
       editSheet.action === "delete"
         ? "DEL"
+        : editSheet.action === "lset"
+        ? `LSET ${target} ${editSheet.fieldOrScore}`
         : editSheet.action === "rename"
         ? `RENAMENX ${target} ${editSheet.keyName.trim()}`
         : editSheet.action === "expire"
@@ -249,6 +320,8 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
         ? `SADD ${target}`
         : editSheet.keyType === "zset"
         ? `ZADD ${target} ${editSheet.fieldOrScore || "0"}`
+        : editSheet.keyType === "stream"
+        ? `XADD ${target} * ${editSheet.fieldOrScore || "payload"}`
         : `SET ${target}`;
 
     setEditSheet({
@@ -263,22 +336,35 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
   const executeEditSheet = async () => {
     if (!editSheet || sessionId === null) return;
     try {
+      const valDecoded = decodeInputIfBase64(editSheet.value, editSheet.encoding);
+      const keyNameDecoded = editSheet.keyName.trim()
+        ? decodeInputIfBase64(editSheet.keyName.trim(), editSheet.encoding)
+        : "";
+
       if (editSheet.action === "create" || editSheet.action === "put") {
         const key =
-          editSheet.action === "create"
-            ? editSheet.keyName.trim()
-            : editSheet.targetKey;
+          editSheet.action === "create" ? keyNameDecoded : editSheet.targetKey;
         await callBackend("redis_set_key", {
           sessionId,
           key,
           keyType: editSheet.keyType,
-          value: editSheet.value,
+          value: valDecoded,
           fieldOrScore: editSheet.fieldOrScore,
           ttlSeconds: null,
         });
         setEditSheet(null);
         await scanKeys(sessionId, pattern);
         await inspectKey(sessionId, key);
+      } else if (editSheet.action === "lset") {
+        await callBackend("redis_mutate_entry", {
+          sessionId,
+          key: editSheet.targetKey,
+          action: "lset",
+          target: editSheet.fieldOrScore,
+          value: valDecoded,
+        });
+        setEditSheet(null);
+        await inspectKey(sessionId, editSheet.targetKey);
       } else if (editSheet.action === "delete") {
         await callBackend("redis_delete_key", {
           sessionId,
@@ -290,12 +376,11 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
       } else if (editSheet.action === "rename") {
         await callBackend("redis_raw_command", {
           sessionId,
-          commandLine: `RENAMENX "${editSheet.targetKey}" "${editSheet.keyName.trim()}"`,
+          commandLine: `RENAMENX "${editSheet.targetKey}" "${keyNameDecoded}"`,
         });
-        const newK = editSheet.keyName.trim();
         setEditSheet(null);
         await scanKeys(sessionId, pattern);
-        await inspectKey(sessionId, newK);
+        await inspectKey(sessionId, keyNameDecoded);
       } else if (editSheet.action === "expire") {
         await callBackend("redis_raw_command", {
           sessionId,
@@ -321,7 +406,7 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
     if (sessionId === null || !cmd.trim()) return;
     const firstWord = cmd.trim().split(/\s+/)[0].toUpperCase();
     const isWrite =
-      /^(SET|DEL|UNLINK|FLUSHDB|FLUSHALL|HSET|HDEL|LPUSH|RPUSH|LPOP|RPOP|SADD|SREM|ZADD|ZREM|EXPIRE|PERSIST|RENAME|RENAMENX|INCR|DECR|XADD|XDEL)$/i.test(
+      /^(SET|DEL|UNLINK|FLUSHDB|FLUSHALL|HSET|HDEL|LPUSH|RPUSH|LPOP|RPOP|LSET|SADD|SREM|ZADD|ZREM|EXPIRE|PEXPIRE|PERSIST|RENAME|RENAMENX|INCR|DECR|XADD|XDEL|XTRIM)$/i.test(
         firstWord
       );
     if (isWrite && !confirmed) {
@@ -403,12 +488,12 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
             nextCursor={nextCursor}
             keys={keys}
             selectedKey={selectedKey}
-            viewBase64={viewBase64}
-            setViewBase64={setViewBase64}
             scanKeys={scanKeys}
             inspectKey={inspectKey}
             openEditSheet={openEditSheet}
+            mutateEntry={mutateRedisEntry}
             editSheetTitle={editSheetTitle}
+            onStatusMessage={onStatusMessage}
           />
 
           <RedisOverviewAndConsole

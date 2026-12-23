@@ -12,37 +12,33 @@ import {
 import { Backend, callBackend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile } from "../../types";
-import { WorkbenchDropdown } from "../WorkbenchChrome";
+import { WorkbenchConfirmAlert } from "../WorkbenchChrome";
 import {
+  buildExecutedRequestPreview,
   buildVectorTemplateJson,
+  type ParsedDescribeMeta,
+  parseDescribePayload,
   VDB_ENGINE_TITLES,
   VDB_METRIC_CHOICES,
+  type VectorIndexInfo,
+  type VectorInspectedCollection,
+  type VectorPointRecord,
+  type VectorSchemaFieldInfo,
+} from "./vdbSchemaHelpers";
+import {
   type VectorCreateModalState,
   VectorDbDisconnectedCard,
   VectorDbEmptyWorkspace,
   VectorDbModals,
   type VectorInsertModalState,
 } from "./VectorDbModals";
+import { VectorDbResultsGrid } from "./VectorDbResultsGrid";
 
-// ============================================================================
-// 1:1 VECTORDB WORKBENCH (VectorDBWorkspaceViews.swift + VectorDBForms.swift)
-// ============================================================================
-
-export interface VectorInspectedCollection {
-  name: string;
-  dimension?: number;
-  distance: string;
-  count?: number;
-  status: string;
-  primaryField: string;
-  vectorField: string;
-  selectedPoint?: {
-    id: string;
-    score?: number;
-    payloadJson: string;
-    vectorPreview: string;
-  } | null;
-}
+export type {
+  VectorIndexInfo,
+  VectorInspectedCollection,
+  VectorSchemaFieldInfo,
+};
 
 export const VectorDbWorkbenchPane: React.FC<{
   profile: ConnectionProfile;
@@ -68,8 +64,10 @@ export const VectorDbWorkbenchPane: React.FC<{
       status: string;
     }[]
   >([]);
+  const [describeByCol, setDescribeByCol] = useState<
+    Record<string, ParsedDescribeMeta>
+  >({});
 
-  // Document tabs (`VectorDBWorkspaceViews.swift:107-146`)
   const [docs, setDocs] = useState<
     {
       id: string;
@@ -84,12 +82,17 @@ export const VectorDbWorkbenchPane: React.FC<{
   const [vectorInput, setVectorInput] = useState("");
   const [filterJson, setFilterJson] = useState("");
   const [topK, setTopK] = useState("20");
-  const [points, setPoints] = useState<
-    { id: string; score?: number; payloadJson: string; vectorPreview: string }[]
-  >([]);
+  const [points, setPoints] = useState<VectorPointRecord[]>([]);
   const [selectedPointIdx, setSelectedPointIdx] = useState<number | null>(null);
+  const [checkedRowIds, setCheckedRowIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(
+    null
+  );
 
-  // Modals (`VectorCreateCollectionSheet` 440px & `VectorInsertEntitySheet` 520px)
+  const [executedQuery, setExecutedQuery] = useState<string>("");
+
   const [createModal, setCreateModal] = useState<VectorCreateModalState | null>(
     null
   );
@@ -113,24 +116,63 @@ export const VectorDbWorkbenchPane: React.FC<{
     colName: string,
     ptIdx: number | null,
     colList = collections,
-    ptList = points
+    ptList = points,
+    metaMap = describeByCol
   ) => {
     const found = colList.find((c) => c.name === colName);
     if (!found) {
       onInspectCollection?.(null);
       return;
     }
+    const meta = metaMap[colName];
+    const defaultVf =
+      engineKey === "pgvector" || engineKey === "elasticsearch"
+        ? "embedding"
+        : "vector";
     onInspectCollection?.({
-      ...found,
-      primaryField: engineKey === "elasticsearch" ? "_id" : "id",
-      vectorField:
-        engineKey === "milvus"
-          ? "vector"
-          : engineKey === "pgvector" || engineKey === "elasticsearch"
-          ? "embedding"
-          : "vector",
+      name: found.name,
+      dimension: meta?.dimension ?? found.dimension,
+      distance: meta?.distance ?? found.distance,
+      count: meta?.count ?? found.count,
+      status: meta?.status ?? found.status,
+      primaryField:
+        meta?.primaryField ?? (engineKey === "elasticsearch" ? "_id" : "id"),
+      vectorField: meta?.vectorField ?? defaultVf,
+      fields: meta?.fields,
+      indexes: meta?.indexes,
+      rawDescribe: meta?.raw ?? null,
       selectedPoint: ptIdx !== null ? ptList[ptIdx] || null : null,
     });
+  };
+
+  const fetchCollectionDescribe = async (
+    colName: string,
+    ptIdx: number | null = selectedPointIdx,
+    colList = collections,
+    ptList = points
+  ) => {
+    if (!colName) return;
+    try {
+      const raw = await Backend.vdbDescribeCollection(profile.id, colName);
+      const parsed = parseDescribePayload(engineKey, raw, colName);
+      const nextMetaMap = { ...describeByCol, [colName]: parsed };
+      setDescribeByCol(nextMetaMap);
+      const patchedCols = colList.map((c) =>
+        c.name === colName
+          ? {
+              ...c,
+              dimension: parsed.dimension ?? c.dimension,
+              distance: parsed.distance ?? c.distance,
+              count: parsed.count ?? c.count,
+              status: parsed.status ?? c.status,
+            }
+          : c
+      );
+      setCollections(patchedCols);
+      syncInspector(colName, ptIdx, patchedCols, ptList, nextMetaMap);
+    } catch {
+      syncInspector(colName, ptIdx, colList, ptList, describeByCol);
+    }
   };
 
   const openConnection = async () => {
@@ -149,7 +191,7 @@ export const VectorDbWorkbenchPane: React.FC<{
       setConnected(true);
       if (list[0]) {
         setSelectedCol(list[0].name);
-        syncInspector(list[0].name, null, list, []);
+        void fetchCollectionDescribe(list[0].name, null, list, []);
       }
     } catch (e) {
       setFailure(String(e));
@@ -161,6 +203,7 @@ export const VectorDbWorkbenchPane: React.FC<{
   const openCollectionDoc = (colName: string) => {
     setSelectedCol(colName);
     setSelectedPointIdx(null);
+    setCheckedRowIds(new Set());
     const existing = docs.find(
       (d) => d.kind === "collection" && d.collection === colName
     );
@@ -174,6 +217,7 @@ export const VectorDbWorkbenchPane: React.FC<{
       ]);
       setActiveDocId(id);
     }
+    void fetchCollectionDescribe(colName, null);
     void runSearch(colName, "");
   };
 
@@ -190,6 +234,7 @@ export const VectorDbWorkbenchPane: React.FC<{
       },
     ]);
     setActiveDocId(id);
+    if (target) void fetchCollectionDescribe(target, null);
   };
 
   const runSearch = async (targetCol?: string, customVec?: string) => {
@@ -200,19 +245,64 @@ export const VectorDbWorkbenchPane: React.FC<{
     try {
       const rawVec = customVec !== undefined ? customVec : vectorInput;
       const vec = rawVec.trim() ? (JSON.parse(rawVec) as number[]) : [];
-      const res = await callBackend<typeof points>("vdb_query_points", {
+      const limit = Math.min(200, Math.max(1, Number(topK) || 20));
+      const vf =
+        describeByCol[colName]?.vectorField ||
+        (engineKey === "elasticsearch" ? "embedding" : "vector");
+      const previewStr = buildExecutedRequestPreview(
+        engineKey,
+        colName,
+        vec,
+        filterJson,
+        limit,
+        vf
+      );
+
+      const res = await callBackend<
+        | VectorPointRecord[]
+        | { points?: VectorPointRecord[]; executedQuery?: string }
+      >("vdb_query_points", {
         profileId: profile.id,
         collection: colName,
         vector: vec,
         filterJson,
-        topK: Math.min(200, Math.max(1, Number(topK) || 20)),
+        topK: limit,
       });
-      setPoints(res);
+
+      const list = Array.isArray(res) ? res : res.points || [];
+      const execReq =
+        !Array.isArray(res) && res.executedQuery
+          ? res.executedQuery
+          : previewStr;
+
+      setExecutedQuery(execReq);
+      setPoints(list);
       setSelectedPointIdx(null);
-      syncInspector(colName, null, collections, res);
+      setCheckedRowIds(new Set());
+      syncInspector(colName, null, collections, list);
     } catch (err) {
       setFailure(String(err));
       onStatusMessage(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMilvusMemory = async (action: "load" | "release") => {
+    const colName = activeDoc?.collection || selectedCol;
+    if (!colName) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      await Backend.vdbCollectionMemory(profile.id, colName, action);
+      onStatusMessage(
+        action === "load"
+          ? `${t("已加载到内存")}：${colName}`
+          : `${t("已释放内存")}：${colName}`
+      );
+      await fetchCollectionDescribe(colName);
+    } catch (err) {
+      setFailure(String(err));
     } finally {
       setBusy(false);
     }
@@ -238,6 +328,12 @@ export const VectorDbWorkbenchPane: React.FC<{
     });
   };
 
+  const activeColName = activeDoc?.collection || selectedCol;
+  const activeColMeta = describeByCol[activeColName];
+  const expectedSearchDim =
+    activeColMeta?.dimension ??
+    collections.find((c) => c.name === activeColName)?.dimension;
+
   return (
     <div
       style={{
@@ -248,7 +344,6 @@ export const VectorDbWorkbenchPane: React.FC<{
         background: "var(--fs-surface)",
       }}
     >
-      {/* 39px Header (VectorDBWorkspaceViews.swift:48-67) */}
       <div className="fs-pane-bar">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Cpu size={14} color="var(--fs-accent)" />
@@ -272,9 +367,11 @@ export const VectorDbWorkbenchPane: React.FC<{
                 onClick={() => {
                   setConnected(false);
                   setCollections([]);
+                  setDescribeByCol({});
                   setDocs([]);
                   setActiveDocId("");
                   setPoints([]);
+                  setCheckedRowIds(new Set());
                   onInspectCollection?.(null);
                 }}
               >
@@ -307,7 +404,6 @@ export const VectorDbWorkbenchPane: React.FC<{
             minHeight: 0,
           }}
         >
-          {/* Left Collections Tree */}
           <div
             style={{
               borderRight: "1px solid var(--fs-track)",
@@ -362,7 +458,7 @@ export const VectorDbWorkbenchPane: React.FC<{
                 }`}
                 onClick={() => {
                   setSelectedCol(c.name);
-                  syncInspector(c.name, null);
+                  void fetchCollectionDescribe(c.name, null);
                 }}
                 onDoubleClick={() => openCollectionDoc(c.name)}
               >
@@ -400,7 +496,6 @@ export const VectorDbWorkbenchPane: React.FC<{
             ))}
           </div>
 
-          {/* Right Document Bar + Workspace (`VectorDBWorkspaceViews.swift:90-164`) */}
           <div
             style={{
               display: "flex",
@@ -410,7 +505,6 @@ export const VectorDbWorkbenchPane: React.FC<{
               overflow: "hidden",
             }}
           >
-            {/* 35px Document Bar */}
             <div className="fs-doc-bar">
               <button
                 type="button"
@@ -437,7 +531,7 @@ export const VectorDbWorkbenchPane: React.FC<{
                     setActiveDocId(doc.id);
                     if (doc.collection) {
                       setSelectedCol(doc.collection);
-                      syncInspector(doc.collection, null);
+                      void fetchCollectionDescribe(doc.collection, null);
                     }
                   }}
                 >
@@ -481,181 +575,101 @@ export const VectorDbWorkbenchPane: React.FC<{
                 onCreateCollection={openCreateCollectionModal}
               />
             ) : (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  flex: 1,
-                  minHeight: 0,
+              <VectorDbResultsGrid
+                engineKey={engineKey}
+                busy={busy}
+                failure={failure}
+                activeDocKind={activeDoc.kind}
+                activeCollection={activeDoc.collection}
+                collections={collections}
+                onSwitchSearchCollection={(col) => {
+                  setDocs((prev) =>
+                    prev.map((d) =>
+                      d.id === activeDoc.id
+                        ? {
+                            ...d,
+                            collection: col,
+                            title: `${t("向量检索")} · ${col}`,
+                          }
+                        : d
+                    )
+                  );
+                  setSelectedCol(col);
+                  void fetchCollectionDescribe(col, null);
                 }}
-              >
-                {/* Search / Browse Toolbar */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "7px 9px",
-                    borderBottom: "1px solid var(--fs-track)",
-                    background: "var(--fs-surface)",
-                    flexWrap: "wrap",
-                  }}
-                >
-                  {activeDoc.kind === "search" && (
-                    <WorkbenchDropdown
-                      ariaLabel="Collection"
-                      compact
-                      width={150}
-                      value={activeDoc.collection}
-                      onChange={(col) => {
-                        setDocs((prev) =>
-                          prev.map((d) =>
-                            d.id === activeDoc.id
-                              ? {
-                                  ...d,
-                                  collection: col,
-                                  title: `${t("向量检索")} · ${col}`,
-                                }
-                              : d
-                          )
-                        );
-                        setSelectedCol(col);
-                      }}
-                      choices={collections.map((c) => ({
-                        value: c.name,
-                        label: c.name,
-                      }))}
-                    />
-                  )}
-
-                  <input
-                    className="fs-input fs-mono"
-                    style={{ flex: 1, minWidth: 200 }}
-                    placeholder={t(
-                      "查询向量 JSON（如 [0.12, -0.34, …]），留空浏览记录"
-                    )}
-                    value={vectorInput}
-                    onChange={(e) => setVectorInput(e.target.value)}
-                  />
-                  <input
-                    className="fs-input fs-mono"
-                    style={{ width: 175 }}
-                    placeholder={t("过滤条件 JSON（选填）")}
-                    value={filterJson}
-                    onChange={(e) => setFilterJson(e.target.value)}
-                  />
-                  <WorkbenchDropdown
-                    ariaLabel="Top K"
-                    compact
-                    width={86}
-                    value={topK}
-                    onChange={setTopK}
-                    choices={["10", "20", "50", "100"].map((k) => ({
-                      value: k,
-                      label: `Top ${k}`,
-                    }))}
-                  />
-                  <button
-                    className="fs-btn fs-btn-primary compact"
-                    onClick={() => void runSearch(activeDoc.collection)}
-                  >
-                    <Search size={11} /> {t("向量检索")}
-                  </button>
-                  {activeDoc.collection && (
-                    <button
-                      className="fs-btn compact"
-                      onClick={() => {
-                        const found = collections.find(
-                          (c) => c.name === activeDoc.collection
-                        );
-                        const dim = found?.dimension || 4;
-                        setInsertModal({
-                          collection: activeDoc.collection,
-                          dim,
-                          jsonText: buildVectorTemplateJson(
-                            engineKey,
-                            dim,
-                            false
-                          ),
-                          error: null,
-                        });
-                      }}
-                    >
-                      <Plus size={11} /> {t("插入数据…")}
-                    </button>
-                  )}
-                </div>
-
-                {failure && (
-                  <div
-                    style={{
-                      padding: "6px 9px",
-                      fontSize: 11,
-                      color: "var(--fs-error)",
-                      borderBottom: "1px solid var(--fs-track)",
-                    }}
-                  >
-                    {failure}
-                  </div>
-                )}
-
-                <div className="fs-grid-container">
-                  <table className="fs-grid-table">
-                    <thead>
-                      <tr>
-                        <th style={{ width: 120 }}>ID</th>
-                        <th style={{ width: 100 }}>{t("相似度 / 距离")}</th>
-                        <th>Payload</th>
-                        <th style={{ width: 200 }}>{t("向量预览")}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {points.length === 0 ? (
-                        <tr>
-                          <td
-                            colSpan={4}
-                            style={{
-                              padding: 16,
-                              textAlign: "center",
-                              color: "var(--fs-muted)",
-                            }}
-                          >
-                            {t("没有可显示的数据。")}
-                          </td>
-                        </tr>
-                      ) : (
-                        points.map((pt, i) => (
-                          <tr
-                            key={i}
-                            className={
-                              selectedPointIdx === i ? "selected-row" : ""
-                            }
-                            onClick={() => {
-                              setSelectedPointIdx(i);
-                              syncInspector(
-                                activeDoc.collection || selectedCol,
-                                i
-                              );
-                            }}
-                          >
-                            <td>{pt.id}</td>
-                            <td className="num-cell">
-                              {pt.score != null ? pt.score.toFixed(6) : "—"}
-                            </td>
-                            <td>{pt.payloadJson}</td>
-                            <td style={{ color: "var(--fs-muted)" }}>
-                              {pt.vectorPreview || "—"}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+                vectorInput={vectorInput}
+                setVectorInput={setVectorInput}
+                expectedSearchDim={expectedSearchDim}
+                filterJson={filterJson}
+                setFilterJson={setFilterJson}
+                topK={topK}
+                setTopK={setTopK}
+                onRunSearch={() => void runSearch(activeDoc.collection)}
+                onOpenInsertModal={() => {
+                  const dim = expectedSearchDim || 4;
+                  const vf = activeColMeta?.vectorField;
+                  setInsertModal({
+                    collection: activeDoc.collection,
+                    dim,
+                    vectorField: vf,
+                    jsonText: buildVectorTemplateJson(
+                      engineKey,
+                      dim,
+                      false,
+                      vf
+                    ),
+                    error: null,
+                  });
+                }}
+                onMilvusMemory={(action) => void handleMilvusMemory(action)}
+                points={points}
+                selectedPointIdx={selectedPointIdx}
+                onSelectPointIdx={(i) => {
+                  setSelectedPointIdx(i);
+                  syncInspector(activeDoc.collection || selectedCol, i);
+                }}
+                checkedRowIds={checkedRowIds}
+                setCheckedRowIds={setCheckedRowIds}
+                onRequestDeleteIds={setConfirmDeleteIds}
+                executedQuery={executedQuery}
+                onStatusMessage={onStatusMessage}
+              />
             )}
           </div>
         </div>
+      )}
+
+      {confirmDeleteIds && (
+        <WorkbenchConfirmAlert
+          title={`${t("删除选中的")} ${confirmDeleteIds.length} ${t("条记录？")}`}
+          message={t(
+            "将根据主键从 Collection「%@」中删除所选记录，操作不可撤销。",
+            activeColName
+          )}
+          confirmLabel={t("common.delete")}
+          danger
+          onCancel={() => setConfirmDeleteIds(null)}
+          onConfirm={async () => {
+            const ids = confirmDeleteIds;
+            setConfirmDeleteIds(null);
+            if (!activeColName || ids.length === 0) return;
+            setBusy(true);
+            try {
+              const deleted = await Backend.vdbDeleteEntities(
+                profile.id,
+                activeColName,
+                ids
+              );
+              onStatusMessage(`${t("已删除")} ${deleted} ${t("条记录")}`);
+              await runSearch(activeColName);
+              await fetchCollectionDescribe(activeColName, null);
+            } catch (err) {
+              setFailure(String(err));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
       )}
 
       <VectorDbModals

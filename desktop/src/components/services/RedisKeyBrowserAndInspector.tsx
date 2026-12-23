@@ -1,11 +1,12 @@
-import React from "react";
-import { ChevronDown } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { ChevronDown, Pencil, Plus, Trash2 } from "lucide-react";
 import { useI18n } from "../../i18n";
 import {
-  WorkbenchCheckbox,
+  WorkbenchConfirmAlert,
   WorkbenchDropdown,
   WorkbenchMenuButton,
 } from "../WorkbenchChrome";
+import { RedisValueDetailViewer } from "./RedisValueDetailViewer";
 import type {
   RedisEditActionKind,
   RedisKeyDetail,
@@ -28,12 +29,24 @@ export interface RedisKeyBrowserAndInspectorProps {
   nextCursor: string;
   keys: RedisKeySummary[];
   selectedKey: RedisKeyDetail | null;
-  viewBase64: boolean;
-  setViewBase64: (v: boolean) => void;
   scanKeys: (sid: number, matchPattern: string, cursor?: string) => Promise<void>;
-  inspectKey: (sid: number, key: string) => Promise<void>;
-  openEditSheet: (action: RedisEditActionKind) => void;
+  inspectKey: (
+    sid: number,
+    key: string,
+    cursor?: string | null,
+    append?: boolean
+  ) => Promise<void>;
+  openEditSheet: (
+    action: RedisEditActionKind,
+    prefill?: { fieldOrScore?: string; value?: string }
+  ) => void;
+  mutateEntry: (
+    action: "hdel" | "srem" | "zrem" | "lset" | "rpop" | "xdel",
+    target: string,
+    value?: string
+  ) => Promise<void>;
   editSheetTitle: (action: RedisEditActionKind, kType: string) => string;
+  onStatusMessage: (msg: string) => void;
 }
 
 export const RedisKeyBrowserAndInspector: React.FC<
@@ -54,18 +67,52 @@ export const RedisKeyBrowserAndInspector: React.FC<
   nextCursor,
   keys,
   selectedKey,
-  viewBase64,
-  setViewBase64,
   scanKeys,
   inspectKey,
   openEditSheet,
+  mutateEntry,
   editSheetTitle,
+  onStatusMessage,
 }) => {
   const { t } = useI18n();
+  const [selectedEntryIdx, setSelectedEntryIdx] = useState<number>(0);
+  const [confirmEntryDelete, setConfirmEntryDelete] = useState<{
+    action: "hdel" | "srem" | "zrem" | "rpop" | "xdel";
+    target: string;
+    summary: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setSelectedEntryIdx(0);
+  }, [selectedKey?.key, selectedKey?.keyType]);
+
+  const kType = (selectedKey?.keyType || "").toLowerCase();
+
+  const inspectedRawValue = useMemo(() => {
+    if (!selectedKey) return "";
+    if (kType === "string") return selectedKey.stringValue || "";
+    const entry = selectedKey.entries[selectedEntryIdx];
+    if (!entry) return "";
+    if (kType === "zset" || kType === "set") {
+      return kType === "zset" ? entry[0] : entry[1];
+    }
+    return entry[1];
+  }, [selectedKey, kType, selectedEntryIdx]);
+
+  const pttlLabel = useMemo(() => {
+    if (!selectedKey) return "";
+    const pttl = selectedKey.pttlMs;
+    if (pttl != null) {
+      if (pttl < 0) return t("永久");
+      return `PTTL ${pttl.toLocaleString()} ms (${(pttl / 1000).toFixed(2)} s)`;
+    }
+    return selectedKey.ttl < 0
+      ? t("永久")
+      : `${t("有效期")} ${selectedKey.ttl} ${t("秒")}`;
+  }, [selectedKey, t]);
 
   return (
     <>
-      {/* 1. Database Selector Toolbar (`RedisWorkbench.swift:124-151`) */}
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <strong style={{ fontSize: 13 }}>{t("数据库")}</strong>
@@ -115,16 +162,14 @@ export const RedisKeyBrowserAndInspector: React.FC<
         )}
       </div>
 
-      {/* 2. Key Browser & Key Inspector (`RedisWorkbench.swift:173-311`) */}
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "325px 1fr",
+          gridTemplateColumns: "310px 1fr",
           gap: 12,
           alignItems: "start",
         }}
       >
-        {/* Left Key Browser */}
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div
             style={{
@@ -138,7 +183,7 @@ export const RedisKeyBrowserAndInspector: React.FC<
               className="fs-btn compact"
               onClick={() => openEditSheet("create")}
             >
-              {t("新建键")}
+              <Plus size={11} /> {t("新建键")}
             </button>
           </div>
 
@@ -200,7 +245,7 @@ export const RedisKeyBrowserAndInspector: React.FC<
 
           <div
             style={{
-              maxHeight: 262,
+              maxHeight: 320,
               overflowY: "auto",
               padding: 4,
               borderRadius: 5,
@@ -209,11 +254,7 @@ export const RedisKeyBrowserAndInspector: React.FC<
           >
             {keys.length === 0 ? (
               <div
-                style={{
-                  padding: 6,
-                  fontSize: 11,
-                  color: "var(--fs-muted)",
-                }}
+                style={{ padding: 6, fontSize: 11, color: "var(--fs-muted)" }}
               >
                 {t("本批没有匹配键。")}
               </div>
@@ -232,7 +273,7 @@ export const RedisKeyBrowserAndInspector: React.FC<
                       fontSize: 9.5,
                       color: "var(--fs-accent)",
                       textTransform: "uppercase",
-                      width: 44,
+                      width: 48,
                     }}
                   >
                     {k.keyType}
@@ -258,7 +299,6 @@ export const RedisKeyBrowserAndInspector: React.FC<
           </div>
         </div>
 
-        {/* Right `键检查` Card (`RedisWorkbench.swift:228-311`) */}
         <div
           style={{
             padding: 10,
@@ -267,6 +307,7 @@ export const RedisKeyBrowserAndInspector: React.FC<
             display: "flex",
             flexDirection: "column",
             gap: 8,
+            minWidth: 0,
           }}
         >
           <div
@@ -293,8 +334,9 @@ export const RedisKeyBrowserAndInspector: React.FC<
                 className="fs-mono"
                 style={{
                   fontSize: 12,
-                  fontWeight: 500,
+                  fontWeight: 600,
                   userSelect: "text",
+                  wordBreak: "break-all",
                 }}
               >
                 {selectedKey.key}
@@ -306,6 +348,7 @@ export const RedisKeyBrowserAndInspector: React.FC<
                   gap: 10,
                   fontSize: 11.5,
                   color: "var(--fs-muted)",
+                  flexWrap: "wrap",
                 }}
               >
                 <span
@@ -313,30 +356,88 @@ export const RedisKeyBrowserAndInspector: React.FC<
                   style={{
                     color: "var(--fs-accent)",
                     fontWeight: 600,
+                    textTransform: "uppercase",
                   }}
                 >
                   {selectedKey.keyType}
                 </span>
+                <span className="fs-mono">{pttlLabel}</span>
                 <span>
-                  {selectedKey.ttl < 0
-                    ? t("永久")
-                    : `${t("有效期")} ${selectedKey.ttl} ${t("秒")}`}
+                  {kType === "string"
+                    ? `${
+                        new TextEncoder().encode(selectedKey.stringValue || "")
+                          .length
+                      } ${t("字节")}`
+                    : `${selectedKey.entries.length} ${t("项")}`}
                 </span>
-                {selectedKey.keyType === "string" && (
-                  <span>
-                    {new TextEncoder().encode(selectedKey.stringValue || "").length}{" "}
-                    {t("字节")}
-                  </span>
-                )}
               </div>
 
-              <div>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  flexWrap: "wrap",
+                }}
+              >
+                <button
+                  type="button"
+                  className="fs-btn fs-btn-primary compact"
+                  onClick={() => openEditSheet("put")}
+                >
+                  <Plus size={11} />{" "}
+                  {kType === "hash"
+                    ? t("新增/修改字段")
+                    : kType === "set"
+                    ? t("新增成员")
+                    : kType === "zset"
+                    ? t("新增/修改分值")
+                    : kType === "list"
+                    ? t("追加")
+                    : kType === "stream"
+                    ? t("新增条目")
+                    : t("替换值")}
+                </button>
+
+                {kType === "list" && selectedKey.entries.length > 0 && (
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    onClick={() =>
+                      setConfirmEntryDelete({
+                        action: "rpop",
+                        target: "",
+                        summary: `RPOP "${selectedKey.key}"`,
+                      })
+                    }
+                  >
+                    {t("尾部弹出")} (RPOP)
+                  </button>
+                )}
+
+                {Boolean(selectedKey.nextCursor) && (
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    onClick={() =>
+                      void inspectKey(
+                        sessionId,
+                        selectedKey.key,
+                        selectedKey.nextCursor,
+                        true
+                      )
+                    }
+                  >
+                    {t("加载下一批")}
+                  </button>
+                )}
+
                 <WorkbenchMenuButton
                   ariaLabel={t("管理键…")}
                   className="fs-btn compact"
                   items={[
                     {
-                      label: `${editSheetTitle("put", selectedKey.keyType)}…`,
+                      label: `${editSheetTitle("put", kType)}…`,
                       onClick: () => openEditSheet("put"),
                     },
                     {
@@ -348,7 +449,8 @@ export const RedisKeyBrowserAndInspector: React.FC<
                       label: t("设置有效期…"),
                       onClick: () => openEditSheet("expire"),
                     },
-                    ...(selectedKey.ttl >= 0
+                    ...(selectedKey.ttl >= 0 ||
+                    (selectedKey.pttlMs != null && selectedKey.pttlMs >= 0)
                       ? [
                           {
                             label: t("移除有效期…"),
@@ -369,79 +471,171 @@ export const RedisKeyBrowserAndInspector: React.FC<
                 </WorkbenchMenuButton>
               </div>
 
-              {selectedKey.keyType === "string" ? (
+              {kType !== "string" && (
                 <div
                   style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 5,
+                    maxHeight: 205,
+                    overflowY: "auto",
+                    border: "1px solid var(--fs-track)",
+                    borderRadius: 4,
+                    background: "var(--fs-surface)",
                   }}
                 >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      color: "var(--fs-muted)",
-                      fontSize: 11,
-                    }}
-                  >
-                    <span>
-                      {
-                        new TextEncoder().encode(selectedKey.stringValue || "")
-                          .length
-                      }{" "}
-                      {t("字节")}
-                    </span>
-                    <WorkbenchCheckbox
-                      checked={viewBase64}
-                      onChange={setViewBase64}
-                      label="Base64"
-                    />
-                  </div>
-                  <pre
-                    className="fs-mono"
-                    style={{
-                      margin: 0,
-                      padding: 8,
-                      minHeight: 84,
-                      maxHeight: 160,
-                      overflow: "auto",
-                      borderRadius: 4,
-                      background: "var(--fs-surface)",
-                      border: "1px solid var(--fs-track)",
-                      fontSize: 11.5,
-                      whiteSpace: "pre-wrap",
-                      wordBreak: "break-word",
-                      userSelect: "text",
-                    }}
-                  >
-                    {viewBase64
-                      ? btoa(
-                          unescape(
-                            encodeURIComponent(selectedKey.stringValue || "")
-                          )
-                        )
-                      : selectedKey.stringValue || ""}
-                  </pre>
-                </div>
-              ) : (
-                <table className="fs-grid-table">
-                  <thead>
-                    <tr>
-                      <th>{t("字段 / 序号")}</th>
-                      <th>{t("值")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {selectedKey.entries.map(([f, v], idx) => (
-                      <tr key={idx}>
-                        <td>{f}</td>
-                        <td>{v}</td>
+                  <table className="fs-grid-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: kType === "stream" ? 150 : 120 }}>
+                          {kType === "hash"
+                            ? t("字段")
+                            : kType === "list"
+                            ? t("序号")
+                            : kType === "set"
+                            ? "#"
+                            : kType === "zset"
+                            ? t("成员")
+                            : "Entry ID"}
+                        </th>
+                        <th>
+                          {kType === "zset"
+                            ? "Score"
+                            : kType === "stream"
+                            ? t("字段 / 值 JSON")
+                            : t("值")}
+                        </th>
+                        <th style={{ width: 72 }}>{t("操作")}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {selectedKey.entries.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={3}
+                            style={{
+                              padding: 10,
+                              textAlign: "center",
+                              color: "var(--fs-muted)",
+                            }}
+                          >
+                            {t("本批没有条目。")}
+                          </td>
+                        </tr>
+                      ) : (
+                        selectedKey.entries.map(([first, second], idx) => {
+                          const isSel = selectedEntryIdx === idx;
+                          return (
+                            <tr
+                              key={`${first}-${idx}`}
+                              className={isSel ? "selected-row" : ""}
+                              onClick={() => setSelectedEntryIdx(idx)}
+                            >
+                              <td className="fs-mono">{first}</td>
+                              <td
+                                className="fs-mono"
+                                style={{
+                                  maxWidth: 320,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {second}
+                              </td>
+                              <td onClick={(e) => e.stopPropagation()}>
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: 4,
+                                  }}
+                                >
+                                  {(kType === "hash" ||
+                                    kType === "zset" ||
+                                    kType === "list") && (
+                                    <button
+                                      type="button"
+                                      className="fs-btn-icon sm"
+                                      title={
+                                        kType === "list"
+                                          ? `${t("修改元素")} (LSET)`
+                                          : t("common.edit")
+                                      }
+                                      onClick={() => {
+                                        if (kType === "list") {
+                                          openEditSheet("lset", {
+                                            fieldOrScore: first,
+                                            value: second,
+                                          });
+                                        } else if (kType === "hash") {
+                                          openEditSheet("put", {
+                                            fieldOrScore: first,
+                                            value: second,
+                                          });
+                                        } else if (kType === "zset") {
+                                          openEditSheet("put", {
+                                            fieldOrScore: second,
+                                            value: first,
+                                          });
+                                        }
+                                      }}
+                                    >
+                                      <Pencil size={11} />
+                                    </button>
+                                  )}
+                                  {(kType === "hash" ||
+                                    kType === "set" ||
+                                    kType === "zset" ||
+                                    kType === "stream") && (
+                                    <button
+                                      type="button"
+                                      className="fs-btn-icon sm"
+                                      title={t("common.delete")}
+                                      onClick={() => {
+                                        const delTarget =
+                                          kType === "set" ? second : first;
+                                        const act =
+                                          kType === "hash"
+                                            ? "hdel"
+                                            : kType === "set"
+                                            ? "srem"
+                                            : kType === "zset"
+                                            ? "zrem"
+                                            : "xdel";
+                                        setConfirmEntryDelete({
+                                          action: act,
+                                          target: delTarget,
+                                          summary: `${act.toUpperCase()} "${
+                                            selectedKey.key
+                                          }" "${delTarget}"`,
+                                        });
+                                      }}
+                                    >
+                                      <Trash2 size={11} />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {(kType === "string" || selectedKey.entries.length > 0) && (
+                <RedisValueDetailViewer
+                  title={
+                    kType === "string"
+                      ? t("键值内容")
+                      : `${t("所选条目值")} (${
+                          selectedKey.entries[selectedEntryIdx]?.[0] || ""
+                        })`
+                  }
+                  rawValue={inspectedRawValue}
+                  keyType={kType}
+                  onStatusMessage={onStatusMessage}
+                />
               )}
             </>
           ) : (
@@ -451,6 +645,23 @@ export const RedisKeyBrowserAndInspector: React.FC<
           )}
         </div>
       </div>
+
+      {confirmEntryDelete && (
+        <WorkbenchConfirmAlert
+          title={t("确认移除条目？")}
+          message={`${confirmEntryDelete.summary}\n${t(
+            "确认后仅发送一次操作。Redis 不会保留撤销记录。"
+          )}`}
+          confirmLabel={t("common.delete")}
+          danger
+          onCancel={() => setConfirmEntryDelete(null)}
+          onConfirm={() => {
+            const pending = confirmEntryDelete;
+            setConfirmEntryDelete(null);
+            void mutateEntry(pending.action, pending.target);
+          }}
+        />
+      )}
     </>
   );
 };

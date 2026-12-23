@@ -158,6 +158,20 @@ pub struct WorkbenchSettings {
     pub diagnostics_enabled: bool,
     #[serde(default = "default_true")]
     pub auto_update_check: bool,
+    #[serde(default = "default_true")]
+    pub inspector_tools_enabled: bool,
+    #[serde(default = "default_true")]
+    pub inspector_sftp_enabled: bool,
+    #[serde(default)]
+    pub sftp_hide_hidden_files: bool,
+    #[serde(default)]
+    pub terminal_colors_json: String,
+    #[serde(default)]
+    pub shortcuts_json: String,
+    #[serde(default)]
+    pub ai_profiles_json: String,
+    #[serde(default)]
+    pub forward_templates_json: String,
 }
 
 fn default_theme() -> String {
@@ -194,6 +208,13 @@ impl Default for WorkbenchSettings {
             ai_model: "gpt-4o-mini".to_string(),
             diagnostics_enabled: false,
             auto_update_check: true,
+            inspector_tools_enabled: true,
+            inspector_sftp_enabled: true,
+            sftp_hide_hidden_files: false,
+            terminal_colors_json: String::new(),
+            shortcuts_json: String::new(),
+            ai_profiles_json: String::new(),
+            forward_templates_json: String::new(),
         }
     }
 }
@@ -854,8 +875,11 @@ pub fn parse_openssh_config(content: &str) -> Vec<ConnectionProfile> {
     out
 }
 
-/// Parses a Navicat `.ncx` XML export into `ConnectionProfile` entries.
-pub fn parse_navicat_ncx(xml_text: &str) -> Result<Vec<ConnectionProfile>, String> {
+/// Parses a Navicat `.ncx` XML export into `(ConnectionProfile, Option<String>)` pairs
+/// (the optional second item is the raw hex ciphertext when `Password` / `EncryptedPassword` is present).
+pub fn parse_navicat_ncx_entries(
+    xml_text: &str,
+) -> Result<Vec<(ConnectionProfile, Option<String>)>, String> {
     let doc = roxmltree::Document::parse(xml_text).map_err(|e| format!("Invalid NCX XML: {e}"))?;
     let mut out = Vec::new();
     for node in doc.descendants().filter(|n| n.has_tag_name("Connection")) {
@@ -890,31 +914,56 @@ pub fn parse_navicat_ncx(xml_text: &str) -> Result<Vec<ConnectionProfile>, Strin
             .or_else(|| node.attribute("InitialDatabase"))
             .unwrap_or("")
             .to_string();
-        let file_path = node.attribute("DatabaseFileName").unwrap_or("").to_string();
+        let file_path = node
+            .attribute("DatabaseFileName")
+            .or_else(|| node.attribute("DatabaseFile"))
+            .unwrap_or("")
+            .to_string();
+        let cipher_hex = node
+            .attribute("EncryptedPassword")
+            .or_else(|| node.attribute("Password"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
 
-        out.push(ConnectionProfile {
-            id: format!("ncx-{}-{}", engine, sanitize_id(name)),
-            name: name.to_string(),
-            group: "Navicat".to_string(),
-            group_id: None,
-            icon: "database".to_string(),
-            kind: "database".to_string(),
-            engine: engine.to_string(),
-            host,
-            port,
-            user,
-            database,
-            file_path,
-            tls_mode: "automatic".to_string(),
-            ca_pem: String::new(),
-            ssh_tunnel_profile_id: String::new(),
-            ssh_hops: Vec::new(),
-            auth_mode: "password".to_string(),
-            options: BTreeMap::new(),
-            updated_at: now_epoch_secs(),
-        });
+        let mut options = BTreeMap::new();
+        if cipher_hex.is_some() {
+            options.insert("ncxHasPassword".into(), "true".into());
+        }
+
+        out.push((
+            ConnectionProfile {
+                id: format!("ncx-{}-{}", engine, sanitize_id(name)),
+                name: name.to_string(),
+                group: "Navicat".to_string(),
+                group_id: None,
+                icon: "database".to_string(),
+                kind: "database".to_string(),
+                engine: engine.to_string(),
+                host,
+                port,
+                user,
+                database,
+                file_path,
+                tls_mode: "automatic".to_string(),
+                ca_pem: String::new(),
+                ssh_tunnel_profile_id: String::new(),
+                ssh_hops: Vec::new(),
+                auth_mode: "password".to_string(),
+                options,
+                updated_at: now_epoch_secs(),
+            },
+            cipher_hex,
+        ));
     }
     Ok(out)
+}
+
+pub fn parse_navicat_ncx(xml_text: &str) -> Result<Vec<ConnectionProfile>, String> {
+    Ok(parse_navicat_ncx_entries(xml_text)?
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect())
 }
 
 fn expand_tilde(path: &str) -> String {

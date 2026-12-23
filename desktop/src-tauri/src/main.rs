@@ -6,6 +6,7 @@ mod proc_util;
 mod rdp_vnc_host;
 mod services_host;
 mod sql_wire;
+mod system_and_diagnostics;
 mod terminal_ssh;
 mod vault;
 mod vectordb_api_host;
@@ -16,7 +17,7 @@ use plugin_manager::{
     download_and_install_plugin, import_plugin_from_path, list_plugin_statuses,
     remove_installed_plugin, PluginStatusItem,
 };
-use rdp_vnc_host::RemoteDesktopHost;
+use rdp_vnc_host::{FsRdpInput, RemoteDesktopHost};
 use services_host::{
     run_kafka_op, KafkaBrokerInfo, KafkaConfigEntry, KafkaGroupDetail, KafkaGroupSummary,
     KafkaHealthSummary, KafkaPartitionInfo, KafkaRecordItem, KafkaTopicSummary, RedisKeyDetail,
@@ -28,19 +29,32 @@ use sql_wire::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
+use system_and_diagnostics::{
+    audit_append_record, audit_search_records, check_github_software_updates,
+    decrypt_navicat_ncx_password, diag_append_record, diag_clear_logs, diag_get_status,
+    diag_preview_records, get_system_environment_info, system_open_target, system_reveal_path,
+    DiagnosticsEntry, DiagnosticsStatusInfo, SoftwareUpdateStatus, SystemEnvironmentInfo,
+    TerminalAuditRecord,
+};
 use tauri::{AppHandle, Manager, State};
 use terminal_ssh::{
-    list_local_directory, ForwardRuleInfo, RemoteTextSnapshot, ServerFactsSnapshot,
-    ServerMetricsSnapshot, SftpDirListing, TerminalManager,
+    list_local_directory, run_local_agent_exec, stat_local_paths, AgentExecOutput,
+    DockerContainerPage, ForwardRuleInfo, RemoteTextSnapshot, ServerFactsSnapshot,
+    ServerMetricsSnapshot, SftpDirListing, SftpEntry, TerminalManager,
 };
 use vault::{
-    parse_navicat_ncx, parse_openssh_config, ApiSavedRequest, CommandSnippet, ConnectionGroup,
-    ConnectionProfile, SavedWorkspaceLayout, SecretVault, WorkbenchSettings, WorkbenchStore,
+    parse_navicat_ncx, parse_navicat_ncx_entries, parse_openssh_config, ApiSavedRequest,
+    CommandSnippet, ConnectionGroup, ConnectionProfile, SavedWorkspaceLayout, SecretVault,
+    WorkbenchSettings, WorkbenchStore,
 };
 use vectordb_api_host::{
-    ai_draft_assistant, execute_api_request, parse_curl_command, vectordb_create_collection,
-    vectordb_delete_collection, vectordb_list_collections, vectordb_query_points,
-    ApiExecutionRequest, ApiExecutionResponse, VectorCollectionSummary, VectorPointItem,
+    ai_chat_complete, ai_draft_assistant, ai_fetch_models_list, ai_probe_service_latency,
+    ai_query_account_balance, cancel_api_request, execute_api_request, parse_curl_command,
+    start_api_sse_stream, stop_api_sse_stream, vectordb_collection_memory,
+    vectordb_create_collection, vectordb_delete_collection, vectordb_delete_entities,
+    vectordb_describe_collection, vectordb_insert_entities, vectordb_list_collections,
+    vectordb_query_points, ApiExecutionRequest, ApiExecutionResponse, VectorCollectionSummary,
+    VectorPointItem,
 };
 
 pub struct AppState {
@@ -105,6 +119,11 @@ fn delete_connection_profile(
 #[tauri::command]
 fn get_profile_secret(id: String, field: String) -> Result<Option<String>, String> {
     SecretVault::get(&format!("profile:{id}:{field}"))
+}
+
+#[tauri::command]
+fn delete_profile_secret(id: String, field: String) -> Result<(), String> {
+    SecretVault::delete(&format!("profile:{id}:{field}"))
 }
 
 fn apply_native_window_theme(app: &AppHandle, theme: &str) {
@@ -239,6 +258,7 @@ fn import_connections_file(
     state: State<'_, AppState>,
     kind: String,
     file_path: Option<String>,
+    save_passwords: Option<bool>,
 ) -> Result<Vec<ConnectionProfile>, String> {
     let path = match file_path.filter(|s| !s.trim().is_empty()) {
         Some(p) => PathBuf::from(p),
@@ -254,7 +274,25 @@ fn import_connections_file(
         .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
     let imported = match kind.as_str() {
         "openssh" => parse_openssh_config(&text),
-        "navicat" => parse_navicat_ncx(&text)?,
+        "navicat" => {
+            let entries = parse_navicat_ncx_entries(&text)?;
+            let decrypt_pw = save_passwords.unwrap_or(true);
+            let mut list = Vec::with_capacity(entries.len());
+            for (prof, cipher_opt) in entries {
+                if decrypt_pw {
+                    if let Some(hex) = cipher_opt {
+                        if let Some(plain_pw) = decrypt_navicat_ncx_password(&hex) {
+                            let _ = SecretVault::set(
+                                &format!("profile:{}:password", prof.id),
+                                &plain_pw,
+                            );
+                        }
+                    }
+                }
+                list.push(prof);
+            }
+            list
+        }
         "fastshell" => {
             let v: serde_json::Value =
                 serde_json::from_str(&text).map_err(|e| format!("Invalid FastShell JSON: {e}"))?;
@@ -344,13 +382,107 @@ fn export_connections_file(
     state: State<'_, AppState>,
     file_path: String,
 ) -> Result<(), String> {
+    let settings = state.store.load_settings();
+    let forwards: serde_json::Value = serde_json::from_str(&settings.forward_templates_json)
+        .unwrap_or_else(|_| serde_json::json!([]));
     let payload = serde_json::json!({
-        "version": 1,
+        "format": "FastShell.connections",
+        "version": 2,
         "profiles": state.store.load_profiles(),
         "groups": state.store.load_groups(),
+        "forwards": forwards,
     });
     let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
     std::fs::write(&file_path, bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn write_local_binary_base64(file_path: String, data_base64: String) -> Result<(), String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64)
+        .map_err(|e| format!("Invalid Base64 data: {e}"))?;
+    std::fs::write(&file_path, &bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn sys_environment_info() -> SystemEnvironmentInfo {
+    get_system_environment_info()
+}
+
+#[tauri::command]
+fn sys_open_target(target: String) -> Result<(), String> {
+    system_open_target(&target)
+}
+
+#[tauri::command]
+fn sys_reveal_path(file_path: String) -> Result<(), String> {
+    system_reveal_path(&file_path)
+}
+
+#[tauri::command]
+fn sys_reload_settings_disk(state: State<'_, AppState>) -> WorkbenchSettings {
+    state.store.load_settings()
+}
+
+#[tauri::command]
+fn diag_status() -> DiagnosticsStatusInfo {
+    diag_get_status()
+}
+
+#[tauri::command]
+fn diag_record(
+    state: State<'_, AppState>,
+    category: String,
+    level: String,
+    message: String,
+) -> Result<(), String> {
+    if !state.store.load_settings().diagnostics_enabled {
+        return Ok(());
+    }
+    diag_append_record(&category, &level, &message)
+}
+
+#[tauri::command]
+fn diag_preview() -> Result<Vec<DiagnosticsEntry>, String> {
+    diag_preview_records()
+}
+
+#[tauri::command]
+fn diag_clear() -> Result<DiagnosticsStatusInfo, String> {
+    diag_clear_logs()
+}
+
+#[tauri::command]
+fn audit_record(record: TerminalAuditRecord) -> Result<(), String> {
+    audit_append_record(record)
+}
+
+#[tauri::command]
+fn audit_search(
+    keyword: String,
+    decision: String,
+    since_epoch_ms: Option<u64>,
+) -> Result<Vec<TerminalAuditRecord>, String> {
+    audit_search_records(&keyword, &decision, since_epoch_ms, 100)
+}
+
+#[tauri::command]
+fn audit_export(
+    keyword: String,
+    decision: String,
+    since_epoch_ms: Option<u64>,
+    file_path: String,
+) -> Result<usize, String> {
+    let matched = audit_search_records(&keyword, &decision, since_epoch_ms, 2000)?;
+    let count = matched.len();
+    let bytes = serde_json::to_vec_pretty(&matched).map_err(|e| e.to_string())?;
+    std::fs::write(&file_path, bytes).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+#[tauri::command]
+async fn software_check_updates(page: Option<u32>) -> Result<SoftwareUpdateStatus, String> {
+    check_github_software_updates(page.unwrap_or(1)).await
 }
 
 #[tauri::command]
@@ -506,10 +638,16 @@ fn ssh_start_forward(
     local_port: u16,
     target_host: String,
     target_port: u16,
+    ipv6: Option<bool>,
 ) -> Result<ForwardRuleInfo, String> {
-    state
-        .terminal
-        .start_forward(session_id, &kind, local_port, target_host, target_port)
+    state.terminal.start_forward(
+        session_id,
+        &kind,
+        local_port,
+        target_host,
+        target_port,
+        ipv6.unwrap_or(false),
+    )
 }
 
 #[tauri::command]
@@ -548,12 +686,62 @@ fn local_fs_list_dir(path: Option<String>) -> Result<SftpDirListing, String> {
 }
 
 #[tauri::command]
+fn local_fs_stat_paths(paths: Vec<String>) -> Vec<SftpEntry> {
+    stat_local_paths(paths)
+}
+
+#[tauri::command]
 async fn sftp_list_dir(
     state: State<'_, AppState>,
     session_id: u64,
     path: String,
+    cursor: Option<String>,
 ) -> Result<SftpDirListing, String> {
-    state.terminal.sftp_list_dir(session_id, path).await
+    state.terminal.sftp_list_dir(session_id, path, cursor).await
+}
+
+#[tauri::command]
+fn sftp_cancel_active(state: State<'_, AppState>, session_id: u64) -> usize {
+    state.terminal.cancel_active_tools(session_id)
+}
+
+#[tauri::command]
+async fn sftp_remote_copy(
+    state: State<'_, AppState>,
+    session_id: u64,
+    source_path: String,
+    dest_path: String,
+) -> Result<(), String> {
+    state
+        .terminal
+        .sftp_remote_copy(session_id, source_path, dest_path)
+        .await
+}
+
+#[tauri::command]
+async fn sftp_upload_dir(
+    state: State<'_, AppState>,
+    session_id: u64,
+    local_dir: String,
+    remote_parent_dir: String,
+) -> Result<u32, String> {
+    state
+        .terminal
+        .sftp_upload_dir(session_id, local_dir, remote_parent_dir)
+        .await
+}
+
+#[tauri::command]
+async fn sftp_download_dir(
+    state: State<'_, AppState>,
+    session_id: u64,
+    remote_dir: String,
+    local_parent_dir: String,
+) -> Result<u32, String> {
+    state
+        .terminal
+        .sftp_download_dir(session_id, remote_dir, local_parent_dir)
+        .await
 }
 
 #[tauri::command]
@@ -572,11 +760,99 @@ async fn sftp_save_text(
     remote_path: String,
     expected_digest: String,
     content: String,
+    encoding: Option<String>,
+    line_ending: Option<String>,
 ) -> Result<String, String> {
     state
         .terminal
-        .sftp_save_text(session_id, remote_path, expected_digest, content)
+        .sftp_save_text(
+            session_id,
+            remote_path,
+            expected_digest,
+            content,
+            encoding,
+            line_ending,
+        )
         .await
+}
+
+#[tauri::command]
+async fn ssh_docker_probe(
+    state: State<'_, AppState>,
+    session_id: u64,
+) -> Result<Option<String>, String> {
+    state.terminal.docker_probe(session_id).await
+}
+
+#[tauri::command]
+async fn ssh_docker_list(
+    state: State<'_, AppState>,
+    session_id: u64,
+    socket: String,
+    offset: usize,
+) -> Result<DockerContainerPage, String> {
+    state.terminal.docker_list(session_id, socket, offset).await
+}
+
+#[tauri::command]
+async fn ssh_docker_inspect(
+    state: State<'_, AppState>,
+    session_id: u64,
+    socket: String,
+    container_id: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .terminal
+        .docker_inspect(session_id, socket, container_id)
+        .await
+}
+
+#[tauri::command]
+async fn ssh_docker_action(
+    state: State<'_, AppState>,
+    session_id: u64,
+    socket: String,
+    container_id: String,
+    action: String,
+) -> Result<String, String> {
+    state
+        .terminal
+        .docker_action(session_id, socket, container_id, &action)
+        .await
+}
+
+#[tauri::command]
+fn ssh_docker_open_stream(
+    state: State<'_, AppState>,
+    session_id: u64,
+    container_id: String,
+    socket: String,
+    interactive: bool,
+    rows: u16,
+    cols: u16,
+) -> Result<u64, String> {
+    state.terminal.open_docker_stream(
+        session_id,
+        container_id,
+        socket,
+        interactive,
+        rows,
+        cols,
+    )
+}
+
+#[tauri::command]
+async fn ssh_agent_exec(
+    state: State<'_, AppState>,
+    session_id: u64,
+    argv: Vec<String>,
+) -> Result<AgentExecOutput, String> {
+    state.terminal.ssh_agent_exec(session_id, argv).await
+}
+
+#[tauri::command]
+async fn local_agent_exec(argv: Vec<String>) -> Result<AgentExecOutput, String> {
+    run_local_agent_exec(argv).await
 }
 
 #[tauri::command]
@@ -1201,8 +1477,24 @@ async fn redis_get_key(
     state: State<'_, AppState>,
     session_id: u64,
     key: String,
+    cursor: Option<String>,
 ) -> Result<RedisKeyDetail, String> {
-    state.services.redis_get_key(session_id, key).await
+    state.services.redis_get_key(session_id, key, cursor).await
+}
+
+#[tauri::command]
+async fn redis_mutate_entry(
+    state: State<'_, AppState>,
+    session_id: u64,
+    key: String,
+    action: String,
+    target: String,
+    value: Option<String>,
+) -> Result<(), String> {
+    state
+        .services
+        .redis_mutate_entry(session_id, key, action, target, value.unwrap_or_default())
+        .await
 }
 
 #[tauri::command]
@@ -1277,12 +1569,13 @@ async fn mqtt_publish(
     session_id: u64,
     topic: String,
     payload: String,
+    payload_base64: Option<String>,
     qos: u8,
     retain: bool,
 ) -> Result<(), String> {
     state
         .services
-        .mqtt_publish(session_id, topic, payload, qos, retain)
+        .mqtt_publish(session_id, topic, payload, payload_base64, qos, retain)
         .await
 }
 
@@ -1340,13 +1633,152 @@ async fn vdb_query_points(
 }
 
 #[tauri::command]
+async fn vdb_describe_collection(
+    state: State<'_, AppState>,
+    profile_id: String,
+    collection: String,
+) -> Result<serde_json::Value, String> {
+    let profile = find_profile(&state, &profile_id)?;
+    vectordb_describe_collection(&profile, collection).await
+}
+
+#[tauri::command]
+async fn vdb_insert_entities(
+    state: State<'_, AppState>,
+    profile_id: String,
+    collection: String,
+    payload_json: String,
+) -> Result<u32, String> {
+    let profile = find_profile(&state, &profile_id)?;
+    vectordb_insert_entities(&profile, collection, payload_json).await
+}
+
+#[tauri::command]
+async fn vdb_delete_entities(
+    state: State<'_, AppState>,
+    profile_id: String,
+    collection: String,
+    ids: Vec<String>,
+) -> Result<u32, String> {
+    let profile = find_profile(&state, &profile_id)?;
+    vectordb_delete_entities(&profile, collection, ids).await
+}
+
+#[tauri::command]
+async fn vdb_collection_memory(
+    state: State<'_, AppState>,
+    profile_id: String,
+    collection: String,
+    action: String,
+) -> Result<(), String> {
+    let profile = find_profile(&state, &profile_id)?;
+    vectordb_collection_memory(&profile, collection, action).await
+}
+
+#[tauri::command]
 async fn api_send_request(req: ApiExecutionRequest) -> Result<ApiExecutionResponse, String> {
     execute_api_request(req).await
 }
 
 #[tauri::command]
+fn api_cancel_request(request_id: String) -> bool {
+    cancel_api_request(&request_id)
+}
+
+#[tauri::command]
+fn api_sse_connect(
+    app: AppHandle,
+    stream_id: String,
+    url: String,
+    headers: Vec<(String, String)>,
+) -> Result<(), String> {
+    start_api_sse_stream(app, stream_id, url, headers)
+}
+
+#[tauri::command]
+fn api_sse_disconnect(stream_id: String) {
+    stop_api_sse_stream(&stream_id);
+}
+
+#[tauri::command]
 fn api_parse_curl(curl: String) -> Result<ApiExecutionRequest, String> {
     parse_curl_command(&curl)
+}
+
+#[tauri::command]
+async fn ai_fetch_models(
+    provider: String,
+    endpoint: String,
+    api_key: Option<String>,
+) -> Result<Vec<String>, String> {
+    let key = match api_key.filter(|s| !s.trim().is_empty()) {
+        Some(k) => k,
+        None => SecretVault::get("global:ai_api_key")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    };
+    ai_fetch_models_list(&provider, &endpoint, &key).await
+}
+
+#[tauri::command]
+async fn ai_probe_service(
+    provider: String,
+    endpoint: String,
+    api_key: Option<String>,
+) -> Result<u64, String> {
+    let key = match api_key.filter(|s| !s.trim().is_empty()) {
+        Some(k) => k,
+        None => SecretVault::get("global:ai_api_key")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    };
+    ai_probe_service_latency(&provider, &endpoint, &key).await
+}
+
+#[tauri::command]
+async fn ai_query_balance(
+    provider: String,
+    endpoint: String,
+    api_key: Option<String>,
+) -> Result<String, String> {
+    let key = match api_key.filter(|s| !s.trim().is_empty()) {
+        Some(k) => k,
+        None => SecretVault::get("global:ai_api_key")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    };
+    ai_query_account_balance(&provider, &endpoint, &key).await
+}
+
+#[tauri::command]
+async fn ai_assistant_chat(
+    state: State<'_, AppState>,
+    provider: Option<String>,
+    endpoint: Option<String>,
+    model: Option<String>,
+    api_key: Option<String>,
+    system_prompt: String,
+    user_prompt: String,
+) -> Result<String, String> {
+    let settings = state.store.load_settings();
+    let prov = provider.unwrap_or_else(|| "compatible".into());
+    let ep = endpoint
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(settings.ai_endpoint);
+    let mdl = model
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(settings.ai_model);
+    let key = match api_key.filter(|s| !s.trim().is_empty()) {
+        Some(k) => k,
+        None => SecretVault::get("global:ai_api_key")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    };
+    ai_chat_complete(&prov, &ep, &key, &mdl, &system_prompt, &user_prompt).await
 }
 
 #[tauri::command]
@@ -1417,6 +1849,71 @@ fn rdp_open_system_client(state: State<'_, AppState>, profile_id: String) -> Res
     RemoteDesktopHost::launch_system_rdp(&profile)
 }
 
+#[tauri::command]
+async fn rdp_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    profile_id: String,
+    password_override: Option<String>,
+) -> Result<u64, String> {
+    let profile = find_profile(&state, &profile_id)?;
+    state
+        .desktop
+        .rdp_connect(&profile, password_override, &state.terminal, app)
+        .await
+}
+
+#[tauri::command]
+async fn rdp_confirm_cert(
+    state: State<'_, AppState>,
+    session_id: u64,
+    fingerprint: String,
+) -> Result<(), String> {
+    state.desktop.rdp_confirm_cert(session_id, fingerprint).await
+}
+
+#[tauri::command]
+async fn rdp_input(
+    state: State<'_, AppState>,
+    session_id: u64,
+    kind: u8,
+    flags: u8,
+    code: u16,
+    x: u16,
+    y: u16,
+    delta: i16,
+) -> Result<(), String> {
+    state
+        .desktop
+        .rdp_send_input(
+            session_id,
+            FsRdpInput {
+                kind,
+                flags,
+                code,
+                x,
+                y,
+                delta,
+            },
+        )
+        .await
+}
+
+#[tauri::command]
+async fn rdp_clipboard_send(
+    state: State<'_, AppState>,
+    session_id: u64,
+    text: String,
+    paste: bool,
+) -> Result<(), String> {
+    state.desktop.rdp_clipboard_send(session_id, text, paste).await
+}
+
+#[tauri::command]
+async fn rdp_disconnect(state: State<'_, AppState>, session_id: u64) -> Result<(), String> {
+    state.desktop.rdp_disconnect(session_id).await
+}
+
 fn main() {
     let store = Arc::new(WorkbenchStore::new());
     let terminal = TerminalManager::new(Arc::clone(&store));
@@ -1456,6 +1953,7 @@ fn main() {
             save_connection_profile,
             delete_connection_profile,
             get_profile_secret,
+            delete_profile_secret,
             save_workbench_settings,
             save_connection_groups,
             save_saved_workspaces,
@@ -1469,6 +1967,19 @@ fn main() {
             export_connections_file,
             read_local_text_file,
             write_local_text_file,
+            write_local_binary_base64,
+            sys_environment_info,
+            sys_open_target,
+            sys_reveal_path,
+            sys_reload_settings_disk,
+            diag_status,
+            diag_record,
+            diag_preview,
+            diag_clear,
+            audit_record,
+            audit_search,
+            audit_export,
+            software_check_updates,
             plugin_list_statuses,
             plugin_import_offline,
             plugin_download_install,
@@ -1488,7 +1999,12 @@ fn main() {
             ssh_probe_metrics,
             ssh_probe_facts,
             local_fs_list_dir,
+            local_fs_stat_paths,
             sftp_list_dir,
+            sftp_cancel_active,
+            sftp_remote_copy,
+            sftp_upload_dir,
+            sftp_download_dir,
             sftp_read_text,
             sftp_save_text,
             sftp_mkdir,
@@ -1496,6 +2012,13 @@ fn main() {
             sftp_delete,
             sftp_download,
             sftp_upload,
+            ssh_docker_probe,
+            ssh_docker_list,
+            ssh_docker_inspect,
+            ssh_docker_action,
+            ssh_docker_open_stream,
+            ssh_agent_exec,
+            local_agent_exec,
             db_connect,
             db_test_connection,
             db_disconnect,
@@ -1530,6 +2053,7 @@ fn main() {
             redis_disconnect,
             redis_scan,
             redis_get_key,
+            redis_mutate_entry,
             redis_set_key,
             redis_delete_key,
             redis_raw_command,
@@ -1542,14 +2066,30 @@ fn main() {
             vdb_create_collection,
             vdb_delete_collection,
             vdb_query_points,
+            vdb_describe_collection,
+            vdb_insert_entities,
+            vdb_delete_entities,
+            vdb_collection_memory,
             api_send_request,
+            api_cancel_request,
+            api_sse_connect,
+            api_sse_disconnect,
             api_parse_curl,
             ai_draft_query,
+            ai_fetch_models,
+            ai_probe_service,
+            ai_query_balance,
+            ai_assistant_chat,
             vnc_connect,
             vnc_pointer,
             vnc_key,
             vnc_disconnect,
             rdp_open_system_client,
+            rdp_connect,
+            rdp_confirm_cert,
+            rdp_input,
+            rdp_clipboard_send,
+            rdp_disconnect,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FastShell desktop workbench");

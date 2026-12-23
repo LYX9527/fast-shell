@@ -10,6 +10,7 @@ import {
   WorkbenchDisclosure,
   WorkbenchDropdown,
 } from "../WorkbenchChrome";
+import { ConnectionModalFooter } from "./ConnectionModalFooter";
 import {
   type ConnectionFormSharedProps,
   renderConnectionFeedback,
@@ -22,28 +23,30 @@ export { RdpFormSection, VectorDbFormSection } from "./RemoteAndVectorFormSectio
    EDITOR 6: 1:1 ServiceProfileEditor (Redis / MQTT / Kafka, 484×520)
    ServiceProfileEditor.swift:5-391
    ========================================================================== */
-export const MessagingFormSection: React.FC<ConnectionFormSharedProps> = ({
-  initial,
-  draft,
-  setDraft,
-  setOpt,
-  password,
-  setPassword,
-  advanced,
-  setAdvanced,
-  busy,
-  installingPlugin,
-  setInstallingPlugin,
-  feedback,
-  setFeedback,
-  groupChoices,
-  plugins,
-  onPluginsChanged,
-  onManageDrivers,
-  onSwitchKind,
-  onClose,
-  onSubmit,
-}) => {
+export const MessagingFormSection: React.FC<ConnectionFormSharedProps> = (
+  shared
+) => {
+  const {
+    initial,
+    draft,
+    setDraft,
+    setOpt,
+    password,
+    setPassword,
+    advanced,
+    setAdvanced,
+    busy,
+    installingPlugin,
+    setInstallingPlugin,
+    feedback,
+    setFeedback,
+    groupChoices,
+    plugins,
+    onPluginsChanged,
+    onManageDrivers,
+    onSwitchKind,
+    onTestKafka,
+  } = shared;
   const { t } = useI18n();
   const switchKindBtn = renderSwitchKindButton(
     initial,
@@ -80,7 +83,7 @@ export const MessagingFormSection: React.FC<ConnectionFormSharedProps> = ({
   );
 
   return (
-    <div className="fs-modal-backdrop" onClick={onClose}>
+    <div className="fs-modal-backdrop">
       <div
         className="fs-modal"
         style={{
@@ -528,47 +531,20 @@ export const MessagingFormSection: React.FC<ConnectionFormSharedProps> = ({
         </div>
 
         {renderConnectionFeedback(feedback)}
+        {(busy || installingPlugin) && <div className="fs-activity-line" />}
 
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            gap: 8,
-            paddingTop: 2,
-          }}
-        >
-          {draft.kind === "kafka" && (
-            <button
-              type="button"
-              className="fs-btn"
-              disabled={busy || !draft.host.trim()}
-              onClick={() =>
-                setFeedback({
-                  ok: true,
-                  text: t("已通过 Broker 配置检查，未保存草稿。"),
-                })
-              }
-            >
-              {t("测试连接")}
-            </button>
-          )}
-          <button
-            type="button"
-            className="fs-btn"
-            disabled={busy}
-            onClick={onClose}
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            type="button"
-            className="fs-btn fs-btn-primary"
-            disabled={busy}
-            onClick={() => void onSubmit()}
-          >
-            {t("保存连接")}
-          </button>
-        </div>
+        <ConnectionModalFooter
+          shared={shared}
+          t={t}
+          testAction={
+            draft.kind === "kafka"
+              ? {
+                  disabled: !draft.host.trim() || !kafkaPluginReady,
+                  onTest: () => void onTestKafka(),
+                }
+              : undefined
+          }
+        />
       </div>
     </div>
   );

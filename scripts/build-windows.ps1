@@ -116,13 +116,18 @@ if (-not $SkipInstaller) {
   New-Item -ItemType Directory -Force -Path $TauriPluginsDir | Out-Null
   Copy-Item -Recurse -Force (Join-Path $PluginRoot "sql.fsplugin") $TauriPluginsDir
   Copy-Item -Recurse -Force (Join-Path $PluginRoot "kafka.fsplugin") $TauriPluginsDir
+  $RdpDll = Join-Path $Root "desktop\rdp-cdylib\target\release\fastshell_rdp.dll"
+  if (Test-Path $RdpDll) {
+    Copy-Item -Force $RdpDll (Join-Path $TauriPluginsDir "fastshell_rdp.dll")
+  }
 
   $ResOverlay = Join-Path $Root "build\tauri.windows.resources.json"
   $ResJson = @{
     bundle = @{
       resources = @{
-        "Plugins/sql.fsplugin"   = "Plugins/sql.fsplugin"
-        "Plugins/kafka.fsplugin" = "Plugins/kafka.fsplugin"
+        "Plugins/sql.fsplugin"     = "Plugins/sql.fsplugin"
+        "Plugins/kafka.fsplugin"   = "Plugins/kafka.fsplugin"
+        "Plugins/fastshell_rdp.dll" = "Plugins/fastshell_rdp.dll"
       }
     }
   } | ConvertTo-Json -Depth 5

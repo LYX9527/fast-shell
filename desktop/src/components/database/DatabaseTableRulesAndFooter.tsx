@@ -1,13 +1,170 @@
 import React from "react";
-import { ChevronLeft, ChevronRight, Plus, Trash2, X } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardPaste,
+  Copy,
+  Edit3,
+  Filter,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Table as TableIcon,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useI18n } from "../../i18n";
 import type {
   DbFilterRule,
+  DbObjectEntry,
   DbSortRule,
   DbTablePage,
 } from "../../types";
-import { WorkbenchDropdown } from "../WorkbenchChrome";
-import type { InlineRowDraftState } from "./dbUtils";
+import { WorkbenchDropdown, WorkbenchMenuButton } from "../WorkbenchChrome";
+import type { InlineRowDraftState, TableMaintAction } from "./dbUtils";
+
+export interface DatabaseTableToolbarProps {
+  activeObject: DbObjectEntry;
+  tablePage: DbTablePage | null;
+  selectedCellCount: number;
+  showFilterBar: boolean;
+  setShowFilterBar: React.Dispatch<React.SetStateAction<boolean>>;
+  openBatchEditModal: () => void;
+  copySelectionToClipboard: (includeHeader?: boolean) => Promise<void>;
+  openPasteFromClipboardModal: () => Promise<void>;
+  openTableMaint: (
+    action: TableMaintAction,
+    rawTarget?: string,
+    colName?: string
+  ) => void;
+  loadActiveTablePage: () => Promise<void>;
+}
+
+export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
+  activeObject,
+  tablePage,
+  selectedCellCount,
+  showFilterBar,
+  setShowFilterBar,
+  openBatchEditModal,
+  copySelectionToClipboard,
+  openPasteFromClipboardModal,
+  openTableMaint,
+  loadActiveTablePage,
+}) => {
+  const { t } = useI18n();
+
+  return (
+    <div
+      className="fs-pane-bar"
+      style={{ height: 34, minHeight: 34, background: "var(--fs-surface)" }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+        <TableIcon size={13} color="var(--fs-accent)" />
+        <strong style={{ fontSize: 12 }}>{activeObject.name}</strong>
+
+        {selectedCellCount > 1 && tablePage && tablePage.snapshotId !== 0 && (
+          <button
+            type="button"
+            className="fs-btn fs-btn-primary compact"
+            onClick={openBatchEditModal}
+          >
+            <Edit3 size={11} />
+            <span>{t("db.batchEditCells", selectedCellCount)}</span>
+          </button>
+        )}
+
+        {selectedCellCount > 0 && (
+          <button
+            type="button"
+            className="fs-btn compact"
+            onClick={() => void copySelectionToClipboard(true)}
+          >
+            <Copy size={11} />
+            <span>{t("db.copySelectedTsv")}</span>
+          </button>
+        )}
+
+        {tablePage?.canInsert && (
+          <button
+            type="button"
+            className="fs-btn compact"
+            onClick={() => void openPasteFromClipboardModal()}
+          >
+            <ClipboardPaste size={11} />
+            <span>{t("db.pasteRows")}</span>
+          </button>
+        )}
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <WorkbenchMenuButton
+          ariaLabel={t("表结构与维护")}
+          align="right"
+          className="fs-btn compact"
+          items={[
+            {
+              label: t("新增字段…"),
+              icon: <Plus size={11} />,
+              onClick: () => openTableMaint("addColumn"),
+            },
+            {
+              label: t("修改表备注…"),
+              icon: <MessageSquare size={11} />,
+              separatorBefore: true,
+              onClick: () => openTableMaint("commentTable"),
+            },
+            {
+              label: t("重命名表…"),
+              icon: <Edit3 size={11} />,
+              onClick: () => openTableMaint("renameTable"),
+            },
+            {
+              label: t("复制数据表…"),
+              icon: <Copy size={11} />,
+              onClick: () => openTableMaint("duplicateTable"),
+            },
+            {
+              label: t("清空表数据…"),
+              icon: <AlertTriangle size={11} />,
+              danger: true,
+              separatorBefore: true,
+              onClick: () => openTableMaint("truncateTable"),
+            },
+            {
+              label: t("删除表…"),
+              icon: <Trash2 size={11} />,
+              danger: true,
+              onClick: () => openTableMaint("dropTable"),
+            },
+          ]}
+        >
+          <span>{t("表维护")}</span>
+          <ChevronDown size={10} />
+        </WorkbenchMenuButton>
+
+        <button
+          type="button"
+          className={`fs-btn compact ${showFilterBar ? "fs-btn-primary" : ""}`}
+          onClick={() => setShowFilterBar((v) => !v)}
+        >
+          <Filter size={11} /> {t("db.filterAndSort")}
+        </button>
+
+        <button
+          type="button"
+          className="fs-btn-icon sm"
+          title={t("db.refresh")}
+          onClick={() => void loadActiveTablePage()}
+        >
+          <RefreshCw size={12} />
+        </button>
+      </div>
+    </div>
+  );
+};
 
 export interface DatabaseRulesEditorProps {
   tablePage: DbTablePage;
@@ -146,6 +303,12 @@ export const DatabaseRulesEditor: React.FC<DatabaseRulesEditorProps> = ({
                 next[idx] = { ...f, first: e.target.value };
                 setFilters(next);
               }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  setPageOffset(0);
+                  void loadActiveTablePage();
+                }
+              }}
             />
           )}
           {f.op === 11 && (
@@ -256,8 +419,12 @@ export interface DatabaseTableFooterProps {
   setPageSize: (size: number) => void;
   showExecutedSql: boolean;
   setShowExecutedSql: React.Dispatch<React.SetStateAction<boolean>>;
+  selectedCellCount: number;
   selectedRowIndices: number[];
+  onStartInsertRowDraft: () => void;
   setInlineRowDraft: (next: InlineRowDraftState | null) => void;
+  openBatchEditModal: () => void;
+  openPasteFromClipboardModal: () => Promise<void>;
 }
 
 export const DatabaseTableFooter: React.FC<DatabaseTableFooterProps> = ({
@@ -268,14 +435,17 @@ export const DatabaseTableFooter: React.FC<DatabaseTableFooterProps> = ({
   setPageSize,
   showExecutedSql,
   setShowExecutedSql,
+  selectedCellCount,
   selectedRowIndices,
+  onStartInsertRowDraft,
   setInlineRowDraft,
+  openBatchEditModal,
+  openPasteFromClipboardModal,
 }) => {
   const { t } = useI18n();
 
   return (
     <>
-      {/* Executed SQL Collapsible Footer */}
       {tablePage?.executedSql && (
         <div
           style={{
@@ -307,7 +477,6 @@ export const DatabaseTableFooter: React.FC<DatabaseTableFooterProps> = ({
         </div>
       )}
 
-      {/* 36px Grid Action & Pagination Footer (`+` `-` `第 1–100 行` ... `每页 [100 ▾] < >`) */}
       <div
         className="fs-pane-bar"
         style={{ height: 36, minHeight: 36, padding: "0 9px" }}
@@ -318,25 +487,7 @@ export const DatabaseTableFooter: React.FC<DatabaseTableFooterProps> = ({
             className="fs-btn-icon sm"
             disabled={!tablePage?.canInsert}
             title={t("db.insertRow")}
-            onClick={() => {
-              if (!tablePage) return;
-              const fields: Record<
-                number,
-                { mode: "default" | "value" | "null"; val: string }
-              > = {};
-              tablePage.columns.forEach((_, idx) => {
-                const flags = tablePage.insertColumnFlags[idx] ?? 7;
-                fields[idx] = {
-                  mode: (flags & 4) !== 0 ? "default" : "value",
-                  val: "",
-                };
-              });
-              setInlineRowDraft({
-                kind: "insert",
-                fields,
-                previewSql: null,
-              });
-            }}
+            onClick={onStartInsertRowDraft}
           >
             <Plus size={14} />
           </button>
@@ -360,10 +511,39 @@ export const DatabaseTableFooter: React.FC<DatabaseTableFooterProps> = ({
           >
             <Trash2 size={13} />
           </button>
+
+          {tablePage?.canInsert && (
+            <button
+              type="button"
+              className="fs-btn compact"
+              onClick={() => void openPasteFromClipboardModal()}
+            >
+              <ClipboardPaste size={11} />
+              <span>{t("db.pasteRows")}</span>
+            </button>
+          )}
+
+          {selectedCellCount > 1 &&
+            tablePage &&
+            tablePage.snapshotId !== 0 && (
+              <button
+                type="button"
+                className="fs-btn fs-btn-primary compact"
+                onClick={openBatchEditModal}
+              >
+                <Edit3 size={11} />
+                <span>{t("db.batchEditCells", selectedCellCount)}</span>
+              </button>
+            )}
+
           {tablePage && (
             <span
               className="fs-mono"
-              style={{ color: "var(--fs-muted)", fontSize: 11 }}
+              style={{
+                color: "var(--fs-muted)",
+                fontSize: 11,
+                marginLeft: 4,
+              }}
             >
               {tablePage.rows.length === 0
                 ? `0 ${t("行")}`

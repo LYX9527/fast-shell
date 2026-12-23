@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Backend } from "../../api";
 import {
   createDefaultApiLibrary,
@@ -44,7 +44,7 @@ export interface DbTabCatalogState {
     nonce: number;
   } | null;
   action?: {
-    kind: DbExternalActionKind;
+    kind: DbExternalActionKind | "editColumn";
     payload?: string;
     nonce: number;
   } | null;
@@ -52,6 +52,9 @@ export interface DbTabCatalogState {
 
 export interface WorkbenchContextMenuItem {
   label: string;
+  icon?: React.ReactNode;
+  checked?: boolean;
+  shortcutHint?: string;
   danger?: boolean;
   separatorBefore?: boolean;
   disabled?: boolean;
@@ -61,6 +64,7 @@ export interface WorkbenchContextMenuItem {
 export interface WorkbenchContextMenuState {
   x: number;
   y: number;
+  title?: string;
   items: WorkbenchContextMenuItem[];
 }
 
@@ -195,6 +199,53 @@ export function buildGroupChildrenMap(
   return map;
 }
 
+/**
+ * Validates moving `dragGroupId` under `targetParentId` (`null` = top level):
+ * rejects self-parenting, cycles, redundant no-op moves, and max tree depth > 8.
+ */
+export function canMoveGroupToParent(
+  groups: ConnectionGroup[],
+  dragGroupId: string,
+  targetParentId: string | null,
+  maxDepth = 8
+): boolean {
+  const byId = new Map<string, ConnectionGroup>();
+  for (const g of groups) byId.set(g.id, g);
+  const dragGroup = byId.get(dragGroupId);
+  if (!dragGroup) return false;
+  if ((dragGroup.parentId || null) === (targetParentId || null)) return false;
+  if (targetParentId === dragGroupId) return false;
+
+  // Walk up from targetParentId to check cycles and compute target depth (root = 0)
+  let ancestorDepth = 0;
+  let curId: string | null | undefined = targetParentId;
+  const visited = new Set<string>();
+  while (curId) {
+    if (curId === dragGroupId || visited.has(curId)) return false;
+    visited.add(curId);
+    const cur = byId.get(curId);
+    if (!cur) return false;
+    ancestorDepth += 1;
+    curId = cur.parentId || null;
+  }
+
+  // Compute height (number of levels) of dragGroupId's subtree (leaf = 1)
+  const childrenMap = buildGroupChildrenMap(groups);
+  const subtreeHeight = (gid: string, seen: Set<string>): number => {
+    if (seen.has(gid)) return maxDepth + 1;
+    const nextSeen = new Set(seen);
+    nextSeen.add(gid);
+    let best = 1;
+    for (const child of childrenMap.get(gid) || []) {
+      best = Math.max(best, 1 + subtreeHeight(child.id, nextSeen));
+    }
+    return best;
+  };
+
+  const totalDepth = ancestorDepth + subtreeHeight(dragGroupId, new Set());
+  return totalDepth <= maxDepth;
+}
+
 export function countProfilesInGroupTree(
   groupId: string,
   filteredProfiles: ConnectionProfile[],
@@ -227,6 +278,7 @@ export function canToggleWorkbenchInspector(
   return (
     focusedTab.kind === "localTerminal" ||
     focusedTab.kind === "ssh" ||
+    focusedTab.kind === "dockerExec" ||
     focusedTab.kind === "database" ||
     focusedTab.kind === "vectordb"
   );
@@ -245,7 +297,7 @@ export function getWorkbenchPaneTitle(
   layoutMode: "single" | "split" | "grid",
   t: (key: string, ...args: Array<string | number>) => string
 ): string {
-  if (layoutMode === "split") {
+  if (layoutMode === "split" || layoutMode === "single") {
     return pane === "left" ? t("wb.pane.left") : t("wb.pane.right");
   }
   switch (pane) {
@@ -265,12 +317,18 @@ export function buildSavedWorkspaceLayout(
   mode: "single" | "split" | "grid",
   tabs: WorkspaceTab[]
 ): SavedWorkspaceLayout {
-  const entries: SavedWorkspaceEntry[] = tabs.map((tb) => ({
-    pane: tb.pane,
-    kind: tb.kind,
-    title: tb.title,
-    profileId: tb.profileId,
-  }));
+  const entries: SavedWorkspaceEntry[] = tabs
+    .filter(
+      (tb): tb is WorkspaceTab & { kind: SavedWorkspaceEntry["kind"] } =>
+        tb.kind !== "dockerExec"
+    )
+    .map((tb) => ({
+      pane: mode === "single" ? "left" : tb.pane,
+      kind: tb.kind,
+      title: tb.title,
+      profileId: tb.profileId,
+      remoteDirectory: tb.lastRemoteDirectory,
+    }));
   return {
     id: `ws-${Date.now()}`,
     name,
@@ -298,25 +356,165 @@ export function useWorkbenchThemeSync(theme: WorkbenchSettings["theme"]): void {
   }, [theme]);
 }
 
+function normalizeKeyToken(raw: string): string {
+  const upper = raw.trim().toUpperCase();
+  if (upper === "ARROWLEFT" || upper === "LEFT" || upper === "←") return "ARROWLEFT";
+  if (upper === "ARROWRIGHT" || upper === "RIGHT" || upper === "→") return "ARROWRIGHT";
+  if (upper === "ARROWUP" || upper === "UP" || upper === "↑") return "ARROWUP";
+  if (upper === "ARROWDOWN" || upper === "DOWN" || upper === "↓") return "ARROWDOWN";
+  if (upper === "BACKSLASH" || upper === "|") return "\\";
+  if (upper === "COMMA" || upper === "<") return ",";
+  return upper;
+}
+
+export function matchesShortcutCombo(
+  e: KeyboardEvent,
+  combo: string | undefined
+): boolean {
+  if (!combo || !combo.trim()) return false;
+  let rest = combo.trim();
+  let wantMod = false;
+  let wantShift = false;
+  let wantAlt = false;
+
+  if (rest.includes("⌘")) {
+    wantMod = true;
+    rest = rest.replace(/⌘/g, "+");
+  }
+  if (rest.includes("⇧")) {
+    wantShift = true;
+    rest = rest.replace(/⇧/g, "+");
+  }
+  if (rest.includes("⌥")) {
+    wantAlt = true;
+    rest = rest.replace(/⌥/g, "+");
+  }
+
+  const tokens = rest
+    .split("+")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let mainKey = "";
+  for (const tok of tokens) {
+    const up = tok.toUpperCase();
+    if (up === "CTRL" || up === "CMD" || up === "COMMAND" || up === "META") {
+      wantMod = true;
+    } else if (up === "SHIFT") {
+      wantShift = true;
+    } else if (up === "ALT" || up === "OPT" || up === "OPTION") {
+      wantAlt = true;
+    } else {
+      mainKey = normalizeKeyToken(tok);
+    }
+  }
+  if (!mainKey) return false;
+
+  const hasMod = Boolean(e.metaKey || e.ctrlKey);
+  if (hasMod !== wantMod) return false;
+  if (Boolean(e.shiftKey) !== wantShift) return false;
+  if (Boolean(e.altKey) !== wantAlt) return false;
+
+  const eventKey = normalizeKeyToken(e.key);
+  if (eventKey === mainKey) return true;
+  if (mainKey === "\\" && e.code === "Backslash") return true;
+  if (mainKey === "," && e.code === "Comma") return true;
+  if (mainKey.length === 1 && e.code === `Key${mainKey}`) return true;
+  return false;
+}
+
 export function useWorkbenchShortcuts(params: {
+  shortcutsJson?: string;
+  platform: string;
   onToggleQuickPalette: () => void;
   onOpenLocalTerminal: () => void;
+  onNewConnection: () => void;
   onTogglePreferences: () => void;
+  onCloseFocusedTab: () => void;
+  onSwitchTabIndex: (indexZeroBased: number) => void;
+  onToggleSplit: () => void;
+  onToggleGrid: () => void;
+  onFocusAdjacentPane: (delta: -1 | 1) => void;
+  onToggleSidebar: () => void;
+  onToggleInspector: () => void;
 }): void {
   const latestRef = useRef(params);
   latestRef.current = params;
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      const cur = latestRef.current;
+      const mod = cur.platform === "macos" ? "⌘" : "Ctrl+";
+      const defaults: Record<string, string> = {
+        quickConnect: `${mod}Shift+K`,
+        newLocal: `${mod}T`,
+        newConnection: `${mod}Shift+N`,
+        preferences: `${mod},`,
+        closeTab: `${mod}W`,
+        toggleSplit: `${mod}\\`,
+        splitHorizontal: `${mod}D`,
+        splitGrid: `${mod}Shift+D`,
+        focusPrevPane: `${mod}Alt+ArrowLeft`,
+        focusNextPane: `${mod}Alt+ArrowRight`,
+        toggleSidebar: `${mod}B`,
+        toggleInspector: `${mod}I`,
+      };
+      let bindings = defaults;
+      if (cur.shortcutsJson) {
+        try {
+          const parsed = JSON.parse(cur.shortcutsJson) as Record<string, string>;
+          if (parsed && typeof parsed === "object") {
+            bindings = { ...defaults, ...parsed };
+          }
+        } catch {
+          // ignore malformed custom shortcuts JSON
+        }
+      }
+
+      // Ctrl+1..9 / ⌘1..9 tab switching
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+        if (e.key >= "1" && e.key <= "9") {
+          e.preventDefault();
+          cur.onSwitchTabIndex(Number(e.key) - 1);
+          return;
+        }
+      }
+
+      if (matchesShortcutCombo(e, bindings.quickConnect)) {
         e.preventDefault();
-        latestRef.current.onToggleQuickPalette();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "t") {
+        cur.onToggleQuickPalette();
+      } else if (matchesShortcutCombo(e, bindings.newLocal)) {
         e.preventDefault();
-        latestRef.current.onOpenLocalTerminal();
-      } else if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+        cur.onOpenLocalTerminal();
+      } else if (matchesShortcutCombo(e, bindings.newConnection)) {
         e.preventDefault();
-        latestRef.current.onTogglePreferences();
+        cur.onNewConnection();
+      } else if (matchesShortcutCombo(e, bindings.preferences)) {
+        e.preventDefault();
+        cur.onTogglePreferences();
+      } else if (matchesShortcutCombo(e, bindings.closeTab)) {
+        e.preventDefault();
+        cur.onCloseFocusedTab();
+      } else if (
+        matchesShortcutCombo(e, bindings.toggleSplit) ||
+        matchesShortcutCombo(e, bindings.splitHorizontal)
+      ) {
+        e.preventDefault();
+        cur.onToggleSplit();
+      } else if (matchesShortcutCombo(e, bindings.splitGrid)) {
+        e.preventDefault();
+        cur.onToggleGrid();
+      } else if (matchesShortcutCombo(e, bindings.focusPrevPane)) {
+        e.preventDefault();
+        cur.onFocusAdjacentPane(-1);
+      } else if (matchesShortcutCombo(e, bindings.focusNextPane)) {
+        e.preventDefault();
+        cur.onFocusAdjacentPane(1);
+      } else if (matchesShortcutCombo(e, bindings.toggleSidebar)) {
+        e.preventDefault();
+        cur.onToggleSidebar();
+      } else if (matchesShortcutCombo(e, bindings.toggleInspector)) {
+        e.preventDefault();
+        cur.onToggleInspector();
       }
     };
     window.addEventListener("keydown", handler);

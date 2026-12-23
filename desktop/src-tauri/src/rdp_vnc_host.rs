@@ -3,12 +3,14 @@
 //! - Dynamic IronRDP bridge (`fastshell_rdp.dll` on Windows / `libfastshell_rdp.dylib` on macOS) + Windows native `mstsc.exe` quick-launch
 
 use crate::terminal_ssh::{EphemeralTunnel, TerminalManager};
-use crate::vault::{ConnectionProfile, SecretVault};
+use crate::vault::{app_data_root, ConnectionProfile, SecretVault};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::ffi::{c_char, c_void, CString};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -18,7 +20,7 @@ use tokio::sync::{mpsc, Mutex};
 #[serde(rename_all = "camelCase")]
 pub struct RemoteDesktopEvent {
     pub session_id: u64,
-    /// "connected" | "rect" | "certChallenge" | "disconnected" | "error"
+    /// "phase" | "connected" | "rect" | "certChallenge" | "stats" | "disconnected" | "error"
     pub kind: String,
     pub width: u16,
     pub height: u16,
@@ -26,6 +28,20 @@ pub struct RemoteDesktopEvent {
     pub rect: Option<DesktopRectPayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats: Option<RdpTrafficStats>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RdpTrafficStats {
+    pub received_bytes: u64,
+    pub sent_bytes: u64,
+    pub published_frames: u64,
+    pub width: u16,
+    pub height: u16,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,8 +66,157 @@ struct VncActiveSession {
     _tunnel: Option<EphemeralTunnel>,
 }
 
+#[repr(C)]
+struct FsRdpOptions {
+    host: *const c_char,
+    port: u16,
+    user: *const c_char,
+    domain: *const c_char,
+    password: *const c_char,
+    ca_pem: *const c_char,
+    trust_mode: u8,
+    fingerprint: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FsRdpInput {
+    pub kind: u8,
+    pub flags: u8,
+    pub code: u16,
+    pub x: u16,
+    pub y: u16,
+    pub delta: i16,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct FsRdpFrameInfo {
+    width: u16,
+    height: u16,
+    bytes: *const u8,
+    length: usize,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct FsRdpStats {
+    received_bytes: u64,
+    sent_bytes: u64,
+    published_frames: u64,
+    width: u16,
+    height: u16,
+}
+
+struct RdpDylibApi {
+    _lib: libloading::Library,
+    open: unsafe extern "C" fn(*const FsRdpOptions) -> *mut c_void,
+    phase: unsafe extern "C" fn(*const c_void) -> i32,
+    stats: unsafe extern "C" fn(*const c_void, *mut FsRdpStats) -> i32,
+    pending_fp: unsafe extern "C" fn(*const c_void, *mut c_char, usize) -> i32,
+    confirm_fp: unsafe extern "C" fn(*const c_void, *const c_char) -> i32,
+    input: unsafe extern "C" fn(*const c_void, FsRdpInput),
+    send_text: unsafe extern "C" fn(*const c_void, *const u8, usize, bool) -> bool,
+    take_frame: unsafe extern "C" fn(*const c_void, *mut FsRdpFrameInfo) -> *mut c_void,
+    release_frame: unsafe extern "C" fn(*mut c_void),
+    cancel: unsafe extern "C" fn(*const c_void),
+    destroy: unsafe extern "C" fn(*mut c_void),
+}
+
+unsafe impl Send for RdpDylibApi {}
+unsafe impl Sync for RdpDylibApi {}
+
+static RDP_API: OnceLock<Result<RdpDylibApi, String>> = OnceLock::new();
+
+fn load_rdp_api() -> Result<&'static RdpDylibApi, String> {
+    RDP_API
+        .get_or_init(|| unsafe {
+            let lib_name = if cfg!(windows) {
+                "fastshell_rdp.dll"
+            } else if cfg!(target_os = "macos") {
+                "libfastshell_rdp.dylib"
+            } else {
+                "libfastshell_rdp.so"
+            };
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    candidates.push(dir.join("Plugins").join(lib_name));
+                    candidates.push(dir.join("resources").join("Plugins").join(lib_name));
+                    candidates.push(dir.join(lib_name));
+                    if let Some(up1) = dir.parent() {
+                        candidates.push(up1.join("Resources").join("Plugins").join(lib_name));
+                        if let Some(up2) = up1.parent() {
+                            if let Some(up3) = up2.parent() {
+                                candidates.push(
+                                    up3.join("rdp-cdylib")
+                                        .join("target")
+                                        .join("release")
+                                        .join(lib_name),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            candidates.push(app_data_root().join("plugins").join(lib_name));
+
+            let path = candidates
+                .into_iter()
+                .find(|p| p.is_file())
+                .ok_or_else(|| format!("Embedded RDP library ({lib_name}) not found"))?;
+            let lib = libloading::Library::new(&path)
+                .map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
+            let open = *lib.get(b"fs_rdp_open\0").map_err(|e| e.to_string())?;
+            let phase = *lib.get(b"fs_rdp_phase\0").map_err(|e| e.to_string())?;
+            let stats = *lib.get(b"fs_rdp_stats\0").map_err(|e| e.to_string())?;
+            let pending_fp = *lib
+                .get(b"fs_rdp_pending_fingerprint\0")
+                .map_err(|e| e.to_string())?;
+            let confirm_fp = *lib
+                .get(b"fs_rdp_confirm_fingerprint\0")
+                .map_err(|e| e.to_string())?;
+            let input = *lib.get(b"fs_rdp_input\0").map_err(|e| e.to_string())?;
+            let send_text = *lib
+                .get(b"fs_rdp_clipboard_send_text\0")
+                .map_err(|e| e.to_string())?;
+            let take_frame = *lib.get(b"fs_rdp_take_frame\0").map_err(|e| e.to_string())?;
+            let release_frame = *lib
+                .get(b"fs_rdp_frame_release\0")
+                .map_err(|e| e.to_string())?;
+            let cancel = *lib.get(b"fs_rdp_cancel\0").map_err(|e| e.to_string())?;
+            let destroy = *lib.get(b"fs_rdp_destroy\0").map_err(|e| e.to_string())?;
+            Ok(RdpDylibApi {
+                _lib: lib,
+                open,
+                phase,
+                stats,
+                pending_fp,
+                confirm_fp,
+                input,
+                send_text,
+                take_frame,
+                release_frame,
+                cancel,
+                destroy,
+            })
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+struct RdpPtr(*mut c_void);
+unsafe impl Send for RdpPtr {}
+unsafe impl Sync for RdpPtr {}
+
+struct RdpActiveSession {
+    ptr: Arc<std::sync::Mutex<Option<RdpPtr>>>,
+    _tunnel: Option<EphemeralTunnel>,
+}
+
 pub struct RemoteDesktopHost {
     vnc_sessions: Mutex<HashMap<u64, VncActiveSession>>,
+    rdp_sessions: Mutex<HashMap<u64, RdpActiveSession>>,
     next_id: AtomicU64,
 }
 
@@ -59,6 +224,7 @@ impl RemoteDesktopHost {
     pub fn new() -> Self {
         Self {
             vnc_sessions: Mutex::new(HashMap::new()),
+            rdp_sessions: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         }
     }
@@ -218,6 +384,8 @@ impl RemoteDesktopHost {
                 height: fb_height,
                 rect: None,
                 message: None,
+                fingerprint: None,
+                stats: None,
             },
         );
 
@@ -274,6 +442,8 @@ impl RemoteDesktopHost {
                                                 rgba_base64: b64.encode(&rgba),
                                             }),
                                             message: None,
+                                            fingerprint: None,
+                                            stats: None,
                                         },
                                     );
                                 }
@@ -292,6 +462,8 @@ impl RemoteDesktopHost {
                     height: fb_height,
                     rect: None,
                     message: None,
+                    fingerprint: None,
+                    stats: None,
                 },
             );
         });
@@ -335,6 +507,298 @@ impl RemoteDesktopHost {
     pub async fn vnc_disconnect(&self, session_id: u64) -> Result<(), String> {
         if let Some(s) = self.vnc_sessions.lock().await.remove(&session_id) {
             let _ = s.tx.send(VncInputCmd::Close).await;
+        }
+        Ok(())
+    }
+
+    pub async fn rdp_connect(
+        &self,
+        profile: &ConnectionProfile,
+        password_override: Option<String>,
+        term_mgr: &Arc<TerminalManager>,
+        app: AppHandle,
+    ) -> Result<u64, String> {
+        let api = load_rdp_api()?;
+        let host = if profile.host.trim().is_empty() {
+            "127.0.0.1".to_string()
+        } else {
+            profile.host.trim().to_string()
+        };
+        let port = if profile.port == 0 { 3389 } else { profile.port };
+        let pw = match password_override.filter(|s| !s.is_empty()) {
+            Some(p) => p,
+            None => SecretVault::get(&format!("profile:{}:password", profile.id))
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        };
+        if pw.is_empty() {
+            return Err("RDP password is required".into());
+        }
+
+        let mut tunnel: Option<EphemeralTunnel> = None;
+        let (dial_host, dial_port) = if !profile.ssh_tunnel_profile_id.trim().is_empty() {
+            let t = term_mgr
+                .open_ephemeral_tunnel(&profile.ssh_tunnel_profile_id, &host, port)
+                .await?;
+            let lp = t.local_port;
+            tunnel = Some(t);
+            ("127.0.0.1".to_string(), lp)
+        } else {
+            (host, port)
+        };
+
+        let (domain_str, user_str) = if let Some((d, u)) = profile.user.split_once('\\') {
+            (d.trim().to_string(), u.trim().to_string())
+        } else {
+            (
+                profile.options.get("domain").cloned().unwrap_or_default(),
+                profile.user.trim().to_string(),
+            )
+        };
+        let pinned_fp = profile
+            .options
+            .get("pinnedFingerprint")
+            .cloned()
+            .unwrap_or_default();
+        let strict_ca = profile.tls_mode == "verify" && !profile.ca_pem.trim().is_empty();
+
+        let c_host = CString::new(dial_host).map_err(|e| e.to_string())?;
+        let c_user = CString::new(user_str).map_err(|e| e.to_string())?;
+        let c_domain = CString::new(domain_str).map_err(|e| e.to_string())?;
+        let c_pw = CString::new(pw).map_err(|e| e.to_string())?;
+        let c_ca = CString::new(if strict_ca {
+            profile.ca_pem.trim()
+        } else {
+            ""
+        })
+        .map_err(|e| e.to_string())?;
+        let c_fp = (!pinned_fp.is_empty() && !strict_ca)
+            .then(|| CString::new(pinned_fp).ok())
+            .flatten();
+
+        let raw_ptr = {
+            let opts = FsRdpOptions {
+                host: c_host.as_ptr(),
+                port: dial_port,
+                user: c_user.as_ptr(),
+                domain: c_domain.as_ptr(),
+                password: c_pw.as_ptr(),
+                ca_pem: c_ca.as_ptr(),
+                trust_mode: if strict_ca { 0 } else { 1 },
+                fingerprint: c_fp.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            };
+            unsafe { (api.open)(&opts) }
+        };
+        if raw_ptr.is_null() {
+            return Err("Failed to initialize embedded IronRDP session".into());
+        }
+
+        let session_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let ptr_holder = Arc::new(std::sync::Mutex::new(Some(RdpPtr(raw_ptr))));
+        let loop_holder = Arc::clone(&ptr_holder);
+
+        tokio::spawn(async move {
+            let b64 = base64::engine::general_purpose::STANDARD;
+            let mut last_phase: i32 = 0;
+            let mut emitted_fp = String::new();
+            let mut stats_tick: u32 = 0;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(22)).await;
+                let cur_ptr = {
+                    let g = loop_holder.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(RdpPtr(p)) = *g else { break };
+                    p
+                };
+                let phase = unsafe { (api.phase)(cur_ptr) };
+                if phase != last_phase {
+                    last_phase = phase;
+                    let phase_msg = match phase {
+                        1 => "connecting",
+                        2 => "negotiating",
+                        3 => "verifying",
+                        4 => "authenticating",
+                        5 => "active",
+                        6 => "disconnected",
+                        7 => "error:network",
+                        8 => "error:protocol",
+                        9 => "error:certificate",
+                        10 => "error:authentication",
+                        11 => "error:timeout",
+                        12 => "confirmCertificate",
+                        _ => "disconnected",
+                    };
+                    let _ = app.emit(
+                        "remote_desktop://event",
+                        RemoteDesktopEvent {
+                            session_id,
+                            kind: if (7..=11).contains(&phase) {
+                                "error".into()
+                            } else if phase == 6 {
+                                "disconnected".into()
+                            } else {
+                                "phase".into()
+                            },
+                            width: 0,
+                            height: 0,
+                            rect: None,
+                            message: Some(phase_msg.into()),
+                            fingerprint: None,
+                            stats: None,
+                        },
+                    );
+                    if (6..=11).contains(&phase) {
+                        break;
+                    }
+                }
+
+                if phase == 12 {
+                    let mut fp_buf = [0u8; 68];
+                    let ok = unsafe {
+                        (api.pending_fp)(cur_ptr, fp_buf.as_mut_ptr().cast(), fp_buf.len())
+                    };
+                    if ok == 1 {
+                        let fp = String::from_utf8_lossy(&fp_buf[..64]).into_owned();
+                        if fp != emitted_fp {
+                            emitted_fp = fp.clone();
+                            let _ = app.emit(
+                                "remote_desktop://event",
+                                RemoteDesktopEvent {
+                                    session_id,
+                                    kind: "certChallenge".into(),
+                                    width: 0,
+                                    height: 0,
+                                    rect: None,
+                                    message: None,
+                                    fingerprint: Some(fp),
+                                    stats: None,
+                                },
+                            );
+                        }
+                    }
+                } else if phase == 5 {
+                    let mut info = FsRdpFrameInfo::default();
+                    let frame_ptr = unsafe { (api.take_frame)(cur_ptr, &mut info) };
+                    if !frame_ptr.is_null() {
+                        if !info.bytes.is_null() && info.length > 0 {
+                            let slice =
+                                unsafe { std::slice::from_raw_parts(info.bytes, info.length) };
+                            let encoded = b64.encode(slice);
+                            let _ = app.emit(
+                                "remote_desktop://event",
+                                RemoteDesktopEvent {
+                                    session_id,
+                                    kind: "rect".into(),
+                                    width: info.width,
+                                    height: info.height,
+                                    rect: Some(DesktopRectPayload {
+                                        x: 0,
+                                        y: 0,
+                                        w: info.width,
+                                        h: info.height,
+                                        rgba_base64: encoded,
+                                    }),
+                                    message: None,
+                                    fingerprint: None,
+                                    stats: None,
+                                },
+                            );
+                        }
+                        unsafe { (api.release_frame)(frame_ptr) };
+                    }
+
+                    stats_tick += 1;
+                    if stats_tick % 30 == 0 {
+                        let mut st = FsRdpStats::default();
+                        if unsafe { (api.stats)(cur_ptr, &mut st) } == 1 {
+                            let _ = app.emit(
+                                "remote_desktop://event",
+                                RemoteDesktopEvent {
+                                    session_id,
+                                    kind: "stats".into(),
+                                    width: st.width,
+                                    height: st.height,
+                                    rect: None,
+                                    message: None,
+                                    fingerprint: None,
+                                    stats: Some(RdpTrafficStats {
+                                        received_bytes: st.received_bytes,
+                                        sent_bytes: st.sent_bytes,
+                                        published_frames: st.published_frames,
+                                        width: st.width,
+                                        height: st.height,
+                                    }),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        });
+
+        self.rdp_sessions.lock().await.insert(
+            session_id,
+            RdpActiveSession {
+                ptr: ptr_holder,
+                _tunnel: tunnel,
+            },
+        );
+        Ok(session_id)
+    }
+
+    pub async fn rdp_confirm_cert(&self, session_id: u64, fingerprint: String) -> Result<(), String> {
+        let api = load_rdp_api()?;
+        let sess = self.rdp_sessions.lock().await;
+        let active = sess.get(&session_id).ok_or("RDP session not found")?;
+        let guard = active.ptr.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(RdpPtr(p)) = *guard else {
+            return Err("RDP session closed".into());
+        };
+        let c_fp = CString::new(fingerprint.trim().to_ascii_lowercase()).map_err(|e| e.to_string())?;
+        let ok = unsafe { (api.confirm_fp)(p, c_fp.as_ptr()) };
+        if ok == 1 {
+            Ok(())
+        } else {
+            Err("Failed to confirm RDP server certificate".into())
+        }
+    }
+
+    pub async fn rdp_send_input(&self, session_id: u64, input: FsRdpInput) -> Result<(), String> {
+        let api = load_rdp_api()?;
+        let sess = self.rdp_sessions.lock().await;
+        let active = sess.get(&session_id).ok_or("RDP session not found")?;
+        let guard = active.ptr.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(RdpPtr(p)) = *guard {
+            unsafe { (api.input)(p, input) };
+        }
+        Ok(())
+    }
+
+    pub async fn rdp_clipboard_send(&self, session_id: u64, text: String, paste: bool) -> Result<(), String> {
+        let api = load_rdp_api()?;
+        let sess = self.rdp_sessions.lock().await;
+        let active = sess.get(&session_id).ok_or("RDP session not found")?;
+        let guard = active.ptr.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(RdpPtr(p)) = *guard {
+            let ok = unsafe { (api.send_text)(p, text.as_ptr(), text.len(), paste) };
+            if !ok {
+                return Err("Clipboard channel unavailable".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn rdp_disconnect(&self, session_id: u64) -> Result<(), String> {
+        if let Some(active) = self.rdp_sessions.lock().await.remove(&session_id) {
+            if let Ok(api) = load_rdp_api() {
+                let raw = active.ptr.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(RdpPtr(p)) = raw {
+                    unsafe {
+                        (api.cancel)(p);
+                        (api.destroy)(p);
+                    }
+                }
+            }
         }
         Ok(())
     }

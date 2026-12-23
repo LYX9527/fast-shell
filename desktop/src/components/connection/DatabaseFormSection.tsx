@@ -9,6 +9,7 @@ import {
   WorkbenchCheckbox,
   WorkbenchDropdown,
 } from "../WorkbenchChrome";
+import { ConnectionModalFooter } from "./ConnectionModalFooter";
 import {
   type ConnectionFormSharedProps,
   renderConnectionFeedback,
@@ -21,32 +22,33 @@ import {
    EDITOR 4: 1:1 JDBCConnectionDialog (Database, width: 450px)
    DatabaseConnectionEditor.swift:12-388
    ========================================================================== */
-export const DatabaseFormSection: React.FC<ConnectionFormSharedProps> = ({
-  initial,
-  draft,
-  setDraft,
-  setOpt,
-  password,
-  setPassword,
-  rememberSecret,
-  setRememberSecret,
-  advanced,
-  setAdvanced,
-  busy,
-  installingPlugin,
-  setInstallingPlugin,
-  feedback,
-  setFeedback,
-  groupChoices,
-  sshTunnelChoices,
-  plugins,
-  onPluginsChanged,
-  onManageDrivers,
-  onSwitchKind,
-  onClose,
-  onSubmit,
-  onTestDatabase,
-}) => {
+export const DatabaseFormSection: React.FC<ConnectionFormSharedProps> = (
+  shared
+) => {
+  const {
+    initial,
+    draft,
+    setDraft,
+    setOpt,
+    password,
+    setPassword,
+    rememberSecret,
+    setRememberSecret,
+    advanced,
+    setAdvanced,
+    busy,
+    installingPlugin,
+    setInstallingPlugin,
+    feedback,
+    setFeedback,
+    groupChoices,
+    sshTunnelChoices,
+    plugins,
+    onPluginsChanged,
+    onManageDrivers,
+    onSwitchKind,
+    onTestDatabase,
+  } = shared;
   const { t, platform } = useI18n();
   const switchKindBtn = renderSwitchKindButton(
     initial,
@@ -89,7 +91,7 @@ export const DatabaseFormSection: React.FC<ConnectionFormSharedProps> = ({
       : null;
 
   return (
-    <div className="fs-modal-backdrop" onClick={onClose}>
+    <div className="fs-modal-backdrop">
       <div
         className="fs-modal"
         style={{
@@ -539,39 +541,14 @@ export const DatabaseFormSection: React.FC<ConnectionFormSharedProps> = ({
         {renderConnectionFeedback(feedback)}
         {(busy || installingPlugin) && <div className="fs-activity-line" />}
 
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            gap: 8,
-            paddingTop: 2,
+        <ConnectionModalFooter
+          shared={shared}
+          t={t}
+          testAction={{
+            disabled: needsSqlPlugin && !sqlPluginReady,
+            onTest: () => void onTestDatabase(),
           }}
-        >
-          <button
-            type="button"
-            className="fs-btn"
-            disabled={busy || (needsSqlPlugin && !sqlPluginReady)}
-            onClick={() => void onTestDatabase()}
-          >
-            {t("测试连接")}
-          </button>
-          <button
-            type="button"
-            className="fs-btn"
-            disabled={busy}
-            onClick={onClose}
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            type="button"
-            className="fs-btn fs-btn-primary"
-            disabled={busy}
-            onClick={() => void onSubmit()}
-          >
-            {t("保存连接")}
-          </button>
-        </div>
+        />
       </div>
     </div>
   );

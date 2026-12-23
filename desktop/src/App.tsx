@@ -1,17 +1,15 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Backend, isTauriRuntime } from "./api";
-import {
-  createDefaultApiLibrary,
-  createEmptyApiRequest,
-} from "./components/ApiWorkbenchPane";
+import { createDefaultApiLibrary } from "./components/ApiWorkbenchPane";
 import type { VectorInspectedCollection } from "./components/VectorApiDesktopPanes";
 import {
-  defaultIconForProfile,
   type SettingsSectionId,
   useWorkbenchWindowFrame,
   WorkbenchTitleBar,
   WorkbenchWindowResizeHandles,
 } from "./components/WorkbenchChrome";
+import { useConcealedClipboard } from "./components/workbench/useConcealedClipboard";
+import { useWorkbenchTabsAndSplits } from "./components/workbench/useWorkbenchTabsAndSplits";
 import { WorkbenchConnectionSidebar } from "./components/workbench/WorkbenchConnectionSidebar";
 import { WorkbenchRightInspector } from "./components/workbench/WorkbenchRightInspector";
 import {
@@ -38,20 +36,19 @@ import {
 import { formatLocalized, I18nContext } from "./i18n";
 import type {
   ApiLibraryState,
-  ApiRequestModel,
   CommandSnippet,
   ConnectionGroup,
   ConnectionProfile,
   DbColumnInfo,
   DbDdlInfo,
   DbObjectEntry,
-  PaneSlot,
   PluginStatusItem,
   SavedWorkspaceLayout,
   TransferJobItem,
   WorkbenchSettings,
-  WorkspaceTab,
 } from "./types";
+
+const TOAST_AUTO_DISMISS_MS = 1750;
 
 export const App: React.FC = () => {
   const winFrame = useWorkbenchWindowFrame();
@@ -75,49 +72,43 @@ export const App: React.FC = () => {
   );
   const [transferJobs, setTransferJobs] = useState<TransferJobItem[]>([]);
 
-  // 1:1 Layout & Resizable Chrome State (WorkbenchView.swift)
+  // 1:1 Layout & Resizable Chrome State
   const [showSidebar, setShowSidebar] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(205);
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorWidth, setInspectorWidth] = useState(271);
   const [showInspectorTools, setShowInspectorTools] = useState(true);
   const [showInspectorSftp, setShowInspectorSftp] = useState(true);
-
-  const [layoutMode, setLayoutMode] = useState<"single" | "split" | "grid">("single");
-  const [focusedPane, setFocusedPane] = useState<PaneSlot>("left");
-  const [colSplitRatio, setColSplitRatio] = useState(0.5);
-  const [rowSplitRatio, setRowSplitRatio] = useState(0.5);
   const [showTerminalTools, setShowTerminalTools] = useState(false);
 
-  // Tabs state — Starts EMPTY (`[]`) on launch to show the 1:1 FastShell Homepage!
-  const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
-  const [activeTabByPane, setActiveTabByPane] = useState<Record<PaneSlot, string>>({
-    left: "",
-    right: "",
-    bottomLeft: "",
-    bottomRight: "",
-  });
-  const [recentItem, setRecentItem] = useState<{
-    title: string;
-    profileId?: string;
-    local?: boolean;
-  } | null>(null);
-
   // Shared Left Sidebar Expansion & Selection State
-  const [expandedConnections, setExpandedConnections] = useState<Record<string, boolean>>({});
-  const [expandedDatabases, setExpandedDatabases] = useState<Record<string, boolean>>({});
+  const [expandedConnections, setExpandedConnections] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedDatabases, setExpandedDatabases] = useState<
+    Record<string, boolean>
+  >({});
   const [selectedSidebarId, setSelectedSidebarId] = useState<string>("");
-  const [previewedProfileId, setPreviewedProfileId] = useState<string | null>(null);
+  const [previewedProfileId, setPreviewedProfileId] = useState<string | null>(
+    null
+  );
 
   // Per-Database-Tab Live Multi-Catalog State & Cross-Pane Redis Jump
-  const [dbCatalogByTab, setDbCatalogByTab] = useState<Record<string, DbTabCatalogState>>({});
-  const [redisJumpKey, setRedisJumpKey] = useState<{ key: string; nonce: number } | null>(null);
+  const [dbCatalogByTab, setDbCatalogByTab] = useState<
+    Record<string, DbTabCatalogState>
+  >({});
+  const [redisJumpKey, setRedisJumpKey] = useState<{
+    key: string;
+    nonce: number;
+  } | null>(null);
 
   // Right Inspector Selected Metadata State
-  const [inspectedDbObject, setInspectedDbObject] = useState<DbObjectEntry | null>(null);
+  const [inspectedDbObject, setInspectedDbObject] =
+    useState<DbObjectEntry | null>(null);
   const [inspectorColumns, setInspectorColumns] = useState<DbColumnInfo[]>([]);
   const [inspectorDdl, setInspectorDdl] = useState<DbDdlInfo | null>(null);
-  const [inspectedVdb, setInspectedVdb] = useState<VectorInspectedCollection | null>(null);
+  const [inspectedVdb, setInspectedVdb] =
+    useState<VectorInspectedCollection | null>(null);
 
   // Modals, Context Menus & Toast
   const [connModalState, setConnModalState] = useState<{
@@ -134,17 +125,21 @@ export const App: React.FC = () => {
   const [showTransferCenter, setShowTransferCenter] = useState(false);
   const [showWorkspacesModal, setShowWorkspacesModal] = useState(false);
   const [showMigrationModal, setShowMigrationModal] = useState(false);
-  const [preferencesSection, setPreferencesSection] = useState<SettingsSectionId | null>(null);
+  const [preferencesSection, setPreferencesSection] =
+    useState<SettingsSectionId | null>(null);
   const [showAboutModal, setShowAboutModal] = useState(false);
-  const [confirmAlert, setConfirmAlert] = useState<WorkbenchConfirmAlertState | null>(null);
-  const [ctxMenu, setCtxMenu] = useState<WorkbenchContextMenuState | null>(null);
+  const [confirmAlert, setConfirmAlert] =
+    useState<WorkbenchConfirmAlertState | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<WorkbenchContextMenuState | null>(
+    null
+  );
   const [toastText, setToastText] = useState<string | null>(null);
 
-  const showToast = (msg: string) => setToastText(msg);
+  const showToast = useCallback((msg: string) => setToastText(msg), []);
 
   useEffect(() => {
     if (!toastText) return;
-    const timer = setTimeout(() => setToastText(null), 2600);
+    const timer = setTimeout(() => setToastText(null), TOAST_AUTO_DISMISS_MS);
     return () => clearTimeout(timer);
   }, [toastText]);
 
@@ -159,6 +154,49 @@ export const App: React.FC = () => {
     [platform, t]
   );
 
+  const { copySavedProfilePassword } = useConcealedClipboard({
+    t,
+    onToast: showToast,
+  });
+
+  const {
+    layoutMode,
+    changeLayoutMode,
+    focusedPane,
+    setFocusedPane,
+    colSplitRatio,
+    setColSplitRatio,
+    rowSplitRatio,
+    setRowSplitRatio,
+    tabs,
+    setTabs,
+    recentItem,
+    focusedTab,
+    getActiveTabInPane,
+    activateTab,
+    openLocalTerminalTab,
+    openPluginManagerTab,
+    openApiRequestTab,
+    openProfileTab,
+    closeTab,
+    moveOrSplitTabToPane,
+    reorderTab,
+    buildTabContextMenuItems,
+    restoreSavedWorkspace,
+    switchTabByIndexInFocusedPane,
+    focusAdjacentPane,
+    draggingTab,
+    setDraggingTab,
+  } = useWorkbenchTabsAndSplits({
+    profiles,
+    t,
+    onSelectSidebarId: setSelectedSidebarId,
+    onSetPreviewedProfileId: setPreviewedProfileId,
+    onSetExpandedConnections: setExpandedConnections,
+    onSetConfirmAlert: setConfirmAlert,
+    onToast: showToast,
+  });
+
   // Bootstrap from Tauri Rust Host
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -166,6 +204,8 @@ export const App: React.FC = () => {
       .then((boot) => {
         setPlatform(boot.platform);
         setSettings(boot.settings);
+        setShowInspectorTools(boot.settings.inspectorToolsEnabled ?? true);
+        setShowInspectorSftp(boot.settings.inspectorSftpEnabled ?? true);
         setSnippets(boot.snippets);
         setPlugins(boot.plugins);
         const migrated = migrateLegacyProfileGroups(boot.groups, boot.profiles);
@@ -176,20 +216,75 @@ export const App: React.FC = () => {
         if (loadedApiLib) setApiLibrary(loadedApiLib);
       })
       .catch((e) => showToast(String(e)));
-  }, []);
+  }, [showToast]);
+
+  // Persist inspector & SFTP visibility/hidden-files settings changes
+  const persistSettingsPatch = useCallback(
+    (patch: Partial<WorkbenchSettings>) => {
+      setSettings((prev) => {
+        const next = { ...prev, ...patch };
+        if (isTauriRuntime()) {
+          void Backend.saveSettings(next).catch(() => {});
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    const onSftpSettingsChange = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail as
+        | {
+            sftpHideHiddenFiles?: boolean;
+            hideHiddenFiles?: boolean;
+            showInspectorTools?: boolean;
+            showInspectorSftp?: boolean;
+          }
+        | undefined;
+      if (!detail) return;
+      const patch: Partial<WorkbenchSettings> = {};
+      if (detail.sftpHideHiddenFiles !== undefined) {
+        patch.sftpHideHiddenFiles = detail.sftpHideHiddenFiles;
+      } else if (detail.hideHiddenFiles !== undefined) {
+        patch.sftpHideHiddenFiles = detail.hideHiddenFiles;
+      }
+      if (detail.showInspectorTools !== undefined) {
+        setShowInspectorTools(detail.showInspectorTools);
+        patch.inspectorToolsEnabled = detail.showInspectorTools;
+      }
+      if (detail.showInspectorSftp !== undefined) {
+        setShowInspectorSftp(detail.showInspectorSftp);
+        patch.inspectorSftpEnabled = detail.showInspectorSftp;
+      }
+      if (Object.keys(patch).length > 0) {
+        persistSettingsPatch(patch);
+      }
+    };
+    window.addEventListener(
+      "fastshell:sftp-settings-change",
+      onSftpSettingsChange
+    );
+    return () =>
+      window.removeEventListener(
+        "fastshell:sftp-settings-change",
+        onSftpSettingsChange
+      );
+  }, [persistSettingsPatch]);
+
+  // Clear previewedProfileId automatically once its tab connects
+  useEffect(() => {
+    if (
+      previewedProfileId &&
+      focusedTab?.profileId === previewedProfileId &&
+      focusedTab.connected
+    ) {
+      setPreviewedProfileId(null);
+    }
+  }, [previewedProfileId, focusedTab?.profileId, focusedTab?.connected]);
 
   useWorkbenchThemeSync(settings.theme);
 
-  const getActiveTabInPane = (pane: PaneSlot): WorkspaceTab | undefined => {
-    const paneTabs =
-      layoutMode === "single" ? tabs : tabs.filter((x) => x.pane === pane);
-    const wantedId = activeTabByPane[pane];
-    return paneTabs.find((x) => x.id === wantedId) ?? paneTabs[0];
-  };
-
-  const focusedTab = getActiveTabInPane(
-    layoutMode === "single" ? "left" : focusedPane
-  );
   const focusedProfile = useMemo(
     () =>
       focusedTab?.profileId
@@ -207,7 +302,7 @@ export const App: React.FC = () => {
 
   const canToggleInspector = useMemo(
     () => canToggleWorkbenchInspector(focusedTab),
-    [focusedTab?.kind]
+    [focusedTab]
   );
   const effectiveShowInspector = showInspector && canToggleInspector;
 
@@ -226,150 +321,28 @@ export const App: React.FC = () => {
     effectiveShowInspector
   );
 
-  const activateTab = (tab: WorkspaceTab) => {
-    const targetPane = layoutMode === "single" ? "left" : tab.pane;
-    setFocusedPane(targetPane);
-    setActiveTabByPane((prev) => ({ ...prev, [targetPane]: tab.id }));
-    setPreviewedProfileId(null);
-  };
-
-  const appendTabToPane = (newTab: WorkspaceTab) => {
-    setTabs((prev) => [...prev, newTab]);
-    const targetPane = layoutMode === "single" ? "left" : newTab.pane;
-    setFocusedPane(targetPane);
-    setActiveTabByPane((prev) => ({ ...prev, [targetPane]: newTab.id }));
-    setPreviewedProfileId(null);
-  };
-
-  const openLocalTerminalTab = (
-    targetPane?: PaneSlot,
-    shellOverride?: string
-  ) => {
-    const pane =
-      targetPane || (layoutMode === "single" ? "left" : focusedPane);
-    const id = `tab-local-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-    appendTabToPane({
-      id,
-      title: shellOverride || t("wb.localTerminal"),
-      kind: "localTerminal",
-      pane,
-      icon: "terminal",
-      shellOverride,
-      connected: true,
-    });
-    setRecentItem({ title: t("wb.localTerminal"), local: true });
-  };
-
   useWorkbenchShortcuts({
+    shortcutsJson: settings.shortcutsJson,
+    platform,
     onToggleQuickPalette: () => setShowQuickPalette((v) => !v),
     onOpenLocalTerminal: () => openLocalTerminalTab(),
-    onTogglePreferences: () => setPreferencesSection((prev) => (prev ? null : "general")),
+    onNewConnection: () => setConnModalState({ initial: null, groupId: null }),
+    onTogglePreferences: () =>
+      setPreferencesSection((prev) => (prev ? null : "general")),
+    onCloseFocusedTab: () => {
+      if (focusedTab) closeTab(focusedTab.id);
+    },
+    onSwitchTabIndex: switchTabByIndexInFocusedPane,
+    onToggleSplit: () =>
+      changeLayoutMode(layoutMode === "single" ? "split" : "single"),
+    onToggleGrid: () =>
+      changeLayoutMode(layoutMode === "grid" ? "split" : "grid"),
+    onFocusAdjacentPane: focusAdjacentPane,
+    onToggleSidebar: () => setShowSidebar((v) => !v),
+    onToggleInspector: () => {
+      if (canToggleInspector) setShowInspector((v) => !v);
+    },
   });
-
-  const openPluginManagerTab = (
-    category: "database" | "messaging" = "database"
-  ) => {
-    const existing = tabs.find((x) => x.kind === "plugins");
-    if (existing) {
-      setTabs((prev) =>
-        prev.map((x) =>
-          x.id === existing.id ? { ...x, driverCategory: category } : x
-        )
-      );
-      activateTab(existing);
-      return;
-    }
-    appendTabToPane({
-      id: "tab-plugins",
-      title: t("wb.pluginManager"),
-      kind: "plugins",
-      pane: layoutMode === "single" ? "left" : focusedPane,
-      driverCategory: category,
-      connected: true,
-    });
-  };
-
-  const openApiRequestTab = (req?: ApiRequestModel) => {
-    const requestModel = req
-      ? { ...req }
-      : createEmptyApiRequest(t("未命名请求"));
-    const existing = tabs.find(
-      (x) => x.kind === "api" && x.apiRequest?.id === requestModel.id
-    );
-    if (existing) {
-      activateTab(existing);
-      return;
-    }
-    appendTabToPane({
-      id: `tab-api-${requestModel.id}`,
-      title: requestModel.name || t("未命名请求"),
-      kind: "api",
-      pane: layoutMode === "single" ? "left" : focusedPane,
-      apiRequest: requestModel,
-      connected: true,
-    });
-  };
-
-  const openProfileTab = (
-    profile: ConnectionProfile,
-    targetPane?: PaneSlot
-  ) => {
-    setSelectedSidebarId(profile.id);
-    setPreviewedProfileId(null);
-    setRecentItem({ title: profile.name, profileId: profile.id });
-
-    const existing = tabs.find(
-      (x) => x.profileId === profile.id && x.kind !== "ssh"
-    );
-    if (existing) {
-      activateTab(existing);
-      if (profile.kind === "database") {
-        setExpandedConnections((prev) => ({ ...prev, [profile.id]: true }));
-      }
-      return existing.id;
-    }
-
-    const pane =
-      targetPane || (layoutMode === "single" ? "left" : focusedPane);
-    const id = `tab-${profile.id}-${Date.now()}`;
-    appendTabToPane({
-      id,
-      title: profile.name,
-      kind: profile.kind,
-      pane,
-      profileId: profile.id,
-      icon: profile.icon || defaultIconForProfile(profile.kind),
-      connected: false,
-    });
-    if (profile.kind === "database") {
-      setExpandedConnections((prev) => ({ ...prev, [profile.id]: true }));
-    }
-    return id;
-  };
-
-  const closeTab = (id: string) => {
-    const closing = tabs.find((x) => x.id === id);
-    const remaining = tabs.filter((x) => x.id !== id);
-    setTabs(remaining);
-    if (closing) {
-      const paneTabs = remaining.filter((x) => x.pane === closing.pane);
-      setActiveTabByPane((prev) => ({
-        ...prev,
-        [closing.pane]:
-          prev[closing.pane] === id
-            ? paneTabs[paneTabs.length - 1]?.id ?? remaining[0]?.id ?? ""
-            : prev[closing.pane],
-      }));
-    }
-  };
-
-  const moveTabToPane = (tabId: string, destPane: PaneSlot) => {
-    setTabs((prev) =>
-      prev.map((x) => (x.id === tabId ? { ...x, pane: destPane } : x))
-    );
-    setFocusedPane(destPane);
-    setActiveTabByPane((prev) => ({ ...prev, [destPane]: tabId }));
-  };
 
   const handleSelectDbObjectForInspector = async (
     sessionId: number | null,
@@ -440,7 +413,6 @@ export const App: React.FC = () => {
           onStartResize={winFrame.startResize}
         />
 
-        {/* 1. 1:1 UNIFIED CUSTOM WINDOW TOP BAR (WorkbenchTitleBar — 42px) */}
         <WorkbenchTitleBar
           isMaximized={winFrame.isMaximized}
           onMinimize={winFrame.minimize}
@@ -464,9 +436,13 @@ export const App: React.FC = () => {
               layoutMode={layoutMode}
               tabs={tabs}
               focusedTabId={focusedTab?.id}
+              draggingTab={draggingTab}
+              onSetDraggingTab={setDraggingTab}
               onActivateTab={activateTab}
               onCloseTab={closeTab}
-              onMoveTabToPane={moveTabToPane}
+              onMoveOrSplitTab={moveOrSplitTabToPane}
+              onReorderTab={reorderTab}
+              buildTabContextMenuItems={buildTabContextMenuItems}
               onOpenLocalTerminalTab={(pane) => openLocalTerminalTab(pane)}
               onSetCtxMenu={setCtxMenu}
             />
@@ -485,7 +461,7 @@ export const App: React.FC = () => {
               onOpenTransferCenter={() => setShowTransferCenter(true)}
               onOpenWorkspaces={() => setShowWorkspacesModal(true)}
               layoutMode={layoutMode}
-              onChangeLayoutMode={setLayoutMode}
+              onChangeLayoutMode={changeLayoutMode}
               focusedTab={focusedTab}
               canToggleInspector={canToggleInspector}
               effectiveShowInspector={effectiveShowInspector}
@@ -495,11 +471,19 @@ export const App: React.FC = () => {
               onToggleInspector={() => setShowInspector((v) => !v)}
               onToggleInspectorTools={() => {
                 setShowInspector(true);
-                setShowInspectorTools((v) => (!showInspectorSftp ? true : !v));
+                setShowInspectorTools((v) => {
+                  const next = !showInspectorSftp ? true : !v;
+                  persistSettingsPatch({ inspectorToolsEnabled: next });
+                  return next;
+                });
               }}
               onToggleInspectorSftp={() => {
                 setShowInspector(true);
-                setShowInspectorSftp((v) => (!showInspectorTools ? true : !v));
+                setShowInspectorSftp((v) => {
+                  const next = !showInspectorTools ? true : !v;
+                  persistSettingsPatch({ inspectorSftpEnabled: next });
+                  return next;
+                });
               }}
               onResetLayout={() => {
                 setShowSidebar(true);
@@ -508,12 +492,15 @@ export const App: React.FC = () => {
                 setInspectorWidth(271);
                 setShowInspectorTools(true);
                 setShowInspectorSftp(true);
+                persistSettingsPatch({
+                  inspectorToolsEnabled: true,
+                  inspectorSftpEnabled: true,
+                });
               }}
             />
           }
         />
 
-        {/* 2. MAIN 3-PANE BODY (Sidebar | Center WorkArea | Inspector) */}
         <div className="fs-body">
           <WorkbenchConnectionSidebar
             showSidebar={showSidebar}
@@ -544,6 +531,8 @@ export const App: React.FC = () => {
             onOpenConnModal={setConnModalState}
             onOpenGroupModal={setGroupModalState}
             onOpenMigrationModal={() => setShowMigrationModal(true)}
+            onCopySavedPassword={copySavedProfilePassword}
+            onToast={showToast}
             onSetConfirmAlert={setConfirmAlert}
             onSetCtxMenu={setCtxMenu}
           />
@@ -578,9 +567,13 @@ export const App: React.FC = () => {
             redisJumpKey={redisJumpKey}
             onInspectVdbCollection={setInspectedVdb}
             onSelectDbObjectForInspector={handleSelectDbObjectForInspector}
+            draggingTab={draggingTab}
+            onSetDraggingTab={setDraggingTab}
             onActivateTab={activateTab}
             onCloseTab={closeTab}
-            onMoveTabToPane={moveTabToPane}
+            onMoveOrSplitTab={moveOrSplitTabToPane}
+            onReorderTab={reorderTab}
+            buildTabContextMenuItems={buildTabContextMenuItems}
             onOpenLocalTerminalTab={(pane) => openLocalTerminalTab(pane)}
             onOpenProfileTab={openProfileTab}
             onOpenApiRequestTab={openApiRequestTab}
@@ -605,7 +598,10 @@ export const App: React.FC = () => {
             groups={groups}
             showInspectorTools={showInspectorTools}
             showInspectorSftp={showInspectorSftp}
-            onCloseInspectorTools={() => setShowInspectorTools(false)}
+            onCloseInspectorTools={() => {
+              setShowInspectorTools(false);
+              persistSettingsPatch({ inspectorToolsEnabled: false });
+            }}
             sshMetrics={sshMetrics}
             sshFacts={sshFacts}
             onConnectPreview={(p) => openProfileTab(p)}
@@ -627,6 +623,7 @@ export const App: React.FC = () => {
                   : [job, ...prev];
               })
             }
+            onCopySavedPassword={copySavedProfilePassword}
             inspectedDbObject={inspectedDbObject}
             inspectorColumns={inspectorColumns}
             inspectorDdl={inspectorDdl}
@@ -637,7 +634,6 @@ export const App: React.FC = () => {
           />
         </div>
 
-        {/* 3. 1:1 BOTTOM STATUS BAR, CONTEXT MENU & TOAST */}
         <WorkbenchStatusBar
           focusedTab={focusedTab}
           focusedProfile={focusedProfile}
@@ -652,7 +648,6 @@ export const App: React.FC = () => {
           toastText={toastText}
         />
 
-        {/* 4. TOP-LEVEL WORKBENCH MODALS & ALERTS */}
         <WorkbenchOverlays
           connModalState={connModalState}
           onCloseConnModal={() => setConnModalState(null)}
@@ -684,21 +679,7 @@ export const App: React.FC = () => {
           onSetWorkspaces={setWorkspaces}
           tabs={tabs}
           layoutMode={layoutMode}
-          onRestoreWorkspace={(ws) => {
-            setLayoutMode(ws.mode);
-            for (const entry of ws.entries) {
-              if (entry.kind === "localTerminal") {
-                openLocalTerminalTab(entry.pane);
-              } else if (entry.kind === "plugins") {
-                openPluginManagerTab("database");
-              } else if (entry.kind === "api") {
-                openApiRequestTab();
-              } else if (entry.profileId) {
-                const found = profiles.find((p) => p.id === entry.profileId);
-                if (found) openProfileTab(found, entry.pane);
-              }
-            }
-          }}
+          onRestoreWorkspace={restoreSavedWorkspace}
           settings={settings}
           onSetSettings={setSettings}
           onOpenLocalTerminal={() => openLocalTerminalTab()}
@@ -707,6 +688,7 @@ export const App: React.FC = () => {
           }
           onOpenProfileTab={(p) => openProfileTab(p)}
           onOpenPluginManagerTab={(cat) => openPluginManagerTab(cat)}
+          onCopySavedPassword={copySavedProfilePassword}
           onToast={showToast}
         />
       </div>

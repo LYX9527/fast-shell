@@ -1,25 +1,87 @@
-import React from "react";
+import React, { useMemo, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { Minus, MoreHorizontal, Plus, RotateCcw } from "lucide-react";
+import { Minus, Plus } from "lucide-react";
+import { Backend, isTauriRuntime } from "../../../api";
 import { useI18n } from "../../../i18n";
-import type { WorkbenchSettings } from "../../../types";
-import { WorkbenchDropdown, WorkbenchMenuButton } from "../WorkbenchControls";
+import type {
+  SystemEnvironmentInfo,
+  WorkbenchSettings,
+} from "../../../types";
 import {
-  ANSI_STRIP_COLORS,
+  type DropdownChoice,
+  WorkbenchDisclosure,
+  WorkbenchDropdown,
+} from "../WorkbenchControls";
+import {
+  ANSI_COLOR_ROLES,
+  CHROME_COLOR_ROLES,
   DEFAULT_TERMINAL_COLORS,
-  SHORTCUT_ACTION_SPECS,
+  dispatchTerminalAppearanceEvent,
+  parseItermColorsXml,
+  serializeTerminalColorsJson,
   type TerminalColorScheme,
 } from "./preferencesData";
+
+export { ShortcutsSettingsSection } from "./ShortcutsSettingsSection";
+
+function formatShellDisplayName(shellPath: string): string {
+  const lower = shellPath.toLowerCase();
+  if (lower === "pwsh.exe" || lower.endsWith("\\pwsh.exe") || lower.endsWith("/pwsh")) {
+    return `PowerShell 7 (${shellPath})`;
+  }
+  if (lower === "powershell.exe" || lower.endsWith("\\powershell.exe")) {
+    return `Windows PowerShell (${shellPath})`;
+  }
+  if (lower === "cmd.exe" || lower.endsWith("\\cmd.exe")) {
+    return `Command Prompt (${shellPath})`;
+  }
+  if (lower === "wsl.exe" || lower.endsWith("\\wsl.exe")) {
+    return `WSL (${shellPath})`;
+  }
+  if (lower.endsWith("/zsh")) return `zsh (${shellPath})`;
+  if (lower.endsWith("/bash") || lower.endsWith("\\bash.exe")) {
+    return `bash (${shellPath})`;
+  }
+  if (lower.endsWith("/fish")) return `fish (${shellPath})`;
+  return shellPath;
+}
 
 export const GeneralSettingsSection: React.FC<{
   draft: WorkbenchSettings;
   setDraft: React.Dispatch<React.SetStateAction<WorkbenchSettings>>;
   onChange: (next: WorkbenchSettings) => void;
-}> = ({ draft, setDraft, onChange }) => {
+  envInfo: SystemEnvironmentInfo | null;
+}> = ({ draft, setDraft, onChange, envInfo }) => {
   const { t, platform } = useI18n();
+
+  const shellChoices = useMemo<DropdownChoice<string>[]>(() => {
+    const discovered =
+      envInfo && envInfo.availableShells.length > 0
+        ? envInfo.availableShells
+        : platform === "macos"
+        ? ["/bin/zsh", "/bin/bash"]
+        : ["pwsh.exe", "powershell.exe", "cmd.exe", "wsl.exe"];
+    const out: DropdownChoice<string>[] = [
+      { value: "", label: t("使用系统登录 Shell") },
+      ...discovered.map((sh) => ({
+        value: sh,
+        label: formatShellDisplayName(sh),
+      })),
+    ];
+    if (
+      draft.defaultShell &&
+      !out.some((c) => c.value === draft.defaultShell)
+    ) {
+      out.push({
+        value: draft.defaultShell,
+        label: `${draft.defaultShell} (${t("自定义")})`,
+      });
+    }
+    return out;
+  }, [envInfo, platform, draft.defaultShell, t]);
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      {/* 界面外观 */}
       <div
         style={{
           display: "flex",
@@ -30,17 +92,11 @@ export const GeneralSettingsSection: React.FC<{
       >
         <div style={{ flex: 1 }}>
           <div style={{ fontWeight: 500 }}>{t("界面外观")}</div>
-          <div
-            style={{
-              fontSize: 11,
-              color: "var(--fs-muted)",
-              marginTop: 4,
-            }}
-          >
+          <div style={{ fontSize: 11, color: "var(--fs-muted)", marginTop: 4 }}>
             {t("立即应用到 FastShell 窗口和未自定义配色的终端。")}
           </div>
         </div>
-        <div style={{ width: 215 }}>
+        <div style={{ width: 225 }}>
           <WorkbenchDropdown
             value={draft.theme}
             choices={[
@@ -49,8 +105,9 @@ export const GeneralSettingsSection: React.FC<{
               { value: "light", label: t("浅色") },
             ]}
             onChange={(theme) => {
-              setDraft({ ...draft, theme });
-              onChange({ ...draft, theme });
+              const next = { ...draft, theme };
+              setDraft(next);
+              onChange(next);
             }}
           />
         </div>
@@ -58,7 +115,6 @@ export const GeneralSettingsSection: React.FC<{
 
       <div className="fs-rule" />
 
-      {/* 界面语言 */}
       <div
         style={{
           display: "flex",
@@ -69,17 +125,11 @@ export const GeneralSettingsSection: React.FC<{
       >
         <div style={{ flex: 1 }}>
           <div style={{ fontWeight: 500 }}>{t("界面语言")}</div>
-          <div
-            style={{
-              fontSize: 11,
-              color: "var(--fs-muted)",
-              marginTop: 4,
-            }}
-          >
+          <div style={{ fontSize: 11, color: "var(--fs-muted)", marginTop: 4 }}>
             {t("已翻译的界面随设置立即更新。")}
           </div>
         </div>
-        <div style={{ width: 215 }}>
+        <div style={{ width: 225 }}>
           <WorkbenchDropdown
             value={draft.language}
             choices={[
@@ -87,8 +137,9 @@ export const GeneralSettingsSection: React.FC<{
               { value: "en", label: "English" },
             ]}
             onChange={(language) => {
-              setDraft({ ...draft, language });
-              onChange({ ...draft, language });
+              const next = { ...draft, language };
+              setDraft(next);
+              onChange(next);
             }}
           />
         </div>
@@ -96,7 +147,6 @@ export const GeneralSettingsSection: React.FC<{
 
       <div className="fs-rule" />
 
-      {/* 默认 Shell */}
       <div
         style={{
           display: "flex",
@@ -107,34 +157,14 @@ export const GeneralSettingsSection: React.FC<{
       >
         <div style={{ flex: 1 }}>
           <div style={{ fontWeight: 500 }}>{t("默认 Shell")}</div>
-          <div
-            style={{
-              fontSize: 11,
-              color: "var(--fs-muted)",
-              marginTop: 4,
-            }}
-          >
+          <div style={{ fontSize: 11, color: "var(--fs-muted)", marginTop: 4 }}>
             {t("只影响新建的本地终端，不会更改系统登录 Shell 或远端 Shell。")}
           </div>
         </div>
-        <div style={{ width: 215 }}>
+        <div style={{ width: 225 }}>
           <WorkbenchDropdown
             value={draft.defaultShell || ""}
-            choices={
-              platform === "macos"
-                ? [
-                    { value: "", label: t("使用系统登录 Shell") },
-                    { value: "/bin/zsh", label: "/bin/zsh" },
-                    { value: "/bin/bash", label: "/bin/bash" },
-                  ]
-                : [
-                    { value: "", label: t("使用系统登录 Shell") },
-                    { value: "powershell.exe", label: "Windows PowerShell" },
-                    { value: "pwsh.exe", label: "PowerShell 7 (pwsh)" },
-                    { value: "cmd.exe", label: "Command Prompt (cmd.exe)" },
-                    { value: "wsl.exe", label: "WSL (wsl.exe)" },
-                  ]
-            }
+            choices={shellChoices}
             onChange={(defaultShell) => setDraft({ ...draft, defaultShell })}
           />
         </div>
@@ -152,6 +182,7 @@ export const TerminalSettingsSection: React.FC<{
   setColors: React.Dispatch<React.SetStateAction<TerminalColorScheme>>;
   colorsCustomized: boolean;
   setColorsCustomized: React.Dispatch<React.SetStateAction<boolean>>;
+  envInfo: SystemEnvironmentInfo | null;
 }> = ({
   draft,
   setDraft,
@@ -161,32 +192,88 @@ export const TerminalSettingsSection: React.FC<{
   setColors,
   colorsCustomized,
   setColorsCustomized,
+  envInfo,
 }) => {
   const { t } = useI18n();
+  const [showAnsiRoles, setShowAnsiRoles] = useState(false);
+  const [importNotice, setImportNotice] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  const fontChoices = useMemo<DropdownChoice<string>[]>(() => {
+    const installed =
+      envInfo && envInfo.monospaceFonts.length > 0
+        ? envInfo.monospaceFonts
+        : ["JetBrains Mono", "Cascadia Mono", "Consolas", "SF Mono", "Menlo"];
+    const out: DropdownChoice<string>[] = [
+      { value: "system", label: t("系统等宽字体") },
+      ...installed.map((f) => ({ value: f, label: f })),
+    ];
+    const current = draft.terminalFontFamily || "system";
+    if (current !== "system" && !out.some((c) => c.value === current)) {
+      out.push({ value: current, label: `${current} (${t("回退等宽")})` });
+    }
+    return out;
+  }, [envInfo, draft.terminalFontFamily, t]);
+
+  const applyColorScheme = (
+    nextScheme: TerminalColorScheme,
+    customized: boolean
+  ) => {
+    setColors(nextScheme);
+    setColorsCustomized(customized);
+    const json = serializeTerminalColorsJson(nextScheme, customized);
+    const nextDraft = { ...draft, terminalColorsJson: json };
+    setDraft(nextDraft);
+    dispatchTerminalAppearanceEvent(nextDraft, nextScheme, customized);
+  };
+
+  const handleImportItermColors = async () => {
+    setImportNotice(null);
+    try {
+      const picked = await openFileDialog({
+        multiple: false,
+        filters: [
+          {
+            name: "iTerm2 Colors",
+            extensions: ["itermcolors", "plist", "xml"],
+          },
+        ],
+      });
+      if (typeof picked !== "string" || !picked || !isTauriRuntime()) return;
+      const xmlText = await Backend.readLocalTextFile(picked);
+      const imported = parseItermColorsXml(xmlText);
+      const merged: TerminalColorScheme = { ...colors, ...imported };
+      applyColorScheme(merged, true);
+      setImportNotice({
+        ok: true,
+        text: `${t("已导入 iTerm2 配色")}（${Object.keys(imported).length} ${t("项")}）`,
+      });
+    } catch (e) {
+      setImportNotice({ ok: false, text: String(e) });
+    }
+  };
+
   return (
     <div
       style={{
         display: "grid",
-        gridTemplateColumns: "1fr 1.15fr",
-        gap: 22,
+        gridTemplateColumns: "1fr 1.25fr",
+        gap: 20,
         alignItems: "start",
       }}
     >
-      {/* Left Column: 字体和历史记录 */}
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <div style={{ fontWeight: 600 }}>{t("字体和历史记录")}</div>
         <WorkbenchDropdown
           value={draft.terminalFontFamily || "system"}
-          choices={[
-            { value: "system", label: t("系统等宽字体") },
-            { value: "Cascadia Mono", label: "Cascadia Mono" },
-            { value: "JetBrains Mono", label: "JetBrains Mono" },
-            { value: "Consolas", label: "Consolas" },
-            { value: "SF Mono", label: "SF Mono" },
-          ]}
-          onChange={(terminalFontFamily) =>
-            setDraft({ ...draft, terminalFontFamily })
-          }
+          choices={fontChoices}
+          onChange={(terminalFontFamily) => {
+            const next = { ...draft, terminalFontFamily };
+            setDraft(next);
+            dispatchTerminalAppearanceEvent(next, colors, colorsCustomized);
+          }}
         />
 
         <div
@@ -197,10 +284,10 @@ export const TerminalSettingsSection: React.FC<{
             minHeight: 29,
           }}
         >
-          <span style={{ fontWeight: 500 }}>{t("字号")}</span>
+          <span style={{ fontWeight: 500 }}>{t("字号")} (8–32)</span>
           <div
             style={{
-              width: 106,
+              width: 112,
               height: 28,
               borderRadius: 5,
               background: "var(--fs-listing)",
@@ -214,23 +301,21 @@ export const TerminalSettingsSection: React.FC<{
               type="button"
               className="fs-btn-icon sm"
               style={{ color: "var(--fs-accent)" }}
-              disabled={draft.terminalFontSize <= 10}
-              onClick={() =>
-                setDraft({
+              disabled={draft.terminalFontSize <= 8}
+              onClick={() => {
+                const next = {
                   ...draft,
-                  terminalFontSize: Math.max(10, draft.terminalFontSize - 1),
-                })
-              }
+                  terminalFontSize: Math.max(8, draft.terminalFontSize - 1),
+                };
+                setDraft(next);
+                dispatchTerminalAppearanceEvent(next, colors, colorsCustomized);
+              }}
             >
               <Minus size={11} />
             </button>
             <span
               className="fs-mono"
-              style={{
-                flex: 1,
-                textAlign: "center",
-                fontSize: 12,
-              }}
+              style={{ flex: 1, textAlign: "center", fontSize: 12 }}
             >
               {`${draft.terminalFontSize} ${t("点")}`}
             </span>
@@ -238,13 +323,15 @@ export const TerminalSettingsSection: React.FC<{
               type="button"
               className="fs-btn-icon sm"
               style={{ color: "var(--fs-accent)" }}
-              disabled={draft.terminalFontSize >= 24}
-              onClick={() =>
-                setDraft({
+              disabled={draft.terminalFontSize >= 32}
+              onClick={() => {
+                const next = {
                   ...draft,
-                  terminalFontSize: Math.min(24, draft.terminalFontSize + 1),
-                })
-              }
+                  terminalFontSize: Math.min(32, draft.terminalFontSize + 1),
+                };
+                setDraft(next);
+                dispatchTerminalAppearanceEvent(next, colors, colorsCustomized);
+              }}
             >
               <Plus size={11} />
             </button>
@@ -263,44 +350,46 @@ export const TerminalSettingsSection: React.FC<{
           <span style={{ fontWeight: 500 }}>{t("滚动历史行数")}</span>
           <input
             className="fs-input fs-mono"
-            style={{ width: 84 }}
+            style={{ width: 92 }}
             value={scrollbackText}
             onChange={(e) => setScrollbackText(e.target.value)}
           />
         </div>
         <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-          {t("滚动历史上限仅对新终端生效。设为 0 将禁用滚动历史。")}
+          {t("范围 0–20,000 行。滚动历史上限仅对新终端生效；设为 0 将禁用滚动历史。")}
         </div>
       </div>
 
-      {/* Right Column: 配色 */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        <div style={{ fontWeight: 600 }}>{t("配色")}</div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+        <div style={{ fontWeight: 600 }}>{t("配色")} (22 Roles)</div>
 
-        {/* Live Terminal Preview Box */}
         <div
           className="fs-mono"
           style={{
-            padding: 11,
+            padding: 10,
             borderRadius: 5,
             background: colors.background,
             border: "1px solid var(--fs-track)",
-            fontSize: draft.terminalFontSize,
+            fontSize: Math.min(16, Math.max(11, draft.terminalFontSize)),
             display: "flex",
             flexDirection: "column",
-            gap: 6,
+            gap: 5,
           }}
         >
           <div style={{ display: "flex", alignItems: "center" }}>
+            <span style={{ color: colors.green }}>fastshell</span>
+            <span style={{ color: colors.foreground }}>:</span>
+            <span style={{ color: colors.blue }}>~</span>
             <span style={{ color: colors.foreground }}>
               {"$ printf 'hello\\n'"}
             </span>
             <span
               style={{
                 display: "inline-block",
-                width: 2,
-                height: draft.terminalFontSize,
+                width: 7,
+                height: Math.min(16, Math.max(11, draft.terminalFontSize)),
                 background: colors.cursor,
+                color: colors.cursorText,
                 marginLeft: 3,
               }}
             />
@@ -310,7 +399,7 @@ export const TerminalSettingsSection: React.FC<{
               style={{
                 background: colors.selection,
                 color: colors.selectionText,
-                padding: "0 2px",
+                padding: "0 3px",
               }}
             >
               hello
@@ -319,35 +408,29 @@ export const TerminalSettingsSection: React.FC<{
           <div
             style={{
               display: "flex",
-              height: 4,
+              height: 5,
               borderRadius: 2,
               overflow: "hidden",
             }}
           >
-            {ANSI_STRIP_COLORS.map((hex, idx) => (
-              <span key={idx} style={{ flex: 1, background: hex }} />
+            {ANSI_COLOR_ROLES.map((meta) => (
+              <span
+                key={meta.key}
+                title={meta.labelKey}
+                style={{ flex: 1, background: colors[meta.key] }}
+              />
             ))}
           </div>
         </div>
 
-        {/* 2x3 Color Swatches */}
         <div
           style={{
             display: "grid",
             gridTemplateColumns: "1fr 1fr",
-            gap: "5px 14px",
+            gap: "4px 14px",
           }}
         >
-          {(
-            [
-              { key: "background", label: t("背景") },
-              { key: "foreground", label: t("前景") },
-              { key: "cursor", label: t("光标") },
-              { key: "cursorText", label: t("光标文字") },
-              { key: "selection", label: t("选区") },
-              { key: "selectionText", label: t("选中文字") },
-            ] as { key: keyof TerminalColorScheme; label: string }[]
-          ).map((sw) => (
+          {CHROME_COLOR_ROLES.map((sw) => (
             <label
               key={sw.key}
               style={{
@@ -360,14 +443,13 @@ export const TerminalSettingsSection: React.FC<{
                 cursor: "pointer",
               }}
             >
-              <span>{sw.label}</span>
+              <span>{t(sw.labelKey)}</span>
               <input
                 type="color"
                 value={colors[sw.key]}
-                onChange={(e) => {
-                  setColors({ ...colors, [sw.key]: e.target.value });
-                  setColorsCustomized(true);
-                }}
+                onChange={(e) =>
+                  applyColorScheme({ ...colors, [sw.key]: e.target.value }, true)
+                }
                 style={{
                   width: 24,
                   height: 18,
@@ -382,29 +464,70 @@ export const TerminalSettingsSection: React.FC<{
           ))}
         </div>
 
+        <WorkbenchDisclosure
+          open={showAnsiRoles}
+          onToggle={() => setShowAnsiRoles((v) => !v)}
+          title={t("16 色 ANSI 调色板（标准 0–7 与高亮 8–15）")}
+        >
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: "4px 12px",
+              paddingTop: 4,
+            }}
+          >
+            {ANSI_COLOR_ROLES.map((sw) => (
+              <label
+                key={sw.key}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  minHeight: 22,
+                  fontSize: 11,
+                  color: "var(--fs-muted)",
+                  cursor: "pointer",
+                }}
+              >
+                <span>{t(sw.labelKey)}</span>
+                <input
+                  type="color"
+                  value={colors[sw.key]}
+                  onChange={(e) =>
+                    applyColorScheme(
+                      { ...colors, [sw.key]: e.target.value },
+                      true
+                    )
+                  }
+                  style={{
+                    width: 22,
+                    height: 16,
+                    padding: 0,
+                    border: "1px solid var(--fs-edge)",
+                    borderRadius: 3,
+                    background: "transparent",
+                    cursor: "pointer",
+                  }}
+                />
+              </label>
+            ))}
+          </div>
+        </WorkbenchDisclosure>
+
         <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
           {colorsCustomized
-            ? t("自定义配色不会随界面外观切换。")
+            ? t("自定义配色已锁定，不会随界面深浅外观自动切换。")
             : t("终端配色跟随界面外观。")}
         </div>
 
         <div className="fs-rule" />
 
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button
             type="button"
             className="fs-btn compact"
-            onClick={async () => {
-              await openFileDialog({
-                multiple: false,
-                filters: [
-                  {
-                    name: "iTerm2 Colors",
-                    extensions: ["itermcolors"],
-                  },
-                ],
-              });
-            }}
+            onClick={() => void handleImportItermColors()}
           >
             {t("导入 iTerm2 配色…")}
           </button>
@@ -412,140 +535,23 @@ export const TerminalSettingsSection: React.FC<{
             type="button"
             className="fs-btn compact"
             disabled={!colorsCustomized}
-            onClick={() => {
-              setColors({ ...DEFAULT_TERMINAL_COLORS });
-              setColorsCustomized(false);
-            }}
+            onClick={() =>
+              applyColorScheme({ ...DEFAULT_TERMINAL_COLORS }, false)
+            }
           >
             {t("恢复跟随界面外观")}
           </button>
         </div>
-        <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-          {t("仅导入颜色。可通过 JSON 修改 16 个 ANSI 颜色。")}
-        </div>
-      </div>
-    </div>
-  );
-};
 
-export const ShortcutsSettingsSection: React.FC<{
-  shortcuts: Record<string, string>;
-  setShortcuts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
-  recordingKey: string | null;
-  setRecordingKey: React.Dispatch<React.SetStateAction<string | null>>;
-}> = ({ shortcuts, setShortcuts, recordingKey, setRecordingKey }) => {
-  const { t, platform } = useI18n();
-  const modLabel = platform === "macos" ? "⌘" : "Ctrl+";
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-      {SHORTCUT_ACTION_SPECS.map((spec, idx, arr) => {
-        const defShortcut = `${modLabel}${spec.defaultSuffix}`;
-        const isRec = recordingKey === spec.id;
-        return (
-          <React.Fragment key={spec.id}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                minHeight: 31,
-              }}
-            >
-              <span style={{ fontWeight: 500 }}>{t(spec.titleKey)}</span>
-              <div
-                style={{
-                  width: 196,
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                }}
-              >
-                <button
-                  type="button"
-                  className="fs-btn compact fs-mono"
-                  style={{
-                    flex: 1,
-                    height: 27,
-                    borderColor: isRec ? "var(--fs-accent)" : undefined,
-                    background: isRec
-                      ? "var(--fs-selected)"
-                      : "var(--fs-listing)",
-                  }}
-                  onClick={() => setRecordingKey(isRec ? null : spec.id)}
-                  onKeyDown={(e) => {
-                    if (!isRec) return;
-                    e.preventDefault();
-                    if (e.key === "Escape") {
-                      setRecordingKey(null);
-                      return;
-                    }
-                    if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) {
-                      return;
-                    }
-                    const parts: string[] = [];
-                    if (e.metaKey || e.ctrlKey) {
-                      parts.push(modLabel.replace("+", ""));
-                    }
-                    if (e.shiftKey) parts.push("Shift");
-                    if (e.altKey) parts.push("Alt");
-                    parts.push(e.key.toUpperCase());
-                    setShortcuts({
-                      ...shortcuts,
-                      [spec.id]: parts.join("+"),
-                    });
-                    setRecordingKey(null);
-                  }}
-                >
-                  {isRec
-                    ? t("按下快捷键…")
-                    : shortcuts[spec.id] || t("已停用")}
-                </button>
-
-                <WorkbenchMenuButton
-                  ariaLabel={t("快捷键操作")}
-                  align="right"
-                  items={[
-                    {
-                      label: t("恢复默认快捷键"),
-                      icon: <RotateCcw size={11} />,
-                      onClick: () =>
-                        setShortcuts({
-                          ...shortcuts,
-                          [spec.id]: defShortcut,
-                        }),
-                    },
-                    {
-                      label: t("停用快捷键"),
-                      icon: <Minus size={11} />,
-                      onClick: () =>
-                        setShortcuts({
-                          ...shortcuts,
-                          [spec.id]: "",
-                        }),
-                    },
-                  ]}
-                >
-                  <MoreHorizontal size={13} />
-                </WorkbenchMenuButton>
-              </div>
-            </div>
-            {idx < arr.length - 1 && <div className="fs-rule" />}
-          </React.Fragment>
-        );
-      })}
-
-      <div
-        style={{
-          fontSize: 11,
-          color: "var(--fs-muted)",
-          paddingTop: 7,
-        }}
-      >
-        {t(
-          platform === "macos"
-            ? "点击快捷键后按下含 ⌘ 的组合键。用右侧菜单恢复默认或停用。"
-            : "点击快捷键后按下含 Ctrl 的组合键。用右侧菜单恢复默认或停用。"
+        {importNotice && (
+          <div
+            style={{
+              fontSize: 11,
+              color: importNotice.ok ? "var(--fs-good)" : "var(--fs-warning)",
+            }}
+          >
+            {importNotice.text}
+          </div>
         )}
       </div>
     </div>

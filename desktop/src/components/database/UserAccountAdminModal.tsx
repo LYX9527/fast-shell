@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useState } from "react";
+import { Lock, Unlock } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { DbSessionSummary, DbUserAccount } from "../../types";
@@ -9,6 +10,8 @@ import {
 } from "../WorkbenchChrome";
 import { UserCreateModalContent } from "./UserCreateAdminModal";
 import {
+  buildAccountLockSql,
+  buildUserPrincipalSql,
   type DbUserModalState,
   MYSQL_PRIVILEGE_ITEMS,
   quoteIdent,
@@ -21,11 +24,12 @@ export interface UserAccountAdminModalProps {
   userModal: DbUserModalState;
   setUserModal: (next: DbUserModalState | null) => void;
   setUsers: (next: DbUserAccount[]) => void;
+  onStatusMessage: (msg: string) => void;
 }
 
 /**
- * MODALS 6A-6D: 1:1 Database User Modals (Create / Password / Grant / Drop)
- * DatabaseUserManagement.swift:400-990
+ * MODALS 6A-6E: 1:1 Database User Modals (Create / Password / Grant / Lock-Unlock / Drop)
+ * DatabaseUserManagement.swift:400-1215
  */
 export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
   session,
@@ -34,11 +38,27 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
   userModal,
   setUserModal,
   setUsers,
+  onStatusMessage,
 }) => {
   const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+
+  const displayIdentity =
+    (engine === "mysql" || engine === "mariadb") && userModal.host
+      ? `${userModal.username}@${userModal.host}`
+      : userModal.username;
+
+  const principalSql = buildUserPrincipalSql(
+    userModal.username,
+    userModal.host,
+    engine
+  );
 
   return (
-    <div className="fs-modal-backdrop" onClick={() => setUserModal(null)}>
+    <div
+      className="fs-modal-backdrop"
+      onClick={() => !busy && setUserModal(null)}
+    >
       <div
         className="fs-modal"
         style={{
@@ -47,7 +67,7 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
               ? 540
               : userModal.kind === "grant"
               ? 520
-              : userModal.kind === "drop"
+              : userModal.kind === "drop" || userModal.kind === "lock"
               ? 460
               : 440,
           padding: 16,
@@ -78,7 +98,7 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
                 className="fs-mono"
                 style={{ fontSize: 12, color: "var(--fs-accent)" }}
               >
-                {`${userModal.username}@${userModal.host}`}
+                {displayIdentity}
               </div>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -126,7 +146,11 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
                     fontSize: 11,
                   }}
                 >
-                  {`ALTER USER '${userModal.username}'@'${userModal.host}' IDENTIFIED BY '********';`}
+                  {engine === "postgres" || engine === "kingbase"
+                    ? `ALTER ROLE ${principalSql} WITH PASSWORD '********';`
+                    : engine === "sqlserver"
+                    ? `ALTER LOGIN ${principalSql} WITH PASSWORD = '********';`
+                    : `ALTER USER ${principalSql} IDENTIFIED BY '********';`}
                 </pre>
               )}
             {userModal.error && (
@@ -144,6 +168,7 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
               <button
                 type="button"
                 className="fs-btn"
+                disabled={busy}
                 onClick={() => setUserModal(null)}
               >
                 {t("common.cancel")}
@@ -152,10 +177,12 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
                 type="button"
                 className="fs-btn fs-btn-primary"
                 disabled={
+                  busy ||
                   !userModal.password ||
                   userModal.password !== userModal.confirmPassword
                 }
                 onClick={async () => {
+                  setBusy(true);
                   try {
                     await Backend.dbAdminUser({
                       sessionId: session.sessionId,
@@ -168,8 +195,11 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
                       apply: true,
                     });
                     setUserModal(null);
+                    onStatusMessage(t("已更新用户密码"));
                   } catch (err) {
                     setUserModal({ ...userModal, error: String(err) });
+                  } finally {
+                    setBusy(false);
                   }
                 }}
               >
@@ -189,7 +219,7 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
                 className="fs-mono"
                 style={{ fontSize: 12, color: "var(--fs-accent)" }}
               >
-                {`${userModal.username}@${userModal.host}`}
+                {displayIdentity}
               </div>
             </div>
             <div
@@ -304,17 +334,26 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
                 overflowX: "auto",
               }}
             >
-              {`${userModal.isRevoke ? "REVOKE" : "GRANT"} ${
-                userModal.allPrivileges
-                  ? "ALL PRIVILEGES"
-                  : userModal.selectedPrivileges.join(", ") || "SELECT"
-              } ON ${
-                userModal.targetDb === "*"
-                  ? "*.*"
-                  : `${quoteIdent(userModal.targetDb, engine)}.*`
-              } ${userModal.isRevoke ? "FROM" : "TO"} '${userModal.username}'@'${
-                userModal.host
-              }';`}
+              {engine === "postgres" || engine === "kingbase"
+                ? `${userModal.isRevoke ? "REVOKE" : "GRANT"} ${
+                    userModal.allPrivileges
+                      ? "ALL PRIVILEGES"
+                      : "CONNECT, TEMPORARY, CREATE"
+                  } ON DATABASE ${quoteIdent(
+                    userModal.targetDb === "*"
+                      ? session.database || "postgres"
+                      : userModal.targetDb,
+                    engine
+                  )} ${userModal.isRevoke ? "FROM" : "TO"} ${principalSql};`
+                : `${userModal.isRevoke ? "REVOKE" : "GRANT"} ${
+                    userModal.allPrivileges
+                      ? "ALL PRIVILEGES"
+                      : userModal.selectedPrivileges.join(", ") || "SELECT"
+                  } ON ${
+                    userModal.targetDb === "*"
+                      ? "*.*"
+                      : `${quoteIdent(userModal.targetDb, engine)}.*`
+                  } ${userModal.isRevoke ? "FROM" : "TO"} ${principalSql};`}
             </pre>
 
             {userModal.error && (
@@ -333,6 +372,7 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
               <button
                 type="button"
                 className="fs-btn"
+                disabled={busy}
                 onClick={() => setUserModal(null)}
               >
                 {t("common.cancel")}
@@ -341,10 +381,12 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
                 type="button"
                 className="fs-btn fs-btn-primary"
                 disabled={
-                  !userModal.allPrivileges &&
-                  userModal.selectedPrivileges.length === 0
+                  busy ||
+                  (!userModal.allPrivileges &&
+                    userModal.selectedPrivileges.length === 0)
                 }
                 onClick={async () => {
+                  setBusy(true);
                   const priv = userModal.allPrivileges
                     ? "ALL PRIVILEGES"
                     : userModal.selectedPrivileges.join(", ");
@@ -363,6 +405,8 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
                     setUsers(await Backend.dbListUsers(session.sessionId));
                   } catch (err) {
                     setUserModal({ ...userModal, error: String(err) });
+                  } finally {
+                    setBusy(false);
                   }
                 }}
               >
@@ -371,6 +415,132 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
             </div>
           </>
         )}
+
+        {userModal.kind === "lock" &&
+          (() => {
+            const lockSql = buildAccountLockSql(
+              userModal.username,
+              userModal.host,
+              userModal.lock,
+              engine
+            );
+            return (
+              <>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    fontSize: 15,
+                    fontWeight: 600,
+                    color: userModal.lock
+                      ? "var(--fs-warning)"
+                      : "var(--fs-ink)",
+                  }}
+                >
+                  {userModal.lock ? (
+                    <Lock size={15} color="var(--fs-warning)" />
+                  ) : (
+                    <Unlock size={15} color="var(--fs-good)" />
+                  )}
+                  <span>
+                    {userModal.lock
+                      ? `${t("锁定账号")}「${displayIdentity}」？`
+                      : `${t("解锁账号")}「${displayIdentity}」？`}
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: "var(--fs-muted)",
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {userModal.lock
+                    ? t(
+                        "锁定后该账号将立即禁止建立新的数据库登录连接，其已授予的角色与权限保持不变，可随时解锁恢复。"
+                      )
+                    : t("解锁后该账号将立即恢复正常的数据库登录与访问能力。")}
+                </div>
+
+                {lockSql && (
+                  <div
+                    style={{ display: "flex", flexDirection: "column", gap: 4 }}
+                  >
+                    <span style={{ fontSize: 11, color: "var(--fs-muted)" }}>
+                      {t("SQL 预览")}
+                    </span>
+                    <pre
+                      className="fs-mono"
+                      style={{
+                        margin: 0,
+                        padding: 8,
+                        borderRadius: 5,
+                        background: "var(--fs-listing)",
+                        color: "var(--fs-accent)",
+                        fontSize: 11,
+                        overflowX: "auto",
+                      }}
+                    >
+                      {`${lockSql};`}
+                    </pre>
+                  </div>
+                )}
+
+                {userModal.error && (
+                  <div style={{ fontSize: 11, color: "var(--fs-error)" }}>
+                    {userModal.error}
+                  </div>
+                )}
+
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "flex-end",
+                    gap: 8,
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="fs-btn"
+                    disabled={busy}
+                    onClick={() => setUserModal(null)}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    className="fs-btn fs-btn-primary"
+                    disabled={busy || !lockSql}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        await Backend.dbExecuteSql(session.sessionId, lockSql);
+                        setUserModal(null);
+                        setUsers(await Backend.dbListUsers(session.sessionId));
+                        onStatusMessage(
+                          userModal.lock
+                            ? `${t("已锁定账号")} ${displayIdentity}`
+                            : `${t("已解锁账号")} ${displayIdentity}`
+                        );
+                      } catch (err) {
+                        setUserModal({ ...userModal, error: String(err) });
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    {busy
+                      ? t("正在执行…")
+                      : userModal.lock
+                      ? t("确认锁定账号")
+                      : t("确认解锁账号")}
+                  </button>
+                </div>
+              </>
+            );
+          })()}
 
         {userModal.kind === "drop" && (
           <>
@@ -381,9 +551,7 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
                 color: "var(--fs-error)",
               }}
             >
-              {`${t("删除数据库用户")}「${userModal.username}@${
-                userModal.host
-              }」？`}
+              {`${t("删除数据库用户")}「${displayIdentity}」？`}
             </div>
             <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
               {t("删除后该用户将立即失去所有登录与访问权限。")}
@@ -399,7 +567,13 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
                 fontSize: 11,
               }}
             >
-              {`DROP USER '${userModal.username}'@'${userModal.host}';`}
+              {engine === "postgres" || engine === "kingbase"
+                ? `DROP ROLE ${principalSql};`
+                : engine === "sqlserver"
+                ? `DROP LOGIN ${principalSql};`
+                : engine === "oracle" || engine === "dm"
+                ? `DROP USER ${principalSql} CASCADE;`
+                : `DROP USER ${principalSql};`}
             </pre>
             {userModal.error && (
               <div style={{ fontSize: 11, color: "var(--fs-error)" }}>
@@ -416,6 +590,7 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
               <button
                 type="button"
                 className="fs-btn"
+                disabled={busy}
                 onClick={() => setUserModal(null)}
               >
                 {t("common.cancel")}
@@ -423,7 +598,9 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
               <button
                 type="button"
                 className="fs-btn fs-btn-danger"
+                disabled={busy}
                 onClick={async () => {
+                  setBusy(true);
                   try {
                     await Backend.dbAdminUser({
                       sessionId: session.sessionId,
@@ -439,6 +616,8 @@ export const UserAccountAdminModal: React.FC<UserAccountAdminModalProps> = ({
                     setUsers(await Backend.dbListUsers(session.sessionId));
                   } catch (err) {
                     setUserModal({ ...userModal, error: String(err) });
+                  } finally {
+                    setBusy(false);
                   }
                 }}
               >

@@ -107,7 +107,7 @@ export const ConnectionGroupModal: React.FC<{
   };
 
   return (
-    <div className="fs-modal-backdrop" onClick={onClose}>
+    <div className="fs-modal-backdrop">
       <div
         className="fs-modal"
         style={{

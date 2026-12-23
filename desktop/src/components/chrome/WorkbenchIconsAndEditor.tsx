@@ -37,6 +37,9 @@ import type {
   ServerIconPreset,
 } from "../../types";
 
+import { SyntaxCodeEditor } from "./SyntaxCodeEditor";
+import type { SyntaxLanguage } from "./syntaxTokenizer";
+
 /* ============================================================================
    SERVER ICONS, GROUP ICONS & CODE EDITOR
    ============================================================================ */
@@ -69,9 +72,11 @@ export const SERVER_ICON_PRESETS: {
 ];
 
 export function defaultIconForProfile(
-  kind: ConnectionProfile["kind"] | "plugins"
+  kind: ConnectionProfile["kind"] | "plugins" | "dockerExec"
 ): ServerIconPreset {
   switch (kind) {
+    case "dockerExec":
+      return "container";
     case "database":
       return "database";
     case "redis":
@@ -385,48 +390,23 @@ export function buildGroupChoices(
 export const LineNumberedCodeEditor: React.FC<{
   value: string;
   onChange?: (next: string) => void;
+  language?: SyntaxLanguage;
   readOnly?: boolean;
+  enableFolding?: boolean;
+  foldCommand?: { action: "collapseAll" | "expandAll"; seq: number } | null;
+  kafkaJsonLiterals?: boolean;
   placeholder?: string;
   minHeight?: number;
+  maxHeight?: number;
+  style?: React.CSSProperties;
+  textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
-  onContextMenu?: (e: React.MouseEvent<HTMLTextAreaElement>) => void;
-}> = ({
-  value,
-  onChange,
-  readOnly = false,
-  placeholder,
-  minHeight = 120,
-  onKeyDown,
-  onContextMenu,
-}) => {
-  const gutterRef = useRef<HTMLDivElement | null>(null);
-  const lineCount = useMemo(
-    () => Math.max(1, value.split("\n").length),
-    [value]
-  );
-
-  return (
-    <div className="fs-code-editor" style={{ minHeight }}>
-      <div ref={gutterRef} className="fs-code-gutter">
-        {Array.from({ length: Math.min(lineCount, 4000) }, (_, idx) => (
-          <div key={idx}>{idx + 1}</div>
-        ))}
-      </div>
-      <textarea
-        className="fs-code-textarea"
-        value={value}
-        readOnly={readOnly}
-        placeholder={placeholder}
-        spellCheck={false}
-        onKeyDown={onKeyDown}
-        onContextMenu={onContextMenu}
-        onChange={(e) => onChange?.(e.target.value)}
-        onScroll={(e) => {
-          if (gutterRef.current) {
-            gutterRef.current.scrollTop = e.currentTarget.scrollTop;
-          }
-        }}
-      />
-    </div>
-  );
-};
+  onContextMenu?: (e: React.MouseEvent<HTMLElement>) => void;
+  onCursorChange?: (info: {
+    line: number;
+    column: number;
+    totalLines: number;
+    selectionStart: number;
+    selectionEnd: number;
+  }) => void;
+}> = (props) => <SyntaxCodeEditor {...props} />;

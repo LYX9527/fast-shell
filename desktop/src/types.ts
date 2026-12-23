@@ -101,6 +101,7 @@ export interface SavedWorkspaceEntry {
   kind: ConnectionKind | "plugins";
   title: string;
   profileId?: string;
+  remoteDirectory?: string;
 }
 
 export interface SavedWorkspaceLayout {
@@ -166,7 +167,14 @@ export interface ApiAuthConfig {
 export interface ApiAssertionRule {
   id: string;
   enabled: boolean;
-  kind: "status" | "bodyContains" | "headerContains" | "jsonPathEquals";
+  kind:
+    | "status"
+    | "bodyContains"
+    | "headerEquals"
+    | "headerContains"
+    | "jsonPathEquals"
+    | "jsonPathExists"
+    | "maxDurationMs";
   target: string;
   expected: string;
 }
@@ -249,6 +257,13 @@ export interface WorkbenchSettings {
   aiModel: string;
   diagnosticsEnabled?: boolean;
   autoUpdateCheck?: boolean;
+  inspectorToolsEnabled?: boolean;
+  inspectorSftpEnabled?: boolean;
+  sftpHideHiddenFiles?: boolean;
+  terminalColorsJson?: string;
+  shortcutsJson?: string;
+  aiProfilesJson?: string;
+  forwardTemplatesJson?: string;
 }
 
 export interface PluginStatusItem {
@@ -327,17 +342,22 @@ export interface SftpEntry {
   kind: "dir" | "file" | "symlink" | "other";
   size?: number | null;
   modified?: number | null;
+  uid?: number | null;
 }
 
 export interface SftpDirListing {
   canonicalPath: string;
   entries: SftpEntry[];
+  nextCursor?: string | null;
 }
 
 export interface RemoteTextSnapshot {
   path: string;
   digest: string;
   content: string;
+  encoding?: string;
+  lineEnding?: string;
+  byteLength?: number;
 }
 
 export interface ServerMetricsSnapshot {
@@ -347,21 +367,137 @@ export interface ServerMetricsSnapshot {
   diskUsedBytes?: number | null;
   diskTotalBytes?: number | null;
   uptimeSeconds?: string | null;
+  preferredNic?: string | null;
   netInterfaces: [string, number, number][];
+}
+
+export interface DockerContainerItem {
+  id: string;
+  name: string;
+  state: string;
+  runningFor: string;
+  status: string;
+}
+
+export interface DockerContainerPage {
+  socket: string;
+  containers: DockerContainerItem[];
+  hasMore: boolean;
+  nextOffset: number;
+}
+
+export interface AgentExecOutput {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+}
+
+export interface SystemEnvironmentInfo {
+  settingsPath: string;
+  settingsExists: boolean;
+  settingsSizeBytes: number;
+  availableShells: string[];
+  monospaceFonts: string[];
+}
+
+export interface DiagnosticsStatusInfo {
+  usedBytes: number;
+  maxBytes: number;
+  fileCount: number;
+  dirPath: string;
+}
+
+export interface DiagnosticsEntry {
+  timestampMs: number;
+  level: string;
+  category: string;
+  message: string;
+}
+
+export interface TerminalAuditRecord {
+  id: string;
+  timestampMs: number;
+  scope: string;
+  command: string;
+  purpose: string;
+  decision: "allow" | "ask" | "deny" | string;
+  risk: string;
+  userChoice: string;
+  exitCode?: number | null;
+  stdoutPreview: string;
+  stderrPreview: string;
+  elapsedMs?: number | null;
+}
+
+export interface GithubReleaseEntry {
+  tagName: string;
+  version: string;
+  name: string;
+  publishedAt: string;
+  htmlUrl: string;
+  body: string;
+  prerelease: boolean;
+}
+
+export interface SoftwareUpdateStatus {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  page: number;
+  hasMore: boolean;
+  releases: GithubReleaseEntry[];
+}
+
+export interface ApiStreamEventPayload {
+  streamId: string;
+  kind: "connected" | "event" | "closed" | "error";
+  eventName?: string | null;
+  eventId?: string | null;
+  data: string;
+  timestampMs: number;
+}
+
+export interface RemoteDesktopEventPayload {
+  sessionId: number;
+  kind: "phase" | "connected" | "rect" | "certChallenge" | "stats" | "disconnected" | "error";
+  width: number;
+  height: number;
+  rect?: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    rgbaBase64: string;
+  } | null;
+  message?: string | null;
+  fingerprint?: string | null;
+  stats?: {
+    receivedBytes: number;
+    sentBytes: number;
+    publishedFrames: number;
+    width: number;
+    height: number;
+  } | null;
 }
 
 export interface TransferJobItem {
   id: string;
   profileId: string;
+  sessionId?: number;
   hostName: string;
   name: string;
   remotePath: string;
   localPath: string;
+  isDirectory?: boolean;
   direction: "upload" | "download";
-  state: "running" | "queued" | "completed" | "failed" | "cancelled";
+  state: "running" | "queued" | "completed" | "failed" | "cancelled" | "skipped";
   sizeBytes?: number;
+  copiedBytes?: number;
+  bytesPerSec?: number;
   error?: string;
   startedAt: number;
+  completedAt?: number;
 }
 
 export interface DbSessionSummary {
@@ -512,12 +648,17 @@ export type ConnectionFilterValue =
 export interface WorkspaceTab {
   id: string;
   title: string;
-  kind: ConnectionKind | "plugins";
+  kind: ConnectionKind | "plugins" | "dockerExec";
   pane: PaneSlot;
   profileId?: string;
   icon?: ServerIconPreset | string;
   shellOverride?: string;
   connected?: boolean;
+  unconfirmedRestore?: boolean;
+  lastRemoteDirectory?: string;
+  dockerContainerId?: string;
+  dockerSocket?: string;
+  dockerParentSessionId?: number;
   recording?: boolean;
   apiRunning?: boolean;
   apiRequest?: ApiRequestModel;

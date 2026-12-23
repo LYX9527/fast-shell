@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   Cable,
   ChevronRight,
@@ -11,11 +12,15 @@ import {
   Server,
   SquareTerminal,
 } from "lucide-react";
-import { Backend } from "../../api";
+import { Backend, callBackend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ConnectionKind, ConnectionProfile } from "../../types";
 import { PluginCenterPane } from "../PluginCenterPane";
-import { buildGroupChoices, type DropdownChoice } from "../WorkbenchChrome";
+import {
+  buildGroupChoices,
+  type DropdownChoice,
+  WorkbenchConfirmAlert,
+} from "../WorkbenchChrome";
 import {
   buildFinalConnectionProfile,
   type ConnectionFeedback,
@@ -43,6 +48,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   sshProfiles,
   plugins,
   onPluginsChanged,
+  onCopySavedPassword,
   onClose,
   onSave,
 }) => {
@@ -61,10 +67,23 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   const [password, setPassword] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [rememberSecret, setRememberSecret] = useState(true);
+  const [hasSavedSecret, setHasSavedSecret] = useState(false);
+  const [confirmRemoveSecret, setConfirmRemoveSecret] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
   const [installingPlugin, setInstallingPlugin] = useState(false);
   const [feedback, setFeedback] = useState<ConnectionFeedback | null>(null);
+
+  useEffect(() => {
+    setHasSavedSecret(false);
+    if (!initial) return;
+    void Promise.all([
+      Backend.getProfileSecret(initial.id, "password").catch(() => null),
+      Backend.getProfileSecret(initial.id, "passphrase").catch(() => null),
+    ]).then(([pw, pp]) => {
+      setHasSavedSecret(Boolean(pw || pp));
+    });
+  }, [initial?.id]);
 
   const groupChoices = useMemo<DropdownChoice<string>[]>(
     () => [
@@ -118,10 +137,6 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
       options: { ...prev.options, [key]: val },
     }));
 
-  /* ==========================================================================
-     VIEW 0: 1:1 NewWorkbenchConnection Type Grid (width: 540px)
-     WorkbenchConnectionEditors.swift:148-186 — ALL 11 Connection Types!
-     ========================================================================== */
   if (pickingKind) {
     const sections: {
       title: string;
@@ -213,7 +228,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     ];
 
     return (
-      <div className="fs-modal-backdrop" onClick={onClose}>
+      <div className="fs-modal-backdrop">
         <div
           className="fs-modal"
           style={{
@@ -347,12 +362,9 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     );
   }
 
-  /* ==========================================================================
-     INLINE DRIVER CENTER OVERLAY (508×420, DatabaseConnectionEditor.swift:30-35)
-     ========================================================================== */
   if (managingDrivers) {
     return (
-      <div className="fs-modal-backdrop" onClick={onClose}>
+      <div className="fs-modal-backdrop">
         <div
           className="fs-modal"
           style={{
@@ -379,14 +391,15 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   const buildFinalProfile = (): ConnectionProfile =>
     buildFinalConnectionProfile(draft, groupChoices, t("串口"));
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (connectNow = false) => {
     setBusy(true);
     setFeedback(null);
     try {
       await onSave(
         buildFinalProfile(),
         rememberSecret && password ? password : undefined,
-        passphrase || undefined
+        passphrase || undefined,
+        connectNow
       );
       onClose();
     } catch (e) {
@@ -396,18 +409,129 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     }
   };
 
+  const handleCopySavedSecret = async () => {
+    if (!initial) return;
+    if (onCopySavedPassword) {
+      const ok = await onCopySavedPassword(initial.id);
+      if (ok) {
+        setFeedback({
+          ok: true,
+          text: t("已复制密码（45 秒后自动清除剪贴板）"),
+        });
+      }
+      return;
+    }
+    const sec =
+      (await Backend.getProfileSecret(initial.id, "password")) ??
+      (await Backend.getProfileSecret(initial.id, "passphrase"));
+    if (sec) {
+      await writeText(sec);
+      setFeedback({ ok: true, text: t("已复制密码") });
+    } else {
+      setFeedback({ ok: false, text: t("此凭据不在系统凭据库中。") });
+    }
+  };
+
+  const handleRemoveSavedSecret = async () => {
+    if (!initial) return;
+    setConfirmRemoveSecret(false);
+    setBusy(true);
+    try {
+      await Backend.deleteProfileSecret(initial.id, "password").catch(() => {});
+      await Backend.deleteProfileSecret(initial.id, "passphrase").catch(
+        () => {}
+      );
+      setHasSavedSecret(false);
+      setFeedback({ ok: true, text: t("已移除已保存的密码") });
+    } catch (e) {
+      setFeedback({ ok: false, text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resolveEffectiveProbePassword = async (): Promise<
+    string | undefined
+  > => {
+    if (password) return password;
+    if (initial) {
+      const saved = await Backend.getProfileSecret(
+        initial.id,
+        "password"
+      ).catch(() => null);
+      if (saved) return saved;
+    }
+    return undefined;
+  };
+
   const handleTestDatabase = async () => {
     setBusy(true);
     setFeedback(null);
     try {
-      const addr = await Backend.dbTestConnection(
-        buildFinalProfile(),
-        password || undefined
-      );
+      const pw = await resolveEffectiveProbePassword();
+      const addr = await Backend.dbTestConnection(buildFinalProfile(), pw);
       setFeedback({ ok: true, text: `${t("连接成功。")} (${addr})` });
     } catch (e) {
       setFeedback({ ok: false, text: String(e) });
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestKafka = async () => {
+    setBusy(true);
+    setFeedback(null);
+    const tempId = `probe-kafka-${Date.now()}`;
+    try {
+      const pw = await resolveEffectiveProbePassword();
+      const tempProfile: ConnectionProfile = {
+        ...buildFinalProfile(),
+        id: tempId,
+      };
+      await Backend.saveProfile(tempProfile, pw);
+      const res = await callBackend<{
+        clusterId: string;
+        controllerId: string;
+        brokers: { nodeId: string; host: string; port: string }[];
+      }>("kafka_health", { profileId: tempId });
+      setFeedback({
+        ok: true,
+        text: `${t("连接成功。")} (${res.brokers.length} Brokers${
+          res.clusterId ? ` · ${res.clusterId}` : ""
+        })`,
+      });
+    } catch (e) {
+      setFeedback({ ok: false, text: String(e) });
+    } finally {
+      await Backend.deleteProfile(tempId).catch(() => {});
+      await Backend.deleteProfileSecret(tempId, "password").catch(() => {});
+      setBusy(false);
+    }
+  };
+
+  const handleTestVectorDb = async () => {
+    setBusy(true);
+    setFeedback(null);
+    const tempId = `probe-vdb-${Date.now()}`;
+    try {
+      const pw = await resolveEffectiveProbePassword();
+      const tempProfile: ConnectionProfile = {
+        ...buildFinalProfile(),
+        id: tempId,
+      };
+      await Backend.saveProfile(tempProfile, pw);
+      const cols = await callBackend<unknown[]>("vdb_list_collections", {
+        profileId: tempId,
+      });
+      setFeedback({
+        ok: true,
+        text: `${t("连接成功。")} (${cols.length} Collections)`,
+      });
+    } catch (e) {
+      setFeedback({ ok: false, text: String(e) });
+    } finally {
+      await Backend.deleteProfile(tempId).catch(() => {});
+      await Backend.deleteProfileSecret(tempId, "password").catch(() => {});
       setBusy(false);
     }
   };
@@ -423,6 +547,9 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     setPassphrase,
     rememberSecret,
     setRememberSecret,
+    hasSavedSecret,
+    onCopySavedSecret: handleCopySavedSecret,
+    onRequestRemoveSavedSecret: () => setConfirmRemoveSecret(true),
     advanced,
     setAdvanced,
     busy,
@@ -440,32 +567,43 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     onClose,
     onSubmit: handleSubmit,
     onTestDatabase: handleTestDatabase,
+    onTestKafka: handleTestKafka,
+    onTestVectorDb: handleTestVectorDb,
   };
 
+  let sectionView: React.ReactNode;
   if (draft.kind === "ssh") {
-    return <SshFormSection {...sharedProps} />;
-  }
-
-  if (
+    sectionView = <SshFormSection {...sharedProps} />;
+  } else if (
     draft.kind === "mosh" ||
     draft.kind === "telnet" ||
     draft.kind === "serial" ||
     draft.kind === "vnc"
   ) {
-    return <ExternalConnectionFormSection {...sharedProps} />;
+    sectionView = <ExternalConnectionFormSection {...sharedProps} />;
+  } else if (draft.kind === "rdp") {
+    sectionView = <RdpFormSection {...sharedProps} />;
+  } else if (draft.kind === "database") {
+    sectionView = <DatabaseFormSection {...sharedProps} />;
+  } else if (draft.kind === "vectordb") {
+    sectionView = <VectorDbFormSection {...sharedProps} />;
+  } else {
+    sectionView = <MessagingFormSection {...sharedProps} />;
   }
 
-  if (draft.kind === "rdp") {
-    return <RdpFormSection {...sharedProps} />;
-  }
-
-  if (draft.kind === "database") {
-    return <DatabaseFormSection {...sharedProps} />;
-  }
-
-  if (draft.kind === "vectordb") {
-    return <VectorDbFormSection {...sharedProps} />;
-  }
-
-  return <MessagingFormSection {...sharedProps} />;
+  return (
+    <>
+      {sectionView}
+      {confirmRemoveSecret && (
+        <WorkbenchConfirmAlert
+          title={t("移除已保存的密码？")}
+          message={t("凭据将从系统凭据库中移除，连接配置本身会保留。")}
+          confirmLabel={t("移除密码")}
+          danger
+          onCancel={() => setConfirmRemoveSecret(false)}
+          onConfirm={() => void handleRemoveSavedSecret()}
+        />
+      )}
+    </>
+  );
 };

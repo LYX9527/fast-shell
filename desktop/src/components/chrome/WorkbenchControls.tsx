@@ -531,15 +531,13 @@ export const WorkbenchDisclosure: React.FC<{
         textAlign: "left",
       }}
     >
-      {open ? (
-        <ChevronDown size={11} color="var(--fs-muted)" />
-      ) : (
+      <span className={`fs-disclosure-chevron ${open ? "open" : ""}`}>
         <ChevronRight size={11} color="var(--fs-muted)" />
-      )}
+      </span>
       {icon}
       <span>{title}</span>
     </button>
-    {open && <div style={{ paddingLeft: 16 }}>{children}</div>}
+    {open && <div className="fs-disclosure-body" style={{ paddingLeft: 16 }}>{children}</div>}
   </div>
 );
 
@@ -561,6 +559,17 @@ export const WorkbenchConfirmAlert: React.FC<{
   onCancel,
 }) => {
   const { t } = useI18n();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onCancel]);
   return createPortal(
     <div
       className="fs-modal-backdrop"

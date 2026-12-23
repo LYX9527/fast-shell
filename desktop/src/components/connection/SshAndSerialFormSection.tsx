@@ -4,6 +4,7 @@ import { Cable, Monitor, RadioTower, SquareTerminal } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type { ServerIconPreset } from "../../types";
 import { ServerIconPicker, WorkbenchDropdown } from "../WorkbenchChrome";
+import { ConnectionModalFooter } from "./ConnectionModalFooter";
 import {
   type ConnectionFormSharedProps,
   renderConnectionFeedback,
@@ -15,22 +16,21 @@ import {
    EDITOR 1: 1:1 SSH ProfileEditor (width: 440px)
    WorkbenchConnectionEditors.swift:401-561
    ========================================================================== */
-export const SshFormSection: React.FC<ConnectionFormSharedProps> = ({
-  initial,
-  draft,
-  setDraft,
-  password,
-  setPassword,
-  passphrase,
-  setPassphrase,
-  busy,
-  feedback,
-  groupChoices,
-  sshJumpChoices,
-  onSwitchKind,
-  onClose,
-  onSubmit,
-}) => {
+export const SshFormSection: React.FC<ConnectionFormSharedProps> = (shared) => {
+  const {
+    initial,
+    draft,
+    setDraft,
+    password,
+    setPassword,
+    passphrase,
+    setPassphrase,
+    busy,
+    feedback,
+    groupChoices,
+    sshJumpChoices,
+    onSwitchKind,
+  } = shared;
   const { t, platform } = useI18n();
   const switchKindBtn = renderSwitchKindButton(
     initial,
@@ -40,7 +40,7 @@ export const SshFormSection: React.FC<ConnectionFormSharedProps> = ({
   );
 
   return (
-    <div className="fs-modal-backdrop" onClick={onClose}>
+    <div className="fs-modal-backdrop">
       <div
         className="fs-modal"
         style={{
@@ -248,31 +248,7 @@ export const SshFormSection: React.FC<ConnectionFormSharedProps> = ({
 
         {renderConnectionFeedback(feedback)}
 
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            gap: 8,
-            paddingTop: 2,
-          }}
-        >
-          <button
-            type="button"
-            className="fs-btn"
-            disabled={busy}
-            onClick={onClose}
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            type="button"
-            className="fs-btn fs-btn-primary"
-            disabled={busy}
-            onClick={() => void onSubmit()}
-          >
-            {t("保存连接")}
-          </button>
-        </div>
+        <ConnectionModalFooter shared={shared} t={t} />
       </div>
     </div>
   );
@@ -284,21 +260,20 @@ export const SshFormSection: React.FC<ConnectionFormSharedProps> = ({
    ========================================================================== */
 export const ExternalConnectionFormSection: React.FC<
   ConnectionFormSharedProps
-> = ({
-  initial,
-  draft,
-  setDraft,
-  setOpt,
-  password,
-  setPassword,
-  busy,
-  feedback,
-  groupChoices,
-  sshJumpChoices,
-  onSwitchKind,
-  onClose,
-  onSubmit,
-}) => {
+> = (shared) => {
+  const {
+    initial,
+    draft,
+    setDraft,
+    setOpt,
+    password,
+    setPassword,
+    busy,
+    feedback,
+    groupChoices,
+    sshJumpChoices,
+    onSwitchKind,
+  } = shared;
   const { t, platform } = useI18n();
   const switchKindBtn = renderSwitchKindButton(
     initial,
@@ -350,7 +325,7 @@ export const ExternalConnectionFormSection: React.FC<
     (draft.kind !== "mosh" || (draft.authMode || "password") === "password");
 
   return (
-    <div className="fs-modal-backdrop" onClick={onClose}>
+    <div className="fs-modal-backdrop">
       <div
         className="fs-modal"
         style={{
@@ -555,31 +530,7 @@ export const ExternalConnectionFormSection: React.FC<
 
         {renderConnectionFeedback(feedback)}
 
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            gap: 8,
-            paddingTop: 2,
-          }}
-        >
-          <button
-            type="button"
-            className="fs-btn"
-            disabled={busy}
-            onClick={onClose}
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            type="button"
-            className="fs-btn fs-btn-primary"
-            disabled={busy}
-            onClick={() => void onSubmit()}
-          >
-            {t("common.save")}
-          </button>
-        </div>
+        <ConnectionModalFooter shared={shared} t={t} />
       </div>
     </div>
   );

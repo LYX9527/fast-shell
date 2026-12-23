@@ -1,42 +1,36 @@
-import React from "react";
-import {
-  AlertTriangle,
-  ChevronDown,
-  ClipboardPaste,
-  Copy,
-  Edit3,
-  Filter,
-  Plus,
-  RefreshCw,
-  Table as TableIcon,
-  Trash2,
-} from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
+  DbColumnInfo,
   DbFilterRule,
   DbObjectEntry,
   DbSessionSummary,
   DbSortRule,
   DbTablePage,
 } from "../../types";
-import { WorkbenchMenuButton } from "../WorkbenchChrome";
+import { DatabaseCellEditorPopover } from "./DatabaseCellEditorPopover";
+import { DatabaseColumnHeaderContextMenu } from "./DatabaseGridMenus";
 import { DatabaseInlineRowDraftBar } from "./DatabaseInlineRowDraftBar";
 import {
   DatabaseRulesEditor,
   DatabaseTableFooter,
+  DatabaseTableToolbar,
 } from "./DatabaseTableRulesAndFooter";
-import type {
-  CellSelectionBox,
-  InlineRowDraftState,
-  NormalizedSelectionBox,
-  TableMaintAction,
+import {
+  type ActiveCellEditState,
+  type CellSelectionBox,
+  type InlineRowDraftState,
+  type NormalizedSelectionBox,
+  sampleGridColumnWidths,
+  type TableMaintAction,
 } from "./dbUtils";
 
 export interface DatabaseTableGridViewProps {
   session: DbSessionSummary;
   activeObject: DbObjectEntry;
   tablePage: DbTablePage | null;
+  tableColumns: DbColumnInfo[];
   pageLoading: boolean;
   pageOffset: number;
   pageSize: number;
@@ -57,9 +51,13 @@ export interface DatabaseTableGridViewProps {
   normalizedBox: NormalizedSelectionBox | null;
   isDraggingSel: boolean;
   setIsDraggingSel: (v: boolean) => void;
-  inlineEdit: { r: number; c: number; val: string } | null;
-  setInlineEdit: (next: { r: number; c: number; val: string } | null) => void;
-  setGridCtxMenu: (pos: { x: number; y: number } | null) => void;
+  inlineEdit: ActiveCellEditState | null;
+  setInlineEdit: React.Dispatch<
+    React.SetStateAction<ActiveCellEditState | null>
+  >;
+  setGridCtxMenu: (
+    pos: { x: number; y: number; r?: number; c?: number } | null
+  ) => void;
   inlineRowDraft: InlineRowDraftState | null;
   setInlineRowDraft: (next: InlineRowDraftState | null) => void;
   selectedCellCoords: { r: number; c: number }[];
@@ -67,7 +65,7 @@ export interface DatabaseTableGridViewProps {
   copySelectionToClipboard: (includeHeader?: boolean) => Promise<void>;
   openBatchEditModal: () => void;
   openPasteFromClipboardModal: () => Promise<void>;
-  setShowPasteModal: (v: boolean) => void;
+  onStartInsertRowDraft: () => void;
   openTableMaint: (
     action: TableMaintAction,
     rawTarget?: string,
@@ -81,6 +79,7 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
   session,
   activeObject,
   tablePage,
+  tableColumns,
   pageLoading,
   pageOffset,
   pageSize,
@@ -111,12 +110,116 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
   copySelectionToClipboard,
   openBatchEditModal,
   openPasteFromClipboardModal,
-  setShowPasteModal,
+  onStartInsertRowDraft,
   openTableMaint,
   loadActiveTablePage,
   onStatusMessage,
 }) => {
   const { t } = useI18n();
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const [colWidths, setColWidths] = useState<Record<number, number>>({});
+  const [headerCtxMenu, setHeaderCtxMenu] = useState<{
+    x: number;
+    y: number;
+    colIdx: number;
+  } | null>(null);
+
+  useEffect(() => {
+    setColWidths({});
+    setHeaderCtxMenu(null);
+  }, [activeObject.handle, activeObject.name]);
+
+  useEffect(() => {
+    if (!headerCtxMenu) return;
+    const close = () => setHeaderCtxMenu(null);
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, [headerCtxMenu]);
+
+  const sampledWidths = useMemo(
+    () =>
+      tablePage && tablePage.columns.length > 0
+        ? sampleGridColumnWidths(tablePage.columns, tablePage.rows)
+        : [],
+    [tablePage]
+  );
+
+  const openCellEditor = (
+    r: number,
+    c: number,
+    forceExpand = false,
+    anchorEl?: HTMLElement | null
+  ) => {
+    if (!tablePage) return;
+    const canEdit = tablePage.editableCells[r]?.[c] ?? false;
+    if (!canEdit) return;
+    const cell = tablePage.rows[r]?.[c];
+    if (!cell) return;
+    const rawVal = cell.kind === 2 ? "" : cell.value;
+    const isMultilineOrLong =
+      rawVal.includes("\n") || rawVal.includes("\r") || rawVal.length >= 96;
+    const rect = anchorEl?.getBoundingClientRect();
+    setInlineEdit({
+      r,
+      c,
+      val: rawVal,
+      isNull: cell.kind === 2,
+      expanded: forceExpand || isMultilineOrLong,
+      saving: false,
+      error: null,
+      anchorRect: rect
+        ? {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+          }
+        : null,
+    });
+  };
+
+  const commitCellEdit = async (val: string, isNull: boolean) => {
+    if (!inlineEdit || !tablePage) return;
+    setInlineEdit((prev) =>
+      prev ? { ...prev, saving: true, error: null } : prev
+    );
+    try {
+      await Backend.dbMutateCell({
+        sessionId: session.sessionId,
+        snapshotId: tablePage.snapshotId,
+        rowIndex: inlineEdit.r,
+        colIndex: inlineEdit.c,
+        isNull,
+        value: isNull ? "" : val,
+        apply: true,
+      });
+      setInlineEdit(null);
+      await loadActiveTablePage();
+      requestAnimationFrame(() => gridContainerRef.current?.focus());
+    } catch (err) {
+      const errStr = String(err);
+      setInlineEdit((prev) =>
+        prev
+          ? {
+              ...prev,
+              saving: false,
+              expanded: true,
+              error: errStr,
+            }
+          : prev
+      );
+      onStatusMessage(errStr);
+    }
+  };
+
+  const scrollCellIntoView = (r: number, c: number) => {
+    requestAnimationFrame(() => {
+      const cellEl = gridContainerRef.current?.querySelector(
+        `td[data-grid-cell="${r}-${c}"]`
+      );
+      cellEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+  };
 
   return (
     <div
@@ -126,144 +229,20 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
         flex: 1,
         minHeight: 0,
       }}
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (
-          (e.metaKey || e.ctrlKey) &&
-          e.key.toLowerCase() === "a" &&
-          tablePage
-        ) {
-          e.preventDefault();
-          if (tablePage.rows.length > 0 && tablePage.columns.length > 0) {
-            setSelBox({
-              r1: 0,
-              c1: 0,
-              r2: tablePage.rows.length - 1,
-              c2: tablePage.columns.length - 1,
-            });
-          }
-        } else if (
-          (e.metaKey || e.ctrlKey) &&
-          e.key.toLowerCase() === "c" &&
-          selBox
-        ) {
-          e.preventDefault();
-          void copySelectionToClipboard(false);
-        } else if (
-          (e.metaKey || e.ctrlKey) &&
-          e.key.toLowerCase() === "v" &&
-          tablePage?.canInsert
-        ) {
-          setShowPasteModal(true);
-        }
-      }}
     >
-      {/* Table Sub-Toolbar */}
-      <div
-        className="fs-pane-bar"
-        style={{ height: 34, minHeight: 34, background: "var(--fs-surface)" }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-          <TableIcon size={13} color="var(--fs-accent)" />
-          <strong style={{ fontSize: 12 }}>{activeObject.name}</strong>
+      <DatabaseTableToolbar
+        activeObject={activeObject}
+        tablePage={tablePage}
+        selectedCellCount={selectedCellCoords.length}
+        showFilterBar={showFilterBar}
+        setShowFilterBar={setShowFilterBar}
+        openBatchEditModal={openBatchEditModal}
+        copySelectionToClipboard={copySelectionToClipboard}
+        openPasteFromClipboardModal={openPasteFromClipboardModal}
+        openTableMaint={openTableMaint}
+        loadActiveTablePage={loadActiveTablePage}
+      />
 
-          {selectedCellCoords.length > 1 &&
-            tablePage &&
-            tablePage.snapshotId !== 0 && (
-              <button
-                type="button"
-                className="fs-btn fs-btn-primary compact"
-                onClick={openBatchEditModal}
-              >
-                <Edit3 size={11} />{" "}
-                {t("db.batchEditCells", selectedCellCoords.length)}
-              </button>
-            )}
-
-          {selectedCellCoords.length > 0 && (
-            <button
-              type="button"
-              className="fs-btn compact"
-              onClick={() => void copySelectionToClipboard(true)}
-            >
-              <Copy size={11} /> {t("db.copySelectedTsv")}
-            </button>
-          )}
-
-          {tablePage?.canInsert && (
-            <button
-              type="button"
-              className="fs-btn compact"
-              onClick={() => void openPasteFromClipboardModal()}
-            >
-              <ClipboardPaste size={11} /> {t("db.pasteRows")}
-            </button>
-          )}
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <WorkbenchMenuButton
-            ariaLabel={t("表结构与维护")}
-            align="right"
-            className="fs-btn compact"
-            items={[
-              {
-                label: t("新增字段…"),
-                icon: <Plus size={11} />,
-                onClick: () => openTableMaint("addColumn"),
-              },
-              {
-                label: t("重命名表…"),
-                icon: <Edit3 size={11} />,
-                separatorBefore: true,
-                onClick: () => openTableMaint("renameTable"),
-              },
-              {
-                label: t("复制数据表…"),
-                icon: <Copy size={11} />,
-                onClick: () => openTableMaint("duplicateTable"),
-              },
-              {
-                label: t("清空表数据…"),
-                icon: <AlertTriangle size={11} />,
-                danger: true,
-                separatorBefore: true,
-                onClick: () => openTableMaint("truncateTable"),
-              },
-              {
-                label: t("删除表…"),
-                icon: <Trash2 size={11} />,
-                danger: true,
-                onClick: () => openTableMaint("dropTable"),
-              },
-            ]}
-          >
-            <span>{t("表维护")}</span>
-            <ChevronDown size={10} />
-          </WorkbenchMenuButton>
-
-          <button
-            type="button"
-            className={`fs-btn compact ${
-              showFilterBar ? "fs-btn-primary" : ""
-            }`}
-            onClick={() => setShowFilterBar((v) => !v)}
-          >
-            <Filter size={11} /> {t("db.filterAndSort")}
-          </button>
-
-          <button
-            type="button"
-            className="fs-btn-icon sm"
-            title={t("db.refresh")}
-            onClick={() => void loadActiveTablePage()}
-          >
-            <RefreshCw size={12} />
-          </button>
-        </div>
-      </div>
-
-      {/* 1:1 DatabaseRulesEditor (DatabaseTableBrowser.swift:287-360) */}
       {showFilterBar && tablePage && (
         <DatabaseRulesEditor
           tablePage={tablePage}
@@ -280,8 +259,85 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
 
       {pageLoading && <div className="fs-activity-line" />}
 
-      {/* Data Grid Table */}
-      <div className="fs-grid-container">
+      <div
+        ref={gridContainerRef}
+        className="fs-grid-container"
+        tabIndex={0}
+        style={{ outline: "none" }}
+        onKeyDown={(e) => {
+          if (inlineEdit) return;
+          const targetTag = (e.target as HTMLElement | null)?.tagName;
+          if (targetTag === "INPUT" || targetTag === "TEXTAREA") return;
+          if (!tablePage || tablePage.columns.length === 0) return;
+
+          const rowCount = tablePage.rows.length;
+          const colCount = tablePage.columns.length;
+
+          if (
+            (e.metaKey || e.ctrlKey) &&
+            e.key.toLowerCase() === "a" &&
+            rowCount > 0
+          ) {
+            e.preventDefault();
+            setSelBox({ r1: 0, c1: 0, r2: rowCount - 1, c2: colCount - 1 });
+          } else if (
+            (e.metaKey || e.ctrlKey) &&
+            e.key.toLowerCase() === "c" &&
+            selBox
+          ) {
+            e.preventDefault();
+            void copySelectionToClipboard(e.shiftKey);
+          } else if (
+            (e.metaKey || e.ctrlKey) &&
+            e.key.toLowerCase() === "v" &&
+            tablePage.canInsert
+          ) {
+            e.preventDefault();
+            void openPasteFromClipboardModal();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            if (inlineRowDraft) setInlineRowDraft(null);
+            else setSelBox(null);
+            setGridCtxMenu(null);
+            setHeaderCtxMenu(null);
+          } else if (
+            ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(
+              e.key
+            ) &&
+            rowCount > 0
+          ) {
+            e.preventDefault();
+            const dr =
+              e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+            const dc =
+              e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+            if (!selBox) {
+              setSelBox({ r1: 0, c1: 0, r2: 0, c2: 0 });
+              scrollCellIntoView(0, 0);
+              return;
+            }
+            const nextR = Math.max(0, Math.min(rowCount - 1, selBox.r2 + dr));
+            const nextC = Math.max(0, Math.min(colCount - 1, selBox.c2 + dc));
+            if (e.shiftKey) {
+              setSelBox({ ...selBox, r2: nextR, c2: nextC });
+            } else {
+              setSelBox({ r1: nextR, c1: nextC, r2: nextR, c2: nextC });
+            }
+            scrollCellIntoView(nextR, nextC);
+          } else if (e.key === "Enter" && selBox) {
+            e.preventDefault();
+            if (selectedCellCoords.length > 1 && tablePage.snapshotId !== 0) {
+              openBatchEditModal();
+            } else if (selectedCellCoords.length === 1) {
+              const { r, c } = selectedCellCoords[0];
+              const tdEl = gridContainerRef.current?.querySelector(
+                `td[data-grid-cell="${r}-${c}"]`
+              ) as HTMLElement | null;
+              openCellEditor(r, c, false, tdEl);
+            }
+          }
+        }}
+      >
         {!tablePage || tablePage.rows.length === 0 ? (
           <div
             style={{
@@ -299,9 +355,19 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                 <th className="fs-rownum-hdr">#</th>
                 {tablePage.columns.map((colName, cIdx) => {
                   const activeSort = sorts.find((s) => s.column === cIdx);
+                  const w = colWidths[cIdx] ?? sampledWidths[cIdx] ?? 136;
                   return (
                     <th
                       key={cIdx}
+                      style={{
+                        width: w,
+                        minWidth: w,
+                        maxWidth: w,
+                        position: "sticky",
+                        paddingRight: 16,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
                       onClick={() => {
                         const nextSorts: DbSortRule[] = !activeSort
                           ? [{ column: cIdx, ascending: true }]
@@ -311,9 +377,63 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                         setSorts(nextSorts);
                         setTimeout(() => void loadActiveTablePage(), 0);
                       }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setGridCtxMenu(null);
+                        setHeaderCtxMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          colIdx: cIdx,
+                        });
+                      }}
                     >
-                      {colName}{" "}
-                      {activeSort ? (activeSort.ascending ? "▲" : "▼") : ""}
+                      <span>
+                        {colName}{" "}
+                        {activeSort ? (activeSort.ascending ? "▲" : "▼") : ""}
+                      </span>
+                      <span
+                        title={t("拖动调整列宽，双击重置")}
+                        onClick={(ev) => ev.stopPropagation()}
+                        onDoubleClick={(ev) => {
+                          ev.stopPropagation();
+                          setColWidths((prev) => {
+                            const next = { ...prev };
+                            delete next[cIdx];
+                            return next;
+                          });
+                        }}
+                        onMouseDown={(ev) => {
+                          ev.stopPropagation();
+                          ev.preventDefault();
+                          const startX = ev.clientX;
+                          const startW = w;
+                          const onMove = (me: MouseEvent) => {
+                            const nw = Math.max(
+                              64,
+                              Math.min(680, startW + (me.clientX - startX))
+                            );
+                            setColWidths((prev) => ({
+                              ...prev,
+                              [cIdx]: nw,
+                            }));
+                          };
+                          const onUp = () => {
+                            window.removeEventListener("mousemove", onMove);
+                            window.removeEventListener("mouseup", onUp);
+                          };
+                          window.addEventListener("mousemove", onMove);
+                          window.addEventListener("mouseup", onUp);
+                        }}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          right: 0,
+                          bottom: 0,
+                          width: 5,
+                          cursor: "col-resize",
+                        }}
+                      />
                     </th>
                   );
                 })}
@@ -324,18 +444,28 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                 <tr key={rIdx}>
                   <td
                     className="fs-rownum"
-                    onClick={() =>
-                      setSelBox({
-                        r1: rIdx,
-                        c1: 0,
-                        r2: rIdx,
-                        c2: Math.max(0, tablePage.columns.length - 1),
-                      })
-                    }
+                    onClick={(e) => {
+                      if (e.shiftKey && selBox) {
+                        setSelBox({
+                          ...selBox,
+                          r2: rIdx,
+                          c2: Math.max(0, tablePage.columns.length - 1),
+                        });
+                      } else {
+                        setSelBox({
+                          r1: rIdx,
+                          c1: 0,
+                          r2: rIdx,
+                          c2: Math.max(0, tablePage.columns.length - 1),
+                        });
+                      }
+                      gridContainerRef.current?.focus();
+                    }}
                   >
                     {pageOffset + rIdx + 1}
                   </td>
                   {row.map((cell, cIdx) => {
+                    const w = colWidths[cIdx] ?? sampledWidths[cIdx] ?? 136;
                     const isSelected =
                       normalizedBox != null &&
                       rIdx >= normalizedBox.minR &&
@@ -344,12 +474,12 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                       cIdx <= normalizedBox.maxC;
                     const isEditing =
                       inlineEdit?.r === rIdx && inlineEdit?.c === cIdx;
-                    const canEditCell =
-                      tablePage.editableCells[rIdx]?.[cIdx] ?? false;
 
                     return (
                       <td
                         key={cIdx}
+                        data-grid-cell={`${rIdx}-${cIdx}`}
+                        style={{ width: w, minWidth: w, maxWidth: w }}
                         className={`${isSelected ? "selected" : ""} ${
                           cell.kind === 2
                             ? "null-cell"
@@ -358,7 +488,7 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                             : ""
                         }`}
                         onMouseDown={(e) => {
-                          if (e.button !== 0) return;
+                          if (e.button !== 0 || isEditing) return;
                           if (e.shiftKey && selBox) {
                             setSelBox({ ...selBox, r2: rIdx, c2: cIdx });
                           } else {
@@ -370,14 +500,16 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                             });
                             setIsDraggingSel(true);
                           }
+                          gridContainerRef.current?.focus();
                         }}
                         onMouseEnter={() => {
-                          if (isDraggingSel && selBox) {
+                          if (isDraggingSel && selBox && !inlineEdit) {
                             setSelBox({ ...selBox, r2: rIdx, c2: cIdx });
                           }
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault();
+                          setHeaderCtxMenu(null);
                           if (!isSelected) {
                             setSelBox({
                               r1: rIdx,
@@ -386,53 +518,27 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                               c2: cIdx,
                             });
                           }
-                          setGridCtxMenu({ x: e.clientX, y: e.clientY });
+                          setGridCtxMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            r: rIdx,
+                            c: cIdx,
+                          });
                         }}
-                        onDoubleClick={() => {
-                          if (canEditCell) {
-                            setInlineEdit({
-                              r: rIdx,
-                              c: cIdx,
-                              val: cell.kind === 2 ? "" : cell.value,
-                            });
-                          }
+                        onDoubleClick={(e) => {
+                          openCellEditor(rIdx, cIdx, false, e.currentTarget);
                         }}
                       >
-                        {isEditing ? (
-                          <input
-                            className="fs-input fs-mono"
-                            style={{ height: 22, padding: "1px 4px" }}
-                            autoFocus
-                            value={inlineEdit.val}
-                            onChange={(e) =>
-                              setInlineEdit({
-                                ...inlineEdit,
-                                val: e.target.value,
-                              })
-                            }
-                            onBlur={() => setInlineEdit(null)}
-                            onKeyDown={async (e) => {
-                              if (e.key === "Escape") {
-                                setInlineEdit(null);
-                              } else if (e.key === "Enter") {
-                                e.preventDefault();
-                                try {
-                                  await Backend.dbMutateCell({
-                                    sessionId: session.sessionId,
-                                    snapshotId: tablePage.snapshotId,
-                                    rowIndex: rIdx,
-                                    colIndex: cIdx,
-                                    isNull: false,
-                                    value: inlineEdit.val,
-                                    apply: true,
-                                  });
-                                  setInlineEdit(null);
-                                  await loadActiveTablePage();
-                                } catch (err) {
-                                  onStatusMessage(String(err));
-                                }
-                              }
-                            }}
+                        {isEditing && inlineEdit ? (
+                          <DatabaseCellEditorPopover
+                            inlineEdit={inlineEdit}
+                            setInlineEdit={setInlineEdit}
+                            colName={tablePage.columns[cIdx] ?? `col_${cIdx}`}
+                            colInfo={tableColumns.find(
+                              (col) => col.name === tablePage.columns[cIdx]
+                            )}
+                            rowDisplayNum={pageOffset + rIdx + 1}
+                            onCommit={commitCellEdit}
                           />
                         ) : cell.kind === 2 ? (
                           "NULL"
@@ -449,7 +555,6 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
         )}
       </div>
 
-      {/* 1:1 Inline Row Insert / Delete Draft Bar (DatabaseTableBrowser.swift:167-262) */}
       {inlineRowDraft && tablePage && (
         <DatabaseInlineRowDraftBar
           session={session}
@@ -471,100 +576,30 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
         setPageSize={setPageSize}
         showExecutedSql={showExecutedSql}
         setShowExecutedSql={setShowExecutedSql}
+        selectedCellCount={selectedCellCoords.length}
         selectedRowIndices={selectedRowIndices}
+        onStartInsertRowDraft={onStartInsertRowDraft}
         setInlineRowDraft={setInlineRowDraft}
+        openBatchEditModal={openBatchEditModal}
+        openPasteFromClipboardModal={openPasteFromClipboardModal}
       />
-    </div>
-  );
-};
 
-export interface DatabaseGridContextMenuProps {
-  gridCtxMenu: { x: number; y: number };
-  tablePage: DbTablePage;
-  selectedCellCoords: { r: number; c: number }[];
-  selectedRowIndices: number[];
-  openBatchEditModal: () => void;
-  copySelectionToClipboard: (includeHeader?: boolean) => Promise<void>;
-  openPasteFromClipboardModal: () => Promise<void>;
-  setInlineRowDraft: (next: InlineRowDraftState | null) => void;
-  setGridCtxMenu: (pos: { x: number; y: number } | null) => void;
-}
-
-export const DatabaseGridContextMenu: React.FC<
-  DatabaseGridContextMenuProps
-> = ({
-  gridCtxMenu,
-  tablePage,
-  selectedCellCoords,
-  selectedRowIndices,
-  openBatchEditModal,
-  copySelectionToClipboard,
-  openPasteFromClipboardModal,
-  setInlineRowDraft,
-  setGridCtxMenu,
-}) => {
-  const { t } = useI18n();
-
-  return (
-    <div
-      className="fs-ctx-menu"
-      style={{ left: gridCtxMenu.x, top: gridCtxMenu.y }}
-      onClick={(e) => e.stopPropagation()}
-    >
-      {selectedCellCoords.length > 0 && tablePage.snapshotId !== 0 && (
-        <button
-          type="button"
-          className="fs-ctx-item"
-          onClick={() => {
-            openBatchEditModal();
-            setGridCtxMenu(null);
-          }}
-        >
-          <span>{t("db.batchEditCells", selectedCellCoords.length)}</span>
-        </button>
-      )}
-      <button
-        type="button"
-        className="fs-ctx-item"
-        onClick={() => {
-          void copySelectionToClipboard(true);
-          setGridCtxMenu(null);
-        }}
-      >
-        <span>{t("db.copySelectedTsv")}</span>
-      </button>
-      {tablePage.canInsert && (
-        <button
-          type="button"
-          className="fs-ctx-item"
-          onClick={async () => {
-            await openPasteFromClipboardModal();
-            setGridCtxMenu(null);
-          }}
-        >
-          <span>{t("db.pasteRows")}</span>
-        </button>
-      )}
-      {selectedRowIndices.length > 0 && tablePage.snapshotId !== 0 && (
-        <>
-          <div className="fs-ctx-sep" />
-          <button
-            type="button"
-            className="fs-ctx-item danger"
-            onClick={() => {
-              setInlineRowDraft({
-                kind: "delete",
-                rowIndices: selectedRowIndices,
-                previewSql: null,
-              });
-              setGridCtxMenu(null);
-            }}
-          >
-            <span>
-              {`${t("删除所选")} ${selectedRowIndices.length} ${t("行")}…`}
-            </span>
-          </button>
-        </>
+      {headerCtxMenu && tablePage && (
+        <DatabaseColumnHeaderContextMenu
+          menu={headerCtxMenu}
+          onClose={() => setHeaderCtxMenu(null)}
+          activeObject={activeObject}
+          tablePage={tablePage}
+          sorts={sorts}
+          setSorts={setSorts}
+          filters={filters}
+          setFilters={setFilters}
+          setShowFilterBar={setShowFilterBar}
+          setPageOffset={setPageOffset}
+          loadActiveTablePage={loadActiveTablePage}
+          openTableMaint={openTableMaint}
+          onStatusMessage={onStatusMessage}
+        />
       )}
     </div>
   );

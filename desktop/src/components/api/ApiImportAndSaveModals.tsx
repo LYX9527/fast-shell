@@ -1,6 +1,6 @@
 import React from "react";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, ShieldAlert } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type {
   ApiCollectionModel,
@@ -11,6 +11,7 @@ import { WorkbenchCheckbox, WorkbenchDropdown } from "../WorkbenchChrome";
 import {
   ApiSheetFrame,
   flattenCollectionChoices,
+  isSensitiveHeaderName,
   type PastePreviewModel,
   type PasteSheetState,
   type SaveModalState,
@@ -24,7 +25,10 @@ export const ApiImportAndSaveModals: React.FC<{
   saveModal: SaveModalState | null;
   setSaveModal: React.Dispatch<React.SetStateAction<SaveModalState | null>>;
   onParsePasteInput: (rawText: string, fromFile?: boolean) => Promise<void>;
-  onAcceptPastePreview: (preview: PastePreviewModel) => void;
+  onAcceptPastePreview: (
+    preview: PastePreviewModel,
+    keepSensitiveHeaders: boolean
+  ) => void;
   onUpdateRequest: (next: ApiRequestModel) => void;
   onUpdateLibrary: (next: ApiLibraryState) => void;
   onToast: (msg: string) => void;
@@ -53,7 +57,7 @@ export const ApiImportAndSaveModals: React.FC<{
             pasteSheet.fromFile
               ? t("请核对集合预览。确认后保存到本机，不会发送任何请求。")
               : t(
-                  "在浏览器网络面板复制为 cURL，或粘贴 Postman Collection v2.1 JSON。导入不会执行命令或发送请求。"
+                  "在浏览器网络面板复制为 cURL、PowerShell (Invoke-WebRequest / irm)，或粘贴 Postman Collection v2.1 JSON。导入不会执行命令或发送请求。"
                 )
           }
           width={530}
@@ -82,7 +86,12 @@ export const ApiImportAndSaveModals: React.FC<{
                   )}
                   <button
                     className="fs-btn fs-btn-primary"
-                    onClick={() => onAcceptPastePreview(pasteSheet.preview!)}
+                    onClick={() =>
+                      onAcceptPastePreview(
+                        pasteSheet.preview!,
+                        pasteSheet.keepSensitiveHeaders
+                      )
+                    }
                   >
                     {pasteSheet.preview.isCollection
                       ? t("导入集合")
@@ -138,11 +147,77 @@ export const ApiImportAndSaveModals: React.FC<{
                   justifyContent: "space-between",
                 }}
               >
-                <strong>{pasteSheet.preview.collectionName}</strong>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <strong>{pasteSheet.preview.collectionName}</strong>
+                  <span
+                    className="fs-mono"
+                    style={{
+                      fontSize: 10,
+                      padding: "1px 5px",
+                      borderRadius: 3,
+                      background: "var(--fs-selected)",
+                      color: "var(--fs-accent)",
+                    }}
+                  >
+                    {pasteSheet.preview.sourceKind === "powershell"
+                      ? "PowerShell"
+                      : pasteSheet.preview.sourceKind === "postman"
+                      ? "Postman v2.1"
+                      : "cURL"}
+                  </span>
+                </div>
                 <span style={{ color: "var(--fs-muted)", fontSize: 11.5 }}>
                   {pasteSheet.preview.requests.length} {t("个请求")}
                 </span>
               </div>
+
+              {pasteSheet.preview.warnings.map((w, wi) => (
+                <div
+                  key={wi}
+                  style={{ fontSize: 11, color: "var(--fs-muted)" }}
+                >
+                  {t(w)}
+                </div>
+              ))}
+
+              {pasteSheet.preview.hasSensitiveHeaders && (
+                <div
+                  style={{
+                    padding: 8,
+                    borderRadius: 5,
+                    background: "var(--fs-listing)",
+                    border: "1px solid var(--fs-track)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      fontSize: 11.5,
+                      color: "var(--fs-warning)",
+                      fontWeight: 500,
+                    }}
+                  >
+                    <ShieldAlert size={13} style={{ flexShrink: 0 }} />
+                    <span>
+                      {t(
+                        "检测到敏感请求头（Authorization / Cookie / API Key）。确认勾选后才会保留原始凭据值。"
+                      )}
+                    </span>
+                  </div>
+                  <WorkbenchCheckbox
+                    checked={pasteSheet.keepSensitiveHeaders}
+                    onChange={(keepSensitiveHeaders) =>
+                      setPasteSheet({ ...pasteSheet, keepSensitiveHeaders })
+                    }
+                    label={t("保留敏感请求头原始凭据值")}
+                  />
+                </div>
+              )}
 
               {pasteSheet.preview.isCollection &&
                 pasteSheet.preview.requests.length > 0 && (
@@ -167,26 +242,19 @@ export const ApiImportAndSaveModals: React.FC<{
                   </div>
                 )}
 
-              {pasteSheet.preview.isCurl &&
+              {!pasteSheet.preview.isCollection &&
                 pasteSheet.preview.requests[0] &&
                 pasteSheet.preview.requests[0].headers.length > 0 && (
-                  <>
-                    <WorkbenchCheckbox
-                      checked={pasteSheet.revealHeaders}
-                      onChange={(revealHeaders) =>
-                        setPasteSheet({ ...pasteSheet, revealHeaders })
-                      }
-                      label={t(
-                        "显示 %@ 条请求头的原始值",
-                        pasteSheet.preview.requests[0].headers.length
-                      )}
-                    />
-                    <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-                      {t(
-                        "请求头已保留在草稿中，其中可能包含凭据。请在发送或复制前检查。"
-                      )}
-                    </div>
-                  </>
+                  <WorkbenchCheckbox
+                    checked={pasteSheet.revealHeaders}
+                    onChange={(revealHeaders) =>
+                      setPasteSheet({ ...pasteSheet, revealHeaders })
+                    }
+                    label={t(
+                      "显示 %@ 条请求头的原始值",
+                      pasteSheet.preview.requests[0].headers.length
+                    )}
+                  />
                 )}
 
               <div
@@ -225,23 +293,36 @@ export const ApiImportAndSaveModals: React.FC<{
                     </span>
                   </div>
                 ))}
-                {pasteSheet.preview.isCurl &&
-                  pasteSheet.preview.requests[0]?.headers.map((hdr) => (
-                    <div
-                      key={hdr.id}
-                      style={{ display: "flex", gap: 6, fontSize: 11.5 }}
-                    >
-                      <strong>{hdr.key}</strong>
-                      {pasteSheet.revealHeaders && (
-                        <span
-                          className="fs-mono"
-                          style={{ color: "var(--fs-muted)" }}
+                {!pasteSheet.preview.isCollection &&
+                  pasteSheet.preview.requests[0]?.headers.map((hdr) => {
+                    const sensitive = isSensitiveHeaderName(hdr.key);
+                    return (
+                      <div
+                        key={hdr.id}
+                        style={{ display: "flex", gap: 6, fontSize: 11.5 }}
+                      >
+                        <strong
+                          style={{
+                            color: sensitive
+                              ? "var(--fs-warning)"
+                              : "var(--fs-ink)",
+                          }}
                         >
-                          {hdr.value}
-                        </span>
-                      )}
-                    </div>
-                  ))}
+                          {hdr.key}
+                        </strong>
+                        {pasteSheet.revealHeaders && (
+                          <span
+                            className="fs-mono"
+                            style={{ color: "var(--fs-muted)" }}
+                          >
+                            {sensitive && !pasteSheet.keepSensitiveHeaders
+                              ? "<REDACTED>"
+                              : hdr.value}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
             </>
           ) : (
@@ -249,7 +330,9 @@ export const ApiImportAndSaveModals: React.FC<{
               autoFocus
               className="fs-textarea fs-mono"
               style={{ height: 165 }}
-              placeholder={t("粘贴命令或集合 JSON")}
+              placeholder={t(
+                "粘贴 cURL、PowerShell (Invoke-WebRequest / irm) 或 Postman v2.1 JSON"
+              )}
               value={pasteSheet.text}
               onChange={(e) =>
                 setPasteSheet({ ...pasteSheet, text: e.target.value })

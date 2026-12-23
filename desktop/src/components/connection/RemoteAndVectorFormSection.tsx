@@ -10,6 +10,7 @@ import {
   WorkbenchDisclosure,
   WorkbenchDropdown,
 } from "../WorkbenchChrome";
+import { ConnectionModalFooter } from "./ConnectionModalFooter";
 import {
   type ConnectionFormSharedProps,
   renderConnectionFeedback,
@@ -22,20 +23,19 @@ import {
    EDITOR 3: 1:1 RDPProfileEditor (width: 440px)
    WorkbenchConnectionEditors.swift:189-399
    ========================================================================== */
-export const RdpFormSection: React.FC<ConnectionFormSharedProps> = ({
-  initial,
-  draft,
-  setDraft,
-  setOpt,
-  advanced,
-  setAdvanced,
-  busy,
-  feedback,
-  groupChoices,
-  onSwitchKind,
-  onClose,
-  onSubmit,
-}) => {
+export const RdpFormSection: React.FC<ConnectionFormSharedProps> = (shared) => {
+  const {
+    initial,
+    draft,
+    setDraft,
+    setOpt,
+    advanced,
+    setAdvanced,
+    busy,
+    feedback,
+    groupChoices,
+    onSwitchKind,
+  } = shared;
   const { t } = useI18n();
   const strictCa = draft.tlsMode === "verify";
   const switchKindBtn = renderSwitchKindButton(
@@ -46,7 +46,7 @@ export const RdpFormSection: React.FC<ConnectionFormSharedProps> = ({
   );
 
   return (
-    <div className="fs-modal-backdrop" onClick={onClose}>
+    <div className="fs-modal-backdrop">
       <div
         className="fs-modal"
         style={{
@@ -229,31 +229,7 @@ export const RdpFormSection: React.FC<ConnectionFormSharedProps> = ({
 
         {renderConnectionFeedback(feedback)}
 
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            gap: 8,
-            paddingTop: 2,
-          }}
-        >
-          <button
-            type="button"
-            className="fs-btn"
-            disabled={busy}
-            onClick={onClose}
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            type="button"
-            className="fs-btn fs-btn-primary"
-            disabled={busy}
-            onClick={() => void onSubmit()}
-          >
-            {t("保存连接")}
-          </button>
-        </div>
+        <ConnectionModalFooter shared={shared} t={t} />
       </div>
     </div>
   );
@@ -263,25 +239,26 @@ export const RdpFormSection: React.FC<ConnectionFormSharedProps> = ({
    EDITOR 5: 1:1 VectorDBConnectionDialog (width: 452px, all 5 engines!)
    VectorDBConnectionDialog.swift:7-334
    ========================================================================== */
-export const VectorDbFormSection: React.FC<ConnectionFormSharedProps> = ({
-  initial,
-  draft,
-  setDraft,
-  setOpt,
-  password,
-  setPassword,
-  rememberSecret,
-  setRememberSecret,
-  advanced,
-  setAdvanced,
-  busy,
-  feedback,
-  setFeedback,
-  groupChoices,
-  onSwitchKind,
-  onClose,
-  onSubmit,
-}) => {
+export const VectorDbFormSection: React.FC<ConnectionFormSharedProps> = (
+  shared
+) => {
+  const {
+    initial,
+    draft,
+    setDraft,
+    setOpt,
+    password,
+    setPassword,
+    rememberSecret,
+    setRememberSecret,
+    advanced,
+    setAdvanced,
+    busy,
+    feedback,
+    groupChoices,
+    onSwitchKind,
+    onTestVectorDb,
+  } = shared;
   const { t } = useI18n();
   const switchKindBtn = renderSwitchKindButton(
     initial,
@@ -319,7 +296,7 @@ export const VectorDbFormSection: React.FC<ConnectionFormSharedProps> = ({
   };
 
   return (
-    <div className="fs-modal-backdrop" onClick={onClose}>
+    <div className="fs-modal-backdrop">
       <div
         className="fs-modal"
         style={{
@@ -576,45 +553,16 @@ export const VectorDbFormSection: React.FC<ConnectionFormSharedProps> = ({
         </div>
 
         {renderConnectionFeedback(feedback)}
+        {busy && <div className="fs-activity-line" />}
 
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            gap: 8,
-            paddingTop: 2,
+        <ConnectionModalFooter
+          shared={shared}
+          t={t}
+          testAction={{
+            disabled: !draft.host.trim(),
+            onTest: () => void onTestVectorDb(),
           }}
-        >
-          <button
-            type="button"
-            className="fs-btn"
-            disabled={busy || !draft.host.trim()}
-            onClick={() =>
-              setFeedback({
-                ok: true,
-                text: `${t("连接配置格式有效")} (${draft.host}:${draft.port})`,
-              })
-            }
-          >
-            {t("测试连接")}
-          </button>
-          <button
-            type="button"
-            className="fs-btn"
-            disabled={busy}
-            onClick={onClose}
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            type="button"
-            className="fs-btn fs-btn-primary"
-            disabled={busy}
-            onClick={() => void onSubmit()}
-          >
-            {t("保存连接")}
-          </button>
-        </div>
+        />
       </div>
     </div>
   );

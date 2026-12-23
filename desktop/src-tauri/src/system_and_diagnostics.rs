@@ -1,0 +1,579 @@
+//! System utilities, Navicat 12/15+ `.ncx` AES-128-CBC decryption, rotating
+//! local diagnostics ledger (`Diagnostics-v1`), terminal command audit store
+//! (`TerminalCommandAudit-v1`), and GitHub Releases software update checker.
+
+use crate::plugin_manager::APP_VERSION;
+use crate::vault::app_data_root;
+use aes::Aes128;
+use cbc::Decryptor;
+use cipher::{BlockModeDecrypt, KeyIvInit};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+type Aes128CbcDec = Decryptor<Aes128>;
+
+const DIAG_MAX_BYTES: u64 = 50_000_000;
+const DIAG_SEGMENT_CAP: u64 = 5_000_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemEnvironmentInfo {
+    pub settings_path: String,
+    pub settings_exists: bool,
+    pub settings_size_bytes: u64,
+    pub available_shells: Vec<String>,
+    pub monospace_fonts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticsStatusInfo {
+    pub used_bytes: u64,
+    pub max_bytes: u64,
+    pub file_count: usize,
+    pub dir_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticsEntry {
+    pub timestamp_ms: u64,
+    pub level: String,
+    pub category: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalAuditRecord {
+    pub id: String,
+    pub timestamp_ms: u64,
+    pub scope: String,
+    pub command: String,
+    pub purpose: String,
+    /// "allow" | "ask" | "deny"
+    pub decision: String,
+    pub risk: String,
+    pub user_choice: String,
+    pub exit_code: Option<i32>,
+    pub stdout_preview: String,
+    pub stderr_preview: String,
+    pub elapsed_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubReleaseEntry {
+    pub tag_name: String,
+    pub version: String,
+    pub name: String,
+    pub published_at: String,
+    pub html_url: String,
+    pub body: String,
+    pub prerelease: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftwareUpdateStatus {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub page: u32,
+    pub has_more: bool,
+    pub releases: Vec<GithubReleaseEntry>,
+}
+
+/// Decrypts a Navicat 12/15+ `.ncx` hex password (`AES-128-CBC` with standard
+/// export key `libcckeylibcckey` and IV `libcciv libcciv `, enforcing strict PKCS#7).
+pub fn decrypt_navicat_ncx_password(hex_str: &str) -> Option<String> {
+    let hex = hex_str.trim();
+    if hex.is_empty() || hex.len() > 544 || hex.len() % 32 != 0 {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(hex.len() / 2);
+    let bytes = hex.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let hi = decode_hex_nibble(bytes[i])?;
+        let lo = decode_hex_nibble(bytes[i + 1])?;
+        buf.push((hi << 4) | lo);
+        i += 2;
+    }
+
+    let key = b"libcckeylibcckey";
+    let iv = b"libcciv libcciv ";
+    let decryptor = Aes128CbcDec::new(key.into(), iv.into());
+    // Perform raw block decrypt and validate strict PKCS#7 manually just like NavicatConfigImport.swift
+    let mut plain = buf;
+    decryptor
+        .decrypt_padded::<cipher::block_padding::NoPadding>(&mut plain)
+        .ok()?;
+    let pad = *plain.last()? as usize;
+    if !(1..=16).contains(&pad) || plain.len() < pad {
+        return None;
+    }
+    if !plain[plain.len() - pad..].iter().all(|&b| b as usize == pad) {
+        return None;
+    }
+    let content = &plain[..plain.len() - pad];
+    if content.is_empty() || content.len() > 256 || content.contains(&0) {
+        return None;
+    }
+    std::str::from_utf8(content).ok().map(str::to_owned)
+}
+
+fn decode_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+pub fn get_system_environment_info() -> SystemEnvironmentInfo {
+    let settings_file = app_data_root().join("desktop_settings.json");
+    let meta = fs::metadata(&settings_file).ok();
+    let mut shells = Vec::new();
+    #[cfg(windows)]
+    {
+        let candidates = [
+            "pwsh.exe",
+            "powershell.exe",
+            "cmd.exe",
+            "wsl.exe",
+            r"C:\Program Files\Git\bin\bash.exe",
+        ];
+        for c in candidates {
+            if c.contains('\\') {
+                if PathBuf::from(c).exists() {
+                    shells.push(c.to_string());
+                }
+            } else if which_in_path(c) {
+                shells.push(c.to_string());
+            }
+        }
+        if shells.is_empty() {
+            shells.push("powershell.exe".to_string());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        for c in ["/bin/zsh", "/bin/bash", "/opt/homebrew/bin/fish", "/usr/bin/fish", "/bin/sh"] {
+            if PathBuf::from(c).exists() {
+                shells.push(c.to_string());
+            }
+        }
+    }
+
+    let fonts = if cfg!(windows) {
+        vec![
+            "Cascadia Mono".into(),
+            "JetBrains Mono".into(),
+            "Consolas".into(),
+            "Fira Code".into(),
+            "Source Code Pro".into(),
+            "Lucida Console".into(),
+        ]
+    } else {
+        vec![
+            "JetBrains Mono".into(),
+            "SF Mono".into(),
+            "Menlo".into(),
+            "Monaco".into(),
+            "Fira Code".into(),
+        ]
+    };
+
+    SystemEnvironmentInfo {
+        settings_path: settings_file.to_string_lossy().into_owned(),
+        settings_exists: meta.is_some(),
+        settings_size_bytes: meta.map(|m| m.len()).unwrap_or(0),
+        available_shells: shells,
+        monospace_fonts: fonts,
+    }
+}
+
+#[cfg(windows)]
+fn which_in_path(bin_name: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for dir in std::env::split_paths(&path_var) {
+        if dir.join(bin_name).is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn system_open_target(target: &str) -> Result<(), String> {
+    let t = target.trim();
+    if t.is_empty() {
+        return Err("Empty target".into());
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", t]);
+        crate::proc_util::configure_background_std_command(&mut cmd);
+        cmd.spawn().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(t)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(t)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+}
+
+pub fn system_reveal_path(file_path: &str) -> Result<(), String> {
+    let p = PathBuf::from(file_path.trim());
+    if !p.exists() {
+        return Err("File no longer exists on disk".into());
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", p.display()))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .args(["-R", &p.to_string_lossy()])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(parent) = p.parent() {
+            std::process::Command::new("xdg-open")
+                .arg(parent)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+}
+
+// ============================================================================
+// Local Diagnostics Ledger (`Diagnostics-v1/segment-*.jsonl`)
+// ============================================================================
+
+fn diagnostics_dir() -> PathBuf {
+    app_data_root().join("Diagnostics-v1")
+}
+
+pub fn diag_get_status() -> DiagnosticsStatusInfo {
+    let dir = diagnostics_dir();
+    let mut used = 0u64;
+    let mut count = 0usize;
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    used = used.saturating_add(meta.len());
+                    count += 1;
+                }
+            }
+        }
+    }
+    DiagnosticsStatusInfo {
+        used_bytes: used,
+        max_bytes: DIAG_MAX_BYTES,
+        file_count: count,
+        dir_path: dir.to_string_lossy().into_owned(),
+    }
+}
+
+pub fn diag_append_record(category: &str, level: &str, message: &str) -> Result<(), String> {
+    let dir = diagnostics_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let status = diag_get_status();
+    if status.used_bytes >= DIAG_MAX_BYTES {
+        // Prune oldest segment
+        let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+            .collect();
+        files.sort();
+        if let Some(oldest) = files.first() {
+            let _ = fs::remove_file(oldest);
+        }
+    }
+
+    let active_seg = dir.join("segment-current.jsonl");
+    if let Ok(m) = fs::metadata(&active_seg) {
+        if m.len() >= DIAG_SEGMENT_CAP {
+            let rotated = dir.join(format!("segment-{}.jsonl", now_ms()));
+            let _ = fs::rename(&active_seg, rotated);
+        }
+    }
+    let entry = DiagnosticsEntry {
+        timestamp_ms: now_ms(),
+        level: level.to_string(),
+        category: category.to_string(),
+        message: message.to_string(),
+    };
+    let mut line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
+    line.push('\n');
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&active_seg)
+        .map_err(|e| e.to_string())?;
+    f.write_all(line.as_bytes()).map_err(|e| e.to_string())
+}
+
+pub fn diag_preview_records() -> Result<Vec<DiagnosticsEntry>, String> {
+    let dir = diagnostics_dir();
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    files.sort();
+    let mut all = Vec::new();
+    for fp in files.into_iter().rev().take(2) {
+        if let Ok(text) = fs::read_to_string(&fp) {
+            for line in text.lines().rev() {
+                if let Ok(item) = serde_json::from_str::<DiagnosticsEntry>(line) {
+                    all.push(item);
+                    if all.len() >= 100 {
+                        break;
+                    }
+                }
+            }
+        }
+        if all.len() >= 100 {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+pub fn diag_clear_logs() -> Result<DiagnosticsStatusInfo, String> {
+    let dir = diagnostics_dir();
+    if dir.exists() {
+        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+            if entry.path().is_file() {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(diag_get_status())
+}
+
+// ============================================================================
+// Terminal Command Audit Store (`TerminalCommandAudit-v1`)
+// ============================================================================
+
+fn audit_dir() -> PathBuf {
+    app_data_root().join("TerminalCommandAudit-v1")
+}
+
+pub fn audit_append_record(mut record: TerminalAuditRecord) -> Result<(), String> {
+    let dir = audit_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if record.timestamp_ms == 0 {
+        record.timestamp_ms = now_ms();
+    }
+    if record.id.trim().is_empty() {
+        record.id = format!("aud-{}", record.timestamp_ms);
+    }
+    let safe_id: String = record
+        .id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let path = dir.join(format!("{}-{safe_id}.json", record.timestamp_ms));
+    let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+    fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+pub fn audit_search_records(
+    keyword: &str,
+    decision: &str,
+    since_epoch_ms: Option<u64>,
+    limit: usize,
+) -> Result<Vec<TerminalAuditRecord>, String> {
+    let dir = audit_dir();
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let kw = keyword.trim().to_ascii_lowercase();
+    let dec = decision.trim().to_ascii_lowercase();
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    files.reverse();
+
+    let mut out = Vec::new();
+    for fp in files {
+        let Ok(bytes) = fs::read(&fp) else { continue };
+        let Ok(rec) = serde_json::from_slice::<TerminalAuditRecord>(&bytes) else {
+            continue;
+        };
+        if let Some(since) = since_epoch_ms {
+            if rec.timestamp_ms < since {
+                continue;
+            }
+        }
+        if !dec.is_empty() && dec != "all" && rec.decision.to_ascii_lowercase() != dec {
+            continue;
+        }
+        if !kw.is_empty()
+            && !rec.command.to_ascii_lowercase().contains(&kw)
+            && !rec.purpose.to_ascii_lowercase().contains(&kw)
+            && !rec.scope.to_ascii_lowercase().contains(&kw)
+        {
+            continue;
+        }
+        out.push(rec);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+// ============================================================================
+// Software Update Check via GitHub Releases API
+// ============================================================================
+
+pub async fn check_github_software_updates(page: u32) -> Result<SoftwareUpdateStatus, String> {
+    let p = page.max(1);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(format!("FastShell/{APP_VERSION}"))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!(
+        "https://api.github.com/repos/LYX9527/fast-shell/releases?per_page=10&page={p}"
+    );
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach GitHub Releases: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API returned HTTP {}", resp.status()));
+    }
+    let arr: Vec<serde_json::Value> = resp.json().await.map_err(|e| e.to_string())?;
+    let has_more = arr.len() >= 10;
+    let mut releases = Vec::with_capacity(arr.len());
+    for item in arr {
+        if item.get("draft").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
+        let tag = item
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let ver = tag.strip_prefix('v').unwrap_or(&tag).to_string();
+        releases.push(GithubReleaseEntry {
+            tag_name: tag,
+            version: ver,
+            name: item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            published_at: item
+                .get("published_at")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            html_url: item
+                .get("html_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("https://github.com/LYX9527/fast-shell/releases")
+                .to_string(),
+            body: item
+                .get("body")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            prerelease: item
+                .get("prerelease")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        });
+    }
+
+    let latest_stable = releases
+        .iter()
+        .find(|r| !r.prerelease && !r.version.is_empty())
+        .map(|r| r.version.clone())
+        .unwrap_or_else(|| APP_VERSION.to_string());
+    let update_available = compare_semver(&latest_stable, APP_VERSION) > 0;
+
+    Ok(SoftwareUpdateStatus {
+        current_version: APP_VERSION.to_string(),
+        latest_version: latest_stable,
+        update_available,
+        page: p,
+        has_more,
+        releases,
+    })
+}
+
+fn compare_semver(a: &str, b: &str) -> i32 {
+    let parse_parts = |s: &str| -> Vec<u32> {
+        s.split(['.', '-'])
+            .take(3)
+            .map(|p| p.parse::<u32>().unwrap_or(0))
+            .collect()
+    };
+    let pa = parse_parts(a);
+    let pb = parse_parts(b);
+    for idx in 0..3 {
+        let va = pa.get(idx).copied().unwrap_or(0);
+        let vb = pb.get(idx).copied().unwrap_or(0);
+        if va > vb {
+            return 1;
+        }
+        if va < vb {
+            return -1;
+        }
+    }
+    0
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}

@@ -1,24 +1,34 @@
-import React from "react";
-import { Search } from "lucide-react";
+import React, { useRef, useState } from "react";
+import { Pause, Play, Radio, Search } from "lucide-react";
 import { useI18n } from "../../i18n";
-import { WorkbenchCheckbox, WorkbenchDropdown } from "../WorkbenchChrome";
+import {
+  WorkbenchCheckbox,
+  WorkbenchDropdown,
+  WorkbenchSwitch,
+} from "../WorkbenchChrome";
+import { KafkaRecordDetailPane } from "./KafkaRecordDetailPane";
 import type {
   KafkaMsgFilterState,
   KafkaPartitionInfo,
   KafkaRecordItem,
+  KafkaStartMode,
 } from "./ServicePageHeader";
 
 export interface KafkaTopicMessagesViewProps {
   partitions: KafkaPartitionInfo[];
   fetchPartition: string;
   setFetchPartition: (val: string) => void;
-  fetchStart: "earliest" | "latest" | "offset";
-  setFetchStart: (val: "earliest" | "latest" | "offset") => void;
+  fetchStart: KafkaStartMode;
+  setFetchStart: (val: KafkaStartMode) => void;
   fetchOffset: string;
   setFetchOffset: (val: string) => void;
+  fetchTimestampInput: string;
+  setFetchTimestampInput: (val: string) => void;
   fetchMax: string;
   setFetchMax: (val: string) => void;
   fetching: boolean;
+  livePolling: boolean;
+  setLivePolling: (val: boolean) => void;
   fetchTopicMessages: () => Promise<void>;
   showMsgFilterPopover: boolean;
   setShowMsgFilterPopover: React.Dispatch<React.SetStateAction<boolean>>;
@@ -32,6 +42,7 @@ export interface KafkaTopicMessagesViewProps {
   selectedRecordKey: string | null;
   setSelectedRecordKey: (key: string | null) => void;
   inspectedRecord: KafkaRecordItem | null;
+  onStatusMessage: (msg: string) => void;
 }
 
 export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
@@ -42,9 +53,13 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
   setFetchStart,
   fetchOffset,
   setFetchOffset,
+  fetchTimestampInput,
+  setFetchTimestampInput,
   fetchMax,
   setFetchMax,
   fetching,
+  livePolling,
+  setLivePolling,
   fetchTopicMessages,
   showMsgFilterPopover,
   setShowMsgFilterPopover,
@@ -58,12 +73,14 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
   selectedRecordKey,
   setSelectedRecordKey,
   inspectedRecord,
+  onStatusMessage,
 }) => {
   const { t } = useI18n();
+  const [splitFraction, setSplitFraction] = useState(0.46);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
 
   return (
     <>
-      {/* Message Fetch Toolbar (`KafkaWorkbench.swift:320-421`) */}
       <div
         style={{
           display: "flex",
@@ -100,19 +117,18 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
             display: "flex",
             flexDirection: "column",
             gap: 4,
-            width: 118,
+            width: 122,
           }}
         >
           <span style={{ color: "var(--fs-muted)" }}>{t("起点")}</span>
           <WorkbenchDropdown
             ariaLabel={t("读取起点")}
             value={fetchStart}
-            onChange={(v) =>
-              setFetchStart(v as "earliest" | "latest" | "offset")
-            }
+            onChange={(v) => setFetchStart(v as KafkaStartMode)}
             choices={[
               { value: "earliest", label: t("最早消息") },
               { value: "latest", label: t("最新消息") },
+              { value: "time", label: t("按时间") },
               { value: "offset", label: t("指定偏移量") },
             ]}
           />
@@ -132,6 +148,27 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
               className="fs-input fs-mono"
               value={fetchOffset}
               onChange={(e) => setFetchOffset(e.target.value)}
+            />
+          </div>
+        )}
+
+        {fetchStart === "time" && (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+              width: 192,
+            }}
+          >
+            <span style={{ color: "var(--fs-muted)" }}>
+              {t("起始时间 / 毫秒时间戳")}
+            </span>
+            <input
+              type="datetime-local"
+              className="fs-input fs-mono"
+              value={fetchTimestampInput}
+              onChange={(e) => setFetchTimestampInput(e.target.value)}
             />
           </div>
         )}
@@ -156,7 +193,7 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
           style={{
             display: "flex",
             alignItems: "center",
-            gap: 5,
+            gap: 6,
             position: "relative",
           }}
         >
@@ -165,8 +202,23 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
             disabled={fetching}
             onClick={() => void fetchTopicMessages()}
           >
-            {t("开始接收")}
+            <Play size={11} /> {t("开始接收")}
           </button>
+
+          <button
+            type="button"
+            className={`fs-btn compact ${livePolling ? "fs-btn-primary" : ""}`}
+            onClick={() => setLivePolling(!livePolling)}
+          >
+            {livePolling ? <Pause size={11} /> : <Radio size={11} />}
+            <span>{livePolling ? t("暂停") : t("继续接收")}</span>
+          </button>
+
+          <WorkbenchSwitch
+            checked={livePolling}
+            onChange={setLivePolling}
+            label={t("实时轮询")}
+          />
 
           <button
             className="fs-btn compact"
@@ -178,7 +230,6 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
             {msgFilterActive ? t("筛选已启用") : t("筛选")}
           </button>
 
-          {/* 1:1 `筛选消息` Popover (`280px`, `KafkaWorkbench.swift:404-420`) */}
           {showMsgFilterPopover && (
             <div
               onClick={(e) => e.stopPropagation()}
@@ -225,10 +276,7 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
                 placeholder={t("键（可选）")}
                 value={msgFilter.key}
                 onChange={(e) =>
-                  setMsgFilter({
-                    ...msgFilter,
-                    key: e.target.value,
-                  })
+                  setMsgFilter({ ...msgFilter, key: e.target.value })
                 }
               />
               <input
@@ -236,28 +284,15 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
                 placeholder={t("值（可选）")}
                 value={msgFilter.value}
                 onChange={(e) =>
-                  setMsgFilter({
-                    ...msgFilter,
-                    value: e.target.value,
-                  })
+                  setMsgFilter({ ...msgFilter, value: e.target.value })
                 }
               />
-              <div
-                style={{
-                  fontSize: 10.5,
-                  color: "var(--fs-muted)",
-                }}
-              >
+              <div style={{ fontSize: 10.5, color: "var(--fs-muted)" }}>
                 {t(
                   "仅筛选本标签已接收的 UTF-8 消息，区分大小写。填写两项时需同时匹配。"
                 )}
               </div>
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                }}
-              >
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
                 <button
                   className="fs-btn compact"
                   onClick={() =>
@@ -289,20 +324,23 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
         )}
       </div>
 
+      {fetching && <div className="fs-activity-line" />}
       <div className="fs-rule" />
 
-      {/* Split: Left `消息列表` | Right `消息详情` (`KafkaWorkbench.swift:438-530`) */}
       <div
+        ref={splitContainerRef}
         style={{
-          display: "grid",
-          gridTemplateColumns: "1fr 1fr",
-          gap: 12,
+          display: "flex",
           flex: 1,
-          minHeight: 240,
+          minHeight: 280,
+          minWidth: 0,
         }}
       >
         <div
           style={{
+            flex: `0 0 ${Math.round(splitFraction * 100)}%`,
+            minWidth: 190,
+            paddingRight: 8,
             display: "flex",
             flexDirection: "column",
             gap: 7,
@@ -337,12 +375,7 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
             }}
           >
             {filteredRecords.length === 0 ? (
-              <div
-                style={{
-                  padding: 8,
-                  color: "var(--fs-muted)",
-                }}
-              >
+              <div style={{ padding: 8, color: "var(--fs-muted)" }}>
                 {records.length === 0
                   ? t("选择起点后，点击「开始接收」。")
                   : t("没有匹配消息。清除筛选条件可查看当前保留的消息。")}
@@ -351,6 +384,10 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
               filteredRecords.map((rec) => {
                 const rk = `P${rec.partition}/${rec.offset}`;
                 const sel = selectedRecordKey === rk;
+                const valBytes =
+                  rec.value != null
+                    ? new TextEncoder().encode(rec.value).length
+                    : 0;
                 return (
                   <button
                     key={rk}
@@ -361,7 +398,7 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
                       alignItems: "center",
                       gap: 8,
                       padding: "4px 7px",
-                      minHeight: 25,
+                      minHeight: 26,
                       borderRadius: 4,
                       border: "none",
                       background: sel ? "var(--fs-selected)" : "transparent",
@@ -384,6 +421,12 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
                     >
                       {(rec.key ?? rec.value ?? "null").replace(/\s+/g, " ")}
                     </span>
+                    <span
+                      className="fs-mono"
+                      style={{ fontSize: 10, color: "var(--fs-muted)" }}
+                    >
+                      {rec.value == null ? "null" : `${valBytes} B`}
+                    </span>
                   </button>
                 );
               })
@@ -392,109 +435,31 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
         </div>
 
         <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            minHeight: 0,
+          className="fs-pane-divider"
+          onDoubleClick={() => setSplitFraction(0.46)}
+          onMouseDown={(e) => {
+            const startX = e.clientX;
+            const startFrac = splitFraction;
+            const totalW =
+              splitContainerRef.current?.getBoundingClientRect().width || 700;
+            const onMove = (ev: MouseEvent) => {
+              const delta = (ev.clientX - startX) / totalW;
+              setSplitFraction(Math.min(0.75, Math.max(0.24, startFrac + delta)));
+            };
+            const onUp = () => {
+              window.removeEventListener("mousemove", onMove);
+              window.removeEventListener("mouseup", onUp);
+            };
+            window.addEventListener("mousemove", onMove);
+            window.addEventListener("mouseup", onUp);
           }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <strong style={{ fontSize: 13 }}>{t("消息详情")}</strong>
-            {inspectedRecord && (
-              <button
-                className="fs-btn compact"
-                onClick={() => setSelectedRecordKey(null)}
-              >
-                {t("关闭详情")}
-              </button>
-            )}
-          </div>
+        />
 
-          {inspectedRecord ? (
-            <div
-              style={{
-                flex: 1,
-                overflowY: "auto",
-                padding: 10,
-                borderRadius: 5,
-                background: "var(--fs-listing)",
-                display: "flex",
-                flexDirection: "column",
-                gap: 7,
-              }}
-            >
-              <div className="fs-mono">
-                <strong>
-                  P{inspectedRecord.partition} / Offset {inspectedRecord.offset}
-                </strong>
-                {inspectedRecord.timestampMs > 0 && (
-                  <span
-                    style={{
-                      marginLeft: 8,
-                      color: "var(--fs-muted)",
-                    }}
-                  >
-                    {new Date(inspectedRecord.timestampMs).toLocaleString()}
-                  </span>
-                )}
-              </div>
-              <div>
-                <div style={{ color: "var(--fs-muted)" }}>{t("键")}</div>
-                <div className="fs-mono" style={{ userSelect: "text" }}>
-                  {inspectedRecord.key ?? "null"}
-                </div>
-              </div>
-              <div>
-                <div style={{ color: "var(--fs-muted)" }}>{t("值")}</div>
-                <pre
-                  className="fs-mono"
-                  style={{
-                    margin: "4px 0 0",
-                    padding: 8,
-                    borderRadius: 4,
-                    background: "var(--fs-surface)",
-                    border: "1px solid var(--fs-track)",
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                    userSelect: "text",
-                  }}
-                >
-                  {(() => {
-                    if (inspectedRecord.value == null) return "null";
-                    try {
-                      return JSON.stringify(
-                        JSON.parse(inspectedRecord.value),
-                        null,
-                        2
-                      );
-                    } catch {
-                      return inspectedRecord.value;
-                    }
-                  })()}
-                </pre>
-              </div>
-              {inspectedRecord.headers && (
-                <div>
-                  <div style={{ color: "var(--fs-muted)" }}>Headers</div>
-                  <div className="fs-mono" style={{ userSelect: "text" }}>
-                    {inspectedRecord.headers}
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div style={{ color: "var(--fs-muted)" }}>
-              {t("从消息列表选择一条记录，即可查看键、值和消息头。")}
-            </div>
-          )}
-        </div>
+        <KafkaRecordDetailPane
+          inspectedRecord={inspectedRecord}
+          onClose={() => setSelectedRecordKey(null)}
+          onStatusMessage={onStatusMessage}
+        />
       </div>
     </>
   );

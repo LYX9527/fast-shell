@@ -91,6 +91,8 @@ pub struct SftpEntry {
     pub kind: String,
     pub size: Option<u64>,
     pub modified: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +100,8 @@ pub struct SftpEntry {
 pub struct SftpDirListing {
     pub canonical_path: String,
     pub entries: Vec<SftpEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +110,9 @@ pub struct RemoteTextSnapshot {
     pub path: String,
     pub digest: String,
     pub content: String,
+    pub encoding: String,
+    pub line_ending: String,
+    pub byte_length: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,7 +124,37 @@ pub struct ServerMetricsSnapshot {
     pub disk_used_bytes: Option<u64>,
     pub disk_total_bytes: Option<u64>,
     pub uptime_seconds: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_nic: Option<String>,
     pub net_interfaces: Vec<(String, u64, u64)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerContainerItem {
+    pub id: String,
+    pub name: String,
+    pub state: String,
+    pub running_for: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerContainerPage {
+    pub socket: String,
+    pub containers: Vec<DockerContainerItem>,
+    pub has_more: bool,
+    pub next_offset: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentExecOutput {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -885,22 +922,24 @@ impl TerminalManager {
         local_port: u16,
         target_host: String,
         target_port: u16,
+        ipv6: bool,
     ) -> Result<ForwardRuleInfo, String> {
         let id = self.next_forward_id.fetch_add(1, Ordering::Relaxed);
         let bound_port = match kind {
             "local" => self
                 .engine
-                .start_forward(session, id, false, local_port, target_host.clone(), target_port)
+                .start_forward(session, id, ipv6, local_port, target_host.clone(), target_port)
                 .map_err(format_problem)?,
             "dynamic" => self
                 .engine
-                .start_dynamic_forward(session, id, false, local_port)
+                .start_dynamic_forward(session, id, ipv6, local_port)
                 .map_err(format_problem)?,
             "remote" => {
+                // remote forward: `target_port` is remote listen port, `local_port` is local destination port
                 self.engine
-                    .start_remote_forward(session, id, false, local_port, target_port)
+                    .start_remote_forward(session, id, ipv6, target_port, local_port)
                     .map_err(format_problem)?;
-                local_port
+                target_port
             }
             _ => return Err(format!("Unsupported forward kind: {kind}")),
         };
@@ -1012,11 +1051,49 @@ impl TerminalManager {
         Ok(bytes)
     }
 
-    pub async fn sftp_list_dir(&self, session: SessionId, path: String) -> Result<SftpDirListing, String> {
-        let raw = self.run_ssh_tool(session, 1, path, String::new(), None).await?;
+    pub fn cancel_active_tools(&self, session: SessionId) -> usize {
+        let ids: Vec<i32> = self
+            .tool_waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .filter_map(|&(sid, tid)| (sid == session).then_some(tid))
+            .collect();
+        let mut cancelled = 0;
+        for tid in ids {
+            if self.engine.cancel_ssh_tool(session, tid).is_ok() {
+                cancelled += 1;
+            }
+        }
+        cancelled
+    }
+
+    pub async fn sftp_list_dir(
+        &self,
+        session: SessionId,
+        path: String,
+        cursor: Option<String>,
+    ) -> Result<SftpDirListing, String> {
+        let cur = cursor.unwrap_or_default();
+        let (raw, paged) = match self.run_ssh_tool(session, 9, path.clone(), cur, None).await {
+            Ok(bytes) => (bytes, true),
+            Err(_) => (
+                self.run_ssh_tool(session, 1, path, String::new(), None).await?,
+                false,
+            ),
+        };
         let text = String::from_utf8_lossy(&raw);
         let mut lines = text.split('\n');
         let canonical = lines.next().unwrap_or("/").trim().to_string();
+        let next_cursor = if paged {
+            lines
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "-")
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let mut entries = Vec::new();
         for line in lines {
             if line.is_empty() {
@@ -1033,12 +1110,16 @@ impl TerminalManager {
                 _ => "other",
             };
             let size = parts[1].parse::<u64>().ok();
-            let (modified, name) = if parts.len() >= 5 {
-                (parts[2].parse::<u64>().ok(), parts[4])
+            let (modified, uid, name) = if parts.len() >= 5 {
+                (
+                    parts[2].parse::<u64>().ok(),
+                    parts[3].parse::<u32>().ok(),
+                    parts[4],
+                )
             } else if parts.len() == 4 {
-                (parts[2].parse::<u64>().ok(), parts[3])
+                (parts[2].parse::<u64>().ok(), None, parts[3])
             } else {
-                (None, parts[2])
+                (None, None, parts[2])
             };
             let full_path = if canonical == "/" {
                 format!("/{name}")
@@ -1051,6 +1132,7 @@ impl TerminalManager {
                 kind: kind.to_string(),
                 size,
                 modified,
+                uid,
             });
         }
         entries.sort_by(|a, b| {
@@ -1061,10 +1143,32 @@ impl TerminalManager {
         Ok(SftpDirListing {
             canonical_path: canonical,
             entries,
+            next_cursor,
         })
     }
 
+    pub async fn sftp_remote_copy(
+        &self,
+        session: SessionId,
+        source_path: String,
+        dest_path: String,
+    ) -> Result<(), String> {
+        self.run_ssh_tool(session, 7, source_path, dest_path, None)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn sftp_read_text(&self, session: SessionId, remote_path: String) -> Result<RemoteTextSnapshot, String> {
+        // Probe 64 KiB prefix via opcode 10 first to block binary files before full download
+        if let Ok(prefix) = self
+            .run_ssh_tool(session, 10, remote_path.clone(), String::new(), None)
+            .await
+        {
+            if is_binary_prefix(&prefix) {
+                return Err("Binary file detected; cannot open in remote text editor".into());
+            }
+        }
+
         let tmp_path = std::env::temp_dir().join(format!("fastshell-edit-{}.tmp", rand_nonce()));
         let file = fs::OpenOptions::new()
             .create(true)
@@ -1078,18 +1182,32 @@ impl TerminalManager {
             .await;
         let _ = fs::remove_file(&tmp_path);
         let raw = res?;
-        // snapshot-v1 returns "<64-hex-sha256>\n<file-bytes>"
         if raw.len() < 65 || raw[64] != b'\n' {
             return Err("Malformed remote file snapshot".to_string());
         }
         let digest = String::from_utf8_lossy(&raw[..64]).into_owned();
-        let content = std::str::from_utf8(&raw[65..])
-            .map_err(|_| "Remote file is binary or non-UTF-8 and cannot be opened in text editor".to_string())?
-            .to_string();
+        let file_bytes = &raw[65..];
+        if is_binary_prefix(&file_bytes[..file_bytes.len().min(65536)]) {
+            return Err("Binary file detected; cannot open in remote text editor".into());
+        }
+        let (decoded, encoding) = decode_remote_text_bytes(file_bytes)?;
+        let line_ending = if decoded.contains("\r\n") {
+            "CRLF".to_string()
+        } else {
+            "LF".to_string()
+        };
+        let normalized = if line_ending == "CRLF" {
+            decoded.replace("\r\n", "\n")
+        } else {
+            decoded
+        };
         Ok(RemoteTextSnapshot {
             path: remote_path,
             digest,
-            content,
+            content: normalized,
+            encoding,
+            line_ending,
+            byte_length: file_bytes.len(),
         })
     }
 
@@ -1099,7 +1217,15 @@ impl TerminalManager {
         remote_path: String,
         expected_digest: String,
         content: String,
+        encoding: Option<String>,
+        line_ending: Option<String>,
     ) -> Result<String, String> {
+        let with_le = if line_ending.as_deref() == Some("CRLF") {
+            content.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            content
+        };
+        let wire_bytes = encode_remote_text_bytes(&with_le, encoding.as_deref().unwrap_or("UTF-8"));
         let tmp_path = std::env::temp_dir().join(format!("fastshell-save-{}.tmp", rand_nonce()));
         {
             let mut f = fs::OpenOptions::new()
@@ -1108,7 +1234,7 @@ impl TerminalManager {
                 .write(true)
                 .open(&tmp_path)
                 .map_err(|e| e.to_string())?;
-            f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+            f.write_all(&wire_bytes).map_err(|e| e.to_string())?;
             f.flush().map_err(|e| e.to_string())?;
         }
         let file = fs::File::open(&tmp_path).map_err(|e| e.to_string())?;
@@ -1118,7 +1244,7 @@ impl TerminalManager {
         let _ = fs::remove_file(&tmp_path);
         res?;
         use sha2::{Digest, Sha256};
-        let new_digest = Sha256::digest(content.as_bytes());
+        let new_digest = Sha256::digest(&wire_bytes);
         let mut hex = String::with_capacity(64);
         for b in new_digest {
             hex.push_str(&format!("{b:02x}"));
@@ -1178,6 +1304,122 @@ impl TerminalManager {
             .map(|_| ())
     }
 
+    pub async fn sftp_upload_dir(
+        &self,
+        session: SessionId,
+        local_dir: String,
+        remote_parent_dir: String,
+    ) -> Result<u32, String> {
+        let src_root = PathBuf::from(&local_dir);
+        let meta = fs::symlink_metadata(&src_root).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("Source path is not a regular directory".into());
+        }
+        let dir_name = src_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| "Invalid local directory name".to_string())?;
+        let dest_root = join_remote_path(&remote_parent_dir, &dir_name);
+        // Do not merge with an existing remote directory (matching SFTPDirectoryService.swift)
+        self.sftp_mkdir(session, dest_root.clone()).await?;
+
+        let mut stack = vec![(src_root, dest_root, 0usize)];
+        let mut uploaded_files = 0u32;
+        let mut visited = 0usize;
+        while let Some((l_dir, r_dir, depth)) = stack.pop() {
+            if depth > 16 {
+                return Err("Directory depth exceeds 16-level safety limit".into());
+            }
+            for item in fs::read_dir(&l_dir).map_err(|e| e.to_string())? {
+                let Ok(item) = item else { continue };
+                visited += 1;
+                if visited > 2048 {
+                    return Err("Directory exceeds 2,048-entry safety limit".into());
+                }
+                let p = item.path();
+                let Ok(m) = fs::symlink_metadata(&p) else { continue };
+                if m.file_type().is_symlink() {
+                    continue;
+                }
+                let child_name = item.file_name().to_string_lossy().into_owned();
+                let r_child = join_remote_path(&r_dir, &child_name);
+                if m.is_dir() {
+                    self.sftp_mkdir(session, r_child.clone()).await?;
+                    stack.push((p, r_child, depth + 1));
+                } else if m.is_file() {
+                    self.sftp_upload(session, p.to_string_lossy().into_owned(), r_child)
+                        .await?;
+                    uploaded_files += 1;
+                }
+            }
+        }
+        Ok(uploaded_files)
+    }
+
+    pub async fn sftp_download_dir(
+        &self,
+        session: SessionId,
+        remote_dir: String,
+        local_parent_dir: String,
+    ) -> Result<u32, String> {
+        let dir_name = remote_dir
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Invalid remote directory name".to_string())?;
+        let local_root = unique_local_destination(&PathBuf::from(&local_parent_dir), dir_name);
+        fs::create_dir_all(&local_root).map_err(|e| e.to_string())?;
+
+        let mut stack = vec![(remote_dir, local_root, 0usize)];
+        let mut downloaded_files = 0u32;
+        let mut visited = 0usize;
+        while let Some((r_dir, l_dir, depth)) = stack.pop() {
+            if depth > 16 {
+                return Err("Remote directory depth exceeds 16-level safety limit".into());
+            }
+            let mut cursor: Option<String> = None;
+            loop {
+                let page = self.sftp_list_dir(session, r_dir.clone(), cursor.take()).await?;
+                for entry in page.entries {
+                    visited += 1;
+                    if visited > 2048 {
+                        return Err("Remote directory exceeds 2,048-entry safety limit".into());
+                    }
+                    if entry.kind == "symlink" || entry.name == "." || entry.name == ".." {
+                        continue;
+                    }
+                    let l_child = l_dir.join(&entry.name);
+                    if entry.kind == "dir" {
+                        fs::create_dir_all(&l_child).map_err(|e| e.to_string())?;
+                        stack.push((entry.path, l_child, depth + 1));
+                    } else if entry.kind == "file" {
+                        let part_path = l_dir.join(format!(".fastshell-{}.part", rand_nonce()));
+                        if let Err(e) = self
+                            .sftp_download(
+                                session,
+                                entry.path,
+                                part_path.to_string_lossy().into_owned(),
+                            )
+                            .await
+                        {
+                            let _ = fs::remove_file(&part_path);
+                            return Err(e);
+                        }
+                        fs::rename(&part_path, &l_child).map_err(|e| e.to_string())?;
+                        downloaded_files += 1;
+                    }
+                }
+                if page.next_cursor.is_none() {
+                    break;
+                }
+                cursor = page.next_cursor;
+            }
+        }
+        Ok(downloaded_files)
+    }
+
     pub async fn probe_metrics(&self, session: SessionId) -> Result<ServerMetricsSnapshot, String> {
         let raw = self
             .run_ssh_tool(session, 0, String::new(), String::new(), None)
@@ -1190,6 +1432,7 @@ impl TerminalManager {
             disk_used_bytes: None,
             disk_total_bytes: None,
             uptime_seconds: None,
+            preferred_nic: None,
             net_interfaces: Vec::new(),
         };
         for line in text.lines() {
@@ -1202,15 +1445,23 @@ impl TerminalManager {
                         .collect();
                 }
                 Some("mem") if parts.len() >= 3 => {
-                    snap.mem_used_bytes = parts[1].parse::<u64>().ok();
-                    snap.mem_total_bytes = parts[2].parse::<u64>().ok();
+                    // Engine metrics.rs emits /proc/meminfo kB (KiB); convert to true bytes!
+                    snap.mem_used_bytes = parts[1].parse::<u64>().ok().map(|k| k.saturating_mul(1024));
+                    snap.mem_total_bytes = parts[2].parse::<u64>().ok().map(|k| k.saturating_mul(1024));
                 }
                 Some("disk") if parts.len() >= 3 => {
-                    snap.disk_used_bytes = parts[1].parse::<u64>().ok();
-                    snap.disk_total_bytes = parts[2].parse::<u64>().ok();
+                    // Engine metrics.rs emits `df -Pk /` 1024-byte blocks (KiB); convert to true bytes!
+                    snap.disk_used_bytes = parts[1].parse::<u64>().ok().map(|k| k.saturating_mul(1024));
+                    snap.disk_total_bytes = parts[2].parse::<u64>().ok().map(|k| k.saturating_mul(1024));
                 }
                 Some("uptime") if parts.len() >= 2 => {
                     snap.uptime_seconds = Some(parts[1].to_string());
+                }
+                Some("nic") if parts.len() >= 2 => {
+                    let iface = parts[1].trim();
+                    if !iface.is_empty() {
+                        snap.preferred_nic = Some(iface.to_string());
+                    }
                 }
                 Some("net") if parts.len() >= 4 => {
                     if let (Ok(rx), Ok(tx)) = (parts[2].parse::<u64>(), parts[3].parse::<u64>()) {
@@ -1221,6 +1472,176 @@ impl TerminalManager {
             }
         }
         Ok(snap)
+    }
+
+    pub async fn docker_probe(&self, session: SessionId) -> Result<Option<String>, String> {
+        for attempt in 0..4 {
+            match self
+                .run_ssh_tool(session, 12, String::new(), String::new(), None)
+                .await
+            {
+                Ok(raw) => {
+                    let s = String::from_utf8_lossy(&raw).trim().to_string();
+                    if s == "system" || s == "rootless" {
+                        return Ok(Some(s));
+                    }
+                    return Ok(None);
+                }
+                Err(e) if attempt < 3 && e.contains("busy") => {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    pub async fn docker_list(
+        &self,
+        session: SessionId,
+        socket: String,
+        offset: usize,
+    ) -> Result<DockerContainerPage, String> {
+        let aligned = (offset / 20) * 20;
+        let raw = self
+            .run_ssh_tool(session, 13, aligned.to_string(), socket.clone(), None)
+            .await?;
+        let text = String::from_utf8_lossy(&raw);
+        let mut rows = Vec::new();
+        let mut saw_end = false;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed == "FASTSHELL_DOCKER_END" {
+                saw_end = true;
+                break;
+            }
+            if let Ok(arr) = serde_json::from_str::<Vec<String>>(trimmed) {
+                if arr.len() >= 5 {
+                    rows.push(DockerContainerItem {
+                        id: arr[0].clone(),
+                        name: arr[1].clone(),
+                        state: arr[2].clone(),
+                        running_for: arr[3].clone(),
+                        status: arr[4].clone(),
+                    });
+                }
+            }
+        }
+        if !saw_end && rows.is_empty() {
+            return Err("Docker container list did not complete cleanly".into());
+        }
+        // When offset > 0, docker.rs emits 1 overlap row + up to 20 items + 1 lookahead row
+        if aligned > 0 && !rows.is_empty() {
+            rows.remove(0);
+        }
+        let has_more = rows.len() > 20;
+        if has_more {
+            rows.truncate(20);
+        }
+        Ok(DockerContainerPage {
+            socket,
+            containers: rows,
+            has_more,
+            next_offset: aligned + 20,
+        })
+    }
+
+    pub async fn docker_inspect(
+        &self,
+        session: SessionId,
+        socket: String,
+        container_id: String,
+    ) -> Result<serde_json::Value, String> {
+        let raw = self
+            .run_ssh_tool(session, 14, container_id, socket, None)
+            .await?;
+        serde_json::from_slice(&raw).map_err(|e| format!("Invalid Docker inspect JSON: {e}"))
+    }
+
+    pub async fn docker_action(
+        &self,
+        session: SessionId,
+        socket: String,
+        container_id: String,
+        action: &str,
+    ) -> Result<String, String> {
+        let op = match action {
+            "start" => 15,
+            "stop" => 16,
+            _ => return Err(format!("Unsupported Docker action: {action}")),
+        };
+        let raw = self
+            .run_ssh_tool(session, op, container_id, socket, None)
+            .await?;
+        Ok(String::from_utf8_lossy(&raw).trim().to_string())
+    }
+
+    pub fn open_docker_stream(
+        &self,
+        parent_session: SessionId,
+        container_id: String,
+        socket: String,
+        interactive: bool,
+        rows: u16,
+        cols: u16,
+    ) -> Result<SessionId, String> {
+        let sid = self
+            .engine
+            .open_docker(
+                parent_session,
+                clamp_size(rows, cols),
+                interactive,
+                &container_id,
+                &socket,
+            )
+            .map_err(format_problem)?;
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                sid,
+                SessionMeta {
+                    is_remote: true,
+                    hops: Vec::new(),
+                    forwards: Vec::new(),
+                    started_tx: None,
+                    recording: None,
+                },
+            );
+        Ok(sid)
+    }
+
+    pub async fn ssh_agent_exec(
+        &self,
+        session: SessionId,
+        argv: Vec<String>,
+    ) -> Result<AgentExecOutput, String> {
+        if argv.is_empty() {
+            return Err("Command argv cannot be empty".into());
+        }
+        let json_argv = serde_json::to_string(&argv).map_err(|e| e.to_string())?;
+        let raw = self
+            .run_ssh_tool(session, 17, json_argv, "user-approved".into(), None)
+            .await?;
+        if raw.len() < 7 {
+            return Err("Malformed agent_exec response frame".into());
+        }
+        let exit_code = i32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        let flags = raw[4];
+        let stdout_len = u16::from_be_bytes([raw[5], raw[6]]) as usize;
+        let payload = &raw[7..];
+        let split_at = stdout_len.min(payload.len());
+        let stdout = String::from_utf8_lossy(&payload[..split_at]).into_owned();
+        let stderr = String::from_utf8_lossy(&payload[split_at..]).into_owned();
+        Ok(AgentExecOutput {
+            exit_code,
+            stdout,
+            stderr,
+            truncated: flags != 0,
+        })
     }
 
     pub async fn probe_facts(&self, session: SessionId) -> Result<ServerFactsSnapshot, String> {
@@ -1283,6 +1704,7 @@ pub fn list_local_directory(dir_path: Option<String>) -> Result<SftpDirListing, 
             kind: kind.to_string(),
             size,
             modified,
+            uid: None,
         });
     }
     entries.sort_by(|a, b| {
@@ -1295,7 +1717,215 @@ pub fn list_local_directory(dir_path: Option<String>) -> Result<SftpDirListing, 
     Ok(SftpDirListing {
         canonical_path: normalize_win_verbatim_prefix(&canonical),
         entries,
+        next_cursor: None,
     })
+}
+
+pub fn stat_local_paths(paths: Vec<String>) -> Vec<SftpEntry> {
+    let mut out = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let p = PathBuf::from(&raw);
+        let Ok(m) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        let kind = if m.file_type().is_symlink() {
+            "symlink"
+        } else if m.is_dir() {
+            "dir"
+        } else if m.is_file() {
+            "file"
+        } else {
+            "other"
+        };
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| raw.clone());
+        let modified = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        out.push(SftpEntry {
+            name,
+            path: normalize_win_verbatim_prefix(&p),
+            kind: kind.into(),
+            size: m.is_file().then(|| m.len()),
+            modified,
+            uid: None,
+        });
+    }
+    out
+}
+
+pub async fn run_local_agent_exec(argv: Vec<String>) -> Result<AgentExecOutput, String> {
+    if argv.is_empty() {
+        return Err("Command argv cannot be empty".into());
+    }
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_else(|_| ".".into());
+    let mut cmd = tokio::process::Command::new(&argv[0]);
+    if argv.len() > 1 {
+        cmd.args(&argv[1..]);
+    }
+    cmd.current_dir(home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    crate::proc_util::configure_background_tokio_command(&mut cmd);
+
+    let out = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+        .await
+        .map_err(|_| "Local diagnostic command timed out after 60s".to_string())?
+        .map_err(|e| format!("Failed to start '{}': {e}", argv[0]))?;
+    let cap = 8192usize;
+    let truncated = out.stdout.len() > cap || out.stderr.len() > cap;
+    let stdout = String::from_utf8_lossy(&out.stdout[..out.stdout.len().min(cap)]).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr[..out.stderr.len().min(cap)]).into_owned();
+    Ok(AgentExecOutput {
+        exit_code: out.status.code().unwrap_or(-1),
+        stdout,
+        stderr,
+        truncated,
+    })
+}
+
+fn join_remote_path(parent: &str, child: &str) -> String {
+    let p = parent.trim_end_matches('/');
+    if p.is_empty() {
+        format!("/{child}")
+    } else {
+        format!("{p}/{child}")
+    }
+}
+
+fn unique_local_destination(parent: &Path, name: &str) -> PathBuf {
+    let candidate = parent.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = Path::new(name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string());
+    let ext = Path::new(name)
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    for idx in 1..1000 {
+        let alt = parent.join(format!("{stem} ({idx}){ext}"));
+        if !alt.exists() {
+            return alt;
+        }
+    }
+    parent.join(format!("{stem}-{}", rand_nonce()))
+}
+
+fn is_binary_prefix(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    // Allow UTF-16 BOMs before checking NUL bytes
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        return false;
+    }
+    let magics: &[&[u8]] = &[
+        b"\x89PNG\r\n\x1a\n",
+        b"\xFF\xD8\xFF",
+        b"GIF87a",
+        b"GIF89a",
+        b"%PDF-",
+        b"PK\x03\x04",
+        b"\x1F\x8B",
+        b"\xFD7zXZ\x00",
+        b"7z\xBC\xAF\x27\x1C",
+        b"Rar!\x1A\x07",
+        b"\x28\xB5\x2F\xFD",
+        b"\x7FELF",
+        b"MZ",
+        b"\xCA\xFE\xBA\xBE",
+        b"SQLite format 3\x00",
+    ];
+    if magics.iter().any(|m| bytes.starts_with(m)) {
+        return true;
+    }
+    // Reject NUL bytes or high ratio of non-whitespace control chars
+    let mut bad_ctrl = 0usize;
+    for &b in bytes.iter().take(8192) {
+        if b == 0 {
+            return true;
+        }
+        if b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0C | 0x1B) {
+            bad_ctrl += 1;
+        }
+    }
+    bad_ctrl * 20 > bytes.len().min(8192)
+}
+
+fn decode_remote_text_bytes(bytes: &[u8]) -> Result<(String, String), String> {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        if let Ok(s) = std::str::from_utf8(rest) {
+            return Ok((s.to_owned(), "UTF-8 (BOM)".into()));
+        }
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        if rest.len() % 2 == 0 {
+            let u16s: Vec<u16> = rest
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            if let Ok(s) = String::from_utf16(&u16s) {
+                return Ok((s, "UTF-16LE".into()));
+            }
+        }
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        if rest.len() % 2 == 0 {
+            let u16s: Vec<u16> = rest
+                .chunks_exact(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .collect();
+            if let Ok(s) = String::from_utf16(&u16s) {
+                return Ok((s, "UTF-16BE".into()));
+            }
+        }
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return Ok((s.to_owned(), "UTF-8".into()));
+    }
+    // Lossless ISO-8859-1 / Latin-1 fallback for legacy single-byte config files
+    let latin1: String = bytes.iter().map(|&b| char::from(b)).collect();
+    Ok((latin1, "ISO-8859-1".into()))
+}
+
+fn encode_remote_text_bytes(text: &str, encoding: &str) -> Vec<u8> {
+    match encoding {
+        "UTF-8 (BOM)" => {
+            let mut out = Vec::with_capacity(3 + text.len());
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(text.as_bytes());
+            out
+        }
+        "UTF-16LE" => {
+            let mut out = vec![0xFF, 0xFE];
+            for u in text.encode_utf16() {
+                out.extend_from_slice(&u.to_le_bytes());
+            }
+            out
+        }
+        "UTF-16BE" => {
+            let mut out = vec![0xFE, 0xFF];
+            for u in text.encode_utf16() {
+                out.extend_from_slice(&u.to_be_bytes());
+            }
+            out
+        }
+        "ISO-8859-1" if text.chars().all(|c| (c as u32) <= 0xFF) => {
+            text.chars().map(|c| c as u8).collect()
+        }
+        _ => text.as_bytes().to_vec(),
+    }
 }
 
 fn normalize_win_verbatim_prefix(path: &Path) -> String {

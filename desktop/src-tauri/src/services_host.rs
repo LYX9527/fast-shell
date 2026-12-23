@@ -293,8 +293,12 @@ pub struct RedisKeyDetail {
     pub key: String,
     pub key_type: String,
     pub ttl: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pttl_ms: Option<i64>,
     pub string_value: Option<String>,
     pub entries: Vec<(String, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 trait AsyncReadWrite: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -354,6 +358,7 @@ pub struct MqttMessageEvent {
     pub session_id: u64,
     pub topic: String,
     pub payload: String,
+    pub payload_base64: String,
     pub qos: u8,
     pub retain: bool,
     pub timestamp_ms: u64,
@@ -537,62 +542,144 @@ impl ServicesHost {
         Ok(RedisScanPage { next_cursor, keys })
     }
 
-    pub async fn redis_get_key(&self, session_id: u64, key: String) -> Result<RedisKeyDetail, String> {
+    pub async fn redis_get_key(
+        &self,
+        session_id: u64,
+        key: String,
+        cursor: Option<String>,
+    ) -> Result<RedisKeyDetail, String> {
         let sess = self.get_redis(session_id).await?;
         let mut guard = sess.stream.lock().await;
         let key_type = send_resp_cmd(&mut *guard, &["TYPE", &key])
             .await?
             .as_str()
             .unwrap_or_else(|| "none".into());
-        let ttl = match send_resp_cmd(&mut *guard, &["TTL", &key]).await? {
+        let pttl = match send_resp_cmd(&mut *guard, &["PTTL", &key]).await? {
             RespValue::Int(t) => t,
             _ => -1,
         };
+        let ttl = if pttl >= 0 { (pttl + 500) / 1000 } else { pttl };
+        let cur = cursor.filter(|c| !c.trim().is_empty()).unwrap_or_else(|| "0".into());
+
         let mut string_value = None;
         let mut entries = Vec::new();
+        let mut next_cursor: Option<String> = None;
+
         match key_type.as_str() {
             "string" => {
                 string_value = send_resp_cmd(&mut *guard, &["GET", &key]).await?.as_str();
             }
             "hash" => {
-                if let RespValue::Array(Some(items)) = send_resp_cmd(&mut *guard, &["HGETALL", &key]).await? {
-                    for pair in items.chunks(2) {
-                        if pair.len() == 2 {
-                            entries.push((
-                                pair[0].as_str().unwrap_or_default(),
-                                pair[1].as_str().unwrap_or_default(),
-                            ));
+                if let RespValue::Array(Some(top)) =
+                    send_resp_cmd(&mut *guard, &["HSCAN", &key, &cur, "COUNT", "200"]).await?
+                {
+                    if top.len() >= 2 {
+                        let nc = top[0].as_str().unwrap_or_default();
+                        if !nc.is_empty() && nc != "0" {
+                            next_cursor = Some(nc);
+                        }
+                        if let RespValue::Array(Some(items)) = &top[1] {
+                            for pair in items.chunks(2) {
+                                if pair.len() == 2 {
+                                    entries.push((
+                                        pair[0].as_str().unwrap_or_default(),
+                                        pair[1].as_str().unwrap_or_default(),
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
             }
             "list" => {
+                let start: usize = cur.parse().unwrap_or(0);
+                let end = start + 199;
+                let s_str = start.to_string();
+                let e_str = end.to_string();
                 if let RespValue::Array(Some(items)) =
-                    send_resp_cmd(&mut *guard, &["LRANGE", &key, "0", "499"]).await?
+                    send_resp_cmd(&mut *guard, &["LRANGE", &key, &s_str, &e_str]).await?
                 {
+                    if items.len() == 200 {
+                        next_cursor = Some((start + 200).to_string());
+                    }
                     for (idx, item) in items.into_iter().enumerate() {
-                        entries.push((idx.to_string(), item.as_str().unwrap_or_default()));
+                        entries.push(((start + idx).to_string(), item.as_str().unwrap_or_default()));
                     }
                 }
             }
             "set" => {
-                if let RespValue::Array(Some(items)) = send_resp_cmd(&mut *guard, &["SMEMBERS", &key]).await? {
-                    for (idx, item) in items.into_iter().take(500).enumerate() {
-                        entries.push((idx.to_string(), item.as_str().unwrap_or_default()));
+                if let RespValue::Array(Some(top)) =
+                    send_resp_cmd(&mut *guard, &["SSCAN", &key, &cur, "COUNT", "200"]).await?
+                {
+                    if top.len() >= 2 {
+                        let nc = top[0].as_str().unwrap_or_default();
+                        if !nc.is_empty() && nc != "0" {
+                            next_cursor = Some(nc);
+                        }
+                        if let RespValue::Array(Some(items)) = &top[1] {
+                            for (idx, item) in items.iter().enumerate() {
+                                entries.push((idx.to_string(), item.as_str().unwrap_or_default()));
+                            }
+                        }
                     }
                 }
             }
             "zset" => {
+                let start: usize = cur.parse().unwrap_or(0);
+                let end = start + 199;
+                let s_str = start.to_string();
+                let e_str = end.to_string();
                 if let RespValue::Array(Some(items)) =
-                    send_resp_cmd(&mut *guard, &["ZRANGE", &key, "0", "499", "WITHSCORES"]).await?
+                    send_resp_cmd(&mut *guard, &["ZRANGE", &key, &s_str, &e_str, "WITHSCORES"]).await?
                 {
+                    if items.len() >= 400 {
+                        next_cursor = Some((start + 200).to_string());
+                    }
                     for pair in items.chunks(2) {
                         if pair.len() == 2 {
+                            // pair[0] = member, pair[1] = score
                             entries.push((
-                                pair[1].as_str().unwrap_or_default(),
                                 pair[0].as_str().unwrap_or_default(),
+                                pair[1].as_str().unwrap_or_default(),
                             ));
                         }
+                    }
+                }
+            }
+            "stream" => {
+                let start_id = if cur == "0" { "-" } else { cur.as_str() };
+                if let RespValue::Array(Some(items)) =
+                    send_resp_cmd(&mut *guard, &["XRANGE", &key, start_id, "+", "COUNT", "200"]).await?
+                {
+                    let mut last_id = String::new();
+                    let count = items.len();
+                    for entry in items {
+                        if let RespValue::Array(Some(parts)) = entry {
+                            if parts.len() >= 2 {
+                                let eid = parts[0].as_str().unwrap_or_default();
+                                last_id = eid.clone();
+                                let mut kv_map = serde_json::Map::new();
+                                if let RespValue::Array(Some(kvs)) = &parts[1] {
+                                    for pair in kvs.chunks(2) {
+                                        if pair.len() == 2 {
+                                            kv_map.insert(
+                                                pair[0].as_str().unwrap_or_default(),
+                                                serde_json::Value::String(
+                                                    pair[1].as_str().unwrap_or_default(),
+                                                ),
+                                            );
+                                        }
+                                    }
+                                }
+                                entries.push((
+                                    eid,
+                                    serde_json::Value::Object(kv_map).to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    if count == 200 && !last_id.is_empty() {
+                        next_cursor = Some(format!("({last_id}"));
                     }
                 }
             }
@@ -603,9 +690,36 @@ impl ServicesHost {
             key,
             key_type,
             ttl,
+            pttl_ms: Some(pttl),
             string_value,
             entries,
+            next_cursor,
         })
+    }
+
+    pub async fn redis_mutate_entry(
+        &self,
+        session_id: u64,
+        key: String,
+        action: String,
+        target: String,
+        value: String,
+    ) -> Result<(), String> {
+        let sess = self.get_redis(session_id).await?;
+        let mut guard = sess.stream.lock().await;
+        let res = match action.as_str() {
+            "hdel" => send_resp_cmd(&mut *guard, &["HDEL", &key, &target]).await?,
+            "srem" => send_resp_cmd(&mut *guard, &["SREM", &key, &target]).await?,
+            "zrem" => send_resp_cmd(&mut *guard, &["ZREM", &key, &target]).await?,
+            "lset" => send_resp_cmd(&mut *guard, &["LSET", &key, &target, &value]).await?,
+            "rpop" => send_resp_cmd(&mut *guard, &["RPOP", &key]).await?,
+            "xdel" => send_resp_cmd(&mut *guard, &["XDEL", &key, &target]).await?,
+            _ => return Err(format!("Unsupported Redis entry mutation: {action}")),
+        };
+        if let RespValue::Error(e) = res {
+            return Err(e);
+        }
+        Ok(())
     }
 
     pub async fn redis_set_key(
@@ -631,6 +745,14 @@ impl ServicesHost {
                     field_or_score.trim()
                 };
                 send_resp_cmd(&mut *guard, &["ZADD", &key, sc, &value]).await?
+            }
+            "stream" => {
+                let f = if field_or_score.trim().is_empty() {
+                    "payload"
+                } else {
+                    field_or_score.trim()
+                };
+                send_resp_cmd(&mut *guard, &["XADD", &key, "*", f, &value]).await?
             }
             _ => return Err(format!("Unsupported Redis key type: {key_type}")),
         };
@@ -807,7 +929,9 @@ impl ServicesHost {
                                             let _ = stream.write_all(&[0x40, 0x02, pid[0], pid[1]]).await;
                                         }
                                     }
-                                    let payload_str = String::from_utf8_lossy(&body[pos..]).into_owned();
+                                    let raw_payload = &body[pos..];
+                                    let payload_b64 = base64::engine::general_purpose::STANDARD.encode(raw_payload);
+                                    let payload_str = String::from_utf8_lossy(raw_payload).into_owned();
                                     let now_ms = std::time::SystemTime::now()
                                         .duration_since(std::time::UNIX_EPOCH)
                                         .map(|d| d.as_millis() as u64)
@@ -818,6 +942,7 @@ impl ServicesHost {
                                             session_id,
                                             topic,
                                             payload: payload_str,
+                                            payload_base64: payload_b64,
                                             qos,
                                             retain,
                                             timestamp_ms: now_ms,
@@ -872,9 +997,17 @@ impl ServicesHost {
         session_id: u64,
         topic: String,
         payload: String,
+        payload_base64: Option<String>,
         qos: u8,
         retain: bool,
     ) -> Result<(), String> {
+        let bytes = if let Some(b64) = payload_base64.filter(|s| !s.is_empty()) {
+            base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .map_err(|e| format!("Invalid Base64 MQTT payload: {e}"))?
+        } else {
+            payload.into_bytes()
+        };
         let tx = self
             .mqtt_sessions
             .lock()
@@ -884,7 +1017,7 @@ impl ServicesHost {
             .ok_or("MQTT session not connected")?;
         tx.send(MqttCmd::Publish {
             topic,
-            payload: payload.into_bytes(),
+            payload: bytes,
             qos,
             retain,
         })

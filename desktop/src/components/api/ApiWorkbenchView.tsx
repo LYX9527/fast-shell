@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   Copy,
   FileUp,
+  KeyRound,
   LockOpen,
   MoreHorizontal,
   Play,
@@ -12,13 +13,10 @@ import {
 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
-import type {
-  ApiCollectionModel,
-  ApiEnvironmentModel,
-  ApiRequestModel,
-} from "../../types";
+import type { ApiCollectionModel, ApiEnvironmentModel, ApiLibraryState, ApiRequestModel } from "../../types";
 import { WorkbenchDropdown, WorkbenchMenuButton } from "../WorkbenchChrome";
 import { ApiCollectionAndEnvModals } from "./ApiCollectionAndEnvModals";
+import { ApiCollectionRunnerModal } from "./ApiCollectionRunnerModal";
 import { ApiImportAndSaveModals } from "./ApiImportAndSaveModals";
 import { ApiRequestSectionEditors } from "./ApiKeyValueEditors";
 import { ApiLibrarySidebar } from "./ApiLibrarySidebar";
@@ -32,16 +30,26 @@ import {
   type ConfirmRemovalState,
   type CredentialModalState,
   executeApiRequest,
+  isSensitiveHeaderName,
   parseApiPasteText,
   type PastePreviewModel,
   type PasteSheetState,
   type SaveModalState,
 } from "./apiModels";
+import { ApiOAuthPkceModal } from "./ApiOAuthPkceModal";
 import { ApiResponsePanel } from "./ApiResponsePanel";
+import { ApiStreamingPane } from "./ApiStreamingPane";
 
-/**
- * 1:1 port of `APIWorkbench.swift`, `APILibraryViews.swift`, and `APIWorkbenchEditors.swift`!
- */
+const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+const REQ_SECTIONS = [
+  ["query", "参数"],
+  ["headers", "请求头"],
+  ["auth", "认证"],
+  ["body", "请求体"],
+  ["rules", "断言"],
+  ["options", "选项"],
+] as const;
+
 export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
   request,
   library,
@@ -55,9 +63,7 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
 }) => {
   const { t } = useI18n();
   const [showLibrary, setShowLibrary] = useState(true);
-
-  // Request editor state
-  const [protocolMode, setProtocolMode] = useState<"http" | "stream">("http");
+  const [protocolMode, setProtocolMode] = useState<"http" | "ws" | "sse">("http");
   const [section, setSection] = useState<ApiRequestSection>(
     request.bodyKind === "none" ? "query" : "body"
   );
@@ -65,18 +71,18 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
   const [requestFraction, setRequestFraction] = useState(0.5);
   const [bodyFormatErr, setBodyFormatErr] = useState<string | null>(null);
 
-  // Response state
   const [running, setRunning] = useState(false);
+  const inflightReqIdRef = useRef<string | null>(null);
   const [response, setResponse] = useState<ApiResponseData | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [sessionVars, setSessionVars] = useState<Record<string, string>>({});
 
-  // 1:1 Sheets / Modals (`APILibraryViews.swift`)
   const [pasteSheet, setPasteSheet] = useState<PasteSheetState | null>(null);
   const [saveModal, setSaveModal] = useState<SaveModalState | null>(null);
-  const [collectionModal, setCollectionModal] =
-    useState<CollectionModalState | null>(null);
-  const [credentialModal, setCredentialModal] =
-    useState<CredentialModalState | null>(null);
+  const [collectionModal, setCollectionModal] = useState<CollectionModalState | null>(null);
+  const [credentialModal, setCredentialModal] = useState<CredentialModalState | null>(null);
+  const [oauthOpen, setOauthOpen] = useState(false);
+  const [runnerCollectionId, setRunnerCollectionId] = useState<string | null>(null);
 
   const [envModal, setEnvModal] = useState(false);
   const [envSelectedId, setEnvSelectedId] = useState<string>("");
@@ -85,39 +91,67 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
     name: "",
     variables: [],
   });
-  const [envPendingSecrets, setEnvPendingSecrets] = useState<
-    Record<string, string>
-  >({});
+  const [envPendingSecrets, setEnvPendingSecrets] = useState<Record<string, string>>({});
   const [envFailure, setEnvFailure] = useState<string | null>(null);
-
-  const [confirmRemoval, setConfirmRemoval] =
-    useState<ConfirmRemovalState | null>(null);
-
-  const [reqCtxMenu, setReqCtxMenu] = useState<{
-    x: number;
-    y: number;
-    req: ApiRequestModel;
-  } | null>(null);
-
-  const [ctxMenu, setCtxMenu] = useState<{
-    x: number;
-    y: number;
-    text: string;
-  } | null>(null);
+  const [confirmRemoval, setConfirmRemoval] = useState<ConfirmRemovalState | null>(null);
+  const [reqCtxMenu, setReqCtxMenu] = useState<{ x: number; y: number; req: ApiRequestModel } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null);
 
   const activeEnv = useMemo(
-    () =>
-      library.environments.find((e) => e.id === request.environmentId) || null,
+    () => library.environments.find((e) => e.id === request.environmentId) || null,
     [library.environments, request.environmentId]
   );
-
   const automaticHeaders = useMemo(
     () => buildAutomaticHeaders(request.bodyKind, t),
     [request.bodyKind, t]
   );
 
+  const applyExtractedVariablesToLibrary = (
+    baseLib: ApiLibraryState,
+    envId: string | null,
+    extracted: Record<string, string>
+  ): ApiLibraryState => {
+    const entries = Object.entries(extracted);
+    if (entries.length === 0) return baseLib;
+    setSessionVars((prev) => ({ ...prev, ...extracted }));
+    if (!envId) return baseLib;
+    return {
+      ...baseLib,
+      environments: baseLib.environments.map((env) => {
+        if (env.id !== envId) return env;
+        const nextVars = [...env.variables];
+        for (const [varKey, varVal] of entries) {
+          const idx = nextVars.findIndex((v) => v.key.trim() === varKey);
+          if (idx >= 0 && !nextVars[idx].secret) {
+            nextVars[idx] = { ...nextVars[idx], value: varVal, enabled: true };
+          } else if (idx < 0) {
+            nextVars.push({
+              id: `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              enabled: true,
+              key: varKey,
+              value: varVal,
+              secret: false,
+            });
+          }
+        }
+        return { ...env, variables: nextVars };
+      }),
+    };
+  };
+
   const sendRequest = async () => {
+    if (running) {
+      const reqId = inflightReqIdRef.current;
+      inflightReqIdRef.current = null;
+      if (reqId) await Backend.apiCancelRequest(reqId).catch(() => {});
+      setRunning(false);
+      onRunningChange?.(false);
+      setNotice(t("已取消请求"));
+      return;
+    }
     if (!request.url.trim()) return;
+    const reqId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    inflightReqIdRef.current = reqId;
     setRunning(true);
     onRunningChange?.(true);
     setNotice(null);
@@ -125,15 +159,15 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
       const { response: nextRes, finalUrl } = await executeApiRequest(
         request,
         activeEnv,
-        t
+        t,
+        { requestId: reqId, collections: library.collections, extraVars: sessionVars }
       );
+      if (inflightReqIdRef.current !== reqId) return;
       setResponse(nextRes);
-
-      // Append to API History
       const nextHistory = [
         {
           id: `hist-${Date.now()}`,
-          method: request.method,
+          method: request.bodyKind === "graphql" ? "POST" : request.method,
           url: finalUrl,
           name: request.name || finalUrl,
           status: nextRes.status,
@@ -143,16 +177,24 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
         },
         ...library.history,
       ].slice(0, 120);
-      onUpdateLibrary({ ...library, history: nextHistory });
+      onUpdateLibrary(
+        applyExtractedVariablesToLibrary(
+          { ...library, history: nextHistory },
+          request.environmentId || null,
+          nextRes.extractedVars
+        )
+      );
     } catch (e) {
-      setNotice(String(e));
+      if (inflightReqIdRef.current === reqId) setNotice(String(e));
     } finally {
-      setRunning(false);
-      onRunningChange?.(false);
+      if (inflightReqIdRef.current === reqId) {
+        inflightReqIdRef.current = null;
+        setRunning(false);
+        onRunningChange?.(false);
+      }
     }
   };
 
-  // Parse cURL or Postman Collection v2.1 JSON into `APIPasteSheet` preview
   const parsePasteInput = async (rawText: string, fromFile = false) => {
     const trimmed = rawText.trim();
     if (!trimmed) return;
@@ -163,6 +205,7 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
         text: "",
         preview,
         revealHeaders: false,
+        keepSensitiveHeaders: !preview.hasSensitiveHeaders,
         failure: null,
       });
     } catch (e) {
@@ -174,63 +217,57 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
               text: rawText,
               preview: null,
               revealHeaders: false,
+              keepSensitiveHeaders: false,
               failure: String(e),
             }
       );
     }
   };
 
-  const acceptPastePreview = (preview: PastePreviewModel) => {
+  const acceptPastePreview = (preview: PastePreviewModel, keepSensitiveHeaders: boolean) => {
+    const cleanedReqs = keepSensitiveHeaders
+      ? preview.requests
+      : preview.requests.map((r) => ({
+          ...r,
+          headers: r.headers.filter((h) => !isSensitiveHeaderName(h.key)),
+        }));
     if (preview.isCollection) {
       const newCol: ApiCollectionModel = {
         id: `col-${Date.now()}`,
         name: preview.collectionName,
-        auth: {
-          kind: "none",
-          username: "",
-          key: "X-API-Key",
-          inQuery: false,
-          secretId: null,
-        },
-        requests: preview.requests,
+        auth: { kind: "none", username: "", key: "X-API-Key", inQuery: false, secretId: null },
+        requests: cleanedReqs,
         folders: [],
       };
-      onUpdateLibrary({
-        ...library,
-        collections: [...library.collections, newCol],
-      });
-      if (preview.requests[0]) {
-        onOpenRequestInTab(preview.requests[0]);
-      }
+      onUpdateLibrary({ ...library, collections: [...library.collections, newCol] });
+      if (cleanedReqs[0]) onOpenRequestInTab(cleanedReqs[0]);
       onToast(t("已导入 API 集合"));
-    } else if (preview.requests[0]) {
-      const r = preview.requests[0];
+    } else if (cleanedReqs[0]) {
+      const r = cleanedReqs[0];
       const merged: ApiRequestModel = {
         ...request,
         method: r.method,
         url: r.url,
         headers: r.headers,
+        form: r.form,
         bodyKind: r.bodyKind,
         body: r.body,
+        timeoutSec: r.timeoutSec,
       };
       onUpdateRequest(merged);
-      if (merged.bodyKind !== "none") setSection("body");
+      setSection(merged.bodyKind !== "none" ? "body" : "headers");
+      onToast(t("已导入 API 请求"));
     }
     setPasteSheet(null);
   };
 
   const openEnvModal = (initialEnvId?: string | null) => {
     const found =
-      (initialEnvId &&
-        library.environments.find((e) => e.id === initialEnvId)) ||
-      null;
+      (initialEnvId && library.environments.find((e) => e.id === initialEnvId)) || null;
     setEnvSelectedId(found ? found.id : "");
     setEnvDraft(
       found
-        ? {
-            ...found,
-            variables: found.variables.map((v) => ({ ...v })),
-          }
+        ? { ...found, variables: found.variables.map((v) => ({ ...v })) }
         : {
             id: `env-${Date.now()}`,
             name: "",
@@ -239,7 +276,7 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                 id: `v-${Date.now()}`,
                 enabled: true,
                 key: "base_url",
-                value: "http://localhost:8080",
+                value: "https://api.example.com",
                 secret: false,
               },
             ],
@@ -252,13 +289,7 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
 
   return (
     <div
-      style={{
-        display: "flex",
-        flex: 1,
-        minWidth: 0,
-        minHeight: 0,
-        background: "var(--fs-surface)",
-      }}
+      style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0, background: "var(--fs-surface)" }}
       onClick={() => {
         setCtxMenu(null);
         setReqCtxMenu(null);
@@ -272,21 +303,12 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
         onSetReqCtxMenu={setReqCtxMenu}
         onOpenRequestInTab={onOpenRequestInTab}
         onOpenCollectionModal={setCollectionModal}
+        onOpenRunnerModal={(colId) => setRunnerCollectionId(colId)}
         onConfirmRemoval={setConfirmRemoval}
         onToast={onToast}
       />
 
-      {/* RIGHT WORKSPACE (APIWorkbench.swift:101-197) */}
-      <div
-        style={{
-          flex: 1,
-          minWidth: 0,
-          minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
-        }}
-      >
-        {/* Top 37px Toolbar (APIWorkbench.swift:142-172) */}
+      <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
         <div
           style={{
             height: 37,
@@ -298,33 +320,31 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
             gap: 6,
           }}
         >
-          <button
-            className="fs-btn compact"
-            onClick={() => setShowLibrary((v) => !v)}
-          >
+          <button className="fs-btn compact" onClick={() => setShowLibrary((v) => !v)}>
             {t("集合")}
           </button>
           <button
             className="fs-btn compact"
             onClick={async () => {
-              let clip = "";
-              try {
-                clip = (await readText()) || "";
-              } catch {
-                clip = "";
-              }
+              const clip = await readText().catch(() => "");
               setPasteSheet({
                 fromFile: false,
-                text: clip,
+                text: clip || "",
                 preview: null,
                 revealHeaders: false,
+                keepSensitiveHeaders: false,
                 failure: null,
               });
             }}
           >
             {t("粘贴导入")}
           </button>
-
+          <button
+            className="fs-btn compact"
+            onClick={() => setRunnerCollectionId(library.collections[0]?.id || "col-default")}
+          >
+            <Play size={11} /> {t("运行集合…")}
+          </button>
           <div style={{ flex: 1 }} />
 
           {library.environments.length > 0 && (
@@ -333,18 +353,10 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
               compact
               width={126}
               value={request.environmentId || ""}
-              onChange={(val) =>
-                onUpdateRequest({
-                  ...request,
-                  environmentId: val || null,
-                })
-              }
+              onChange={(val) => onUpdateRequest({ ...request, environmentId: val || null })}
               choices={[
                 { value: "", label: t("无环境") },
-                ...library.environments.map((env) => ({
-                  value: env.id,
-                  label: env.name,
-                })),
+                ...library.environments.map((env) => ({ value: env.id, label: env.name })),
               ]}
             />
           )}
@@ -352,12 +364,13 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
           <WorkbenchDropdown
             ariaLabel={t("协议")}
             compact
-            width={136}
+            width={124}
             value={protocolMode}
-            onChange={(v) => setProtocolMode(v as "http" | "stream")}
+            onChange={(v) => setProtocolMode(v as "http" | "ws" | "sse")}
             choices={[
               { value: "http", label: "HTTP" },
-              { value: "stream", label: "WebSocket / SSE" },
+              { value: "ws", label: "WebSocket" },
+              { value: "sse", label: "SSE" },
             ]}
           />
 
@@ -368,8 +381,19 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
             style={{ width: 26, padding: 0, justifyContent: "center" }}
             items={[
               {
+                label: t("运行集合…"),
+                icon: <Play size={12} />,
+                onClick: () => setRunnerCollectionId(library.collections[0]?.id || "col-default"),
+              },
+              {
+                label: "OAuth 2.0 / PKCE…",
+                icon: <KeyRound size={12} />,
+                onClick: () => setOauthOpen(true),
+              },
+              {
                 label: t("导入 Postman 集合…"),
                 icon: <FileUp size={12} />,
+                separatorBefore: true,
                 onClick: async () => {
                   const p = await openFileDialog({
                     multiple: false,
@@ -419,50 +443,19 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
           </WorkbenchMenuButton>
         </div>
 
-        {protocolMode === "stream" ? (
-          <div
-            style={{
-              flex: 1,
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "var(--fs-muted)",
-              gap: 10,
-              padding: 20,
-            }}
-          >
-            <div
-              style={{ fontSize: 14, fontWeight: 600, color: "var(--fs-ink)" }}
-            >
-              WebSocket / Server-Sent Events
-            </div>
-            <div style={{ fontSize: 12 }}>
-              {t("输入 ws://、wss:// 或 SSE 流式端点建立长连接会话。")}
-            </div>
-            <div
-              style={{ display: "flex", gap: 6, width: "100%", maxWidth: 520 }}
-            >
-              <input
-                className="fs-input fs-mono"
-                placeholder="wss://echo.websocket.events"
-                value={request.url}
-                onChange={(e) =>
-                  onUpdateRequest({ ...request, url: e.target.value })
-                }
-              />
-              <button
-                className="fs-btn fs-btn-primary"
-                disabled={!request.url.trim()}
-                onClick={() => void sendRequest()}
-              >
-                <Play size={12} /> {t("common.connect")}
-              </button>
-            </div>
-          </div>
+        {protocolMode === "ws" || protocolMode === "sse" ? (
+          <ApiStreamingPane
+            mode={protocolMode}
+            onChangeMode={setProtocolMode}
+            request={request}
+            activeEnv={activeEnv}
+            collections={library.collections}
+            sessionVars={sessionVars}
+            onUpdateRequest={onUpdateRequest}
+            onToast={onToast}
+          />
         ) : (
           <>
-            {/* Request Bar (APIWorkbench.swift:199-216) */}
             <div
               style={{
                 display: "flex",
@@ -476,36 +469,20 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                 ariaLabel="HTTP Method"
                 width={94}
                 disabled={request.bodyKind === "graphql"}
-                value={
-                  request.bodyKind === "graphql" ? "POST" : request.method
-                }
+                value={request.bodyKind === "graphql" ? "POST" : request.method}
                 onChange={(method) => onUpdateRequest({ ...request, method })}
-                choices={[
-                  "GET",
-                  "POST",
-                  "PUT",
-                  "PATCH",
-                  "DELETE",
-                  "HEAD",
-                  "OPTIONS",
-                ].map((m) => ({ value: m, label: m }))}
+                choices={HTTP_METHODS.map((m) => ({ value: m, label: m }))}
               />
-
               <input
                 className="fs-input fs-mono"
                 style={{ flex: 1 }}
-                placeholder="https://{{host}}/api/…"
+                placeholder="https://api.example.com/v1/items"
                 value={request.url}
-                onChange={(e) =>
-                  onUpdateRequest({ ...request, url: e.target.value })
-                }
+                onChange={(e) => onUpdateRequest({ ...request, url: e.target.value })}
                 onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                    void sendRequest();
-                  }
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") void sendRequest();
                 }}
               />
-
               {request.url.trim().toLowerCase().startsWith("http://") && (
                 <span
                   title={t("明文 HTTP：请求和响应不会加密。")}
@@ -514,7 +491,6 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                   <LockOpen size={14} />
                 </span>
               )}
-
               <button
                 className="fs-btn compact"
                 title={t("复制脱敏 cURL")}
@@ -525,7 +501,6 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
               >
                 <Copy size={12} />
               </button>
-
               <button
                 className="fs-btn compact"
                 disabled={running}
@@ -539,26 +514,16 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
               >
                 {t("common.save")}
               </button>
-
               <button
-                className="fs-btn fs-btn-primary compact"
+                className={`fs-btn compact ${running ? "fs-btn-danger" : "fs-btn-primary"}`}
                 disabled={!running && !request.url.trim()}
                 onClick={() => void sendRequest()}
               >
-                {running ? t("common.cancel") : t("发送")}
+                {running ? t("取消") : t("发送")}
               </button>
             </div>
 
-            {/* Vertical Split: Request Editor (Top) & Response Editor (Bottom) */}
-            <div
-              style={{
-                flex: 1,
-                minHeight: 0,
-                display: "flex",
-                flexDirection: "column",
-              }}
-            >
-              {/* Request Editor (APIWorkbench.swift:218-238) */}
+            <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
               <div
                 style={{
                   flex: `0 0 ${Math.round(requestFraction * 100)}%`,
@@ -569,7 +534,6 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                   overflow: "hidden",
                 }}
               >
-                {/* Section Strip: 参数 | 请求头 | 认证 | 请求体 | 断言 | 选项 */}
                 <div
                   style={{
                     display: "flex",
@@ -579,25 +543,14 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                     borderBottom: "1px solid var(--fs-track)",
                   }}
                 >
-                  {(
-                    [
-                      { id: "query", label: t("参数") },
-                      { id: "headers", label: t("请求头") },
-                      { id: "auth", label: t("认证") },
-                      { id: "body", label: t("请求体") },
-                      { id: "rules", label: t("断言") },
-                      { id: "options", label: t("选项") },
-                    ] as const
-                  ).map((item) => (
+                  {REQ_SECTIONS.map(([id, labelKey]) => (
                     <button
-                      key={item.id}
+                      key={id}
                       type="button"
-                      className={`fs-pill ${
-                        section === item.id ? "active" : ""
-                      }`}
-                      onClick={() => setSection(item.id)}
+                      className={`fs-pill ${section === id ? "active" : ""}`}
+                      onClick={() => setSection(id)}
                     >
-                      {item.label}
+                      {t(labelKey)}
                     </button>
                   ))}
                 </div>
@@ -616,6 +569,7 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                   <ApiRequestSectionEditors
                     section={section}
                     request={request}
+                    collections={library.collections}
                     automaticHeaders={automaticHeaders}
                     showAutoHeaders={showAutoHeaders}
                     onToggleAutoHeaders={() => setShowAutoHeaders((v) => !v)}
@@ -631,11 +585,11 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                         failure: null,
                       })
                     }
+                    onOpenOAuthModal={() => setOauthOpen(true)}
                   />
                 </div>
               </div>
 
-              {/* Resizable Horizontal Split Divider */}
               <div
                 className="fs-row-divider"
                 onDoubleClick={() => setRequestFraction(0.5)}
@@ -643,13 +597,10 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                   const startY = e.clientY;
                   const startFrac = requestFraction;
                   const totalH =
-                    e.currentTarget.parentElement?.getBoundingClientRect()
-                      .height || 500;
+                    e.currentTarget.parentElement?.getBoundingClientRect().height || 500;
                   const onMove = (ev: MouseEvent) => {
                     const delta = (ev.clientY - startY) / totalH;
-                    setRequestFraction(
-                      Math.min(0.78, Math.max(0.22, startFrac + delta))
-                    );
+                    setRequestFraction(Math.min(0.78, Math.max(0.22, startFrac + delta)));
                   };
                   const onUp = () => {
                     window.removeEventListener("mousemove", onMove);
@@ -711,6 +662,31 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
         onUpdateRequest={onUpdateRequest}
         onUpdateLibrary={onUpdateLibrary}
         onToast={onToast}
+      />
+
+      <ApiOAuthPkceModal
+        open={oauthOpen}
+        onClose={() => setOauthOpen(false)}
+        onTokenAcquired={async (accessToken) => {
+          const secId = request.auth.secretId || `apisec-oauth-${Date.now()}`;
+          await Backend.setApiSecret(secId, accessToken);
+          onUpdateRequest({
+            ...request,
+            auth: { ...request.auth, kind: "bearer", secretId: secId },
+          });
+        }}
+        onToast={onToast}
+      />
+
+      <ApiCollectionRunnerModal
+        open={runnerCollectionId !== null}
+        initialCollectionId={runnerCollectionId}
+        initialEnvironmentId={request.environmentId}
+        library={library}
+        onClose={() => setRunnerCollectionId(null)}
+        onApplyExtractedVars={(envId, vars) =>
+          onUpdateLibrary(applyExtractedVariablesToLibrary(library, envId, vars))
+        }
       />
     </div>
   );

@@ -1,19 +1,16 @@
 import React from "react";
-import { Check, Plus, Trash2 } from "lucide-react";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { Check, KeyRound, Paperclip, Plus, Trash2, X } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type {
-  ApiAssertionRule,
   ApiAuthKind,
-  ApiBodyKind,
+  ApiCollectionModel,
   ApiFieldRow,
   ApiRequestModel,
 } from "../../types";
-import {
-  LineNumberedCodeEditor,
-  WorkbenchCheckbox,
-  WorkbenchDropdown,
-} from "../WorkbenchChrome";
-import type { ApiRequestSection } from "./apiModels";
+import { WorkbenchCheckbox, WorkbenchDropdown } from "../WorkbenchChrome";
+import { type ApiRequestSection, resolveInheritedAuth } from "./apiModels";
+import { ApiRulesAndBodyEditors } from "./ApiRulesAndBodyEditors";
 
 const CELL_BORDER_STYLE: React.CSSProperties = {
   padding: "0 7px",
@@ -50,10 +47,21 @@ const MUTED_CELL_INPUT_STYLE: React.CSSProperties = {
   color: "var(--fs-muted)",
 };
 
+const BARE_FLEX_INPUT_STYLE: React.CSSProperties = {
+  border: "none",
+  background: "transparent",
+  color: "var(--fs-ink)",
+  flex: 1,
+  minWidth: 0,
+  outline: "none",
+  fontSize: 12,
+};
+
 export const ApiFieldTable: React.FC<{
   title: string;
   rows: ApiFieldRow[];
   onChangeRows: (next: ApiFieldRow[]) => void;
+  files?: boolean;
   autoRows?: [string, string][];
   showAutoHeaders?: boolean;
   onToggleAutoHeaders?: () => void;
@@ -61,6 +69,7 @@ export const ApiFieldTable: React.FC<{
   title,
   rows,
   onChangeRows,
+  files = false,
   autoRows,
   showAutoHeaders = true,
   onToggleAutoHeaders,
@@ -82,8 +91,16 @@ export const ApiFieldTable: React.FC<{
         key: patch.key ?? "",
         value: patch.value ?? "",
         note: patch.note ?? "",
+        filePath: patch.filePath,
       },
     ]);
+  };
+
+  const pickRowFile = async (idx: number) => {
+    const chosen = await openFileDialog({ multiple: false });
+    if (typeof chosen === "string" && chosen) {
+      updateRow(idx, { filePath: chosen, enabled: true });
+    }
   };
 
   return (
@@ -113,7 +130,6 @@ export const ApiFieldTable: React.FC<{
           background: "var(--fs-listing)",
         }}
       >
-        {/* Table Header (APIWorkbenchEditors.swift:265-276) */}
         <div
           style={{
             ...GRID_ROW_STYLE,
@@ -177,12 +193,75 @@ export const ApiFieldTable: React.FC<{
               value={row.key}
               onChange={(e) => updateRow(idx, { key: e.target.value })}
             />
-            <input
-              style={CELL_INPUT_STYLE}
-              placeholder={t("值")}
-              value={row.value}
-              onChange={(e) => updateRow(idx, { value: e.target.value })}
-            />
+            {files ? (
+              <div
+                style={{
+                  ...CELL_BORDER_STYLE,
+                  height: "100%",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 4,
+                  minWidth: 0,
+                }}
+              >
+                {row.filePath ? (
+                  <>
+                    <Paperclip
+                      size={11}
+                      color="var(--fs-accent)"
+                      style={{ flexShrink: 0 }}
+                    />
+                    <span
+                      className="fs-mono"
+                      title={row.filePath}
+                      style={{
+                        flex: 1,
+                        fontSize: 11.5,
+                        color: "var(--fs-accent)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {row.filePath.split(/[\\/]/).pop()}
+                    </span>
+                    <button
+                      type="button"
+                      className="fs-btn-icon sm"
+                      style={{ width: 18, height: 18 }}
+                      title={t("移除文件")}
+                      onClick={() => updateRow(idx, { filePath: undefined })}
+                    >
+                      <X size={11} />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <input
+                      style={BARE_FLEX_INPUT_STYLE}
+                      placeholder={t("值")}
+                      value={row.value}
+                      onChange={(e) => updateRow(idx, { value: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      className="fs-btn compact"
+                      style={{ height: 21, padding: "0 6px", fontSize: 11 }}
+                      onClick={() => void pickRowFile(idx)}
+                    >
+                      <Paperclip size={10} /> {t("选择文件…")}
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : (
+              <input
+                style={CELL_INPUT_STYLE}
+                placeholder={t("值")}
+                value={row.value}
+                onChange={(e) => updateRow(idx, { value: e.target.value })}
+              />
+            )}
             <input
               style={MUTED_CELL_INPUT_STYLE}
               placeholder={t("说明")}
@@ -217,12 +296,38 @@ export const ApiFieldTable: React.FC<{
             value=""
             onChange={(e) => appendDraft({ key: e.target.value })}
           />
-          <input
-            style={CELL_INPUT_STYLE}
-            placeholder={t("值")}
-            value=""
-            onChange={(e) => appendDraft({ value: e.target.value })}
-          />
+          <div
+            style={{
+              ...CELL_BORDER_STYLE,
+              height: "100%",
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+            }}
+          >
+            <input
+              style={BARE_FLEX_INPUT_STYLE}
+              placeholder={t("值")}
+              value=""
+              onChange={(e) => appendDraft({ value: e.target.value })}
+            />
+            {files && (
+              <button
+                type="button"
+                className="fs-btn compact"
+                style={{ height: 21, padding: "0 6px", fontSize: 11 }}
+                onClick={async () => {
+                  const chosen = await openFileDialog({ multiple: false });
+                  if (typeof chosen === "string" && chosen) {
+                    const base = chosen.split(/[\\/]/).pop() || "file";
+                    appendDraft({ key: base, filePath: chosen });
+                  }
+                }}
+              >
+                <Paperclip size={10} /> {t("选择文件…")}
+              </button>
+            )}
+          </div>
           <input
             style={MUTED_CELL_INPUT_STYLE}
             placeholder={t("说明")}
@@ -239,6 +344,7 @@ export const ApiFieldTable: React.FC<{
 export const ApiRequestSectionEditors: React.FC<{
   section: ApiRequestSection;
   request: ApiRequestModel;
+  collections: ApiCollectionModel[];
   automaticHeaders: [string, string][];
   showAutoHeaders: boolean;
   onToggleAutoHeaders: () => void;
@@ -246,9 +352,11 @@ export const ApiRequestSectionEditors: React.FC<{
   onSetBodyFormatErr: (err: string | null) => void;
   onUpdateRequest: (next: ApiRequestModel) => void;
   onOpenRequestCredential: () => void;
+  onOpenOAuthModal: () => void;
 }> = ({
   section,
   request,
+  collections,
   automaticHeaders,
   showAutoHeaders,
   onToggleAutoHeaders,
@@ -256,6 +364,7 @@ export const ApiRequestSectionEditors: React.FC<{
   onSetBodyFormatErr,
   onUpdateRequest,
   onOpenRequestCredential,
+  onOpenOAuthModal,
 }) => {
   const { t } = useI18n();
 
@@ -283,13 +392,18 @@ export const ApiRequestSectionEditors: React.FC<{
   }
 
   if (section === "auth") {
+    const inherited =
+      request.auth.kind === "inherit"
+        ? resolveInheritedAuth(request.id, collections)
+        : null;
+
     return (
       <div
         style={{
           display: "flex",
           flexDirection: "column",
           gap: 8,
-          maxWidth: 420,
+          maxWidth: 450,
         }}
       >
         <WorkbenchDropdown
@@ -298,19 +412,38 @@ export const ApiRequestSectionEditors: React.FC<{
           onChange={(kind) =>
             onUpdateRequest({
               ...request,
-              auth: {
-                ...request.auth,
-                kind: kind as ApiAuthKind,
-              },
+              auth: { ...request.auth, kind: kind as ApiAuthKind },
             })
           }
           choices={[
+            { value: "inherit", label: t("继承集合") },
             { value: "none", label: t("无认证") },
             { value: "bearer", label: "Bearer Token" },
             { value: "basic", label: "Basic Auth" },
             { value: "apiKey", label: "API Key" },
           ]}
         />
+
+        {request.auth.kind === "inherit" && (
+          <div
+            style={{
+              padding: "6px 8px",
+              borderRadius: 4,
+              background: "var(--fs-surface)",
+              border: "1px solid var(--fs-track)",
+              fontSize: 11.5,
+              color: "var(--fs-muted)",
+            }}
+          >
+            {inherited?.sourceName
+              ? `${t("继承自集合")}「${inherited.sourceName}」(${
+                  inherited.auth.kind === "none"
+                    ? t("无认证")
+                    : inherited.auth.kind
+                })`
+              : t("保存请求到集合后，将自动继承所在集合或文件夹的默认认证。")}
+          </div>
+        )}
 
         {request.auth.kind === "basic" && (
           <input
@@ -320,10 +453,7 @@ export const ApiRequestSectionEditors: React.FC<{
             onChange={(e) =>
               onUpdateRequest({
                 ...request,
-                auth: {
-                  ...request.auth,
-                  username: e.target.value,
-                },
+                auth: { ...request.auth, username: e.target.value },
               })
             }
           />
@@ -350,10 +480,7 @@ export const ApiRequestSectionEditors: React.FC<{
               onChange={(loc) =>
                 onUpdateRequest({
                   ...request,
-                  auth: {
-                    ...request.auth,
-                    inQuery: loc === "query",
-                  },
+                  auth: { ...request.auth, inQuery: loc === "query" },
                 })
               }
               choices={[
@@ -364,298 +491,41 @@ export const ApiRequestSectionEditors: React.FC<{
           </div>
         )}
 
-        {request.auth.kind !== "none" && (
-          <div>
+        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+          {request.auth.kind !== "none" && request.auth.kind !== "inherit" && (
             <button className="fs-btn compact" onClick={onOpenRequestCredential}>
               {request.auth.secretId ? t("管理凭据…") : t("设置凭据…")}
             </button>
-          </div>
-        )}
-
-        <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-          {t("认证值仅保存在系统凭据库，不会以明文导出。")}
-        </div>
-      </div>
-    );
-  }
-
-  if (section === "body") {
-    return (
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 7,
-          flex: 1,
-          minHeight: 0,
-        }}
-      >
-        {/* Radio Body Kind Strip (APIWorkbench.swift:264-282) */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            flexWrap: "wrap",
-          }}
-        >
-          {(
-            [
-              { id: "none", label: t("无正文") },
-              { id: "json", label: "JSON" },
-              { id: "text", label: t("文本") },
-              { id: "form", label: t("表单") },
-              { id: "multipart", label: t("多部分表单") },
-              { id: "graphql", label: "GraphQL" },
-            ] as { id: ApiBodyKind; label: string }[]
-          ).map((bk) => {
-            const selected = request.bodyKind === bk.id;
-            return (
-              <button
-                key={bk.id}
-                type="button"
-                onClick={() => {
-                  onSetBodyFormatErr(null);
-                  onUpdateRequest({
-                    ...request,
-                    bodyKind: bk.id,
-                    method: bk.id === "graphql" ? "POST" : request.method,
-                  });
-                }}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 5,
-                  height: 25,
-                  padding: "0 8px",
-                  borderRadius: 4,
-                  border: "none",
-                  background: selected ? "var(--fs-selected)" : "transparent",
-                  color: selected ? "var(--fs-accent)" : "var(--fs-muted)",
-                  fontSize: 12,
-                  cursor: "pointer",
-                }}
-              >
-                <span>{selected ? "◉" : "○"}</span>
-                <span>{bk.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {request.bodyKind === "none" ? (
-          <div style={{ color: "var(--fs-muted)" }}>
-            {t("此请求不发送正文。")}
-          </div>
-        ) : request.bodyKind === "form" || request.bodyKind === "multipart" ? (
-          <ApiFieldTable
-            title={t("表单字段")}
-            rows={request.form}
-            onChangeRows={(form) => onUpdateRequest({ ...request, form })}
-          />
-        ) : request.bodyKind === "json" ? (
-          <>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-              }}
-            >
-              <span style={{ color: "var(--fs-muted)" }}>{t("JSON 正文")}</span>
-              {bodyFormatErr && (
-                <span style={{ color: "var(--fs-warning)" }}>
-                  {bodyFormatErr}
-                </span>
-              )}
-              <div style={{ flex: 1 }} />
-              <button
-                className="fs-btn compact"
-                disabled={!request.body.trim()}
-                onClick={() => {
-                  try {
-                    const pretty = JSON.stringify(
-                      JSON.parse(request.body),
-                      null,
-                      2
-                    );
-                    onUpdateRequest({ ...request, body: pretty });
-                    onSetBodyFormatErr(null);
-                  } catch (e) {
-                    onSetBodyFormatErr(String(e));
-                  }
-                }}
-              >
-                {t("格式化")}
-              </button>
-            </div>
-            <LineNumberedCodeEditor
-              value={request.body}
-              onChange={(body) => onUpdateRequest({ ...request, body })}
-            />
-          </>
-        ) : request.bodyKind === "text" ? (
-          <LineNumberedCodeEditor
-            value={request.body}
-            onChange={(body) => onUpdateRequest({ ...request, body })}
-          />
-        ) : (
-          <>
-            <span style={{ color: "var(--fs-muted)" }}>
-              {t("GraphQL 查询")}
-            </span>
-            <LineNumberedCodeEditor
-              minHeight={90}
-              value={request.body}
-              onChange={(body) => onUpdateRequest({ ...request, body })}
-            />
-            <span style={{ color: "var(--fs-muted)" }}>{t("JSON 变量")}</span>
-            <LineNumberedCodeEditor
-              minHeight={72}
-              value={request.graphQLVariables}
-              onChange={(graphQLVariables) =>
-                onUpdateRequest({ ...request, graphQLVariables })
-              }
-            />
-          </>
-        )}
-      </div>
-    );
-  }
-
-  if (section === "rules") {
-    const patchRule = (idx: number, patch: Partial<ApiAssertionRule>) => {
-      const next = [...request.assertions];
-      next[idx] = { ...next[idx], ...patch };
-      onUpdateRequest({ ...request, assertions: next });
-    };
-
-    return (
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
-        >
-          <strong>{t("断言")}</strong>
-          <button
-            className="fs-btn compact"
-            onClick={() =>
-              onUpdateRequest({
-                ...request,
-                assertions: [
-                  ...request.assertions,
-                  {
-                    id: `as-${Date.now()}`,
-                    enabled: true,
-                    kind: "status",
-                    target: "",
-                    expected: "200",
-                  },
-                ],
-              })
-            }
-          >
-            <Plus size={11} /> {t("添加断言")}
+          )}
+          <button className="fs-btn compact" onClick={onOpenOAuthModal}>
+            <KeyRound size={11} /> OAuth 2.0 / PKCE…
           </button>
         </div>
 
-        {request.assertions.length === 0 ? (
-          <div style={{ color: "var(--fs-muted)" }}>{t("没有断言。")}</div>
-        ) : (
-          request.assertions.map((rule, idx) => (
-            <div
-              key={rule.id}
-              style={{ display: "flex", alignItems: "center", gap: 6 }}
-            >
-              <WorkbenchCheckbox
-                checked={rule.enabled}
-                onChange={(enabled) => patchRule(idx, { enabled })}
-              />
-              <WorkbenchDropdown
-                ariaLabel={t("断言")}
-                width={156}
-                value={rule.kind}
-                onChange={(kind) =>
-                  patchRule(idx, { kind: kind as ApiAssertionRule["kind"] })
-                }
-                choices={[
-                  { value: "status", label: t("状态码等于") },
-                  { value: "bodyContains", label: t("正文包含") },
-                  { value: "headerContains", label: t("响应头包含") },
-                ]}
-              />
-              {rule.kind === "headerContains" && (
-                <input
-                  className="fs-input"
-                  style={{ width: 140 }}
-                  placeholder={t("响应头名称")}
-                  value={rule.target}
-                  onChange={(e) => patchRule(idx, { target: e.target.value })}
-                />
-              )}
-              <input
-                className="fs-input"
-                style={{ flex: 1 }}
-                placeholder={t("期望值")}
-                value={rule.expected}
-                onChange={(e) => patchRule(idx, { expected: e.target.value })}
-              />
-              <button
-                className="fs-btn-icon sm"
-                onClick={() =>
-                  onUpdateRequest({
-                    ...request,
-                    assertions: request.assertions.filter(
-                      (x) => x.id !== rule.id
-                    ),
-                  })
-                }
-              >
-                <Trash2 size={11} />
-              </button>
-            </div>
-          ))
-        )}
+        <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
+          {t(
+            "认证值仅保存在系统凭据库，不会以明文导出。OAuth 授权完成后作为 Bearer 使用。"
+          )}
+        </div>
       </div>
     );
   }
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: 10,
-        maxWidth: 380,
-      }}
-    >
-      <div className="fs-form-grid">
-        <span>{t("超时")}</span>
-        <WorkbenchDropdown
-          ariaLabel={t("超时")}
-          value={String(request.timeoutSec)}
-          onChange={(val) =>
-            onUpdateRequest({
-              ...request,
-              timeoutSec: Number(val) || 30,
-            })
-          }
-          choices={[5, 15, 30, 60, 120].map((s) => ({
-            value: String(s),
-            label: `${s} ${t("秒")}`,
-          }))}
+    <ApiRulesAndBodyEditors
+      section={section}
+      request={request}
+      bodyFormatErr={bodyFormatErr}
+      onSetBodyFormatErr={onSetBodyFormatErr}
+      onUpdateRequest={onUpdateRequest}
+      renderFormTable={(rows, files, onChangeRows) => (
+        <ApiFieldTable
+          title={t("表单字段")}
+          files={files}
+          rows={rows}
+          onChangeRows={onChangeRows}
         />
-      </div>
-      <WorkbenchCheckbox
-        checked={request.followsRedirects}
-        onChange={(followsRedirects) =>
-          onUpdateRequest({ ...request, followsRedirects })
-        }
-        label={t("跟随同源重定向")}
-      />
-    </div>
+      )}
+    />
   );
 };

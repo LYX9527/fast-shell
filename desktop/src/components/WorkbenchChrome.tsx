@@ -4,6 +4,8 @@
    ============================================================================ */
 
 export * from "./chrome/WorkbenchControls";
+export * from "./chrome/syntaxTokenizer";
+export * from "./chrome/SyntaxCodeEditor";
 export * from "./chrome/WorkbenchIconsAndEditor";
 export * from "./chrome/WorkbenchTitleBar";
 export * from "./chrome/TerminalWelcomeView";

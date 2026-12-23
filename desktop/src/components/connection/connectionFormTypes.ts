@@ -99,18 +99,19 @@ export const SERIAL_BAUD_RATES = [
 export interface ConnectionModalProps {
   initial?: ConnectionProfile | null;
   initialGroupId?: string | null;
-  /** Optional direct kind for dev screenshot harness or targeted open */
   initialKind?: ConnectionKind | null;
   groups: ConnectionGroup[];
   sshProfiles: ConnectionProfile[];
   plugins: PluginStatusItem[];
   onOpenPlugins: (cat: "database" | "messaging") => void;
   onPluginsChanged: (next: PluginStatusItem[]) => void;
+  onCopySavedPassword?: (profileId: string) => Promise<boolean>;
   onClose: () => void;
   onSave: (
     profile: ConnectionProfile,
     password?: string,
-    passphrase?: string
+    passphrase?: string,
+    connectNow?: boolean
   ) => Promise<void>;
 }
 
@@ -130,6 +131,9 @@ export interface ConnectionFormSharedProps {
   setPassphrase: React.Dispatch<React.SetStateAction<string>>;
   rememberSecret: boolean;
   setRememberSecret: React.Dispatch<React.SetStateAction<boolean>>;
+  hasSavedSecret: boolean;
+  onCopySavedSecret: () => Promise<void>;
+  onRequestRemoveSavedSecret: () => void;
   advanced: boolean;
   setAdvanced: React.Dispatch<React.SetStateAction<boolean>>;
   busy: boolean;
@@ -145,8 +149,10 @@ export interface ConnectionFormSharedProps {
   onManageDrivers: (cat: "database" | "messaging") => void;
   onSwitchKind: () => void;
   onClose: () => void;
-  onSubmit: () => Promise<void>;
+  onSubmit: (connectNow?: boolean) => Promise<void>;
   onTestDatabase: () => Promise<void>;
+  onTestKafka: () => Promise<void>;
+  onTestVectorDb: () => Promise<void>;
 }
 
 export function makeBlankProfile(

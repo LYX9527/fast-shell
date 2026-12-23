@@ -1,64 +1,334 @@
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   Check,
-  CheckCircle2,
-  FileText,
+  Coins,
   Link2,
   Lock,
   Plus,
-  Sparkles,
+  RefreshCw,
+  Trash2,
 } from "lucide-react";
+import { Backend, isTauriRuntime } from "../../../api";
 import { useI18n } from "../../../i18n";
 import type { WorkbenchSettings } from "../../../types";
-import { WorkbenchDisclosure, WorkbenchSwitch } from "../WorkbenchControls";
-import { AI_PROVIDERS } from "./preferencesData";
+import {
+  WorkbenchConfirmAlert,
+  WorkbenchDisclosure,
+  WorkbenchDropdown,
+  WorkbenchSwitch,
+} from "../WorkbenchControls";
+import {
+  ConfigurationSettingsSection,
+  SavedAiProfileCards,
+} from "./ConfigurationAndAiCards";
+import {
+  AI_PROVIDERS,
+  type AiProfilesStoreData,
+  type AiServiceProfile,
+  parseAiProfilesStore,
+  serializeAiProfilesStore,
+} from "./preferencesData";
+
+export { ConfigurationSettingsSection };
 
 export const AiSettingsSection: React.FC<{
   draft: WorkbenchSettings;
   setDraft: React.Dispatch<React.SetStateAction<WorkbenchSettings>>;
   onChange: (next: WorkbenchSettings) => void;
   onSave: (next: WorkbenchSettings, apiKey?: string) => Promise<void>;
-  aiProvider: string;
-  setAiProvider: React.Dispatch<React.SetStateAction<string>>;
-  aiServiceName: string;
-  setAiServiceName: React.Dispatch<React.SetStateAction<string>>;
-  aiKey: string;
-  setAiKey: React.Dispatch<React.SetStateAction<string>>;
-  creatingAi: boolean;
-  setCreatingAi: React.Dispatch<React.SetStateAction<boolean>>;
-  configuringAi: boolean;
-  setConfiguringAi: React.Dispatch<React.SetStateAction<boolean>>;
-  manualModelOpen: boolean;
-  setManualModelOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  editAiDetailsOpen: boolean;
-  setEditAiDetailsOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  aiFeedback: string | null;
-  setAiFeedback: React.Dispatch<React.SetStateAction<string | null>>;
-}> = ({
-  draft,
-  setDraft,
-  onChange,
-  onSave,
-  aiProvider,
-  setAiProvider,
-  aiServiceName,
-  setAiServiceName,
-  aiKey,
-  setAiKey,
-  creatingAi,
-  setCreatingAi,
-  configuringAi,
-  setConfiguringAi,
-  manualModelOpen,
-  setManualModelOpen,
-  editAiDetailsOpen,
-  setEditAiDetailsOpen,
-  aiFeedback,
-  setAiFeedback,
-}) => {
+}> = ({ draft, setDraft, onChange, onSave }) => {
   const { t } = useI18n();
+  const [store, setStore] = useState<AiProfilesStoreData>(() =>
+    parseAiProfilesStore(draft)
+  );
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => parseAiProfilesStore(draft).preferredId
+  );
+  const [creating, setCreating] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [manualModelOpen, setManualModelOpen] = useState(false);
+
+  const [editDraft, setEditDraft] = useState<AiServiceProfile>(() => {
+    const init = parseAiProfilesStore(draft);
+    return (
+      init.profiles.find((p) => p.id === init.preferredId) ??
+      init.profiles[0] ?? {
+        id: `ai-${Date.now()}`,
+        name: "DeepSeek",
+        provider: "deepseek",
+        endpoint: "https://api.deepseek.com/v1",
+        model: "deepseek-chat",
+      }
+    );
+  });
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [savedKeyByProfile, setSavedKeyByProfile] = useState<
+    Record<string, string>
+  >({});
+  const [busyOp, setBusyOp] = useState<
+    "models" | "probe" | "balance" | "save" | null
+  >(null);
+  const [feedback, setFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    void (async () => {
+      const map: Record<string, string> = {};
+      for (const p of store.profiles) {
+        const k = await Backend.getApiSecret(`ai_profile:${p.id}`).catch(
+          () => null
+        );
+        if (k) map[p.id] = k;
+      }
+      if (!cancelled) setSavedKeyByProfile(map);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [store.profiles.length]);
+
+  const preferredProfile = useMemo(
+    () =>
+      store.profiles.find((p) => p.id === store.preferredId) ??
+      store.profiles[0] ??
+      null,
+    [store]
+  );
+
+  const persistStore = async (
+    nextStore: AiProfilesStoreData,
+    globalApiKeyOverride?: string
+  ) => {
+    setStore(nextStore);
+    const pref =
+      nextStore.profiles.find((p) => p.id === nextStore.preferredId) ??
+      nextStore.profiles[0];
+    const nextSettings: WorkbenchSettings = {
+      ...draft,
+      aiProfilesJson: serializeAiProfilesStore(nextStore),
+      aiEndpoint: pref?.endpoint || draft.aiEndpoint,
+      aiModel: pref?.model || draft.aiModel,
+    };
+    setDraft(nextSettings);
+    onChange(nextSettings);
+    await onSave(nextSettings, globalApiKeyOverride);
+  };
+
+  const selectProfileForEdit = (prof: AiServiceProfile) => {
+    setCreating(false);
+    setSelectedId(prof.id);
+    setEditDraft({ ...prof });
+    setApiKeyInput("");
+    setInspectorOpen(true);
+    setFeedback(null);
+  };
+
+  const beginCreateProfile = () => {
+    const preset = AI_PROVIDERS[0];
+    setCreating(true);
+    setInspectorOpen(true);
+    setDetailsOpen(true);
+    setApiKeyInput("");
+    setFeedback(null);
+    setEditDraft({
+      id: `ai-${Date.now()}`,
+      name: preset.name,
+      provider: preset.id,
+      endpoint: preset.base,
+      model: preset.defaultModel,
+      models: [],
+    });
+  };
+
+  const resolveEffectiveKey = async (prof: AiServiceProfile): Promise<string> => {
+    if (apiKeyInput.trim()) return apiKeyInput.trim();
+    if (savedKeyByProfile[prof.id]) return savedKeyByProfile[prof.id];
+    if (isTauriRuntime()) {
+      const fromVault = await Backend.getApiSecret(`ai_profile:${prof.id}`).catch(
+        () => null
+      );
+      if (fromVault) return fromVault;
+    }
+    if (prof.provider === "ollama") return "ollama";
+    return "";
+  };
+
+  const handleSaveProfile = async () => {
+    if (!editDraft.name.trim()) return;
+    setBusyOp("save");
+    setFeedback(null);
+    try {
+      const trimmedKey = apiKeyInput.trim();
+      const hasVaultKey = Boolean(trimmedKey || savedKeyByProfile[editDraft.id]);
+      if (trimmedKey && isTauriRuntime()) {
+        await Backend.setApiSecret(`ai_profile:${editDraft.id}`, trimmedKey);
+        setSavedKeyByProfile((prev) => ({
+          ...prev,
+          [editDraft.id]: trimmedKey,
+        }));
+      }
+      const finalized: AiServiceProfile = {
+        ...editDraft,
+        name: editDraft.name.trim(),
+        endpoint: editDraft.endpoint.trim(),
+        model: editDraft.model.trim(),
+        hasKey: hasVaultKey,
+      };
+      const exists = store.profiles.some((p) => p.id === finalized.id);
+      const nextProfiles = exists
+        ? store.profiles.map((p) => (p.id === finalized.id ? finalized : p))
+        : [...store.profiles, finalized];
+      const nextPreferred = store.preferredId ?? finalized.id;
+      const isPreferred = nextPreferred === finalized.id;
+      const keyForGlobal = isPreferred
+        ? trimmedKey || savedKeyByProfile[finalized.id] || undefined
+        : undefined;
+
+      await persistStore(
+        { preferredId: nextPreferred, profiles: nextProfiles },
+        keyForGlobal
+      );
+      setCreating(false);
+      setSelectedId(finalized.id);
+      setEditDraft(finalized);
+      setApiKeyInput("");
+      setFeedback({ ok: true, text: t("模型服务配置已保存。") });
+    } catch (e) {
+      setFeedback({ ok: false, text: String(e) });
+    } finally {
+      setBusyOp(null);
+    }
+  };
+
+  const handleSetDefault = async (prof: AiServiceProfile) => {
+    const key = await resolveEffectiveKey(prof);
+    await persistStore(
+      { ...store, preferredId: prof.id },
+      key && key !== "ollama" ? key : undefined
+    );
+    setFeedback({
+      ok: true,
+      text: `${t("已设为默认服务")}：${prof.name}`,
+    });
+  };
+
+  const handleDeleteProfile = async (id: string) => {
+    setConfirmDeleteId(null);
+    const remaining = store.profiles.filter((p) => p.id !== id);
+    const nextPreferred =
+      store.preferredId === id ? remaining[0]?.id ?? null : store.preferredId;
+    if (isTauriRuntime()) {
+      await Backend.setApiSecret(`ai_profile:${id}`, "").catch(() => {});
+    }
+    setSavedKeyByProfile((prev) => {
+      const cp = { ...prev };
+      delete cp[id];
+      return cp;
+    });
+    const nextPrefObj = remaining.find((p) => p.id === nextPreferred);
+    const nextGlobalKey = nextPrefObj
+      ? savedKeyByProfile[nextPrefObj.id]
+      : undefined;
+    await persistStore(
+      { preferredId: nextPreferred, profiles: remaining },
+      nextGlobalKey
+    );
+    if (selectedId === id) {
+      if (remaining[0]) selectProfileForEdit(remaining[0]);
+      else setInspectorOpen(false);
+    }
+  };
+
+  const handleFetchModels = async () => {
+    setBusyOp("models");
+    setFeedback(null);
+    try {
+      const key = await resolveEffectiveKey(editDraft);
+      const list = await Backend.aiFetchModels(
+        editDraft.provider,
+        editDraft.endpoint,
+        key || undefined
+      );
+      const nextModel =
+        editDraft.model && list.includes(editDraft.model)
+          ? editDraft.model
+          : list[0] || editDraft.model;
+      const updated: AiServiceProfile = {
+        ...editDraft,
+        model: nextModel,
+        models: list,
+      };
+      setEditDraft(updated);
+      if (!creating) {
+        const nextProfiles = store.profiles.map((p) =>
+          p.id === updated.id ? updated : p
+        );
+        await persistStore({ ...store, profiles: nextProfiles });
+      }
+      setFeedback({
+        ok: true,
+        text: `${t("已获取模型列表")}（${list.length} ${t("项")}）`,
+      });
+    } catch (e) {
+      setFeedback({ ok: false, text: String(e) });
+    } finally {
+      setBusyOp(null);
+    }
+  };
+
+  const handleProbeService = async () => {
+    setBusyOp("probe");
+    setFeedback(null);
+    try {
+      const key = await resolveEffectiveKey(editDraft);
+      const latencyMs = await Backend.aiProbeService(
+        editDraft.provider,
+        editDraft.endpoint,
+        key || undefined
+      );
+      setFeedback({ ok: true, text: `${t("连接成功")} · ${latencyMs} ms` });
+    } catch (e) {
+      setFeedback({ ok: false, text: String(e) });
+    } finally {
+      setBusyOp(null);
+    }
+  };
+
+  const handleQueryBalance = async () => {
+    setBusyOp("balance");
+    setFeedback(null);
+    try {
+      const key = await resolveEffectiveKey(editDraft);
+      const balanceText = await Backend.aiQueryBalance(
+        editDraft.provider,
+        editDraft.endpoint,
+        key || undefined
+      );
+      setFeedback({ ok: true, text: `${t("账户余额")}：${balanceText}` });
+    } catch (e) {
+      setFeedback({ ok: false, text: String(e) });
+    } finally {
+      setBusyOp(null);
+    }
+  };
+
+  const modelChoices = useMemo(() => {
+    const list = editDraft.models ? [...editDraft.models] : [];
+    if (editDraft.model && !list.includes(editDraft.model)) {
+      list.unshift(editDraft.model);
+    }
+    return list.map((m) => ({ value: m, label: m }));
+  }, [editDraft.models, editDraft.model]);
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div
         style={{
           display: "flex",
@@ -84,8 +354,8 @@ export const AiSettingsSection: React.FC<{
             fontWeight: 600,
             height: 26,
           }}
-          disabled={creatingAi}
-          onClick={() => setCreatingAi(true)}
+          disabled={creating}
+          onClick={beginCreateProfile}
         >
           <Plus size={12} />
           <span>{t("添加供应商")}</span>
@@ -93,85 +363,48 @@ export const AiSettingsSection: React.FC<{
       </div>
 
       <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-        {t("开关控制终端助手和 AI 草稿。新建服务、保存和设为默认都不会联网。")}
+        {t("开关控制终端助手和 AI SQL 草稿。新建服务、保存和设为默认都不会自动联网。")}
       </div>
 
       <div
         style={{
           fontSize: 11,
-          color: draft.aiEnabled ? "var(--fs-good)" : "var(--fs-warning)",
+          color:
+            draft.aiEnabled && preferredProfile
+              ? "var(--fs-good)"
+              : "var(--fs-warning)",
         }}
       >
-        {draft.aiEnabled
-          ? `${t("生成配置已就绪")}：${aiServiceName} · ${
-              draft.aiModel || "deepseek-chat"
-            }。`
-          : t("AI 尚未启用。请在「设置 → AI」打开开关。")}
+        {draft.aiEnabled && preferredProfile
+          ? `${t("生成配置已就绪")}：${preferredProfile.name} · ${
+              preferredProfile.model || t("未选择模型")
+            }`
+          : t("AI 尚未启用或尚未配置默认服务。")}
       </div>
 
       <div className="fs-rule" />
 
       <div style={{ fontSize: 13, fontWeight: 600 }}>
-        {t("已保存的模型服务")}
+        {t("已保存的模型服务")} ({store.profiles.length})
       </div>
 
-      {/* Saved AI Service Card */}
-      <div
-        style={{
-          padding: 8,
-          borderRadius: 5,
-          background: "var(--fs-selected)",
-          border: "1px solid rgba(184, 167, 217, 0.55)",
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-        }}
-      >
-        <Sparkles size={16} color="var(--fs-accent)" />
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 12, fontWeight: 600 }}>{aiServiceName}</div>
-          <div
-            style={{
-              fontSize: 11,
-              color: "var(--fs-muted)",
-              display: "flex",
-              gap: 5,
-            }}
-          >
-            <span>{aiServiceName}</span>
-            <span>·</span>
-            <span className="fs-mono">
-              {draft.aiModel || t("未选择模型")}
-            </span>
-          </div>
-        </div>
-        <span
-          style={{
-            fontSize: 11,
-            color: "var(--fs-accent)",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 4,
-          }}
-        >
-          <CheckCircle2 size={12} />
-          {t("默认服务")}
-        </span>
-        <button
-          type="button"
-          className="fs-btn compact"
-          onClick={() => setConfiguringAi((v) => !v)}
-        >
-          {configuringAi ? t("收起") : t("配置")}
-        </button>
-      </div>
+      <SavedAiProfileCards
+        store={store}
+        creating={creating}
+        inspectorOpen={inspectorOpen}
+        selectedId={selectedId}
+        onSetDefault={(p) => void handleSetDefault(p)}
+        onSelectForEdit={selectProfileForEdit}
+        onCollapseInspector={() => setInspectorOpen(false)}
+      />
 
-      {(configuringAi || creatingAi) && (
+      {(creating || (inspectorOpen && selectedId)) && (
         <div
           style={{
             padding: 10,
             borderRadius: 5,
             background: "var(--fs-listing)",
+            border: "1px solid var(--fs-track)",
             display: "flex",
             flexDirection: "column",
             gap: 9,
@@ -185,15 +418,18 @@ export const AiSettingsSection: React.FC<{
             }}
           >
             <span style={{ fontSize: 13, fontWeight: 600 }}>
-              {creatingAi
+              {creating
                 ? t("新建模型服务")
-                : `${t("配置")}「${aiServiceName}」`}
+                : `${t("配置")}「${editDraft.name}」`}
             </span>
-            {creatingAi && (
+            {creating && (
               <button
                 type="button"
                 className="fs-btn compact"
-                onClick={() => setCreatingAi(false)}
+                onClick={() => {
+                  setCreating(false);
+                  if (preferredProfile) selectProfileForEdit(preferredProfile);
+                }}
               >
                 {t("取消新建")}
               </button>
@@ -203,61 +439,90 @@ export const AiSettingsSection: React.FC<{
           <div
             style={{
               display: "flex",
-              justifyContent: "space-between",
               alignItems: "center",
+              gap: 7,
+              flexWrap: "wrap",
             }}
           >
-            <span style={{ fontWeight: 500 }}>{t("生成模型")}</span>
             <button
               type="button"
               className="fs-btn compact"
-              onClick={() =>
-                setAiFeedback(
-                  `${t("已保存模型")}：${draft.aiModel || "gpt-4o-mini"}`
-                )
-              }
+              disabled={busyOp !== null || !editDraft.endpoint.trim()}
+              onClick={() => void handleFetchModels()}
             >
-              {t("获取模型")}
+              <RefreshCw size={11} />
+              <span>
+                {busyOp === "models" ? t("获取中…") : t("获取模型")}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="fs-btn compact"
+              disabled={busyOp !== null || !editDraft.endpoint.trim()}
+              onClick={() => void handleProbeService()}
+            >
+              <Activity size={11} />
+              <span>
+                {busyOp === "probe" ? t("探测中…") : t("测试连接")}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="fs-btn compact"
+              disabled={busyOp !== null || !editDraft.endpoint.trim()}
+              onClick={() => void handleQueryBalance()}
+            >
+              <Coins size={11} />
+              <span>
+                {busyOp === "balance" ? t("查询中…") : t("查询余额")}
+              </span>
             </button>
           </div>
 
+          {busyOp && <div className="fs-activity-line" />}
+
+          {modelChoices.length > 0 && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ fontSize: 12, width: 72 }}>{t("生成模型")}</span>
+              <div style={{ flex: 1 }}>
+                <WorkbenchDropdown
+                  value={editDraft.model}
+                  choices={modelChoices}
+                  onChange={async (model) => {
+                    const updated = { ...editDraft, model };
+                    setEditDraft(updated);
+                    if (!creating) {
+                      const nextProfiles = store.profiles.map((p) =>
+                        p.id === updated.id ? updated : p
+                      );
+                      await persistStore({ ...store, profiles: nextProfiles });
+                    }
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           <WorkbenchDisclosure
-            open={manualModelOpen}
+            open={manualModelOpen || modelChoices.length === 0}
             onToggle={() => setManualModelOpen((v) => !v)}
             title={t("手动填写模型 ID")}
           >
-            <div
-              style={{
-                display: "flex",
-                gap: 6,
-                paddingTop: 4,
-              }}
-            >
+            <div style={{ display: "flex", gap: 6, paddingTop: 4 }}>
               <input
                 className="fs-input fs-mono"
-                placeholder={t("模型 ID（生成时必填）")}
-                value={draft.aiModel}
+                placeholder={t("模型 ID（如 deepseek-chat / gpt-4o-mini）")}
+                value={editDraft.model}
                 onChange={(e) =>
-                  setDraft({ ...draft, aiModel: e.target.value })
+                  setEditDraft({ ...editDraft, model: e.target.value })
                 }
               />
-              <button
-                type="button"
-                className="fs-btn compact"
-                onClick={async () => {
-                  onChange(draft);
-                  await onSave(draft);
-                  setAiFeedback(`${t("已保存模型")}：${draft.aiModel}`);
-                }}
-              >
-                {t("保存手填模型")}
-              </button>
             </div>
           </WorkbenchDisclosure>
 
           <WorkbenchDisclosure
-            open={creatingAi || editAiDetailsOpen}
-            onToggle={() => setEditAiDetailsOpen((v) => !v)}
+            open={creating || detailsOpen}
+            onToggle={() => setDetailsOpen((v) => !v)}
             title={t("编辑服务配置")}
           >
             <div
@@ -271,12 +536,14 @@ export const AiSettingsSection: React.FC<{
               <input
                 className="fs-input"
                 placeholder={t("服务名称")}
-                value={aiServiceName}
-                onChange={(e) => setAiServiceName(e.target.value)}
+                value={editDraft.name}
+                onChange={(e) =>
+                  setEditDraft({ ...editDraft, name: e.target.value })
+                }
               />
 
               <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-                {t("推荐服务")}
+                {t("服务协议 / 供应商")}
               </div>
               <div
                 style={{
@@ -285,72 +552,55 @@ export const AiSettingsSection: React.FC<{
                   gap: 5,
                 }}
               >
-                {AI_PROVIDERS.filter((p) => p.recommended).map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="fs-btn compact"
-                    style={{
-                      justifyContent: "space-between",
-                      background:
-                        aiProvider === p.id
+                {AI_PROVIDERS.map((p) => {
+                  const active = editDraft.provider === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="fs-btn compact"
+                      style={{
+                        justifyContent: "space-between",
+                        background: active
                           ? "var(--fs-selected)"
                           : "var(--fs-surface)",
-                    }}
-                    onClick={() => {
-                      setAiProvider(p.id);
-                      setAiServiceName(p.name);
-                      setDraft({ ...draft, aiEndpoint: p.base });
-                    }}
-                  >
-                    <span>{p.name}</span>
-                    {aiProvider === p.id && <Check size={11} />}
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-                {t("其他服务")}
-              </div>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(3, 1fr)",
-                  gap: 5,
-                }}
-              >
-                {AI_PROVIDERS.filter((p) => !p.recommended).map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="fs-btn compact"
-                    style={{
-                      justifyContent: "space-between",
-                      background:
-                        aiProvider === p.id
-                          ? "var(--fs-selected)"
-                          : "var(--fs-surface)",
-                    }}
-                    onClick={() => {
-                      setAiProvider(p.id);
-                      setAiServiceName(p.name);
-                      setDraft({ ...draft, aiEndpoint: p.base });
-                    }}
-                  >
-                    <span>{t(p.name)}</span>
-                    {aiProvider === p.id && <Check size={11} />}
-                  </button>
-                ))}
+                      }}
+                      onClick={() =>
+                        setEditDraft({
+                          ...editDraft,
+                          provider: p.id,
+                          name:
+                            creating ||
+                            AI_PROVIDERS.some((x) => x.name === editDraft.name)
+                              ? p.name
+                              : editDraft.name,
+                          endpoint: p.base,
+                          model: p.defaultModel,
+                        })
+                      }
+                    >
+                      <span
+                        style={{
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {p.name}
+                      </span>
+                      {active && <Check size={11} />}
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="fs-field-box">
                 <Link2 size={13} color="var(--fs-accent)" />
                 <input
                   className="fs-mono"
-                  placeholder="https://example.com/v1"
-                  value={draft.aiEndpoint}
+                  placeholder="https://api.openai.com/v1"
+                  value={editDraft.endpoint}
                   onChange={(e) =>
-                    setDraft({ ...draft, aiEndpoint: e.target.value })
+                    setEditDraft({ ...editDraft, endpoint: e.target.value })
                   }
                 />
               </div>
@@ -359,84 +609,65 @@ export const AiSettingsSection: React.FC<{
                 <Lock size={13} color="var(--fs-accent)" />
                 <input
                   type="password"
-                  placeholder={t("输入 API 密钥")}
-                  value={aiKey}
-                  onChange={(e) => setAiKey(e.target.value)}
+                  placeholder={
+                    savedKeyByProfile[editDraft.id]
+                      ? t("已存入系统凭据库；留空继续使用")
+                      : editDraft.provider === "ollama"
+                      ? t("本地 Ollama 可留空")
+                      : t("输入 API 密钥")
+                  }
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
                 />
               </div>
 
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <button
                   type="button"
                   className="fs-btn fs-btn-primary compact"
-                  onClick={async () => {
-                    onChange(draft);
-                    await onSave(draft, aiKey || undefined);
-                    setAiKey("");
-                    setCreatingAi(false);
-                    setAiFeedback(t("模型服务已保存，未发送请求。"));
-                  }}
+                  disabled={busyOp !== null || !editDraft.name.trim()}
+                  onClick={() => void handleSaveProfile()}
                 >
-                  {creatingAi ? t("创建服务") : t("保存服务")}
+                  {creating ? t("创建服务") : t("保存服务")}
                 </button>
+                {!creating && store.profiles.length > 0 && (
+                  <button
+                    type="button"
+                    className="fs-btn fs-btn-danger compact"
+                    disabled={busyOp !== null}
+                    onClick={() => setConfirmDeleteId(editDraft.id)}
+                  >
+                    <Trash2 size={11} />
+                    <span>{t("删除模型服务…")}</span>
+                  </button>
+                )}
               </div>
             </div>
           </WorkbenchDisclosure>
 
-          {aiFeedback && (
-            <div style={{ fontSize: 11, color: "var(--fs-good)" }}>
-              {aiFeedback}
+          {feedback && (
+            <div
+              style={{
+                fontSize: 11,
+                color: feedback.ok ? "var(--fs-good)" : "var(--fs-warning)",
+              }}
+            >
+              {feedback.text}
             </div>
           )}
         </div>
       )}
-    </div>
-  );
-};
 
-export const ConfigurationSettingsSection: React.FC<{
-  settings: WorkbenchSettings;
-  setDraft: React.Dispatch<React.SetStateAction<WorkbenchSettings>>;
-  setScrollbackText: React.Dispatch<React.SetStateAction<string>>;
-  onSaveSettings: () => Promise<void>;
-}> = ({ settings, setDraft, setScrollbackText, onSaveSettings }) => {
-  const { t, platform } = useI18n();
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <FileText size={14} color="var(--fs-accent)" />
-        <span className="fs-mono">workbench-settings.json</span>
-      </div>
-      <div
-        className="fs-mono"
-        style={{ fontSize: 11, color: "var(--fs-muted)" }}
-      >
-        {platform === "macos"
-          ? "~/Library/Application Support/com.fastshell.workbench"
-          : "%APPDATA%\\com.fastshell.workbench"}
-      </div>
-      <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-        {t("可在这里编辑，也可在文本编辑器中修改 JSON 后重新载入。")}
-      </div>
-      <div style={{ display: "flex", gap: 8 }}>
-        <button
-          type="button"
-          className="fs-btn"
-          onClick={() => void onSaveSettings()}
-        >
-          {t("打开 JSON")}
-        </button>
-        <button
-          type="button"
-          className="fs-btn"
-          onClick={() => {
-            setDraft({ ...settings });
-            setScrollbackText(String(settings.terminalScrollback ?? 10000));
-          }}
-        >
-          {t("重新载入 JSON")}
-        </button>
-      </div>
+      {confirmDeleteId && (
+        <WorkbenchConfirmAlert
+          title={t("删除模型服务？")}
+          message={t("服务配置和保存在本机凭据库的对应 API 密钥都会移除。")}
+          confirmLabel={t("common.delete")}
+          danger
+          onCancel={() => setConfirmDeleteId(null)}
+          onConfirm={() => void handleDeleteProfile(confirmDeleteId)}
+        />
+      )}
     </div>
   );
 };

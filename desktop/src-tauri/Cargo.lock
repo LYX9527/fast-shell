@@ -1174,9 +1174,14 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "fastshell-desktop"
 version = "0.10.15"
 dependencies = [
+ "aes",
  "base64 0.22.1",
+ "cbc",
+ "cipher",
  "fastshell-engine",
  "flate2",
+ "futures-util",
+ "libloading",
  "reqwest 0.12.28",
  "roxmltree",
  "rusqlite",

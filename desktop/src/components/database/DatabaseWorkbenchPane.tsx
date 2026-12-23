@@ -16,19 +16,19 @@ import type { DropdownChoice } from "../WorkbenchChrome";
 import { CatalogAdminModal } from "./CatalogAdminModal";
 import { CreateTableDesignerModal } from "./CreateTableDesignerModal";
 import { BatchEditCellsModal, PasteRowsModal } from "./DatabaseBatchModals";
+import { BatchSetNullConfirmModal } from "./DatabaseCellEditorPopover";
+import { DatabaseGridContextMenu } from "./DatabaseGridMenus";
 import {
   DatabaseDisconnectedView,
   DatabaseHeaderAndTabs,
 } from "./DatabaseHeaderAndTabs";
 import { DatabaseSqlQueryView } from "./DatabaseSqlQueryView";
-import {
-  DatabaseGridContextMenu,
-  DatabaseTableGridView,
-} from "./DatabaseTableGridView";
+import { DatabaseTableGridView } from "./DatabaseTableGridView";
 import { DatabaseUsersView } from "./DatabaseUsersView";
 import { TableMaintenanceModal } from "./TableMaintenanceModal";
 import { UserAccountAdminModal } from "./UserAccountAdminModal";
 import {
+  type ActiveCellEditState,
   buildInitialTableDraft,
   type CellSelectionBox,
   type DatabasePaneProps,
@@ -62,14 +62,16 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
   const [connError, setConnError] = useState<string | null>(null);
   const [databases, setDatabases] = useState<string[]>([]);
   const [objects, setObjects] = useState<DbObjectEntry[]>([]);
+  const [lastInspectedObject, setLastInspectedObject] =
+    useState<DbObjectEntry | null>(null);
 
-  // Sub-document tabs (starts empty like macOS JDBCWorkspace emptyWorkbench!)
+  // Sub-document tabs (starts empty like macOS JDBCWorkspace emptyWorkbench)
   const [docs, setDocs] = useState<DatabaseSubDoc[]>([]);
   const [activeDocId, setActiveDocId] = useState<string>("");
 
   // Table Grid state per active table doc
   const [tablePage, setTablePage] = useState<DbTablePage | null>(null);
-  const [, setTableColumns] = useState<DbColumnInfo[]>([]);
+  const [tableColumns, setTableColumns] = useState<DbColumnInfo[]>([]);
   const [pageLoading, setPageLoading] = useState(false);
   const [pageOffset, setPageOffset] = useState(0);
   const [pageSize, setPageSize] = useState(100);
@@ -79,20 +81,21 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
   const [matchAny, setMatchAny] = useState(false);
   const [showExecutedSql, setShowExecutedSql] = useState(false);
 
-  // Rectangular cell range selection & inline editor
+  // Rectangular cell range selection & inline/popover editor
   const [selBox, setSelBox] = useState<CellSelectionBox | null>(null);
   const [isDraggingSel, setIsDraggingSel] = useState(false);
-  const [inlineEdit, setInlineEdit] = useState<{
-    r: number;
-    c: number;
-    val: string;
-  } | null>(null);
+  const [inlineEdit, setInlineEdit] = useState<ActiveCellEditState | null>(
+    null
+  );
   const [gridCtxMenu, setGridCtxMenu] = useState<{
     x: number;
     y: number;
+    r?: number;
+    c?: number;
   } | null>(null);
+  const [showSetNullConfirmModal, setShowSetNullConfirmModal] = useState(false);
 
-  // 1:1 Inline Row Draft Bar (`新增一行` / `删除所选 N 行` — DatabaseTableBrowser.swift:167-262)
+  // 1:1 Inline Row Draft Bar (`新增一行` / `删除所选 N 行`)
   const [inlineRowDraft, setInlineRowDraft] =
     useState<InlineRowDraftState | null>(null);
 
@@ -116,7 +119,7 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
   const [pastePreviewSql, setPastePreviewSql] = useState("");
   const [pasteError, setPasteError] = useState<string | null>(null);
 
-  // MODAL 3: Visual Create Table Designer (`CreateTableDesignerDialog`, width: 740px MODAL SHEET!)
+  // MODAL 3: Visual Create Table Designer (`CreateTableDesignerDialog`, width: 740px)
   const [showCreateTableModal, setShowCreateTableModal] = useState(false);
   const [tableDraft, setTableDraft] = useState<CreateTableDraft>(() =>
     buildInitialTableDraft(profile.engine)
@@ -140,10 +143,8 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     Record<string, DbQueryResult>
   >({});
   const [queryRunning, setQueryRunning] = useState(false);
-  const [aiPrompt, setAiPrompt] = useState("");
-  const [aiLoading, setAiLoading] = useState(false);
 
-  // Master-Detail User & Privilege Management (`DatabaseUsersBrowser`) + 4 User Modals
+  // Master-Detail User & Privilege Management (`DatabaseUsersBrowser`) + User Modals
   const [users, setUsers] = useState<DbUserAccount[]>([]);
   const [selectedUserKey, setSelectedUserKey] = useState<string>("");
   const [userSearch, setUserSearch] = useState("");
@@ -178,7 +179,11 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     setHasSavedPassword,
     setConnError,
     setDatabases,
+    objects,
     setObjects,
+    tableColumns,
+    lastInspectedObject,
+    setLastInspectedObject,
     docs,
     setDocs,
     activeDoc,
@@ -231,6 +236,7 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
       setSelBox(null);
       setInlineEdit(null);
       setInlineRowDraft(null);
+      setLastInspectedObject(activeDoc.object);
       onSelectObjectForInspector(session.sessionId, activeDoc.object);
     } catch (err) {
       onStatusMessage(String(err));
@@ -303,6 +309,15 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     return out;
   }, [normalizedBox, tablePage]);
 
+  const copySingleCell = async (r: number, c: number) => {
+    if (!tablePage) return;
+    const cell = tablePage.rows[r]?.[c];
+    await navigator.clipboard.writeText(
+      !cell || cell.kind === 2 ? "NULL" : cell.value
+    );
+    onStatusMessage(t("common.copied"));
+  };
+
   const copySelectionToClipboard = async (includeHeader = false) => {
     if (!normalizedBox || !tablePage) return;
     const lines: string[] = [];
@@ -342,6 +357,26 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     setPastePreviewSql("");
     setPasteError(null);
     setShowPasteModal(true);
+  };
+
+  const startInsertRowDraft = () => {
+    if (!tablePage) return;
+    const fields: Record<
+      number,
+      { mode: "default" | "value" | "null"; val: string }
+    > = {};
+    tablePage.columns.forEach((_, idx) => {
+      const flags = tablePage.insertColumnFlags[idx] ?? 7;
+      fields[idx] = {
+        mode: (flags & 4) !== 0 ? "default" : "value",
+        val: "",
+      };
+    });
+    setInlineRowDraft({
+      kind: "insert",
+      fields,
+      previewSql: null,
+    });
   };
 
   if (!sqlPluginReady || !session) {
@@ -407,6 +442,7 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
           session={session}
           activeObject={activeDoc.object}
           tablePage={tablePage}
+          tableColumns={tableColumns}
           pageLoading={pageLoading}
           pageOffset={pageOffset}
           pageSize={pageSize}
@@ -437,7 +473,7 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
           copySelectionToClipboard={copySelectionToClipboard}
           openBatchEditModal={openBatchEditModal}
           openPasteFromClipboardModal={openPasteFromClipboardModal}
-          setShowPasteModal={setShowPasteModal}
+          onStartInsertRowDraft={startInsertRowDraft}
           openTableMaint={openTableMaint}
           loadActiveTablePage={loadActiveTablePage}
           onStatusMessage={onStatusMessage}
@@ -446,6 +482,7 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
 
       {activeDoc?.kind === "query" && (
         <DatabaseSqlQueryView
+          profileName={profile.name}
           session={session}
           activeDoc={activeDoc}
           objects={objects}
@@ -455,10 +492,6 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
           setQueryResultByDoc={setQueryResultByDoc}
           queryRunning={queryRunning}
           setQueryRunning={setQueryRunning}
-          aiPrompt={aiPrompt}
-          setAiPrompt={setAiPrompt}
-          aiLoading={aiLoading}
-          setAiLoading={setAiLoading}
           onStatusMessage={onStatusMessage}
         />
       )}
@@ -483,11 +516,46 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
           tablePage={tablePage}
           selectedCellCoords={selectedCellCoords}
           selectedRowIndices={selectedRowIndices}
+          onEditSingleCell={(r, c, expandPopover) => {
+            const cell = tablePage.rows[r]?.[c];
+            if (!cell) return;
+            setInlineEdit({
+              r,
+              c,
+              val: cell.kind === 2 ? "" : cell.value,
+              isNull: cell.kind === 2,
+              expanded: expandPopover,
+              saving: false,
+              error: null,
+              anchorRect: {
+                left: gridCtxMenu.x,
+                top: gridCtxMenu.y,
+                width: 120,
+                height: 24,
+              },
+            });
+          }}
           openBatchEditModal={openBatchEditModal}
+          openBatchSetNullConfirm={() => setShowSetNullConfirmModal(true)}
+          copySingleCell={copySingleCell}
           copySelectionToClipboard={copySelectionToClipboard}
           openPasteFromClipboardModal={openPasteFromClipboardModal}
+          onStartInsertRowDraft={startInsertRowDraft}
           setInlineRowDraft={setInlineRowDraft}
           setGridCtxMenu={setGridCtxMenu}
+        />
+      )}
+
+      {showSetNullConfirmModal && tablePage && (
+        <BatchSetNullConfirmModal
+          open={showSetNullConfirmModal}
+          onClose={() => setShowSetNullConfirmModal(false)}
+          session={session}
+          tablePage={tablePage}
+          selectedCellCoords={selectedCellCoords}
+          selectedColumnNames={selectedColumnNames}
+          loadActiveTablePage={loadActiveTablePage}
+          onStatusMessage={onStatusMessage}
         />
       )}
 
@@ -567,10 +635,12 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
           session={session}
           engine={engine}
           activeDoc={activeDoc}
+          objects={objects}
           tableMaintModal={tableMaintModal}
           setTableMaintModal={setTableMaintModal}
           reloadCatalog={reloadCatalog}
           loadActiveTablePage={loadActiveTablePage}
+          onSelectObjectForInspector={onSelectObjectForInspector}
         />
       )}
 
@@ -582,6 +652,7 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
           userModal={userModal}
           setUserModal={setUserModal}
           setUsers={setUsers}
+          onStatusMessage={onStatusMessage}
         />
       )}
     </div>

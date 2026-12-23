@@ -5,14 +5,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import {
-  Check,
-  Lock,
-  Search,
-  Sparkles,
-  SquareTerminal,
-} from "lucide-react";
+import { RotateCw } from "lucide-react";
 import { Backend, base64ToUint8Array } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
@@ -22,11 +15,25 @@ import type {
   WorkbenchSettings,
   WorkspaceTab,
 } from "../../types";
+import { recordSessionCwd } from "./sftpDropHooks";
+import { TerminalAiAssistantDock } from "./TerminalAiAssistantDock";
 import {
-  TerminalFindAndAiBars,
+  MultilinePasteConfirmModal,
+  TerminalFindBar,
+  type TerminalFindOptions,
   TerminalSshChallengeOverlay,
   TerminalToolsDrawer,
 } from "./TerminalOverlaysAndWizard";
+import {
+  buildXtermTheme,
+  DEFAULT_MONO_FONT,
+  extractCwdFromChunk,
+  readRecentXtermExcerpt,
+  resolveTerminalIsLight,
+  SEARCH_DECORATIONS,
+  TerminalContextMenuPopup,
+  TerminalSessionRouteBar,
+} from "./TerminalSessionChrome";
 
 export interface TerminalPaneProps {
   tab: WorkspaceTab;
@@ -44,10 +51,6 @@ export interface TerminalPaneProps {
   onStatusMessage: (msg: string) => void;
 }
 
-/**
- * 1:1 port of `WorkbenchSplit.swift` (`terminalPane` + `sessionRoute`),
- * `WorkbenchTerminal.swift` (`sshSetup` inline card), and `TerminalOperations.swift` (`终端工具`)!
- */
 export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
   tab,
   profile,
@@ -63,17 +66,25 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
   onCrossPaneLocateRedis,
   onStatusMessage,
 }) => {
-  const { t, hostLabel } = useI18n();
+  const { t } = useI18n();
+  const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const sessionIdRef = useRef<number | null>(tab.terminalSessionId ?? null);
+  const rollingOutputRef = useRef<string>("");
+  const lastCwdRef = useRef<string | null>(tab.lastRemoteDirectory ?? null);
 
-  // SSH setup / challenge state (rendered as 1:1 `sshSetup` card when connecting!)
   const [shellOpened, setShellOpened] = useState<boolean>(
-    tab.kind === "localTerminal"
+    tab.kind === "localTerminal" || tab.kind === "dockerExec"
   );
+  const [disconnected, setDisconnected] = useState<boolean>(false);
+  const disconnectedRef = useRef<boolean>(false);
+  disconnectedRef.current = disconnected;
+  const [reconnectSeq, setReconnectSeq] = useState<number>(0);
+  const [stageWidth, setStageWidth] = useState<number>(720);
+
   const [challenge, setChallenge] = useState<SshChallengePayload | null>(null);
   const [challengeSecret, setChallengeSecret] = useState("");
   const [challengeKeyPath, setChallengeKeyPath] = useState("");
@@ -82,47 +93,84 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
   const [rememberSecret, setRememberSecret] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
 
-  // Session Route Bar Tools: In-Terminal Find (`⌘F` / `Ctrl+F`) & AI Shell Assistant (`sparkles`)
   const [showFindBar, setShowFindBar] = useState(false);
   const [findQuery, setFindQuery] = useState("");
-  const [showAiBar, setShowAiBar] = useState(false);
+  const [findOpts, setFindOpts] = useState<TerminalFindOptions>({
+    caseSensitive: false,
+    regex: false,
+    wholeWord: false,
+  });
+  const [findMatchInfo, setFindMatchInfo] = useState<{
+    resultIndex: number;
+    resultCount: number;
+  } | null>(null);
+  const [showAiDock, setShowAiDock] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [lastRecordingCast, setLastRecordingCast] = useState<string | null>(
+    null
+  );
+  const [pendingMultilinePaste, setPendingMultilinePaste] = useState<
+    string | null
+  >(null);
 
-  // Context menu for terminal text selection (supports cross-pane SQL/Redis jump!)
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
     selection: string;
   } | null>(null);
 
+  const requestPasteText = (rawText: string) => {
+    if (!rawText) return;
+    if (rawText.replace(/\r\n/g, "\n").includes("\n")) {
+      setPendingMultilinePaste(rawText);
+    } else if (sessionIdRef.current != null) {
+      void Backend.writeTerminal(sessionIdRef.current, rawText);
+    }
+  };
+
+  const triggerInPlaceReconnect = () => {
+    setDisconnected(false);
+    setStatusError(null);
+    setChallenge(null);
+    setReconnectSeq((n) => n + 1);
+  };
+
+  const runSearch = (
+    query: string,
+    opts: TerminalFindOptions,
+    direction: "next" | "prev"
+  ) => {
+    const addon = searchRef.current;
+    if (!addon) return;
+    if (!query) {
+      addon.clearDecorations();
+      setFindMatchInfo(null);
+      return;
+    }
+    const searchOptions = {
+      caseSensitive: opts.caseSensitive,
+      regex: opts.regex,
+      wholeWord: opts.wholeWord,
+      decorations: SEARCH_DECORATIONS,
+    };
+    if (direction === "prev") addon.findPrevious(query, searchOptions);
+    else addon.findNext(query, searchOptions);
+  };
+
   useEffect(() => {
     if (!containerRef.current) return;
-    const isLight =
-      settings.theme === "light" ||
-      (settings.theme === "system" &&
-        window.matchMedia &&
-        window.matchMedia("(prefers-color-scheme: light)").matches);
+
+    const fontFamily = settings.terminalFontFamily?.trim()
+      ? `${settings.terminalFontFamily}, ${DEFAULT_MONO_FONT}`
+      : DEFAULT_MONO_FONT;
 
     const term = new Terminal({
       cursorBlink: true,
       fontSize: settings.terminalFontSize || 13,
-      fontFamily:
-        '"JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, "PingFang SC", monospace',
-      scrollback: 10000,
+      fontFamily,
+      scrollback: settings.terminalScrollback || 10000,
       allowProposedApi: true,
-      theme: isLight
-        ? {
-            background: "#f7f7fa",
-            foreground: "#26232e",
-            cursor: "#5e448e",
-            selectionBackground: "#d9c9ee",
-          }
-        : {
-            background: "#1e1e21",
-            foreground: "#ece9ee",
-            cursor: "#f39c75",
-            selectionBackground: "#524261",
-          },
+      theme: buildXtermTheme(settings),
     });
     const fitAddon = new FitAddon();
     const searchAddon = new SearchAddon();
@@ -130,13 +178,41 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
     term.loadAddon(searchAddon);
     term.loadAddon(new WebLinksAddon());
     term.open(containerRef.current);
-    fitAddon.fit();
+    if (
+      containerRef.current.clientWidth > 0 &&
+      containerRef.current.clientHeight > 0
+    ) {
+      try {
+        fitAddon.fit();
+      } catch {
+        // wait for ResizeObserver
+      }
+    }
     termRef.current = term;
     fitRef.current = fitAddon;
     searchRef.current = searchAddon;
 
+    term.attachCustomKeyEventHandler((ev) => {
+      if (
+        ev.type === "keydown" &&
+        (ev.metaKey || ev.ctrlKey) &&
+        !ev.altKey &&
+        ev.key.toLowerCase() === "f"
+      ) {
+        ev.preventDefault();
+        setShowFindBar(true);
+        return false;
+      }
+      return true;
+    });
+
+    const resultsDisp = searchAddon.onDidChangeResults((info) => {
+      setFindMatchInfo(info);
+    });
+
     let cancelled = false;
     let unlisten: (() => void) | null = null;
+    const textDecoder = new TextDecoder("utf-8");
 
     const boot = async () => {
       unlisten = await Backend.onTerminalEvent((ev) => {
@@ -144,23 +220,55 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
         if (ev.kind === "started" || ev.kind === "inputReady") {
           setStatusError(null);
           setChallenge(null);
+          setDisconnected(false);
           setShellOpened(true);
           onUpdateTab({ connected: true });
         } else if (ev.kind === "output" && ev.dataBase64) {
           setShellOpened(true);
-          term.write(base64ToUint8Array(ev.dataBase64));
+          setDisconnected(false);
+          const bytes = base64ToUint8Array(ev.dataBase64);
+          term.write(bytes);
+
+          const decoded = textDecoder.decode(bytes, { stream: true });
+          const nextRolling = (rollingOutputRef.current + decoded).slice(-2048);
+          rollingOutputRef.current = nextRolling;
+          const detectedCwd = extractCwdFromChunk(nextRolling);
+          if (detectedCwd && detectedCwd !== lastCwdRef.current) {
+            lastCwdRef.current = detectedCwd;
+            if (sessionIdRef.current != null) {
+              recordSessionCwd(sessionIdRef.current, detectedCwd);
+            }
+            if (tab.kind === "ssh") {
+              onUpdateTab({ lastRemoteDirectory: detectedCwd });
+            }
+            window.dispatchEvent(
+              new CustomEvent("fastshell:terminal-cwd", {
+                detail: {
+                  tabId: tab.id,
+                  sessionId: sessionIdRef.current,
+                  cwd: detectedCwd,
+                },
+              })
+            );
+          }
         } else if (ev.kind === "challenge" && ev.challenge) {
           setChallenge(ev.challenge);
           setChallengeSecret("");
           setChallengePassphrase("");
-          setChallengeKeyPath(profile?.filePath ?? "");
+          setChallengeKeyPath(
+            ev.challenge.hop < (profile?.sshHops?.length ?? 0)
+              ? profile?.sshHops[ev.challenge.hop]?.privateKeyPath ?? ""
+              : profile?.filePath ?? ""
+          );
           setChallengeAnswers(ev.challenge.questions.map(() => ""));
-        } else if (ev.kind === "exited") {
+        } else if (ev.kind === "exited" || ev.kind === "cancelled") {
+          setDisconnected(true);
           onUpdateTab({ connected: false });
           term.writeln(
             `\r\n\x1b[90m[${t("会话已结束")} (${ev.exitCode ?? 0})]\x1b[0m`
           );
         } else if (ev.kind === "failed") {
+          setDisconnected(true);
           onUpdateTab({ connected: false });
           setStatusError(ev.failure ?? t("连接失败"));
           term.writeln(
@@ -173,20 +281,48 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
       const rows = Math.max(term.rows, 24);
       const cols = Math.max(term.cols, 80);
       try {
-        const sid =
-          tab.kind === "ssh" && tab.profileId
-            ? await Backend.openSshTerminal(tab.profileId, rows, cols)
-            : await Backend.openLocalTerminal(
-                rows,
-                cols,
-                tab.shellOverride || settings.defaultShell
-              );
+        const preOpenedDockerStream =
+          tab.kind === "dockerExec"
+            ? (tab as WorkspaceTab & { dockerStreamId?: number })
+                .dockerStreamId ??
+              (reconnectSeq === 0 ? tab.terminalSessionId : undefined)
+            : undefined;
+
+        let sid: number;
+        if (tab.kind === "dockerExec") {
+          if (preOpenedDockerStream != null) {
+            sid = preOpenedDockerStream;
+          } else if (tab.dockerParentSessionId && tab.dockerContainerId) {
+            sid = await Backend.dockerOpenStream(
+              tab.dockerParentSessionId,
+              tab.dockerContainerId,
+              tab.dockerSocket || "system",
+              true,
+              rows,
+              cols
+            );
+          } else {
+            throw new Error(t("缺少容器会话参数"));
+          }
+          setShellOpened(true);
+        } else if (tab.kind === "ssh" && tab.profileId) {
+          setShellOpened(false);
+          sid = await Backend.openSshTerminal(tab.profileId, rows, cols);
+        } else {
+          sid = await Backend.openLocalTerminal(
+            rows,
+            cols,
+            tab.shellOverride || settings.defaultShell
+          );
+        }
+
         sessionIdRef.current = sid;
         onUpdateTab({
           terminalSessionId: sid,
           connected: tab.kind !== "ssh",
         });
       } catch (err) {
+        setDisconnected(true);
         setStatusError(String(err));
         term.writeln(`\x1b[31m${String(err)}\x1b[0m`);
       }
@@ -195,6 +331,12 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
     void boot();
 
     const dataDisp = term.onData((data) => {
+      if (disconnectedRef.current) {
+        if (data === "\r" || data === "\n") {
+          triggerInPlaceReconnect();
+        }
+        return;
+      }
       if (sessionIdRef.current != null) {
         void Backend.writeTerminal(sessionIdRef.current, data);
       }
@@ -204,6 +346,9 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
     const resizeObs = new ResizeObserver(() => {
       if (cancelled || !el || el.clientWidth === 0 || el.clientHeight === 0) {
         return;
+      }
+      if (stageWrapRef.current) {
+        setStageWidth(stageWrapRef.current.clientWidth);
       }
       try {
         fitAddon.fit();
@@ -219,9 +364,11 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
       }
     });
     resizeObs.observe(el);
+    if (stageWrapRef.current) resizeObs.observe(stageWrapRef.current);
 
     return () => {
       cancelled = true;
+      resultsDisp.dispose();
       dataDisp.dispose();
       resizeObs.disconnect();
       if (unlisten) unlisten();
@@ -233,11 +380,57 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
         try {
           term.dispose();
         } catch {
-          // ignore post-unmount xterm viewport cleanup
+          // ignore post-unmount xterm cleanup
         }
       });
     };
-  }, [tab.id]);
+  }, [tab.id, reconnectSeq]);
+
+  // Live Terminal Appearance Sync without reopening tabs
+  useEffect(() => {
+    const applyAppearance = (override?: Partial<WorkbenchSettings>) => {
+      const term = termRef.current;
+      if (!term) return;
+      const merged = override ? { ...settings, ...override } : settings;
+      term.options.fontFamily = merged.terminalFontFamily?.trim()
+        ? `${merged.terminalFontFamily}, ${DEFAULT_MONO_FONT}`
+        : DEFAULT_MONO_FONT;
+      term.options.fontSize = merged.terminalFontSize || 13;
+      term.options.scrollback = merged.terminalScrollback || 10000;
+      term.options.theme = buildXtermTheme(merged);
+      try {
+        fitRef.current?.fit();
+        if (sessionIdRef.current != null && term.rows > 0 && term.cols > 0) {
+          void Backend.resizeTerminal(
+            sessionIdRef.current,
+            term.rows,
+            term.cols
+          );
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    applyAppearance();
+
+    const onCustomAppearance = (ev: Event) => {
+      const detail = (ev as CustomEvent<Partial<WorkbenchSettings>>).detail;
+      applyAppearance(detail);
+    };
+    window.addEventListener("fastshell:terminal-appearance", onCustomAppearance);
+    return () =>
+      window.removeEventListener(
+        "fastshell:terminal-appearance",
+        onCustomAppearance
+      );
+  }, [
+    settings.theme,
+    settings.terminalFontFamily,
+    settings.terminalFontSize,
+    settings.terminalScrollback,
+    settings.terminalColorsJson,
+  ]);
 
   useEffect(() => {
     const id = setTimeout(() => {
@@ -255,7 +448,7 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
       }
     }, 50);
     return () => clearTimeout(id);
-  }, [showTerminalTools, showFindBar, showAiBar, shellOpened]);
+  }, [showTerminalTools, showFindBar, showAiDock, shellOpened, disconnected]);
 
   const submitChallenge = async (rememberHost = true) => {
     if (!challenge || sessionIdRef.current == null) return;
@@ -300,6 +493,7 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
       } else {
         const castContent = await Backend.stopRecording(sessionIdRef.current);
         setIsRecording(false);
+        setLastRecordingCast(castContent);
         onUpdateTab({ recording: false });
         const dest = await saveFileDialog({
           defaultPath: `FastShell-${Date.now()}.cast`,
@@ -315,6 +509,8 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
     }
   };
 
+  const isSideAiDock = stageWidth >= 580;
+
   return (
     <div
       style={{
@@ -327,82 +523,61 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
       }}
       onClick={() => setCtxMenu(null)}
     >
-      {/* 1:1 Session Route Bar (WorkbenchSplit.swift:335-401 — height 35px) */}
-      <div className="fs-session-route">
-        <span
+      <TerminalSessionRouteBar
+        tab={tab}
+        profile={profile}
+        shellOpened={shellOpened}
+        focused={focused}
+        showAiDock={showAiDock}
+        showFindBar={showFindBar}
+        onToggleAiDock={() => setShowAiDock((v) => !v)}
+        onToggleFindBar={() =>
+          setShowFindBar((v) => {
+            if (v) searchRef.current?.clearDecorations();
+            return !v;
+          })
+        }
+      />
+
+      {disconnected && shellOpened && (
+        <div
           style={{
-            display: "inline-flex",
+            padding: "5px 11px",
+            background: "var(--fs-selected)",
+            borderBottom: "1px solid var(--fs-track)",
+            display: "flex",
             alignItems: "center",
-            gap: 5,
-            flexShrink: 0,
+            justifyContent: "space-between",
+            gap: 10,
+            fontSize: 11.5,
+            color: "var(--fs-warning)",
           }}
         >
-          <SquareTerminal size={12} />
-          <span>{hostLabel}</span>
-        </span>
-        <span
-          style={{
-            width: 15,
-            height: 1,
-            background: "var(--fs-accent)",
-            opacity: 0.48,
-            flexShrink: 0,
-          }}
-        />
-        {tab.kind === "ssh" && profile ? (
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              height: 21,
-              padding: "0 7px",
-              borderRadius: 4,
-              background: "var(--fs-action)",
-              color: tab.connected ? "var(--fs-good)" : "var(--fs-muted)",
-              fontWeight: 500,
-            }}
+          <span>{t("连接已断开 · 按回车或点击重新连接")}</span>
+          <button
+            type="button"
+            className="fs-btn fs-btn-primary compact"
+            onClick={triggerInPlaceReconnect}
           >
-            {tab.connected ? <Check size={10} /> : <Lock size={10} />}
-            <span>{profile.name}</span>
-          </span>
-        ) : (
-          <span>{t("本地会话")}</span>
-        )}
+            <RotateCw size={11} />
+            <span>{t("重新连接")}</span>
+          </button>
+        </div>
+      )}
 
-        <div style={{ flex: 1 }} />
-
-        {shellOpened && focused && (
-          <>
-            <button
-              className={`fs-btn-icon sm ${showAiBar ? "active" : ""}`}
-              title={t("终端助手")}
-              onClick={() => setShowAiBar((v) => !v)}
-            >
-              <Sparkles size={13} />
-            </button>
-            <button
-              className={`fs-btn-icon sm ${showFindBar ? "active" : ""}`}
-              title={t("在当前终端查找")}
-              onClick={() => setShowFindBar((v) => !v)}
-            >
-              <Search size={13} />
-            </button>
-          </>
-        )}
-      </div>
-
-      <TerminalFindAndAiBars
-        showFindBar={showFindBar}
-        onCloseFindBar={() => setShowFindBar(false)}
+      <TerminalFindBar
+        visible={showFindBar}
         findQuery={findQuery}
+        options={findOpts}
+        matchInfo={findMatchInfo}
         onChangeFindQuery={setFindQuery}
-        onFindNext={(q) => searchRef.current?.findNext(q)}
-        onFindPrevious={(q) => searchRef.current?.findPrevious(q)}
-        showAiBar={showAiBar}
-        onCloseAiBar={() => setShowAiBar(false)}
-        getSessionId={() => sessionIdRef.current}
-        onStatusMessage={onStatusMessage}
+        onChangeOptions={setFindOpts}
+        onFindNext={(q, opts) => runSearch(q, opts, "next")}
+        onFindPrevious={(q, opts) => runSearch(q, opts, "prev")}
+        onClose={() => {
+          setShowFindBar(false);
+          searchRef.current?.clearDecorations();
+        }}
       />
 
       <TerminalSshChallengeOverlay
@@ -425,75 +600,97 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
         onSubmitChallenge={submitChallenge}
       />
 
-      {/* Main xterm.js Canvas */}
       <div
-        ref={containerRef}
+        ref={stageWrapRef}
         style={{
           flex: 1,
           minHeight: 0,
-          padding: "4px 6px",
-          background: "var(--fs-field)",
+          display: "flex",
+          flexDirection: isSideAiDock ? "row" : "column",
+          overflow: "hidden",
         }}
-        onContextMenu={(e) => {
-          const sel = termRef.current?.getSelection()?.trim() ?? "";
-          if (sel) {
+      >
+        <div
+          ref={containerRef}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
+            padding: "4px 6px",
+            background: "var(--fs-field)",
+          }}
+          onPasteCapture={(e) => {
+            const pasted = e.clipboardData?.getData("text") ?? "";
+            if (pasted && pasted.replace(/\r\n/g, "\n").includes("\n")) {
+              e.preventDefault();
+              e.stopPropagation();
+              setPendingMultilinePaste(pasted);
+            }
+          }}
+          onContextMenu={(e) => {
             e.preventDefault();
-            setCtxMenu({ x: e.clientX, y: e.clientY, selection: sel });
-          }
-        }}
-      />
+            const sel = termRef.current?.getSelection() ?? "";
+            const clampedX = Math.min(e.clientX, window.innerWidth - 210);
+            const clampedY = Math.min(e.clientY, window.innerHeight - 180);
+            setCtxMenu({ x: clampedX, y: clampedY, selection: sel });
+          }}
+        />
 
-      {/* 1:1 Bottom Terminal Tools Drawer (TerminalOperations.swift) — STRICTLY ONLY for connected remote SSH! */}
+        <TerminalAiAssistantDock
+          visible={showAiDock && shellOpened}
+          sideDock={isSideAiDock}
+          tab={tab}
+          profile={profile}
+          settings={settings}
+          getSessionId={() => sessionIdRef.current}
+          getTerminalExcerpt={() => readRecentXtermExcerpt(termRef.current)}
+          onInsertCommand={(cmd) => requestPasteText(cmd)}
+          onClose={() => setShowAiDock(false)}
+          onStatusMessage={onStatusMessage}
+        />
+      </div>
+
       <TerminalToolsDrawer
-        visible={Boolean(tab.kind === "ssh" && tab.connected && showTerminalTools)}
+        visible={Boolean(
+          tab.kind === "ssh" && tab.connected && showTerminalTools
+        )}
         snippets={snippets}
         allRemoteTabs={allRemoteTabs}
         isRecording={isRecording}
+        lastRecordingCast={lastRecordingCast}
+        isLightTheme={resolveTerminalIsLight(settings.theme)}
         getSessionId={() => sessionIdRef.current}
         onToggleRecording={handleToggleRecording}
         onSaveSnippets={onSaveSnippets}
         onCloseTerminalTools={onCloseTerminalTools}
+        onStatusMessage={onStatusMessage}
       />
 
-      {/* Selection Context Menu (Cross-Pane Workflow Bridge!) */}
       {ctxMenu && (
-        <div
-          className="fs-ctx-menu"
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            className="fs-ctx-item"
-            onClick={() => {
-              void writeText(ctxMenu.selection);
-              setCtxMenu(null);
-            }}
-          >
-            {t("common.copy")}
-          </button>
-          {onCrossPaneFilterSql && (
-            <button
-              className="fs-ctx-item"
-              onClick={() => {
-                onCrossPaneFilterSql(ctxMenu.selection);
-                setCtxMenu(null);
-              }}
-            >
-              {t("term.filterInSql")}
-            </button>
-          )}
-          {onCrossPaneLocateRedis && (
-            <button
-              className="fs-ctx-item"
-              onClick={() => {
-                onCrossPaneLocateRedis(ctxMenu.selection);
-                setCtxMenu(null);
-              }}
-            >
-              {t("term.locateInRedis")}
-            </button>
-          )}
-        </div>
+        <TerminalContextMenuPopup
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          selection={ctxMenu.selection}
+          onClose={() => setCtxMenu(null)}
+          onRequestPaste={requestPasteText}
+          onSelectAll={() => termRef.current?.selectAll()}
+          onClearScreen={() => termRef.current?.clear()}
+          onCrossPaneFilterSql={onCrossPaneFilterSql}
+          onCrossPaneLocateRedis={onCrossPaneLocateRedis}
+        />
+      )}
+
+      {pendingMultilinePaste !== null && (
+        <MultilinePasteConfirmModal
+          text={pendingMultilinePaste}
+          onCancel={() => setPendingMultilinePaste(null)}
+          onConfirm={(finalText) => {
+            setPendingMultilinePaste(null);
+            if (sessionIdRef.current != null) {
+              void Backend.writeTerminal(sessionIdRef.current, finalText);
+            }
+          }}
+        />
       )}
     </div>
   );

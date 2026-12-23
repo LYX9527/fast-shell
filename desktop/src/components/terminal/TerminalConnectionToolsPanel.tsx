@@ -2,13 +2,10 @@ import React from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   ArrowLeftRight,
+  Box,
   Check,
-  Copy,
-  Eye,
-  EyeOff,
+  ExternalLink,
   Info,
-  Pause,
-  Play,
   Plus,
   RotateCw,
   StopCircle,
@@ -24,11 +21,11 @@ import type {
   ServerMetricsSnapshot,
   WorkspaceTab,
 } from "../../types";
-import {
-  buildGroupChoices,
-  defaultIconForProfile,
-  ServerIconBadge,
-} from "../WorkbenchChrome";
+import { defaultIconForProfile, ServerIconBadge } from "../WorkbenchChrome";
+import { DockerInspectorSection } from "./DockerInspectorSection";
+import { ServerMonitorSection } from "./ServerMonitorSection";
+import { formatBytesHuman, parentOfRemotePath } from "./sftpTransferQueue";
+import { TerminalSavedProfilePreview } from "./TerminalSavedProfilePreview";
 
 export interface ForwardTemplateItem {
   id: string;
@@ -38,19 +35,19 @@ export interface ForwardTemplateItem {
   remotePort: string;
 }
 
-export const formatBytes = (b?: number | null): string => {
-  if (!b) return "0 B";
-  if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
-  if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MiB`;
-  if (b >= 1024) return `${(b / 1024).toFixed(1)} KiB`;
-  return `${b} B`;
-};
+export const formatBytes = formatBytesHuman;
+export const parentOfPath = parentOfRemotePath;
 
-export const parentOfPath = (p: string): string | null => {
-  if (!p || p === "/") return null;
-  const idx = p.lastIndexOf("/");
-  return idx <= 0 ? "/" : p.slice(0, idx);
-};
+export function formatHostPortBracketed(host: string, port: number): string {
+  const cleanHost = (host || "127.0.0.1").trim();
+  const bracketed =
+    cleanHost.includes(":") && !cleanHost.startsWith("[")
+      ? `[${cleanHost}]`
+      : cleanHost;
+  return `${bracketed}:${port}`;
+}
+
+export type InspectorTopTab = "details" | "forwards" | "docker";
 
 export interface TerminalConnectionToolsPanelProps {
   activeTab?: WorkspaceTab;
@@ -59,8 +56,8 @@ export interface TerminalConnectionToolsPanelProps {
   groups: ConnectionGroup[];
   showSftp: boolean;
   toolsRatio: number;
-  topTab: "details" | "forwards";
-  onChangeTopTab: (tab: "details" | "forwards") => void;
+  topTab: InspectorTopTab;
+  onChangeTopTab: (tab: InspectorTopTab) => void;
   isConnectedSsh: boolean;
   sshSessionId?: number;
   sshMetrics: ServerMetricsSnapshot | null;
@@ -72,11 +69,13 @@ export interface TerminalConnectionToolsPanelProps {
   onSetRevealedSecret: (val: string | null) => void;
   onClearSavedSecret: () => void;
   forwards: ForwardRuleInfo[];
+  remoteForwardLocalPorts?: Record<number, number>;
   onSetForwards: (next: ForwardRuleInfo[]) => void;
   forwardTemplates: ForwardTemplateItem[];
   onDeleteForwardTemplate: (id: string) => void;
   onOpenNewForwardModal: () => void;
   onFillForwardTemplate: (tpl: ForwardTemplateItem) => void;
+  onLocateInSftp: (directory: string, fileName?: string) => void;
   onCloseTools: () => void;
   onConnectPreview: (profile: ConnectionProfile) => void;
   onEditProfile: (profile: ConnectionProfile) => void;
@@ -84,27 +83,6 @@ export interface TerminalConnectionToolsPanelProps {
   onCloseTab: (tabId: string) => void;
   onToast: (msg: string) => void;
 }
-
-const ResourceMeter: React.FC<{
-  label: string;
-  used?: number | null;
-  total: number;
-}> = ({ label, used, total }) => (
-  <div>
-    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
-      <span>{label}</span>
-      <span className="fs-mono" style={{ color: "var(--fs-muted)" }}>
-        {formatBytes(used)} / {formatBytes(total)}
-      </span>
-    </div>
-    <div className="fs-transfer-meter">
-      <div
-        className="fs-transfer-meter-fill"
-        style={{ width: `${Math.min(100, Math.round(((used || 0) / total) * 100))}%` }}
-      />
-    </div>
-  </div>
-);
 
 export const TerminalConnectionToolsPanel: React.FC<
   TerminalConnectionToolsPanelProps
@@ -128,11 +106,13 @@ export const TerminalConnectionToolsPanel: React.FC<
   onSetRevealedSecret,
   onClearSavedSecret,
   forwards,
+  remoteForwardLocalPorts = {},
   onSetForwards,
   forwardTemplates,
   onDeleteForwardTemplate,
   onOpenNewForwardModal,
   onFillForwardTemplate,
+  onLocateInSftp,
   onCloseTools,
   onConnectPreview,
   onEditProfile,
@@ -142,34 +122,16 @@ export const TerminalConnectionToolsPanel: React.FC<
 }) => {
   const { t, hostLabel } = useI18n();
 
-  const groupPathFor = (profile: ConnectionProfile): string => {
-    if (profile.groupId) {
-      const found = buildGroupChoices(groups).find((g) => g.id === profile.groupId);
-      if (found) return found.label;
-    }
-    return profile.group || t("wb.ungrouped");
-  };
-
-  const authTitleFor = (mode: string): string => {
-    switch (mode) {
-      case "privateKey":
-        return t("私钥");
-      case "keyboardInteractive":
-        return t("键盘交互");
-      case "agent":
-        return "SSH Agent";
-      default:
-        return t("密码");
-    }
-  };
-
   const isTerminalKind =
     activeTab &&
     (activeTab.kind === "localTerminal" ||
       activeTab.kind === "ssh" ||
+      activeTab.kind === "dockerExec" ||
       activeTab.kind === "mosh" ||
       activeTab.kind === "telnet" ||
       activeTab.kind === "serial");
+
+  const hostDisplayName = activeProfile?.name || activeTab?.title || "SSH";
 
   return (
     <div
@@ -181,22 +143,33 @@ export const TerminalConnectionToolsPanel: React.FC<
         overflow: "hidden",
       }}
     >
-      <div className="fs-inspector-hdr">
+      <div className="fs-inspector-hdr" style={{ gap: 2 }}>
         <button
           type="button"
           className={`fs-inspector-tab ${topTab === "details" ? "copper-active" : ""}`}
+          style={{ padding: "0 6px" }}
           onClick={() => onChangeTopTab("details")}
         >
           <Info size={12} />
-          <span>{t("连接详情")}</span>
+          <span>{t("资源监控")}</span>
         </button>
         <button
           type="button"
           className={`fs-inspector-tab ${topTab === "forwards" ? "copper-active" : ""}`}
+          style={{ padding: "0 6px" }}
           onClick={() => onChangeTopTab("forwards")}
         >
           <ArrowLeftRight size={12} />
           <span>{t("端口转发")}</span>
+        </button>
+        <button
+          type="button"
+          className={`fs-inspector-tab ${topTab === "docker" ? "copper-active" : ""}`}
+          style={{ padding: "0 6px" }}
+          onClick={() => onChangeTopTab("docker")}
+        >
+          <Box size={12} />
+          <span>{t("Docker 容器")}</span>
         </button>
         <div style={{ flex: 1 }} />
         <button
@@ -210,160 +183,31 @@ export const TerminalConnectionToolsPanel: React.FC<
       </div>
 
       <div style={{ flex: 1, overflowY: "auto", padding: 11, fontSize: 11 }}>
-        {topTab === "details" ? (
+        {topTab === "docker" ? (
+          <DockerInspectorSection
+            isConnectedSsh={isConnectedSsh}
+            sshSessionId={sshSessionId}
+            hostName={hostDisplayName}
+            onLocateInSftp={onLocateInSftp}
+            onToast={onToast}
+          />
+        ) : topTab === "details" ? (
           previewedProfile ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                <ServerIconBadge
-                  preset={previewedProfile.icon || defaultIconForProfile(previewedProfile.kind)}
-                />
-                <span
-                  style={{
-                    fontSize: 15,
-                    fontWeight: 600,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {previewedProfile.name}
-                </span>
-              </div>
-
-              <div style={{ color: "var(--fs-muted)" }}>{t("已保存的连接配置")}</div>
-
-              <div style={{ display: "grid", gridTemplateColumns: "68px 1fr", gap: "6px 12px" }}>
-                <span style={{ color: "var(--fs-muted)" }}>{t("分组")}</span>
-                <span>{groupPathFor(previewedProfile)}</span>
-
-                <span style={{ color: "var(--fs-muted)" }}>{t("主机")}</span>
-                <span className="fs-mono">{previewedProfile.host || previewedProfile.filePath}</span>
-
-                {previewedProfile.port > 0 && (
-                  <>
-                    <span style={{ color: "var(--fs-muted)" }}>{t("端口")}</span>
-                    <span className="fs-mono">{previewedProfile.port}</span>
-                  </>
-                )}
-
-                {previewedProfile.user && (
-                  <>
-                    <span style={{ color: "var(--fs-muted)" }}>{t("用户名")}</span>
-                    <span className="fs-mono">{previewedProfile.user}</span>
-                  </>
-                )}
-
-                {previewedProfile.kind === "ssh" && (
-                  <>
-                    <span style={{ color: "var(--fs-muted)" }}>{t("认证方式")}</span>
-                    <span>{authTitleFor(previewedProfile.authMode || "password")}</span>
-                  </>
-                )}
-              </div>
-
-              {(previewedProfile.kind !== "ssh" ||
-                (previewedProfile.authMode || "password") === "password") && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                  <span style={{ color: "var(--fs-muted)" }}>{t("密码")}</span>
-                  {hasSavedSecret ? (
-                    <div
-                      className="fs-mono"
-                      style={{
-                        height: 30,
-                        padding: "0 3px 0 8px",
-                        borderRadius: 5,
-                        background: "var(--fs-field)",
-                        border: "1px solid var(--fs-edge)",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 5,
-                      }}
-                    >
-                      <span
-                        style={{
-                          flex: 1,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {revealedSecret ?? "••••••••"}
-                      </span>
-                      <button
-                        type="button"
-                        className="fs-btn-icon sm"
-                        style={{ color: "var(--fs-accent)" }}
-                        title={revealedSecret ? t("隐藏密码") : t("显示密码")}
-                        onClick={async () => {
-                          if (revealedSecret) onSetRevealedSecret(null);
-                          else {
-                            const sec = await Backend.getProfileSecret(
-                              previewedProfile.id,
-                              "password"
-                            );
-                            onSetRevealedSecret(sec);
-                          }
-                        }}
-                      >
-                        {revealedSecret ? <EyeOff size={12} /> : <Eye size={12} />}
-                      </button>
-                      <button
-                        type="button"
-                        className="fs-btn-icon sm"
-                        style={{ color: "var(--fs-accent)" }}
-                        title={t("复制密码")}
-                        onClick={async () => {
-                          const sec = await Backend.getProfileSecret(
-                            previewedProfile.id,
-                            "password"
-                          );
-                          if (sec) {
-                            await writeText(sec);
-                            onToast(t("已复制密码"));
-                          }
-                        }}
-                      >
-                        <Copy size={12} />
-                      </button>
-                    </div>
-                  ) : (
-                    <span style={{ color: "var(--fs-muted)" }}>{t("未保存")}</span>
-                  )}
-                </div>
-              )}
-
-              <div style={{ display: "flex", gap: 6, paddingTop: 2 }}>
-                <button
-                  type="button"
-                  className="fs-btn fs-btn-primary"
-                  onClick={() => onConnectPreview(previewedProfile)}
-                >
-                  {t("common.connect")}
-                </button>
-                <button
-                  type="button"
-                  className="fs-btn"
-                  onClick={() => onEditProfile(previewedProfile)}
-                >
-                  {t("common.edit")}
-                </button>
-                {hasSavedSecret && (
-                  <button
-                    type="button"
-                    className="fs-btn"
-                    onClick={async () => {
-                      await Backend.saveProfile(previewedProfile, "");
-                      onClearSavedSecret();
-                      onToast(t("已移除已保存的密码"));
-                    }}
-                  >
-                    {t("移除密码")}
-                  </button>
-                )}
-              </div>
-            </div>
+            <TerminalSavedProfilePreview
+              previewedProfile={previewedProfile}
+              groups={groups}
+              hasSavedSecret={hasSavedSecret}
+              revealedSecret={revealedSecret}
+              onSetRevealedSecret={onSetRevealedSecret}
+              onClearSavedSecret={onClearSavedSecret}
+              onConnectPreview={onConnectPreview}
+              onEditProfile={onEditProfile}
+              onToast={onToast}
+            />
           ) : !activeTab || !isTerminalKind ? (
-            <div style={{ color: "var(--fs-muted)" }}>{t("连接后在这里查看主机与会话。")}</div>
+            <div style={{ color: "var(--fs-muted)" }}>
+              {t("连接后在这里查看主机与会话。")}
+            </div>
           ) : activeTab.kind === "localTerminal" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
@@ -407,7 +251,9 @@ export const TerminalConnectionToolsPanel: React.FC<
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                <ServerIconBadge preset={activeProfile?.icon || defaultIconForProfile("ssh")} />
+                <ServerIconBadge
+                  preset={activeProfile?.icon || defaultIconForProfile("ssh")}
+                />
                 <span
                   style={{
                     fontSize: 15,
@@ -418,7 +264,7 @@ export const TerminalConnectionToolsPanel: React.FC<
                     whiteSpace: "nowrap",
                   }}
                 >
-                  {activeProfile?.name || activeTab.title}
+                  {hostDisplayName}
                 </span>
                 <button
                   type="button"
@@ -440,7 +286,11 @@ export const TerminalConnectionToolsPanel: React.FC<
 
               {activeProfile && (
                 <div className="fs-mono" style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-                  {activeProfile.user}@{activeProfile.host}:{activeProfile.port || 22}
+                  {activeProfile.user}@
+                  {formatHostPortBracketed(
+                    activeProfile.host,
+                    activeProfile.port || 22
+                  )}
                 </div>
               )}
 
@@ -449,7 +299,11 @@ export const TerminalConnectionToolsPanel: React.FC<
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "7px 12px" }}>
                 <div style={{ display: "flex", gap: 7 }}>
                   <span style={{ color: "var(--fs-muted)" }}>{t("角色")}</span>
-                  <span>{t("最终主机")}</span>
+                  <span>
+                    {activeProfile?.sshHops?.length
+                      ? `${activeProfile.sshHops.length} ${t("跳目标")}`
+                      : t("最终主机")}
+                  </span>
                 </div>
                 <div style={{ display: "flex", gap: 7 }}>
                   <span style={{ color: "var(--fs-muted)" }}>{t("主机信任")}</span>
@@ -471,7 +325,7 @@ export const TerminalConnectionToolsPanel: React.FC<
                 </div>
                 <div style={{ display: "flex", gap: 7 }}>
                   <span style={{ color: "var(--fs-muted)" }}>{t("会话")}</span>
-                  <span>{activeTab.connected ? t("运行中") : t("正在连接")}</span>
+                  <span>{activeTab.connected ? t("运行中") : t("未连接")}</span>
                 </div>
                 <div style={{ display: "flex", gap: 7 }}>
                   <span style={{ color: "var(--fs-muted)" }}>{t("编码")}</span>
@@ -496,70 +350,16 @@ export const TerminalConnectionToolsPanel: React.FC<
 
                   <div className="fs-rule" style={{ margin: "3px 0" }} />
 
-                  {Object.keys(sshFacts).length > 0 && (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                      <div style={{ fontSize: 11, fontWeight: 600 }}>{t("系统信息")}</div>
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "68px 1fr",
-                          gap: "3px 8px",
-                          fontSize: 10.5,
-                        }}
-                      >
-                        <span style={{ color: "var(--fs-muted)" }}>{t("操作系统")}</span>
-                        <span>{sshFacts.os || sshFacts.PRETTY_NAME || "—"}</span>
-                        <span style={{ color: "var(--fs-muted)" }}>{t("内核")}</span>
-                        <span className="fs-mono">{sshFacts.kernel || "—"}</span>
-                        <span style={{ color: "var(--fs-muted)" }}>{t("主机名")}</span>
-                        <span className="fs-mono">{sshFacts.hostname || "—"}</span>
-                        <span style={{ color: "var(--fs-muted)" }}>{t("架构")}</span>
-                        <span className="fs-mono">
-                          {sshFacts.arch || sshFacts.architecture || "—"}
-                        </span>
-                      </div>
-                      <div className="fs-rule" style={{ margin: "3px 0" }} />
-                    </div>
-                  )}
-
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                      }}
-                    >
-                      <span style={{ fontSize: 12, fontWeight: 600 }}>{t("服务器资源")}</span>
-                      <button
-                        type="button"
-                        className="fs-btn-icon sm"
-                        onClick={onToggleMetricsPaused}
-                        title={metricsPaused ? t("继续采集") : t("暂停采集")}
-                      >
-                        {metricsPaused ? <Play size={11} /> : <Pause size={11} />}
-                      </button>
-                    </div>
-
-                    {sshMetrics && !metricsPaused && (
-                      <>
-                        {sshMetrics.memTotalBytes ? (
-                          <ResourceMeter
-                            label={t("内存")}
-                            used={sshMetrics.memUsedBytes}
-                            total={sshMetrics.memTotalBytes}
-                          />
-                        ) : null}
-                        {sshMetrics.diskTotalBytes ? (
-                          <ResourceMeter
-                            label={t("磁盘 /")}
-                            used={sshMetrics.diskUsedBytes}
-                            total={sshMetrics.diskTotalBytes}
-                          />
-                        ) : null}
-                      </>
-                    )}
-                  </div>
+                  <ServerMonitorSection
+                    sshSessionId={sshSessionId}
+                    hostName={hostDisplayName}
+                    incomingMetrics={sshMetrics}
+                    incomingFacts={sshFacts}
+                    paused={metricsPaused}
+                    onTogglePaused={onToggleMetricsPaused}
+                    showFacts
+                    onToast={onToast}
+                  />
                 </>
               )}
             </div>
@@ -567,7 +367,9 @@ export const TerminalConnectionToolsPanel: React.FC<
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {activeTab && activeTab.kind === "localTerminal" ? (
-              <div style={{ color: "var(--fs-muted)" }}>{t("端口转发只用于 SSH 会话。")}</div>
+              <div style={{ color: "var(--fs-muted)" }}>
+                {t("端口转发只用于 SSH 会话。")}
+              </div>
             ) : (
               <>
                 <div
@@ -577,7 +379,9 @@ export const TerminalConnectionToolsPanel: React.FC<
                     justifyContent: "space-between",
                   }}
                 >
-                  <span style={{ fontSize: 12, fontWeight: 600 }}>{t("SSH 端口转发")}</span>
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>
+                    {t("SSH 端口转发")}
+                  </span>
                   <button
                     type="button"
                     className="fs-btn compact"
@@ -589,59 +393,132 @@ export const TerminalConnectionToolsPanel: React.FC<
                 </div>
 
                 {!isConnectedSsh ? (
-                  <div style={{ color: "var(--fs-muted)" }}>{t("连接 SSH 后才能启动转发。")}</div>
+                  <div style={{ color: "var(--fs-muted)" }}>
+                    {t("连接 SSH 后才能启动转发。")}
+                  </div>
                 ) : forwards.length === 0 ? (
-                  <div style={{ color: "var(--fs-muted)" }}>{t("没有运行中的转发")}</div>
+                  <div style={{ color: "var(--fs-muted)" }}>
+                    {t("没有运行中的转发")}
+                  </div>
                 ) : (
-                  forwards.map((rule) => (
-                    <div
-                      key={rule.id}
-                      style={{
-                        padding: 7,
-                        borderRadius: 5,
-                        background: "var(--fs-raised)",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 4,
-                      }}
-                    >
-                      <div className="fs-mono" style={{ fontSize: 11 }}>
-                        {rule.kind === "dynamic"
-                          ? `SOCKS5 127.0.0.1:${rule.listenPort}`
-                          : `127.0.0.1:${rule.listenPort} → ${rule.targetHost}:${rule.targetPort}`}
-                      </div>
+                  forwards.map((rule) => {
+                    const bindHost =
+                      rule.targetHost === "::1" ? "::1" : "127.0.0.1";
+                    const localTargetPort =
+                      remoteForwardLocalPorts[rule.id] ?? rule.targetPort;
+
+                    return (
                       <div
+                        key={rule.id}
                         style={{
+                          padding: 7,
+                          borderRadius: 5,
+                          background: "var(--fs-raised)",
                           display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
+                          flexDirection: "column",
+                          gap: 5,
                         }}
                       >
-                        <span style={{ color: "var(--fs-good)", fontSize: 10.5 }}>
-                          ● {`${t("监听中")} · ${rule.connections} ${t("个连接")}`}
-                        </span>
-                        <button
-                          type="button"
-                          className="fs-btn compact"
-                          onClick={async () => {
-                            if (!sshSessionId) return;
-                            await Backend.stopForward(sshSessionId, rule.id);
-                            onSetForwards(await Backend.listForwards(sshSessionId));
+                        <div
+                          className="fs-mono"
+                          style={{ fontSize: 11, wordBreak: "break-all" }}
+                        >
+                          {rule.kind === "dynamic"
+                            ? `SOCKS5 ${formatHostPortBracketed(
+                                bindHost,
+                                rule.listenPort
+                              )}`
+                            : rule.kind === "remote"
+                            ? `${t("远端")} ${formatHostPortBracketed(
+                                bindHost,
+                                rule.listenPort
+                              )} → ${t("本机")} ${formatHostPortBracketed(
+                                bindHost,
+                                localTargetPort
+                              )}`
+                            : `${formatHostPortBracketed(
+                                bindHost,
+                                rule.listenPort
+                              )} → ${formatHostPortBracketed(
+                                rule.targetHost,
+                                rule.targetPort
+                              )}`}
+                        </div>
+
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 5,
                           }}
                         >
-                          {t("停止")}
-                        </button>
+                          <span
+                            style={{ color: "var(--fs-good)", fontSize: 10.5 }}
+                          >
+                            ●{" "}
+                            {`${t("监听中")} · ${rule.connections} ${t("个连接")}`}
+                          </span>
+
+                          <div style={{ display: "flex", gap: 5 }}>
+                            {rule.kind === "local" && rule.listenPort > 0 && (
+                              <button
+                                type="button"
+                                className="fs-btn compact"
+                                title={`http://${formatHostPortBracketed(
+                                  bindHost,
+                                  rule.listenPort
+                                )}`}
+                                onClick={() => {
+                                  const url = `http://${formatHostPortBracketed(
+                                    bindHost,
+                                    rule.listenPort
+                                  )}`;
+                                  void Backend.openSystemTarget(url).catch(
+                                    (err) => onToast(String(err))
+                                  );
+                                }}
+                              >
+                                <ExternalLink size={10} />
+                                <span>{t("浏览器打开")}</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              className="fs-btn compact"
+                              disabled={rule.stopping}
+                              onClick={async () => {
+                                if (!sshSessionId) return;
+                                await Backend.stopForward(
+                                  sshSessionId,
+                                  rule.id
+                                );
+                                onSetForwards(
+                                  await Backend.listForwards(sshSessionId)
+                                );
+                              }}
+                            >
+                              {t("停止")}
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
 
                 {forwardTemplates.length > 0 && (
                   <>
                     <div className="fs-rule" />
-                    <div style={{ fontSize: 11, fontWeight: 600 }}>{t("已保存的模板")}</div>
+                    <div style={{ fontSize: 11, fontWeight: 600 }}>
+                      {t("已保存的模板")}
+                    </div>
                     {forwardTemplates.map((tpl) => (
-                      <div key={tpl.id} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <div
+                        key={tpl.id}
+                        style={{ display: "flex", alignItems: "center", gap: 6 }}
+                      >
                         <span style={{ flex: 1 }}>{tpl.name}</span>
                         <button
                           type="button"
@@ -660,6 +537,23 @@ export const TerminalConnectionToolsPanel: React.FC<
                         </button>
                       </div>
                     ))}
+                  </>
+                )}
+
+                {isConnectedSsh && (
+                  <>
+                    <div className="fs-rule" style={{ margin: "4px 0" }} />
+                    <ServerMonitorSection
+                      sshSessionId={sshSessionId}
+                      hostName={hostDisplayName}
+                      incomingMetrics={sshMetrics}
+                      incomingFacts={sshFacts}
+                      paused={metricsPaused}
+                      onTogglePaused={onToggleMetricsPaused}
+                      showFacts={false}
+                      compact
+                      onToast={onToast}
+                    />
                   </>
                 )}
               </>

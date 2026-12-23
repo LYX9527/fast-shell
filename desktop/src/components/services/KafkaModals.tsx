@@ -2,11 +2,17 @@ import React from "react";
 import { AlertCircle, AlertTriangle } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile } from "../../types";
-import { WorkbenchCheckbox, WorkbenchDropdown } from "../WorkbenchChrome";
+import {
+  formatJsonLossless,
+  SyntaxCodeEditor,
+  WorkbenchCheckbox,
+  WorkbenchDropdown,
+} from "../WorkbenchChrome";
 import type {
   KafkaHealthInfo,
   KafkaPartitionInfo,
   KafkaWriteDraftState,
+  KafkaWriteEncoding,
   KafkaWriteKind,
 } from "./ServicePageHeader";
 
@@ -20,7 +26,14 @@ export interface KafkaWriteSheetModalProps {
   executeWriteDraft: () => Promise<void>;
 }
 
-/** 1:1 `KafkaWriteSheet` (`460px` 2-step modal, `KafkaWriteSheet.swift:16-181`) */
+const ENCODING_CHOICES: { value: KafkaWriteEncoding; label: string }[] = [
+  { value: "UTF-8", label: "UTF-8" },
+  { value: "JSON", label: "JSON" },
+  { value: "Hex", label: "Hex" },
+  { value: "Base64", label: "Base64" },
+];
+
+/** 1:1 `KafkaWriteSheet` (`480px` 2-step modal, `KafkaWriteSheet.swift:16-181`) */
 export const KafkaWriteSheetModal: React.FC<KafkaWriteSheetModalProps> = ({
   profile,
   health,
@@ -50,7 +63,7 @@ export const KafkaWriteSheetModal: React.FC<KafkaWriteSheetModalProps> = ({
       <div
         className="fs-modal"
         style={{
-          width: 460,
+          width: 490,
           background: "var(--fs-surface)",
           padding: 16,
           gap: 12,
@@ -245,43 +258,92 @@ export const KafkaWriteSheetModal: React.FC<KafkaWriteSheetModalProps> = ({
                     <WorkbenchCheckbox
                       checked={writeDraft.keyNull}
                       onChange={(keyNull) =>
-                        setWriteDraft({ ...writeDraft, keyNull })
+                        setWriteDraft({
+                          ...writeDraft,
+                          keyNull,
+                          validation: null,
+                        })
                       }
                       label={t("键为 null")}
                     />
                     <div style={{ flex: 1 }} />
+                    {!writeDraft.keyNull && writeDraft.keyEncoding === "JSON" && (
+                      <button
+                        type="button"
+                        className="fs-btn compact"
+                        disabled={!writeDraft.key.trim()}
+                        onClick={() => {
+                          const res = formatJsonLossless(writeDraft.key);
+                          if (res.ok) {
+                            setWriteDraft({
+                              ...writeDraft,
+                              key: res.formatted,
+                              validation: null,
+                            });
+                          } else {
+                            setWriteDraft({
+                              ...writeDraft,
+                              validation: `${t("键")} ${t("JSON 格式错误")}：${res.error}`,
+                            });
+                          }
+                        }}
+                      >
+                        {t("格式化 JSON")}
+                      </button>
+                    )}
                     {!writeDraft.keyNull && (
                       <WorkbenchDropdown
                         ariaLabel="Key Encoding"
                         compact
-                        width={100}
+                        width={96}
                         value={writeDraft.keyEncoding}
                         onChange={(enc) =>
                           setWriteDraft({
                             ...writeDraft,
-                            keyEncoding: enc as "UTF-8" | "Hex" | "Base64",
+                            keyEncoding: enc as KafkaWriteEncoding,
+                            validation: null,
                           })
                         }
-                        choices={["UTF-8", "Hex", "Base64"].map((x) => ({
-                          value: x,
-                          label: x,
-                        }))}
+                        choices={ENCODING_CHOICES}
                       />
                     )}
                   </div>
-                  {!writeDraft.keyNull && (
-                    <textarea
-                      className="fs-textarea fs-mono"
-                      style={{ height: 64 }}
-                      value={writeDraft.key}
-                      onChange={(e) =>
-                        setWriteDraft({
-                          ...writeDraft,
-                          key: e.target.value,
-                        })
-                      }
-                    />
-                  )}
+                  {!writeDraft.keyNull &&
+                    (writeDraft.keyEncoding === "JSON" ? (
+                      <SyntaxCodeEditor
+                        language="json"
+                        minHeight={64}
+                        maxHeight={110}
+                        value={writeDraft.key}
+                        onChange={(key) =>
+                          setWriteDraft({
+                            ...writeDraft,
+                            key,
+                            validation: null,
+                          })
+                        }
+                      />
+                    ) : (
+                      <textarea
+                        className="fs-textarea fs-mono"
+                        style={{ height: 60 }}
+                        placeholder={
+                          writeDraft.keyEncoding === "Hex"
+                            ? "48 65 6C 6C 6F"
+                            : writeDraft.keyEncoding === "Base64"
+                            ? "SGVsbG8="
+                            : ""
+                        }
+                        value={writeDraft.key}
+                        onChange={(e) =>
+                          setWriteDraft({
+                            ...writeDraft,
+                            key: e.target.value,
+                            validation: null,
+                          })
+                        }
+                      />
+                    ))}
                 </div>
 
                 {/* Value Input */}
@@ -303,43 +365,93 @@ export const KafkaWriteSheetModal: React.FC<KafkaWriteSheetModalProps> = ({
                     <WorkbenchCheckbox
                       checked={writeDraft.valueNull}
                       onChange={(valueNull) =>
-                        setWriteDraft({ ...writeDraft, valueNull })
+                        setWriteDraft({
+                          ...writeDraft,
+                          valueNull,
+                          validation: null,
+                        })
                       }
                       label={t("值为 null")}
                     />
                     <div style={{ flex: 1 }} />
+                    {!writeDraft.valueNull &&
+                      writeDraft.valueEncoding === "JSON" && (
+                        <button
+                          type="button"
+                          className="fs-btn compact"
+                          disabled={!writeDraft.value.trim()}
+                          onClick={() => {
+                            const res = formatJsonLossless(writeDraft.value);
+                            if (res.ok) {
+                              setWriteDraft({
+                                ...writeDraft,
+                                value: res.formatted,
+                                validation: null,
+                              });
+                            } else {
+                              setWriteDraft({
+                                ...writeDraft,
+                                validation: `${t("值")} ${t("JSON 格式错误")}：${res.error}`,
+                              });
+                            }
+                          }}
+                        >
+                          {t("格式化 JSON")}
+                        </button>
+                      )}
                     {!writeDraft.valueNull && (
                       <WorkbenchDropdown
                         ariaLabel="Value Encoding"
                         compact
-                        width={100}
+                        width={96}
                         value={writeDraft.valueEncoding}
                         onChange={(enc) =>
                           setWriteDraft({
                             ...writeDraft,
-                            valueEncoding: enc as "UTF-8" | "Hex" | "Base64",
+                            valueEncoding: enc as KafkaWriteEncoding,
+                            validation: null,
                           })
                         }
-                        choices={["UTF-8", "Hex", "Base64"].map((x) => ({
-                          value: x,
-                          label: x,
-                        }))}
+                        choices={ENCODING_CHOICES}
                       />
                     )}
                   </div>
-                  {!writeDraft.valueNull && (
-                    <textarea
-                      className="fs-textarea fs-mono"
-                      style={{ height: 74 }}
-                      value={writeDraft.value}
-                      onChange={(e) =>
-                        setWriteDraft({
-                          ...writeDraft,
-                          value: e.target.value,
-                        })
-                      }
-                    />
-                  )}
+                  {!writeDraft.valueNull &&
+                    (writeDraft.valueEncoding === "JSON" ? (
+                      <SyntaxCodeEditor
+                        language="json"
+                        minHeight={94}
+                        maxHeight={160}
+                        value={writeDraft.value}
+                        onChange={(value) =>
+                          setWriteDraft({
+                            ...writeDraft,
+                            value,
+                            validation: null,
+                          })
+                        }
+                      />
+                    ) : (
+                      <textarea
+                        className="fs-textarea fs-mono"
+                        style={{ height: 84 }}
+                        placeholder={
+                          writeDraft.valueEncoding === "Hex"
+                            ? "7B 22 6F 6B 22 3A 74 72 75 65 7D"
+                            : writeDraft.valueEncoding === "Base64"
+                            ? "eyJvayI6dHJ1ZX0="
+                            : ""
+                        }
+                        value={writeDraft.value}
+                        onChange={(e) =>
+                          setWriteDraft({
+                            ...writeDraft,
+                            value: e.target.value,
+                            validation: null,
+                          })
+                        }
+                      />
+                    ))}
                 </div>
 
                 <div style={{ color: "var(--fs-muted)", fontSize: 10.5 }}>

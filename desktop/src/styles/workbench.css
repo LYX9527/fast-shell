@@ -732,15 +732,17 @@ pre,
 .fs-inspector-tab {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   height: 25px;
-  padding: 0 8px;
+  padding: 0 7px;
   border-radius: 4px;
   border: none;
   background: transparent;
   color: var(--fs-muted);
   font-size: 11px;
   font-weight: 400;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -966,7 +968,7 @@ pre,
   font-weight: 500;
 }
 
-/* Line-Numbered Code Editor (APICodeEditor / SQL Editor) */
+/* Line-Numbered Syntax Code Editor (SFTPTextEditorWindow / APICodeEditor / SQL Editor) */
 .fs-code-editor {
   display: flex;
   flex: 1;
@@ -988,10 +990,89 @@ pre,
   text-align: right;
   user-select: none;
   overflow: hidden;
-  min-width: 36px;
+  min-width: 38px;
+  flex-shrink: 0;
+}
+
+.fs-code-gutter.is-foldable {
+  min-width: 52px;
+  padding-right: 4px;
+}
+
+.fs-code-gutter-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  height: 19px;
+}
+
+.fs-code-fold-slot {
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fs-code-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--fs-muted);
+  cursor: pointer;
+}
+
+.fs-code-fold-btn:hover {
+  background: var(--fs-hover);
+  color: var(--fs-accent);
+}
+
+.fs-code-gutter-active {
+  color: var(--fs-accent);
+  font-weight: 600;
+}
+
+.fs-code-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.fs-code-highlight-layer {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 7px 10px;
+  overflow: hidden;
+  pointer-events: none;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 19px;
+  white-space: pre;
+  color: var(--fs-ink);
+}
+
+.fs-code-line {
+  min-height: 19px;
+}
+
+.fs-code-line.is-active-line {
+  background: var(--fs-selected);
+  margin: 0 -10px;
+  padding: 0 10px;
 }
 
 .fs-code-textarea {
+  position: relative;
+  z-index: 1;
   flex: 1;
   width: 100%;
   border: none;
@@ -1001,12 +1082,73 @@ pre,
   margin: 0;
   background: var(--fs-listing);
   color: var(--fs-ink);
+  caret-color: var(--fs-ink);
   font-family: inherit;
   font-size: 12px;
   line-height: 19px;
   white-space: pre;
   overflow: auto;
   user-select: text;
+}
+
+.fs-code-textarea.has-syntax-overlay {
+  background: transparent;
+  color: transparent;
+  caret-color: var(--fs-ink);
+}
+
+.fs-code-textarea.has-syntax-overlay::selection {
+  background: rgba(184, 167, 217, 0.28);
+  color: transparent;
+}
+
+.fs-code-viewer {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  overflow: auto;
+  white-space: pre;
+  user-select: text;
+  color: var(--fs-ink);
+}
+
+.fs-code-viewer-line {
+  min-height: 19px;
+}
+
+.fs-code-fold-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 6px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid var(--fs-edge);
+  background: var(--fs-selected);
+  color: var(--fs-accent);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+/* Exact PanelPalette.Native Syntax Colors */
+.fs-tok-plain {
+  color: var(--fs-ink);
+}
+.fs-tok-accent {
+  color: var(--fs-accent);
+}
+.fs-tok-string {
+  color: var(--fs-good);
+}
+.fs-tok-number {
+  color: var(--fs-warning);
+}
+.fs-tok-comment {
+  color: var(--fs-syntax-comment);
+}
+.fs-tok-key {
+  color: var(--fs-syntax-key);
 }
 
 /* Sub-Header & Document Tabs inside Database / Services Panes */
@@ -1178,7 +1320,49 @@ pre,
   color: var(--fs-accent);
 }
 
-/* Modals & Context Menus */
+/* Modals, Popovers, Animations & Context Menus */
+@keyframes fs-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fs-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(7px) scale(0.968);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fs-popup-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fs-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
 .fs-modal-backdrop {
   position: fixed;
   inset: 0;
@@ -1188,6 +1372,7 @@ pre,
   align-items: center;
   justify-content: center;
   padding: 20px;
+  animation: fs-backdrop-in 0.16s ease-out;
 }
 
 .fs-modal {
@@ -1201,6 +1386,7 @@ pre,
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  animation: fs-modal-in 0.18s cubic-bezier(0.2, 0.85, 0.3, 1);
 }
 
 .fs-modal-sm {
@@ -1261,13 +1447,15 @@ pre,
 
 .fs-ctx-menu {
   position: fixed;
-  z-index: 220;
-  min-width: 184px;
-  padding: 4px;
+  z-index: 440;
+  min-width: 196px;
+  max-width: 320px;
+  padding: 5px;
   background: var(--fs-popup);
   border: 1px solid var(--fs-edge);
-  border-radius: 7px;
+  border-radius: 8px;
   box-shadow: var(--fs-shadow);
+  animation: fs-popup-in 0.12s cubic-bezier(0.2, 0.85, 0.3, 1);
 }
 
 .fs-ctx-item {
@@ -1276,7 +1464,8 @@ pre,
   justify-content: space-between;
   gap: 10px;
   width: 100%;
-  padding: 5px 10px;
+  height: 27px;
+  padding: 0 9px;
   border: none;
   border-radius: 4px;
   background: transparent;
@@ -1286,7 +1475,8 @@ pre,
   cursor: pointer;
 }
 
-.fs-ctx-item:hover:not(:disabled) {
+.fs-ctx-item:hover:not(:disabled),
+.fs-ctx-item.highlighted:not(:disabled) {
   background: var(--fs-selected);
 }
 
@@ -1305,22 +1495,34 @@ pre,
   background: var(--fs-track);
 }
 
-/* Toast Notification Banner */
+/* 1:1 Top-Center Capsule Toast (WorkbenchControls.swift:267-291) */
 .fs-toast {
   position: fixed;
-  bottom: 40px;
-  right: 18px;
-  z-index: 450;
+  top: 50px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 520;
+  pointer-events: none;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 12px;
-  border-radius: 7px;
-  background: var(--fs-popup);
-  border: 1px solid var(--fs-edge);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--fs-selected);
+  border: 1px solid rgba(184, 167, 217, 0.65);
   box-shadow: var(--fs-shadow);
   font-size: 12px;
+  font-weight: 500;
   color: var(--fs-ink);
+  white-space: nowrap;
+  max-width: 78vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: fs-toast-in 0.15s cubic-bezier(0.2, 0.85, 0.3, 1);
+}
+
+.fs-toast.is-error {
+  border-color: rgba(246, 164, 156, 0.65);
 }
 
 /* ================================================================
@@ -1410,6 +1612,7 @@ pre,
   box-shadow: var(--fs-shadow);
   max-height: 327px;
   overflow-y: auto;
+  animation: fs-popup-in 0.12s cubic-bezier(0.2, 0.85, 0.3, 1);
 }
 
 .fs-popup-hdr {
@@ -1606,4 +1809,69 @@ pre,
   border-radius: 99px;
   background: var(--fs-accent);
   transition: width 0.15s ease;
+}
+
+.fs-disclosure-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.14s ease-out;
+}
+
+.fs-disclosure-chevron.open {
+  transform: rotate(90deg);
+}
+
+.fs-disclosure-body {
+  animation: fs-backdrop-in 0.14s ease-out;
+}
+
+/* Smooth Collapsible Drawer & Drop-Target Visuals */
+.fs-collapsible-pane {
+  transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.16s ease;
+}
+
+.fs-drop-zone-active {
+  outline: 1.5px dashed var(--fs-accent) !important;
+  outline-offset: -3px;
+  background: rgba(184, 167, 217, 0.08) !important;
+}
+
+.fs-drag-ghost-pill {
+  position: fixed;
+  z-index: 600;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--fs-popup);
+  border: 1px solid var(--fs-accent);
+  box-shadow: var(--fs-shadow);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fs-ink);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fs-modal-backdrop,
+  .fs-modal,
+  .fs-popup-menu,
+  .fs-ctx-menu,
+  .fs-toast,
+  .fs-disclosure-body,
+  .fs-activity-line::after {
+    animation: none !important;
+  }
+  .fs-collapsible-pane,
+  .fs-disclosure-chevron,
+  .fs-switch-track,
+  .fs-switch-thumb,
+  .fs-transfer-meter-fill {
+    transition: none !important;
+  }
 }

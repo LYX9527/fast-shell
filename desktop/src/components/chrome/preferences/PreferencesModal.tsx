@@ -1,19 +1,24 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   FileSearch,
   FileText,
   Keyboard,
   RefreshCw,
+  ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   SquareTerminal,
   X,
 } from "lucide-react";
+import { Backend, isTauriRuntime } from "../../../api";
 import { useI18n } from "../../../i18n";
-import type { WorkbenchSettings } from "../../../types";
+import type {
+  SystemEnvironmentInfo,
+  WorkbenchSettings,
+} from "../../../types";
+import { CommandAuditSettingsSection } from "./AuditAndDiagSheets";
 import {
   DiagnosticsSettingsSection,
-  DiagnosticsSubSheets,
   SoftwareUpdateSettingsSection,
 } from "./DiagnosticsAndUpdateSections";
 import {
@@ -24,7 +29,10 @@ import {
 import {
   buildDefaultShortcuts,
   DEFAULT_TERMINAL_COLORS,
-  RELEASE_HISTORY_META,
+  dispatchTerminalAppearanceEvent,
+  parseShortcutsJson,
+  parseTerminalColorsJson,
+  serializeTerminalColorsJson,
   type SettingsSectionId,
   type TerminalColorScheme,
 } from "./preferencesData";
@@ -36,8 +44,8 @@ import {
 export type { SettingsSectionId } from "./preferencesData";
 
 /* ============================================================================
-   1:1 SETTINGS WINDOW (TerminalSettingsView.swift — 820×485, 7 Sections!)
-   常规 | 终端外观 | 快捷键 | AI | 诊断 | 配置 | 软件更新
+   1:1 SETTINGS WINDOW (TerminalSettingsView.swift — 820×500)
+   常规 | 终端外观 | 快捷键 | AI | 诊断 | 命令审计 | 配置 | 软件更新
    ============================================================================ */
 
 export const PreferencesModal: React.FC<{
@@ -54,7 +62,16 @@ export const PreferencesModal: React.FC<{
   onClose,
 }) => {
   const { t, platform } = useI18n();
+  const modLabel = platform === "macos" ? "⌘" : "Ctrl+";
+
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
+  const [envInfo, setEnvInfo] = useState<SystemEnvironmentInfo | null>(null);
+
+  const initialParsedColors = useMemo(
+    () => parseTerminalColorsJson(settings.terminalColorsJson),
+    [settings.terminalColorsJson]
+  );
+
   const [draft, setDraft] = useState<WorkbenchSettings>(() => ({
     ...settings,
     terminalFontFamily: settings.terminalFontFamily || "system",
@@ -66,42 +83,50 @@ export const PreferencesModal: React.FC<{
   const [scrollbackText, setScrollbackText] = useState(
     String(settings.terminalScrollback ?? 10000)
   );
-  const [colors, setColors] = useState<TerminalColorScheme>({
-    ...DEFAULT_TERMINAL_COLORS,
-  });
-  const [colorsCustomized, setColorsCustomized] = useState(false);
+  const [colors, setColors] = useState<TerminalColorScheme>(
+    initialParsedColors.scheme
+  );
+  const [colorsCustomized, setColorsCustomized] = useState<boolean>(
+    initialParsedColors.customized
+  );
 
-  // Shortcuts state
-  const modLabel = platform === "macos" ? "⌘" : "Ctrl+";
   const [shortcuts, setShortcuts] = useState<Record<string, string>>(() =>
-    buildDefaultShortcuts(modLabel)
+    parseShortcutsJson(settings.shortcutsJson, modLabel)
   );
   const [recordingKey, setRecordingKey] = useState<string | null>(null);
 
-  // AI Service section state
-  const [aiProvider, setAiProvider] = useState<string>("deepseek");
-  const [aiServiceName, setAiServiceName] = useState<string>("DeepSeek");
-  const [aiKey, setAiKey] = useState("");
-  const [creatingAi, setCreatingAi] = useState(false);
-  const [configuringAi, setConfiguringAi] = useState(true);
-  const [manualModelOpen, setManualModelOpen] = useState(false);
-  const [editAiDetailsOpen, setEditAiDetailsOpen] = useState(false);
-  const [aiFeedback, setAiFeedback] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void Backend.getSystemEnvironmentInfo()
+      .then(setEnvInfo)
+      .catch(() => {});
+  }, []);
 
-  // Diagnostics & Audit sub-sheets
-  const [showDiagPreview, setShowDiagPreview] = useState(false);
-  const [showAuditSheet, setShowAuditSheet] = useState(false);
-  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
-  const [auditKeyword, setAuditKeyword] = useState("");
-  const [auditDecision, setAuditDecision] = useState("all");
-  const [auditFilterDate, setAuditFilterDate] = useState(false);
-  const [diagNotice, setDiagNotice] = useState<string | null>(null);
+  const handleUpdateShortcuts = (nextMap: Record<string, string>) => {
+    setShortcuts(nextMap);
+    const json = JSON.stringify(nextMap);
+    setDraft((prev) => ({ ...prev, shortcutsJson: json }));
+  };
 
-  // Software Update state
-  const [updateChecking, setUpdateChecking] = useState(false);
-  const [checkedAtText, setCheckedAtText] = useState<string>(
-    RELEASE_HISTORY_META.defaultCheckedAt
-  );
+  const handleReloadedFromDisk = (reloaded: WorkbenchSettings) => {
+    const parsedCol = parseTerminalColorsJson(reloaded.terminalColorsJson);
+    const parsedShort = parseShortcutsJson(reloaded.shortcutsJson, modLabel);
+    setDraft({
+      ...reloaded,
+      terminalFontFamily: reloaded.terminalFontFamily || "system",
+      terminalScrollback: reloaded.terminalScrollback ?? 10000,
+    });
+    setScrollbackText(String(reloaded.terminalScrollback ?? 10000));
+    setColors(parsedCol.scheme);
+    setColorsCustomized(parsedCol.customized);
+    setShortcuts(parsedShort);
+    onChange(reloaded);
+    dispatchTerminalAppearanceEvent(
+      reloaded,
+      parsedCol.scheme,
+      parsedCol.customized
+    );
+  };
 
   const hasEdits = useMemo(() => {
     const sb = Number(scrollbackText);
@@ -113,9 +138,10 @@ export const PreferencesModal: React.FC<{
         (settings.terminalFontFamily || "system") ||
       sb !== (settings.terminalScrollback ?? 10000) ||
       draft.defaultShell !== settings.defaultShell ||
-      colorsCustomized
+      (draft.terminalColorsJson || "") !== (settings.terminalColorsJson || "") ||
+      (draft.shortcutsJson || "") !== (settings.shortcutsJson || "")
     );
-  }, [draft, settings, scrollbackText, colorsCustomized]);
+  }, [draft, settings, scrollbackText]);
 
   const scrollbackNum = Number(scrollbackText);
   const validationIssue =
@@ -123,6 +149,8 @@ export const PreferencesModal: React.FC<{
     scrollbackNum < 0 ||
     scrollbackNum > 20000
       ? t("请输入 0 到 20,000 之间的整数。")
+      : draft.terminalFontSize < 8 || draft.terminalFontSize > 32
+      ? t("终端字号需在 8 到 32 点之间。")
       : null;
 
   const sections: {
@@ -162,6 +190,12 @@ export const PreferencesModal: React.FC<{
       icon: <FileSearch size={12} />,
     },
     {
+      id: "audit",
+      navTitle: t("命令审计"),
+      headerTitle: t("终端命令审计"),
+      icon: <ShieldAlert size={12} />,
+    },
+    {
       id: "configuration",
       navTitle: t("配置"),
       headerTitle: t("配置文件"),
@@ -177,19 +211,34 @@ export const PreferencesModal: React.FC<{
 
   const currentSec = sections.find((s) => s.id === section) ?? sections[0];
   const showFooter =
-    section !== "updates" && section !== "ai" && section !== "diagnostics";
+    section === "general" ||
+    section === "terminal" ||
+    section === "shortcuts" ||
+    section === "configuration";
 
   const handleSaveSettings = async () => {
     if (validationIssue) return;
+    const colorsJson = serializeTerminalColorsJson(colors, colorsCustomized);
+    const shortcutsJson = JSON.stringify(shortcuts);
     const next: WorkbenchSettings = {
       ...draft,
       terminalScrollback: scrollbackNum,
+      terminalColorsJson: colorsJson,
+      shortcutsJson,
     };
+    setDraft(next);
     onChange(next);
-    await onSave(next, aiKey || undefined);
+    await onSave(next);
+    dispatchTerminalAppearanceEvent(next, colors, colorsCustomized);
+    if (isTauriRuntime()) {
+      void Backend.getSystemEnvironmentInfo()
+        .then(setEnvInfo)
+        .catch(() => {});
+    }
   };
 
   const handleResetDefaults = () => {
+    const defShortcuts = buildDefaultShortcuts(modLabel);
     const def: WorkbenchSettings = {
       ...draft,
       theme: "dark",
@@ -198,33 +247,38 @@ export const PreferencesModal: React.FC<{
       terminalFontFamily: "system",
       terminalScrollback: 10000,
       defaultShell: "",
+      terminalColorsJson: "",
+      shortcutsJson: JSON.stringify(defShortcuts),
     };
     setDraft(def);
     setScrollbackText("10000");
+    setColors({ ...DEFAULT_TERMINAL_COLORS });
     setColorsCustomized(false);
+    setShortcuts(defShortcuts);
+    dispatchTerminalAppearanceEvent(def, DEFAULT_TERMINAL_COLORS, false);
   };
 
   return (
-    <div className="fs-modal-backdrop" onClick={onClose}>
+    <div className="fs-modal-backdrop">
       <div
         className="fs-modal"
         style={{
           width: 820,
-          height: 485,
+          height: 500,
           display: "flex",
           flexDirection: "row",
           overflow: "hidden",
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Left 170px Navigation Sidebar (TerminalSettingsView.swift:134-169) */}
+        {/* Left 170px Navigation Sidebar */}
         <aside
           style={{
             width: 170,
             flexShrink: 0,
             background: "var(--fs-listing)",
             borderRight: "1px solid var(--fs-track)",
-            padding: "15px 8px 10px",
+            padding: "14px 8px 10px",
             display: "flex",
             flexDirection: "column",
             gap: 3,
@@ -335,6 +389,7 @@ export const PreferencesModal: React.FC<{
                 draft={draft}
                 setDraft={setDraft}
                 onChange={onChange}
+                envInfo={envInfo}
               />
             )}
 
@@ -348,13 +403,14 @@ export const PreferencesModal: React.FC<{
                 setColors={setColors}
                 colorsCustomized={colorsCustomized}
                 setColorsCustomized={setColorsCustomized}
+                envInfo={envInfo}
               />
             )}
 
             {section === "shortcuts" && (
               <ShortcutsSettingsSection
                 shortcuts={shortcuts}
-                setShortcuts={setShortcuts}
+                onUpdateShortcuts={handleUpdateShortcuts}
                 recordingKey={recordingKey}
                 setRecordingKey={setRecordingKey}
               />
@@ -366,22 +422,6 @@ export const PreferencesModal: React.FC<{
                 setDraft={setDraft}
                 onChange={onChange}
                 onSave={onSave}
-                aiProvider={aiProvider}
-                setAiProvider={setAiProvider}
-                aiServiceName={aiServiceName}
-                setAiServiceName={setAiServiceName}
-                aiKey={aiKey}
-                setAiKey={setAiKey}
-                creatingAi={creatingAi}
-                setCreatingAi={setCreatingAi}
-                configuringAi={configuringAi}
-                setConfiguringAi={setConfiguringAi}
-                manualModelOpen={manualModelOpen}
-                setManualModelOpen={setManualModelOpen}
-                editAiDetailsOpen={editAiDetailsOpen}
-                setEditAiDetailsOpen={setEditAiDetailsOpen}
-                aiFeedback={aiFeedback}
-                setAiFeedback={setAiFeedback}
               />
             )}
 
@@ -391,18 +431,18 @@ export const PreferencesModal: React.FC<{
                 setDraft={setDraft}
                 onChange={onChange}
                 onSave={onSave}
-                diagNotice={diagNotice}
-                onOpenDiagPreview={() => setShowDiagPreview(true)}
-                onOpenClearLogsConfirm={() => setConfirmClearLogs(true)}
-                onOpenAuditSheet={() => setShowAuditSheet(true)}
+                onJumpToAudit={() => setSection("audit")}
               />
+            )}
+
+            {section === "audit" && (
+              <CommandAuditSettingsSection envInfo={envInfo} />
             )}
 
             {section === "configuration" && (
               <ConfigurationSettingsSection
-                settings={settings}
-                setDraft={setDraft}
-                setScrollbackText={setScrollbackText}
+                envInfo={envInfo}
+                onReloadedSettings={handleReloadedFromDisk}
                 onSaveSettings={handleSaveSettings}
               />
             )}
@@ -413,15 +453,10 @@ export const PreferencesModal: React.FC<{
                 setDraft={setDraft}
                 onChange={onChange}
                 onSave={onSave}
-                updateChecking={updateChecking}
-                setUpdateChecking={setUpdateChecking}
-                checkedAtText={checkedAtText}
-                setCheckedAtText={setCheckedAtText}
               />
             )}
           </div>
 
-          {/* 46px Bottom Footer (TerminalSettingsView.swift:455-479) */}
           {showFooter && (
             <div
               style={{
@@ -464,23 +499,6 @@ export const PreferencesModal: React.FC<{
           )}
         </div>
       </div>
-
-      <DiagnosticsSubSheets
-        diagnosticsEnabled={Boolean(draft.diagnosticsEnabled)}
-        showDiagPreview={showDiagPreview}
-        setShowDiagPreview={setShowDiagPreview}
-        showAuditSheet={showAuditSheet}
-        setShowAuditSheet={setShowAuditSheet}
-        confirmClearLogs={confirmClearLogs}
-        setConfirmClearLogs={setConfirmClearLogs}
-        auditKeyword={auditKeyword}
-        setAuditKeyword={setAuditKeyword}
-        auditDecision={auditDecision}
-        setAuditDecision={setAuditDecision}
-        auditFilterDate={auditFilterDate}
-        setAuditFilterDate={setAuditFilterDate}
-        setDiagNotice={setDiagNotice}
-      />
     </div>
   );
 };

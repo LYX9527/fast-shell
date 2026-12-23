@@ -1,14 +1,74 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Radio } from "lucide-react";
+import { Radio, RotateCcw } from "lucide-react";
 import { callBackend, onBackendEvent } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile } from "../../types";
-import { WorkbenchCheckbox, WorkbenchDropdown } from "../WorkbenchChrome";
-import { ServicePageHeader } from "./ServicePageHeader";
+import {
+  formatJsonLossless,
+  SyntaxCodeEditor,
+  WorkbenchCheckbox,
+  WorkbenchDropdown,
+} from "../WorkbenchChrome";
+import {
+  MqttHistoryPanel,
+  type MqttLoggedMessage,
+  type MqttPayloadEncoding,
+} from "./MqttHistoryPanel";
+import {
+  bytesToBase64,
+  ServicePageHeader,
+  textToEncodedBytes,
+} from "./ServicePageHeader";
 
 export interface MqttWorkbenchPaneProps {
   profile: ConnectionProfile;
   onStatusMessage: (msg: string) => void;
+}
+
+interface SavedSubscription {
+  filter: string;
+  qos: number;
+}
+
+function storageKeyForProfile(profileId: string): string {
+  return `fastshell.mqtt.subs.${profileId}`;
+}
+
+function loadPersistedSubscriptions(profileId: string): SavedSubscription[] {
+  try {
+    const raw = window.localStorage.getItem(storageKeyForProfile(profileId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is SavedSubscription =>
+          typeof x === "object" &&
+          x !== null &&
+          typeof (x as SavedSubscription).filter === "string" &&
+          (x as SavedSubscription).filter.trim().length > 0
+      )
+      .map((x) => ({
+        filter: x.filter.trim(),
+        qos: Number(x.qos) === 2 ? 2 : Number(x.qos) === 1 ? 1 : 0,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function savePersistedSubscriptions(
+  profileId: string,
+  subs: SavedSubscription[]
+): void {
+  try {
+    window.localStorage.setItem(
+      storageKeyForProfile(profileId),
+      JSON.stringify(subs)
+    );
+  } catch {
+    // ignore quota errors
+  }
 }
 
 export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
@@ -21,41 +81,26 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
 
   const [subTopic, setSubTopic] = useState("");
   const [subQos, setSubQos] = useState("0");
-  const [subscriptions, setSubscriptions] = useState<
-    { filter: string; qos: number }[]
-  >([]);
+  const [subscriptions, setSubscriptions] = useState<SavedSubscription[]>(() =>
+    loadPersistedSubscriptions(profile.id)
+  );
+  const [activeFilters, setActiveFilters] = useState<Set<string>>(
+    () => new Set()
+  );
 
   const [pubTopic, setPubTopic] = useState("");
   const [pubQos, setPubQos] = useState("0");
-  const [pubEncoding, setPubEncoding] = useState<"UTF-8" | "Hex" | "Base64">(
-    "UTF-8"
-  );
+  const [pubEncoding, setPubEncoding] = useState<MqttPayloadEncoding>("UTF-8");
   const [pubRetain, setPubRetain] = useState(false);
   const [pubPayload, setPubPayload] = useState("");
+  const [pubError, setPubError] = useState<string | null>(null);
 
-  const [historyEncoding, setHistoryEncoding] = useState<
-    "auto" | "Hex" | "Base64"
-  >("auto");
-  const [historyDirection, setHistoryDirection] = useState<
-    "all" | "in" | "out"
-  >("all");
-  const [historyTopicFilter, setHistoryTopicFilter] = useState("");
-  const [historyPayloadFilter, setHistoryPayloadFilter] = useState("");
-  const [expandedMsgIds, setExpandedMsgIds] = useState<Record<string, boolean>>(
-    {}
-  );
+  const [messages, setMessages] = useState<MqttLoggedMessage[]>([]);
 
-  const [messages, setMessages] = useState<
-    {
-      id: string;
-      incoming: boolean;
-      topic: string;
-      payload: string;
-      qos: number;
-      retain: boolean;
-      timestampMs: number;
-    }[]
-  >([]);
+  useEffect(() => {
+    setSubscriptions(loadPersistedSubscriptions(profile.id));
+    setActiveFilters(new Set());
+  }, [profile.id]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -63,17 +108,22 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
       sessionId: number;
       topic: string;
       payload: string;
+      payloadBase64?: string;
       qos: number;
       retain: boolean;
       timestampMs: number;
     }>("mqtt://message", (ev) => {
       if (sessionId != null && ev.sessionId === sessionId) {
+        const b64 =
+          ev.payloadBase64 ??
+          bytesToBase64(new TextEncoder().encode(ev.payload));
         setMessages((prev) => [
           {
-            id: `m-${Date.now()}-${Math.random()}`,
+            id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             incoming: true,
             topic: ev.topic,
             payload: ev.payload,
+            payloadBase64: b64,
             qos: ev.qos,
             retain: ev.retain,
             timestampMs: ev.timestampMs || Date.now(),
@@ -89,6 +139,11 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
     };
   }, [sessionId]);
 
+  const updateAndPersistSubs = (next: SavedSubscription[]) => {
+    setSubscriptions(next);
+    savePersistedSubscriptions(profile.id, next);
+  };
+
   const connectBroker = async () => {
     setConnecting(true);
     try {
@@ -96,6 +151,7 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
         profileId: profile.id,
       });
       setSessionId(sid);
+      setActiveFilters(new Set());
     } catch (e) {
       onStatusMessage(String(e));
     } finally {
@@ -108,49 +164,83 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
       await callBackend("mqtt_disconnect", { sessionId }).catch(() => {});
     }
     setSessionId(null);
-    setSubscriptions([]);
+    setActiveFilters(new Set());
   };
 
-  const renderEncodedPayload = (raw: string) => {
-    if (!raw) return t("空负载");
-    if (historyEncoding === "Base64") {
-      return btoa(unescape(encodeURIComponent(raw)));
+  const resubscribeAllSaved = async () => {
+    if (!sessionId || subscriptions.length === 0) return;
+    const nextActive = new Set(activeFilters);
+    for (const s of subscriptions) {
+      if (nextActive.has(s.filter)) continue;
+      try {
+        await callBackend("mqtt_subscribe", {
+          sessionId,
+          topic: s.filter,
+          qos: s.qos,
+        });
+        nextActive.add(s.filter);
+      } catch (e) {
+        onStatusMessage(String(e));
+      }
     }
-    if (historyEncoding === "Hex") {
-      return Array.from(new TextEncoder().encode(raw))
-        .map((b) => b.toString(16).padStart(2, "0").toUpperCase())
-        .join(" ");
-    }
-    return raw;
+    setActiveFilters(nextActive);
+    onStatusMessage(t("已恢复保存的主题订阅"));
   };
 
-  const filteredMessages = useMemo(
+  const pendingResubCount = useMemo(
     () =>
-      messages.filter((m) => {
-        if (historyDirection === "in" && !m.incoming) return false;
-        if (historyDirection === "out" && m.incoming) return false;
-        if (
-          historyTopicFilter.trim() &&
-          !m.topic.includes(historyTopicFilter.trim())
-        )
-          return false;
-        if (
-          historyPayloadFilter.trim() &&
-          !renderEncodedPayload(m.payload)
-            .toLowerCase()
-            .includes(historyPayloadFilter.trim().toLowerCase())
-        )
-          return false;
-        return true;
-      }),
-    [
-      messages,
-      historyDirection,
-      historyTopicFilter,
-      historyPayloadFilter,
-      historyEncoding,
-    ]
+      sessionId === null
+        ? 0
+        : subscriptions.filter((s) => !activeFilters.has(s.filter)).length,
+    [sessionId, subscriptions, activeFilters]
   );
+
+  const handlePublish = async () => {
+    if (!sessionId || !pubTopic.trim()) return;
+    setPubError(null);
+    if (pubEncoding === "JSON" && pubPayload.trim()) {
+      const chk = formatJsonLossless(pubPayload);
+      if (!chk.ok) {
+        setPubError(`${t("JSON 格式错误")}：${chk.error}`);
+        return;
+      }
+    }
+    const enc = textToEncodedBytes(pubPayload, pubEncoding);
+    if (!enc.ok) {
+      setPubError(enc.error);
+      return;
+    }
+
+    const qosNum = Number(pubQos) || 0;
+    try {
+      await callBackend("mqtt_publish", {
+        sessionId,
+        topic: pubTopic.trim(),
+        payload: enc.utf8Lossy,
+        payloadBase64:
+          pubEncoding === "Hex" || pubEncoding === "Base64"
+            ? enc.base64
+            : null,
+        qos: qosNum,
+        retain: pubRetain,
+      });
+      setMessages((prev) => [
+        {
+          id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          incoming: false,
+          topic: pubTopic.trim(),
+          payload: enc.utf8Lossy,
+          payloadBase64: enc.base64,
+          qos: qosNum,
+          retain: pubRetain,
+          timestampMs: Date.now(),
+        },
+        ...prev.slice(0, 299),
+      ]);
+    } catch (e) {
+      setPubError(String(e));
+    }
+  };
 
   return (
     <div
@@ -187,6 +277,32 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
           </div>
         )}
 
+        {sessionId !== null && pendingResubCount > 0 && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              padding: "7px 10px",
+              borderRadius: 5,
+              background: "var(--fs-listing)",
+              border: "1px solid var(--fs-track)",
+              fontSize: 11.5,
+            }}
+          >
+            <span>
+              {t("检测到已保存的主题订阅")} ({pendingResubCount})
+            </span>
+            <button
+              type="button"
+              className="fs-btn fs-btn-primary compact"
+              onClick={() => void resubscribeAllSaved()}
+            >
+              <RotateCcw size={11} /> {t("一键重新订阅")} ({pendingResubCount})
+            </button>
+          </div>
+        )}
+
         <div
           style={{
             display: "grid",
@@ -195,7 +311,6 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
             alignItems: "start",
           }}
         >
-          {/* Publish Panel (`MQTTWorkbench.swift:72-109`) */}
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <strong style={{ fontSize: 12 }}>{t("发布消息")}</strong>
             <input
@@ -204,7 +319,14 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
               value={pubTopic}
               onChange={(e) => setPubTopic(e.target.value)}
             />
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
               <WorkbenchDropdown
                 ariaLabel={t("发布 QoS")}
                 width={88}
@@ -218,62 +340,92 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
               />
               <WorkbenchDropdown
                 ariaLabel={t("发布负载编码")}
-                width={92}
+                width={98}
                 value={pubEncoding}
-                onChange={(v) => setPubEncoding(v as "UTF-8" | "Hex" | "Base64")}
+                onChange={(v) => {
+                  setPubEncoding(v as MqttPayloadEncoding);
+                  setPubError(null);
+                }}
                 choices={[
                   { value: "UTF-8", label: "UTF-8" },
+                  { value: "JSON", label: "JSON" },
                   { value: "Hex", label: "Hex" },
                   { value: "Base64", label: "Base64" },
                 ]}
               />
+              {pubEncoding === "JSON" && (
+                <button
+                  type="button"
+                  className="fs-btn compact"
+                  disabled={!pubPayload.trim()}
+                  onClick={() => {
+                    const res = formatJsonLossless(pubPayload);
+                    if (res.ok) {
+                      setPubPayload(res.formatted);
+                      setPubError(null);
+                    } else {
+                      setPubError(`${t("JSON 格式错误")}：${res.error}`);
+                    }
+                  }}
+                >
+                  {t("格式化")}
+                </button>
+              )}
               <WorkbenchCheckbox
                 checked={pubRetain}
                 onChange={setPubRetain}
                 label={t("保留消息")}
               />
             </div>
-            <textarea
-              className="fs-textarea fs-mono"
-              style={{ height: 86 }}
-              placeholder={t("负载（可留空）")}
-              value={pubPayload}
-              onChange={(e) => setPubPayload(e.target.value)}
-            />
+
+            {pubEncoding === "JSON" ? (
+              <SyntaxCodeEditor
+                language="json"
+                minHeight={90}
+                maxHeight={150}
+                placeholder='{"temp": 23.5}'
+                value={pubPayload}
+                onChange={(v) => {
+                  setPubPayload(v);
+                  setPubError(null);
+                }}
+              />
+            ) : (
+              <textarea
+                className="fs-textarea fs-mono"
+                style={{ height: 86 }}
+                placeholder={
+                  pubEncoding === "Hex"
+                    ? "AA BB CC DD"
+                    : pubEncoding === "Base64"
+                    ? "qrvM3Q=="
+                    : t("负载（可留空）")
+                }
+                value={pubPayload}
+                onChange={(e) => {
+                  setPubPayload(e.target.value);
+                  setPubError(null);
+                }}
+              />
+            )}
+
+            {pubError && (
+              <div style={{ fontSize: 11.5, color: "var(--fs-error)" }}>
+                {pubError}
+              </div>
+            )}
+
             <div>
               <button
                 className="fs-btn fs-btn-primary"
                 disabled={!sessionId || !pubTopic.trim()}
-                onClick={async () => {
-                  if (!sessionId) return;
-                  const qosNum = Number(pubQos) || 0;
-                  await callBackend("mqtt_publish", {
-                    sessionId,
-                    topic: pubTopic.trim(),
-                    payload: pubPayload,
-                    qos: qosNum,
-                    retain: pubRetain,
-                  });
-                  setMessages((prev) => [
-                    {
-                      id: `m-${Date.now()}-${Math.random()}`,
-                      incoming: false,
-                      topic: pubTopic.trim(),
-                      payload: pubPayload,
-                      qos: qosNum,
-                      retain: pubRetain,
-                      timestampMs: Date.now(),
-                    },
-                    ...prev.slice(0, 299),
-                  ]);
-                }}
+                onClick={() => void handlePublish()}
               >
                 {t("发布")}
               </button>
             </div>
           </div>
 
-          {/* Subscribe Panel (`MQTTWorkbench.swift:126-166`) */}
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <strong style={{ fontSize: 12 }}>{t("订阅主题")}</strong>
             <input
@@ -299,20 +451,19 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
                 disabled={!sessionId || !subTopic.trim()}
                 onClick={async () => {
                   if (!sessionId) return;
+                  const topic = subTopic.trim();
                   const qosNum = Number(subQos) || 0;
                   await callBackend("mqtt_subscribe", {
                     sessionId,
-                    topic: subTopic.trim(),
+                    topic,
                     qos: qosNum,
                   });
-                  if (
-                    !subscriptions.some((s) => s.filter === subTopic.trim())
-                  ) {
-                    setSubscriptions([
-                      ...subscriptions,
-                      { filter: subTopic.trim(), qos: qosNum },
-                    ]);
-                  }
+                  setActiveFilters((prev) => new Set(prev).add(topic));
+                  const others = subscriptions.filter((s) => s.filter !== topic);
+                  updateAndPersistSubs([
+                    ...others,
+                    { filter: topic, qos: qosNum },
+                  ]);
                 }}
               >
                 {t("订阅并保存")}
@@ -331,43 +482,78 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
                   overflow: "hidden",
                 }}
               >
-                {subscriptions.map((s) => (
-                  <div
-                    key={s.filter}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      padding: "6px 8px",
-                      borderBottom: "1px solid var(--fs-track)",
-                    }}
-                  >
-                    <div>
-                      <div className="fs-mono" style={{ fontSize: 11 }}>
-                        {s.filter}
-                      </div>
-                      <div style={{ fontSize: 10, color: "var(--fs-muted)" }}>
-                        {t("已保存")} QoS {s.qos} / {t("已生效")} QoS {s.qos}
-                      </div>
-                    </div>
-                    <button
-                      className="fs-btn compact"
-                      onClick={async () => {
-                        if (sessionId) {
-                          await callBackend("mqtt_unsubscribe", {
-                            sessionId,
-                            topic: s.filter,
-                          }).catch(() => {});
-                        }
-                        setSubscriptions((prev) =>
-                          prev.filter((x) => x.filter !== s.filter)
-                        );
+                {subscriptions.map((s) => {
+                  const isActive =
+                    sessionId !== null && activeFilters.has(s.filter);
+                  return (
+                    <div
+                      key={s.filter}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        padding: "6px 8px",
+                        borderBottom: "1px solid var(--fs-track)",
+                        gap: 6,
                       }}
                     >
-                      {t("取消订阅")}
-                    </button>
-                  </div>
-                ))}
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="fs-mono" style={{ fontSize: 11 }}>
+                          {s.filter}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 10,
+                            color: isActive
+                              ? "var(--fs-good)"
+                              : "var(--fs-muted)",
+                          }}
+                        >
+                          {t("已保存")} QoS {s.qos} ·{" "}
+                          {isActive ? t("已生效") : t("未激活")}
+                        </div>
+                      </div>
+                      {sessionId !== null && !isActive && (
+                        <button
+                          className="fs-btn compact"
+                          onClick={async () => {
+                            await callBackend("mqtt_subscribe", {
+                              sessionId,
+                              topic: s.filter,
+                              qos: s.qos,
+                            });
+                            setActiveFilters((prev) =>
+                              new Set(prev).add(s.filter)
+                            );
+                          }}
+                        >
+                          {t("重新订阅")}
+                        </button>
+                      )}
+                      <button
+                        className="fs-btn compact"
+                        onClick={async () => {
+                          if (sessionId && isActive) {
+                            await callBackend("mqtt_unsubscribe", {
+                              sessionId,
+                              topic: s.filter,
+                            }).catch(() => {});
+                          }
+                          setActiveFilters((prev) => {
+                            const next = new Set(prev);
+                            next.delete(s.filter);
+                            return next;
+                          });
+                          updateAndPersistSubs(
+                            subscriptions.filter((x) => x.filter !== s.filter)
+                          );
+                        }}
+                      >
+                        {t("取消订阅")}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -375,179 +561,12 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
 
         <div className="fs-rule" />
 
-        {/* Message History Panel (`MQTTWorkbench.swift:174-280`) */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <strong style={{ fontSize: 12 }}>{t("消息记录")}</strong>
-            <div style={{ flex: 1 }} />
-            {messages.length > 0 && (
-              <>
-                <WorkbenchDropdown
-                  ariaLabel={t("预览负载编码")}
-                  compact
-                  width={90}
-                  value={historyEncoding}
-                  onChange={(v) =>
-                    setHistoryEncoding(v as "auto" | "Hex" | "Base64")
-                  }
-                  choices={[
-                    { value: "auto", label: t("自动") },
-                    { value: "Hex", label: "Hex" },
-                    { value: "Base64", label: "Base64" },
-                  ]}
-                />
-                <button
-                  className="fs-btn compact"
-                  onClick={() => setMessages([])}
-                >
-                  {t("清空记录")}
-                </button>
-              </>
-            )}
-          </div>
-
-          {messages.length === 0 ? (
-            <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-              {sessionId !== null
-                ? t("发布或订阅主题后，在这里查看消息。")
-                : t("连接 Broker 后，在这里查看收发消息。")}
-            </div>
-          ) : (
-            <>
-              <div style={{ display: "flex", gap: 8 }}>
-                <WorkbenchDropdown
-                  ariaLabel={t("消息方向")}
-                  width={102}
-                  value={historyDirection}
-                  onChange={(v) =>
-                    setHistoryDirection(v as "all" | "in" | "out")
-                  }
-                  choices={[
-                    { value: "all", label: t("全部方向") },
-                    { value: "in", label: t("接收") },
-                    { value: "out", label: t("发出") },
-                  ]}
-                />
-                <input
-                  className="fs-input fs-mono"
-                  style={{ flex: 1 }}
-                  placeholder={t("按主题筛选")}
-                  value={historyTopicFilter}
-                  onChange={(e) => setHistoryTopicFilter(e.target.value)}
-                />
-                <input
-                  className="fs-input"
-                  style={{ flex: 1 }}
-                  placeholder={t("按负载预览筛选")}
-                  value={historyPayloadFilter}
-                  onChange={(e) => setHistoryPayloadFilter(e.target.value)}
-                />
-              </div>
-
-              {filteredMessages.length === 0 ? (
-                <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-                  {t("没有消息符合当前筛选条件。")}
-                </div>
-              ) : (
-                <div
-                  style={{
-                    maxHeight: 300,
-                    overflowY: "auto",
-                    borderRadius: 5,
-                    background: "var(--fs-listing)",
-                  }}
-                >
-                  {filteredMessages.map((item) => {
-                    const exp = Boolean(expandedMsgIds[item.id]);
-                    const byteCount = new TextEncoder().encode(
-                      item.payload
-                    ).length;
-                    return (
-                      <div
-                        key={item.id}
-                        style={{
-                          padding: "6px 9px",
-                          borderBottom: "1px solid var(--fs-track)",
-                        }}
-                      >
-                        <div
-                          onClick={() =>
-                            setExpandedMsgIds((prev) => ({
-                              ...prev,
-                              [item.id]: !exp,
-                            }))
-                          }
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 7,
-                            cursor: "pointer",
-                          }}
-                        >
-                          {exp ? (
-                            <ChevronDown size={11} color="var(--fs-muted)" />
-                          ) : (
-                            <ChevronRight size={11} color="var(--fs-muted)" />
-                          )}
-                          <span
-                            style={{
-                              fontSize: 10,
-                              fontWeight: 600,
-                              color: item.incoming
-                                ? "var(--fs-good)"
-                                : "var(--fs-accent)",
-                            }}
-                          >
-                            {item.incoming ? t("接收") : t("发出")}
-                          </span>
-                          <span
-                            className="fs-mono"
-                            style={{ fontSize: 11, flex: 1 }}
-                          >
-                            {item.topic}
-                          </span>
-                          <span
-                            style={{ fontSize: 10, color: "var(--fs-muted)" }}
-                          >
-                            {new Date(item.timestampMs).toLocaleTimeString()}
-                          </span>
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 10,
-                            color: "var(--fs-muted)",
-                            paddingLeft: 18,
-                            marginTop: 2,
-                          }}
-                        >
-                          QoS {item.qos} / {byteCount} {t("字节")}
-                          {item.retain ? ` / ${t("保留")}` : ""}
-                        </div>
-                        {exp && (
-                          <pre
-                            className="fs-mono"
-                            style={{
-                              margin: "6px 0 2px 18px",
-                              padding: 6,
-                              borderRadius: 4,
-                              background: "var(--fs-surface)",
-                              fontSize: 11,
-                              whiteSpace: "pre-wrap",
-                              wordBreak: "break-word",
-                              userSelect: "text",
-                            }}
-                          >
-                            {renderEncodedPayload(item.payload)}
-                          </pre>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          )}
-        </div>
+        <MqttHistoryPanel
+          connected={sessionId !== null}
+          messages={messages}
+          onClearMessages={() => setMessages([])}
+          onStatusMessage={onStatusMessage}
+        />
       </div>
     </div>
   );

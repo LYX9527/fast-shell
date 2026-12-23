@@ -118,12 +118,21 @@ export const SidebarDatabaseBranch: React.FC<SidebarDatabaseBranchProps> = ({
 
         return (
           <React.Fragment key={dbKey}>
-            {/* Database Catalog Row */}
+            {/* Sticky Database Catalog Row */}
             <div
               className={`fs-tree-row ${
                 dbCatalog.session?.database === dbName ? "selected" : ""
               }`}
-              style={{ paddingLeft: 18 + depth * 12 }}
+              style={{
+                paddingLeft: 18 + depth * 12,
+                position: "sticky",
+                top: 0,
+                zIndex: 2,
+                background:
+                  dbCatalog.session?.database === dbName
+                    ? "var(--fs-selected)"
+                    : "var(--fs-listing)",
+              }}
               onClick={toggleExpandDatabase}
               onContextMenu={(e) => {
                 e.preventDefault();

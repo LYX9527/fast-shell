@@ -24,7 +24,7 @@ export const SavedWorkspacesModal: React.FC<{
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   return (
-    <div className="fs-modal-backdrop" onClick={onClose}>
+    <div className="fs-modal-backdrop">
       <div
         className="fs-modal"
         style={{ width: 490 }}

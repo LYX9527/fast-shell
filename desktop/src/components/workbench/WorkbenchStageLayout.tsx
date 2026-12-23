@@ -1,5 +1,5 @@
 import React from "react";
-import { Columns2, Layers, LayoutGrid, Plus, X, Zap } from "lucide-react";
+import { Plus } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
@@ -18,7 +18,7 @@ import {
   ApiWorkbenchPane,
   createEmptyApiRequest,
 } from "../ApiWorkbenchPane";
-import { DatabasePane } from "../DatabasePane";
+import { DatabasePane, type DatabasePaneProps } from "../DatabasePane";
 import { PluginCenterPane } from "../PluginCenterPane";
 import {
   KafkaWorkbenchPane,
@@ -31,159 +31,25 @@ import {
   VectorDbWorkbenchPane,
   type VectorInspectedCollection,
 } from "../VectorApiDesktopPanes";
+import { TerminalWelcomeView } from "../WorkbenchChrome";
+import type { DraggingTabState } from "./useWorkbenchTabsAndSplits";
 import {
-  defaultIconForProfile,
-  ServerIconBadge,
-  TerminalWelcomeView,
-} from "../WorkbenchChrome";
+  StageDropZoneOverlay,
+  UnconfirmedWorkspaceRestoreCard,
+} from "./WorkbenchStageOverlays";
 import {
-  getWorkbenchPaneSlots,
+  WorkbenchTabDragGhost,
+  WorkbenchTabPill,
+  WorkbenchTitleBarTabs,
+} from "./WorkbenchTabStrip";
+import {
   getWorkbenchPaneTitle,
   type DbTabCatalogState,
+  type WorkbenchContextMenuItem,
   type WorkbenchContextMenuState,
 } from "./workbenchHelpers";
 
-export interface WorkbenchTabPillProps {
-  tab: WorkspaceTab;
-  activeId?: string;
-  layoutMode: "single" | "split" | "grid";
-  onActivateTab: (tab: WorkspaceTab) => void;
-  onCloseTab: (id: string) => void;
-  onMoveTabToPane: (tabId: string, destPane: PaneSlot) => void;
-  onSetCtxMenu: (menu: WorkbenchContextMenuState | null) => void;
-}
-
-export const WorkbenchTabPill: React.FC<WorkbenchTabPillProps> = ({
-  tab,
-  activeId,
-  layoutMode,
-  onActivateTab,
-  onCloseTab,
-  onMoveTabToPane,
-  onSetCtxMenu,
-}) => {
-  const { t } = useI18n();
-  const active = tab.id === activeId;
-  const activePanes = getWorkbenchPaneSlots(layoutMode);
-
-  return (
-    <div
-      className={`fs-tab ${active ? "active" : ""}`}
-      onClick={() => onActivateTab(tab)}
-      onContextMenu={(e) => {
-        if (layoutMode === "single") return;
-        e.preventDefault();
-        e.stopPropagation();
-        onSetCtxMenu({
-          x: e.clientX,
-          y: e.clientY,
-          items: activePanes
-            .filter((p) => p !== tab.pane)
-            .map((p) => ({
-              label: t(
-                "wb.moveToPane",
-                getWorkbenchPaneTitle(p, layoutMode, t)
-              ),
-              run: () => onMoveTabToPane(tab.id, p),
-            })),
-        });
-      }}
-    >
-      {tab.kind === "api" ? (
-        <Zap size={13} color="var(--fs-accent)" />
-      ) : tab.kind === "plugins" ? (
-        <Layers size={13} color="var(--fs-accent)" />
-      ) : (
-        <ServerIconBadge
-          preset={tab.icon || defaultIconForProfile(tab.kind)}
-        />
-      )}
-      <span className="fs-tab-label">{tab.title}</span>
-      <span
-        className="fs-tab-close"
-        onClick={(e) => {
-          e.stopPropagation();
-          onCloseTab(tab.id);
-        }}
-      >
-        <X size={11} />
-      </span>
-    </div>
-  );
-};
-
-export interface WorkbenchTitleBarTabsProps {
-  layoutMode: "single" | "split" | "grid";
-  tabs: WorkspaceTab[];
-  focusedTabId?: string;
-  onActivateTab: (tab: WorkspaceTab) => void;
-  onCloseTab: (id: string) => void;
-  onMoveTabToPane: (tabId: string, destPane: PaneSlot) => void;
-  onOpenLocalTerminalTab: (pane: PaneSlot) => void;
-  onSetCtxMenu: (menu: WorkbenchContextMenuState | null) => void;
-}
-
-export const WorkbenchTitleBarTabs: React.FC<WorkbenchTitleBarTabsProps> = ({
-  layoutMode,
-  tabs,
-  focusedTabId,
-  onActivateTab,
-  onCloseTab,
-  onMoveTabToPane,
-  onOpenLocalTerminalTab,
-  onSetCtxMenu,
-}) => {
-  const { t } = useI18n();
-
-  if (layoutMode === "single") {
-    return (
-      <div className="fs-tab-strip">
-        {tabs.map((tab) => (
-          <WorkbenchTabPill
-            key={tab.id}
-            tab={tab}
-            activeId={focusedTabId}
-            layoutMode={layoutMode}
-            onActivateTab={onActivateTab}
-            onCloseTab={onCloseTab}
-            onMoveTabToPane={onMoveTabToPane}
-            onSetCtxMenu={onSetCtxMenu}
-          />
-        ))}
-        <button
-          className="fs-btn-icon sm"
-          title={t("wb.newLocalTerminal")}
-          onClick={() => onOpenLocalTerminalTab("left")}
-        >
-          <Plus size={13} />
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="fs-tab-strip">
-      <span
-        style={{
-          fontSize: 11,
-          fontWeight: 500,
-          color: "var(--fs-muted)",
-          paddingLeft: 4,
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 6,
-        }}
-      >
-        {layoutMode === "grid" ? (
-          <LayoutGrid size={12} />
-        ) : (
-          <Columns2 size={12} />
-        )}
-        {layoutMode === "grid" ? t("wb.splitGrid") : t("wb.splitHorizontal")}
-      </span>
-    </div>
-  );
-};
+export { WorkbenchTitleBarTabs };
 
 export interface WorkbenchStageLayoutProps {
   layoutMode: "single" | "split" | "grid";
@@ -222,9 +88,24 @@ export interface WorkbenchStageLayoutProps {
     sessionId: number | null,
     obj: DbObjectEntry | null
   ) => Promise<void>;
+  draggingTab: DraggingTabState | null;
+  onSetDraggingTab: React.Dispatch<
+    React.SetStateAction<DraggingTabState | null>
+  >;
   onActivateTab: (tab: WorkspaceTab) => void;
   onCloseTab: (id: string) => void;
-  onMoveTabToPane: (tabId: string, destPane: PaneSlot) => void;
+  onMoveOrSplitTab: (
+    tabId: string,
+    destPane: PaneSlot,
+    requestedLayout?: "split" | "grid"
+  ) => void;
+  onReorderTab: (
+    dragTabId: string,
+    targetTabId: string,
+    destPane: PaneSlot,
+    after: boolean
+  ) => void;
+  buildTabContextMenuItems: (tab: WorkspaceTab) => WorkbenchContextMenuItem[];
   onOpenLocalTerminalTab: (pane?: PaneSlot) => void;
   onOpenProfileTab: (profile: ConnectionProfile, pane?: PaneSlot) => string;
   onOpenApiRequestTab: (req?: ApiRequestModel) => void;
@@ -267,9 +148,13 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
   redisJumpKey,
   onInspectVdbCollection,
   onSelectDbObjectForInspector,
+  draggingTab,
+  onSetDraggingTab,
   onActivateTab,
   onCloseTab,
-  onMoveTabToPane,
+  onMoveOrSplitTab,
+  onReorderTab,
+  buildTabContextMenuItems,
   onOpenLocalTerminalTab,
   onOpenProfileTab,
   onOpenApiRequestTab,
@@ -354,9 +239,27 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
       ? profiles.find((p) => p.id === tab.profileId)
       : undefined;
 
+    if (tab.unconfirmedRestore) {
+      return (
+        <UnconfirmedWorkspaceRestoreCard
+          tab={tab}
+          profile={profile}
+          onCloseTab={() => onCloseTab(tab.id)}
+          onConfirmConnect={() =>
+            onSetTabs((prev) =>
+              prev.map((x) =>
+                x.id === tab.id ? { ...x, unconfirmedRestore: false } : x
+              )
+            )
+          }
+        />
+      );
+    }
+
     if (
       tab.kind === "localTerminal" ||
       tab.kind === "ssh" ||
+      tab.kind === "dockerExec" ||
       tab.kind === "mosh" ||
       tab.kind === "telnet" ||
       tab.kind === "serial"
@@ -450,7 +353,7 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
           plugins={plugins}
           externalSwitchDatabase={cat?.switchDatabase}
           externalOpenObject={cat?.openObject}
-          externalAction={cat?.action}
+          externalAction={cat?.action as DatabasePaneProps["externalAction"]}
           onPluginsChanged={onSetPlugins}
           onSessionChanged={(session, databases, objects, activeDb) => {
             onSetDbCatalogByTab((prev) => {
@@ -460,9 +363,7 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
                 activeDb ||
                 session?.database ||
                 (profile.engine === "sqlite" ? "main" : "");
-              if (dbKey) {
-                nextMap[dbKey] = objects;
-              }
+              if (dbKey) nextMap[dbKey] = objects;
               return {
                 ...prev,
                 [tab.id]: {
@@ -575,11 +476,16 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
             <WorkbenchTabPill
               key={pt.id}
               tab={pt}
+              pane={pane}
               activeId={activeInPane?.id}
               layoutMode={layoutMode}
+              draggingTab={draggingTab}
+              onSetDraggingTab={onSetDraggingTab}
               onActivateTab={onActivateTab}
               onCloseTab={onCloseTab}
-              onMoveTabToPane={onMoveTabToPane}
+              onMoveOrSplitTab={onMoveOrSplitTab}
+              onReorderTab={onReorderTab}
+              buildTabContextMenuItems={buildTabContextMenuItems}
               onSetCtxMenu={onSetCtxMenu}
             />
           ))}
@@ -616,7 +522,7 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
   const rowFlexBasis = `0 0 calc(${Math.round(rowSplitRatio * 100)}% - 3.5px)`;
 
   return (
-    <main className="fs-stage-wrap">
+    <main className="fs-stage-wrap" style={{ position: "relative" }}>
       {layoutMode === "single" ? (
         <div className="fs-stage-pane">
           {tabs.length === 0
@@ -661,7 +567,6 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
           </div>
         </div>
       ) : (
-        /* 2x2 Grid Split */
         <>
           <div
             className="fs-split-row"
@@ -699,6 +604,9 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
           </div>
         </>
       )}
+
+      <StageDropZoneOverlay layoutMode={layoutMode} draggingTab={draggingTab} />
+      <WorkbenchTabDragGhost draggingTab={draggingTab} />
     </main>
   );
 };

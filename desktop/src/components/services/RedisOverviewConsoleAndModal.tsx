@@ -270,13 +270,13 @@ export const RedisModals: React.FC<RedisModalsProps> = ({
 
   return (
     <>
-      {/* 1:1 `RedisEditSheet` (`430px` 2-step confirmation modal, `RedisWorkbench.swift:565-667`) */}
+      {/* 1:1 `RedisEditSheet` (`450px` 2-step confirmation modal, `RedisWorkbench.swift:565-667`) */}
       {editSheet && sessionId != null && (
         <div className="fs-modal-backdrop" onClick={() => setEditSheet(null)}>
           <div
             className="fs-modal"
             style={{
-              width: 430,
+              width: 450,
               background: "var(--fs-surface)",
               padding: 16,
               gap: 10,
@@ -347,6 +347,7 @@ export const RedisModals: React.FC<RedisModalsProps> = ({
 
                 {(editSheet.action === "create" ||
                   editSheet.action === "put" ||
+                  editSheet.action === "lset" ||
                   editSheet.action === "rename") && (
                   <div style={{ maxWidth: 180 }}>
                     <WorkbenchSegmented
@@ -384,7 +385,25 @@ export const RedisModals: React.FC<RedisModalsProps> = ({
                         { value: "list", label: "list" },
                         { value: "set", label: "set" },
                         { value: "zset", label: "zset" },
+                        { value: "stream", label: "stream" },
                       ]}
+                    />
+                  </>
+                )}
+
+                {editSheet.action === "lset" && (
+                  <>
+                    <div className="fs-mono" style={{ fontSize: 11.5 }}>
+                      {t("列表下标 (Index)")}：{editSheet.fieldOrScore}
+                    </div>
+                    <textarea
+                      autoFocus
+                      className="fs-textarea fs-mono"
+                      style={{ height: 80 }}
+                      value={editSheet.value}
+                      onChange={(e) =>
+                        setEditSheet({ ...editSheet, value: e.target.value })
+                      }
                     />
                   </>
                 )}
@@ -392,10 +411,15 @@ export const RedisModals: React.FC<RedisModalsProps> = ({
                 {(editSheet.action === "create" ||
                   editSheet.action === "put") && (
                   <>
-                    {editSheet.keyType === "hash" && (
+                    {(editSheet.keyType === "hash" ||
+                      editSheet.keyType === "stream") && (
                       <input
                         className="fs-input fs-mono"
-                        placeholder={t("字段（可为空）")}
+                        placeholder={
+                          editSheet.keyType === "stream"
+                            ? t("Stream 字段名（默认 payload）")
+                            : t("字段（可为空）")
+                        }
                         value={editSheet.fieldOrScore}
                         onChange={(e) =>
                           setEditSheet({

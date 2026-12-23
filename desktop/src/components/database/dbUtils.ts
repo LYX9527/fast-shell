@@ -2,6 +2,7 @@ import type {
   BatchCellEditItem,
   ConnectionProfile,
   CreateTableDraft,
+  DbCell,
   DbObjectEntry,
   DbSessionSummary,
   DbTablePage,
@@ -28,6 +29,22 @@ export interface NormalizedSelectionBox {
   maxR: number;
   minC: number;
   maxC: number;
+}
+
+export interface ActiveCellEditState {
+  r: number;
+  c: number;
+  val: string;
+  isNull: boolean;
+  expanded: boolean;
+  saving?: boolean;
+  error?: string | null;
+  anchorRect?: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null;
 }
 
 export type InlineRowDraftState =
@@ -58,6 +75,7 @@ export interface DbAdminModalState {
 
 export type TableMaintAction =
   | "addColumn"
+  | "editColumn"
   | "renameColumn"
   | "dropColumn"
   | "renameTable"
@@ -70,8 +88,12 @@ export interface TableMaintModalState {
   action: TableMaintAction;
   schema: string;
   tableName: string;
+  objectHandle?: number;
   isView?: boolean;
   oldColName?: string;
+  origColType?: string;
+  origNullable?: boolean;
+  origComment?: string;
   inputName: string;
   colType: string;
   nullable: boolean;
@@ -115,6 +137,13 @@ export type DbUserModalState =
       error?: string | null;
     }
   | {
+      kind: "lock";
+      username: string;
+      host: string;
+      lock: boolean;
+      error?: string | null;
+    }
+  | {
       kind: "drop";
       username: string;
       host: string;
@@ -128,6 +157,7 @@ export type DbExternalActionKind =
   | "users"
   | "newTable"
   | "addColumn"
+  | "editColumn"
   | "renameColumn"
   | "dropColumn"
   | "renameTable"
@@ -312,6 +342,107 @@ export function qualifiedRelation(
     : quoteIdent(name, engine);
 }
 
+export function supportsAccountLockForEngine(engine: string): boolean {
+  return [
+    "mysql",
+    "mariadb",
+    "postgres",
+    "kingbase",
+    "oracle",
+    "dm",
+    "sqlserver",
+  ].includes(engine);
+}
+
+export function buildUserPrincipalSql(
+  username: string,
+  host: string,
+  engine: string
+): string {
+  if (engine === "mysql" || engine === "mariadb") {
+    return `${quoteLiteral(username)}@${quoteLiteral(host || "%")}`;
+  }
+  return quoteIdent(username, engine);
+}
+
+export function buildAccountLockSql(
+  username: string,
+  host: string,
+  lock: boolean,
+  engine: string
+): string {
+  const principal = buildUserPrincipalSql(username, host, engine);
+  if (engine === "postgres" || engine === "kingbase") {
+    return `ALTER ROLE ${principal} WITH ${lock ? "NOLOGIN" : "LOGIN"}`;
+  }
+  if (engine === "sqlserver") {
+    return `ALTER LOGIN ${principal} ${lock ? "DISABLE" : "ENABLE"}`;
+  }
+  if (["mysql", "mariadb", "oracle", "dm"].includes(engine)) {
+    return `ALTER USER ${principal} ACCOUNT ${lock ? "LOCK" : "UNLOCK"}`;
+  }
+  return "";
+}
+
+export function sampleGridColumnWidths(
+  columns: string[],
+  rows: DbCell[][]
+): number[] {
+  const sample = rows.slice(0, 20);
+  const cap = 264;
+  return columns.map((col, idx) => {
+    let w = Math.max(108, Math.min(36, col.length) * 8 + 34);
+    if (w >= cap) return cap;
+    for (const row of sample) {
+      const cell = row[idx];
+      if (!cell) continue;
+      const len = cell.kind === 2 ? 4 : Math.min(36, cell.value.length);
+      w = Math.max(w, len * 7 + 24);
+      if (w >= cap) return cap;
+    }
+    return w;
+  });
+}
+
+export function formatSelectionAsJson(
+  columns: string[],
+  rows: DbCell[][],
+  box: NormalizedSelectionBox
+): string {
+  const out: Record<string, unknown>[] = [];
+  for (let r = box.minR; r <= box.maxR; r++) {
+    const row = rows[r];
+    if (!row) continue;
+    const obj: Record<string, unknown> = {};
+    for (let c = box.minC; c <= box.maxC; c++) {
+      const colName = columns[c] ?? `col_${c}`;
+      const cell = row[c];
+      if (!cell || cell.kind === 2) {
+        obj[colName] = null;
+      } else if (cell.kind === 1) {
+        const num = Number(cell.value);
+        obj[colName] = Number.isFinite(num) ? num : cell.value;
+      } else {
+        const trimmed = cell.value.trim();
+        if (
+          (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+          (trimmed.startsWith("[") && trimmed.endsWith("]"))
+        ) {
+          try {
+            obj[colName] = JSON.parse(trimmed);
+            continue;
+          } catch {
+            // keep raw text
+          }
+        }
+        obj[colName] = cell.value;
+      }
+    }
+    out.push(obj);
+  }
+  return JSON.stringify(out, null, 2);
+}
+
 /** RFC-4180 compliant TSV / Tab-delimited clipboard parser supporting quoted multiline cells. */
 export function parseClipboardTsv(raw: string): string[][] {
   const text = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -363,50 +494,7 @@ export function formatTsvCell(val: string): string {
 }
 
 export function buildInitialTableDraft(profileEngine?: string): CreateTableDraft {
-  return {
-    schema:
-      profileEngine === "postgres" || profileEngine === "kingbase"
-        ? "public"
-        : profileEngine === "sqlserver"
-        ? "dbo"
-        : "",
-    tableName: "",
-    comment: "",
-    columns: [
-      {
-        name: "id",
-        dataType:
-          profileEngine === "postgres" || profileEngine === "kingbase"
-            ? "bigserial"
-            : profileEngine === "sqlite"
-            ? "INTEGER"
-            : "bigint",
-        nullable: false,
-        primaryKey: true,
-        autoIncrement:
-          profileEngine !== "postgres" &&
-          profileEngine !== "kingbase" &&
-          profileEngine !== "clickhouse",
-        defaultExpr: "",
-        comment: "ID",
-      },
-      {
-        name: "name",
-        dataType:
-          profileEngine === "sqlite"
-            ? "TEXT"
-            : profileEngine === "clickhouse"
-            ? "String"
-            : "varchar(128)",
-        nullable: false,
-        primaryKey: false,
-        autoIncrement: false,
-        defaultExpr: "",
-        comment: "",
-      },
-    ],
-    indexes: [],
-  };
+  return buildOpenSheetTableDraft((profileEngine || "mysql").toLowerCase());
 }
 
 export function buildOpenSheetTableDraft(engine: string): CreateTableDraft {

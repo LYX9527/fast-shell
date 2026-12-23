@@ -1,7 +1,11 @@
-import React from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowUpDown,
+  Check,
+  CheckCircle2,
   ChevronDown,
+  ClipboardCheck,
   Columns2,
   Info,
   Layers,
@@ -17,38 +21,19 @@ import {
   Zap,
 } from "lucide-react";
 import appIconUrl from "../../assets/app-icon.png";
-import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
-import type {
-  ConnectionGroup,
-  ConnectionProfile,
-  PluginStatusItem,
-  SavedWorkspaceLayout,
-  TransferJobItem,
-  WorkbenchSettings,
-  WorkspaceTab,
-} from "../../types";
-import { ConnectionModal } from "../ConnectionModal";
+import type { ConnectionProfile, WorkspaceTab } from "../../types";
+import { WorkbenchMenuButton } from "../WorkbenchChrome";
 import {
-  AboutFastShellModal,
-  ConnectionGroupModal,
-  ConnectionMigrationModal,
-  PreferencesModal,
-  type SettingsSectionId,
-  QuickConnectPalette,
-  SavedWorkspacesModal,
-  TransferCenterModal,
-  WorkbenchConfirmAlert,
-  WorkbenchMenuButton,
-} from "../WorkbenchChrome";
-import {
-  buildSavedWorkspaceLayout,
   ENGINE_TITLES,
-  mergeImportedGroups,
   type DbTabCatalogState,
-  type WorkbenchConfirmAlertState,
   type WorkbenchContextMenuState,
 } from "./workbenchHelpers";
+
+export {
+  WorkbenchOverlays,
+  type WorkbenchOverlaysProps,
+} from "./WorkbenchOverlays";
 
 export interface WorkbenchTitleBarBrandProps {
   showSidebar: boolean;
@@ -87,6 +72,7 @@ export const WorkbenchTitleBarBrand: React.FC<WorkbenchTitleBarBrandProps> = ({
         {
           label: t("wb.newConnection"),
           icon: <Server size={12} />,
+          shortcutHint: platform === "macos" ? "⌘⇧N" : "Ctrl+Shift+N",
           separatorBefore: true,
           onClick: onNewConnection,
         },
@@ -160,7 +146,8 @@ export const WorkbenchTitleBarActions: React.FC<WorkbenchTitleBarActionsProps> =
   onToggleInspectorSftp,
   onResetLayout,
 }) => {
-  const { t } = useI18n();
+  const { t, platform } = useI18n();
+  const quickHint = platform === "macos" ? "⌘⇧K" : "Ctrl+Shift+K";
   return (
     <div className="fs-topbar-actions">
       <button
@@ -173,7 +160,7 @@ export const WorkbenchTitleBarActions: React.FC<WorkbenchTitleBarActionsProps> =
 
       <button
         className="fs-toolbar-pill"
-        title={t("wb.quickConnectFull")}
+        title={`${t("wb.quickConnectFull")} (${quickHint})`}
         onClick={onOpenQuickPalette}
       >
         <Search size={13} />
@@ -205,7 +192,9 @@ export const WorkbenchTitleBarActions: React.FC<WorkbenchTitleBarActionsProps> =
       <button
         className={`fs-btn-icon ${layoutMode === "split" ? "active" : ""}`}
         title={t("wb.splitHorizontal")}
-        onClick={() => onChangeLayoutMode(layoutMode === "split" ? "single" : "split")}
+        onClick={() =>
+          onChangeLayoutMode(layoutMode === "split" ? "single" : "split")
+        }
       >
         <Columns2 size={14} />
       </button>
@@ -213,7 +202,9 @@ export const WorkbenchTitleBarActions: React.FC<WorkbenchTitleBarActionsProps> =
       <button
         className={`fs-btn-icon ${layoutMode === "grid" ? "active" : ""}`}
         title={t("wb.splitGrid")}
-        onClick={() => onChangeLayoutMode(layoutMode === "grid" ? "single" : "grid")}
+        onClick={() =>
+          onChangeLayoutMode(layoutMode === "grid" ? "split" : "grid")
+        }
       >
         <LayoutGrid size={14} />
       </button>
@@ -230,7 +221,8 @@ export const WorkbenchTitleBarActions: React.FC<WorkbenchTitleBarActionsProps> =
 
         {(!focusedTab ||
           focusedTab.kind === "localTerminal" ||
-          focusedTab.kind === "ssh") && (
+          focusedTab.kind === "ssh" ||
+          focusedTab.kind === "dockerExec") && (
           <WorkbenchMenuButton
             ariaLabel={t("右栏布局")}
             align="right"
@@ -294,9 +286,13 @@ export const WorkbenchStatusBar: React.FC<WorkbenchStatusBarProps> = ({
               <span className="fs-status-dot" />
               <span>{t("无活动会话")}</span>
             </>
-          ) : focusedTab.kind === "localTerminal" || focusedTab.kind === "ssh" ? (
+          ) : focusedTab.kind === "localTerminal" ||
+            focusedTab.kind === "ssh" ||
+            focusedTab.kind === "dockerExec" ? (
             <>
-              <span className={`fs-status-dot ${focusedTab.connected ? "online" : ""}`} />
+              <span
+                className={`fs-status-dot ${focusedTab.connected ? "online" : ""}`}
+              />
               <span>
                 {focusedTab.connected
                   ? focusedTab.kind === "ssh"
@@ -304,9 +300,16 @@ export const WorkbenchStatusBar: React.FC<WorkbenchStatusBarProps> = ({
                     : t("运行中")
                   : t("common.disconnected")}
               </span>
-              <span className="fs-mono" style={{ fontSize: 10, color: "var(--fs-muted)" }}>
+              <span
+                className="fs-mono"
+                style={{ fontSize: 10, color: "var(--fs-muted)" }}
+              >
                 {focusedTab.kind === "ssh" && focusedProfile
-                  ? `${focusedProfile.user}@${focusedProfile.host}:${focusedProfile.port || 22} / UTF-8`
+                  ? `${focusedProfile.user}@${focusedProfile.host}:${
+                      focusedProfile.port || 22
+                    } / UTF-8`
+                  : focusedTab.kind === "dockerExec"
+                  ? `${focusedTab.title} / UTF-8`
                   : `${hostLabel} / UTF-8`}
               </span>
             </>
@@ -323,7 +326,9 @@ export const WorkbenchStatusBar: React.FC<WorkbenchStatusBarProps> = ({
                   : t("common.disconnected")}
               </span>
               {focusedProfile && (
-                <span>{t(ENGINE_TITLES[focusedProfile.engine] || focusedProfile.engine)}</span>
+                <span>
+                  {t(ENGINE_TITLES[focusedProfile.engine] || focusedProfile.engine)}
+                </span>
               )}
               {dbCatalogByTab[focusedTab.id]?.session?.database && (
                 <span>{dbCatalogByTab[focusedTab.id]?.session?.database}</span>
@@ -332,14 +337,20 @@ export const WorkbenchStatusBar: React.FC<WorkbenchStatusBarProps> = ({
           ) : focusedTab.kind === "api" ? (
             <>
               <Zap size={12} color="var(--fs-accent)" />
-              <span>{focusedTab.apiRunning ? t("API · 请求进行中") : t("API 工作台")}</span>
+              <span>
+                {focusedTab.apiRunning ? t("API · 请求进行中") : t("API 工作台")}
+              </span>
             </>
           ) : focusedTab.kind === "plugins" ? (
             <span>{t("wb.pluginManager")}</span>
           ) : (
             <>
-              <span className={`fs-status-dot ${focusedTab.connected ? "online" : ""}`} />
-              <span>{(focusedProfile?.kind || focusedTab.kind).toUpperCase()}</span>
+              <span
+                className={`fs-status-dot ${focusedTab.connected ? "online" : ""}`}
+              />
+              <span>
+                {(focusedProfile?.kind || focusedTab.kind).toUpperCase()}
+              </span>
               {focusedProfile && (
                 <span className="fs-mono" style={{ fontSize: 10 }}>
                   {focusedProfile.host}:{focusedProfile.port}
@@ -377,271 +388,174 @@ export const WorkbenchStatusBar: React.FC<WorkbenchStatusBarProps> = ({
               display: "inline-block",
             }}
           />
-          <span style={{ fontSize: 10, color: "var(--fs-accent)" }}>FastShell</span>
+          <span style={{ fontSize: 10, color: "var(--fs-accent)" }}>
+            FastShell
+          </span>
         </div>
       </footer>
 
       {ctxMenu && (
-        <div
-          className="fs-ctx-menu"
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {ctxMenu.items.map((item, idx) => (
-            <React.Fragment key={idx}>
-              {item.separatorBefore && <div className="fs-ctx-sep" />}
-              <button
-                className={`fs-ctx-item ${item.danger ? "danger" : ""}`}
-                disabled={item.disabled}
-                onClick={() => {
-                  onCloseCtxMenu();
-                  item.run();
-                }}
-              >
-                {item.label}
-              </button>
-            </React.Fragment>
-          ))}
-        </div>
+        <ClampedContextMenu ctxMenu={ctxMenu} onClose={onCloseCtxMenu} />
       )}
 
-      {toastText && <div className="fs-toast">{toastText}</div>}
+      {toastText && <WorkbenchCapsuleToast text={toastText} />}
     </>
   );
 };
 
-export interface WorkbenchOverlaysProps {
-  connModalState: {
-    initial?: ConnectionProfile | null;
-    groupId?: string | null;
-    kind?: ConnectionProfile["kind"] | null;
-  } | null;
-  onCloseConnModal: () => void;
-  groupModalState: {
-    mode: "create" | "subgroup" | "edit";
-    group?: ConnectionGroup | null;
-    parentId?: string | null;
-  } | null;
-  onCloseGroupModal: () => void;
-  showQuickPalette: boolean;
-  onCloseQuickPalette: () => void;
-  showTransferCenter: boolean;
-  onCloseTransferCenter: () => void;
-  showWorkspacesModal: boolean;
-  onCloseWorkspacesModal: () => void;
-  showMigrationModal: boolean;
-  onCloseMigrationModal: () => void;
-  preferencesSection: SettingsSectionId | null;
-  onClosePreferences: () => void;
-  showAboutModal: boolean;
-  onCloseAboutModal: () => void;
-  confirmAlert: WorkbenchConfirmAlertState | null;
-  onCloseConfirmAlert: () => void;
-  profiles: ConnectionProfile[];
-  onSetProfiles: React.Dispatch<React.SetStateAction<ConnectionProfile[]>>;
-  groups: ConnectionGroup[];
-  onSetGroups: React.Dispatch<React.SetStateAction<ConnectionGroup[]>>;
-  plugins: PluginStatusItem[];
-  onSetPlugins: React.Dispatch<React.SetStateAction<PluginStatusItem[]>>;
-  transferJobs: TransferJobItem[];
-  onSetTransferJobs: React.Dispatch<React.SetStateAction<TransferJobItem[]>>;
-  workspaces: SavedWorkspaceLayout[];
-  onSetWorkspaces: React.Dispatch<React.SetStateAction<SavedWorkspaceLayout[]>>;
-  tabs: WorkspaceTab[];
-  layoutMode: "single" | "split" | "grid";
-  onRestoreWorkspace: (ws: SavedWorkspaceLayout) => void;
-  settings: WorkbenchSettings;
-  onSetSettings: React.Dispatch<React.SetStateAction<WorkbenchSettings>>;
-  onOpenLocalTerminal: () => void;
-  onNewConnection: () => void;
-  onOpenProfileTab: (profile: ConnectionProfile) => void;
-  onOpenPluginManagerTab: (cat: "database" | "messaging") => void;
-  onToast: (msg: string) => void;
-}
+const ClampedContextMenu: React.FC<{
+  ctxMenu: WorkbenchContextMenuState;
+  onClose: () => void;
+}> = ({ ctxMenu, onClose }) => {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>({
+    left: ctxMenu.x,
+    top: ctxMenu.y,
+  });
+  const [cursor, setCursor] = useState<number>(-1);
 
-export const WorkbenchOverlays: React.FC<WorkbenchOverlaysProps> = ({
-  connModalState,
-  onCloseConnModal,
-  groupModalState,
-  onCloseGroupModal,
-  showQuickPalette,
-  onCloseQuickPalette,
-  showTransferCenter,
-  onCloseTransferCenter,
-  showWorkspacesModal,
-  onCloseWorkspacesModal,
-  showMigrationModal,
-  onCloseMigrationModal,
-  preferencesSection,
-  onClosePreferences,
-  showAboutModal,
-  onCloseAboutModal,
-  confirmAlert,
-  onCloseConfirmAlert,
-  profiles,
-  onSetProfiles,
-  groups,
-  onSetGroups,
-  plugins,
-  onSetPlugins,
-  transferJobs,
-  onSetTransferJobs,
-  workspaces,
-  onSetWorkspaces,
-  tabs,
-  layoutMode,
-  onRestoreWorkspace,
-  settings,
-  onSetSettings,
-  onOpenLocalTerminal,
-  onNewConnection,
-  onOpenProfileTab,
-  onOpenPluginManagerTab,
-  onToast,
-}) => {
-  const { t } = useI18n();
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const left = Math.max(6, Math.min(ctxMenu.x, vw - rect.width - 6));
+    const top = Math.max(6, Math.min(ctxMenu.y, vh - rect.height - 6));
+    setPos({ left, top });
+  }, [ctxMenu]);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onClose();
+      } else if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        setCursor((prev) => (prev + 1) % Math.max(1, ctxMenu.items.length));
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        setCursor((prev) => {
+          const len = Math.max(1, ctxMenu.items.length);
+          return (prev - 1 + len) % len;
+        });
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        const item = ctxMenu.items[cursor];
+        if (item && !item.disabled) {
+          onClose();
+          item.run();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [ctxMenu.items, cursor, onClose]);
+
   return (
-    <>
-      {connModalState !== null && (
-        <ConnectionModal
-          initial={connModalState.initial}
-          initialGroupId={connModalState.groupId}
-          initialKind={connModalState.kind}
-          groups={groups}
-          sshProfiles={profiles.filter((p) => p.kind === "ssh")}
-          plugins={plugins}
-          onOpenPlugins={(cat) => onOpenPluginManagerTab(cat)}
-          onPluginsChanged={onSetPlugins}
-          onClose={onCloseConnModal}
-          onSave={async (profile, password, passphrase) => {
-            const updated = await Backend.saveProfile(profile, password, passphrase);
-            onSetProfiles(updated);
-            onOpenProfileTab(profile);
-          }}
-        />
+    <div
+      ref={menuRef}
+      className="fs-ctx-menu"
+      style={{ left: pos.left, top: pos.top }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {ctxMenu.title && (
+        <>
+          <div className="fs-popup-hdr">{ctxMenu.title}</div>
+          <div className="fs-ctx-sep" />
+        </>
       )}
+      {ctxMenu.items.map((item, idx) => (
+        <React.Fragment key={idx}>
+          {item.separatorBefore && <div className="fs-ctx-sep" />}
+          <button
+            type="button"
+            className={`fs-ctx-item ${item.danger ? "danger" : ""} ${
+              cursor === idx ? "highlighted" : ""
+            }`}
+            disabled={item.disabled}
+            onMouseEnter={() => setCursor(idx)}
+            onClick={() => {
+              onClose();
+              item.run();
+            }}
+          >
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 7,
+                minWidth: 0,
+                flex: 1,
+              }}
+            >
+              {item.icon && (
+                <span
+                  style={{
+                    width: 14,
+                    display: "inline-flex",
+                    justifyContent: "center",
+                    color: item.danger ? "var(--fs-error)" : "var(--fs-accent)",
+                    flexShrink: 0,
+                  }}
+                >
+                  {item.icon}
+                </span>
+              )}
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {item.label}
+              </span>
+            </span>
+            {item.checked ? (
+              <Check size={11} color="var(--fs-accent)" strokeWidth={2.5} />
+            ) : item.shortcutHint ? (
+              <span
+                className="fs-mono"
+                style={{ fontSize: 10, color: "var(--fs-muted)" }}
+              >
+                {item.shortcutHint}
+              </span>
+            ) : null}
+          </button>
+        </React.Fragment>
+      ))}
+    </div>
+  );
+};
 
-      {groupModalState !== null && (
-        <ConnectionGroupModal
-          mode={groupModalState.mode}
-          initialGroup={groupModalState.group}
-          initialParentId={groupModalState.parentId}
-          groups={groups}
-          onClose={onCloseGroupModal}
-          onSave={async (grp) => {
-            const exists = groups.some((x) => x.id === grp.id);
-            const next = exists
-              ? groups.map((x) => (x.id === grp.id ? grp : x))
-              : [...groups, grp];
-            onSetGroups(next);
-            await Backend.saveGroups(next);
-          }}
-        />
+const WorkbenchCapsuleToast: React.FC<{ text: string }> = ({ text }) => {
+  const lower = text.toLowerCase();
+  const isErr =
+    text.includes("失败") ||
+    text.includes("错误") ||
+    text.includes("拒绝") ||
+    lower.includes("error") ||
+    lower.includes("fail");
+  const isClip =
+    text.includes("复制") ||
+    text.includes("粘贴") ||
+    text.includes("剪贴板") ||
+    lower.includes("cop") ||
+    lower.includes("past") ||
+    lower.includes("clipboard");
+
+  return (
+    <div className={`fs-toast ${isErr ? "is-error" : ""}`} role="status">
+      {isErr ? (
+        <AlertTriangle size={12} color="var(--fs-error)" />
+      ) : isClip ? (
+        <ClipboardCheck size={12} color="var(--fs-accent)" />
+      ) : (
+        <CheckCircle2 size={12} color="var(--fs-good)" />
       )}
-
-      {showQuickPalette && (
-        <QuickConnectPalette
-          profiles={profiles}
-          groups={groups}
-          onClose={onCloseQuickPalette}
-          onOpenLocal={onOpenLocalTerminal}
-          onNewConnection={onNewConnection}
-          onSelectProfile={onOpenProfileTab}
-        />
-      )}
-
-      {showTransferCenter && (
-        <TransferCenterModal
-          jobs={transferJobs}
-          onClearHistory={() =>
-            onSetTransferJobs((prev) =>
-              prev.filter((j) => j.state === "running" || j.state === "queued")
-            )
-          }
-          onCancelAll={() =>
-            onSetTransferJobs((prev) =>
-              prev.map((j) =>
-                j.state === "running" || j.state === "queued"
-                  ? { ...j, state: "cancelled" }
-                  : j
-              )
-            )
-          }
-          onRemoveJob={(id) =>
-            onSetTransferJobs((prev) => prev.filter((j) => j.id !== id))
-          }
-          onClose={onCloseTransferCenter}
-        />
-      )}
-
-      {showWorkspacesModal && (
-        <SavedWorkspacesModal
-          workspaces={workspaces}
-          onSaveCurrent={async (name) => {
-            const next = [buildSavedWorkspaceLayout(name, layoutMode, tabs), ...workspaces];
-            onSetWorkspaces(next);
-            await Backend.saveWorkspaces(next);
-          }}
-          onRestore={onRestoreWorkspace}
-          onDelete={async (id) => {
-            const next = workspaces.filter((w) => w.id !== id);
-            onSetWorkspaces(next);
-            await Backend.saveWorkspaces(next);
-          }}
-          onClose={onCloseWorkspacesModal}
-        />
-      )}
-
-      {showMigrationModal && (
-        <ConnectionMigrationModal
-          groups={groups}
-          onImported={async (incomingProfiles, incomingGroups) => {
-            if (incomingGroups && incomingGroups.length > 0) {
-              const mergedGroups = mergeImportedGroups(groups, incomingGroups);
-              onSetGroups(mergedGroups);
-              await Backend.saveGroups(mergedGroups);
-            }
-            let latest = profiles;
-            for (const p of incomingProfiles) {
-              latest = await Backend.saveProfile(p);
-            }
-            onSetProfiles(latest);
-            onToast(t("已导入连接配置"));
-          }}
-          onToast={onToast}
-          onClose={onCloseMigrationModal}
-        />
-      )}
-
-      {preferencesSection !== null && (
-        <PreferencesModal
-          settings={settings}
-          initialSection={preferencesSection}
-          onChange={onSetSettings}
-          onSave={async (next, aiKey) => {
-            onSetSettings(next);
-            await Backend.saveSettings(next, aiKey);
-          }}
-          onClose={onClosePreferences}
-        />
-      )}
-
-      {showAboutModal && <AboutFastShellModal onClose={onCloseAboutModal} />}
-
-      {confirmAlert && (
-        <WorkbenchConfirmAlert
-          title={confirmAlert.title}
-          message={confirmAlert.message}
-          confirmLabel={confirmAlert.confirmLabel}
-          danger={confirmAlert.danger}
-          onCancel={onCloseConfirmAlert}
-          onConfirm={() => {
-            const fn = confirmAlert.run;
-            onCloseConfirmAlert();
-            fn();
-          }}
-        />
-      )}
-    </>
+      <span>{text}</span>
+    </div>
   );
 };

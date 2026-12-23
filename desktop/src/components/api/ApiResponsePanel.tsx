@@ -1,11 +1,64 @@
 import React, { useMemo, useState } from "react";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { CheckCircle2, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronsDownUp,
+  Copy,
+  FileArchive,
+  XCircle,
+} from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
-import { LineNumberedCodeEditor, WorkbenchDropdown } from "../WorkbenchChrome";
+import {
+  formatJsonLossless,
+  SyntaxCodeEditor,
+  type SyntaxLanguage,
+  WorkbenchDropdown,
+  WorkbenchMenuButton,
+} from "../WorkbenchChrome";
+import { ApiJsonOutlineTree } from "./ApiJsonOutlineTree";
 import type { ApiResponseData, ApiResponseTab } from "./apiModels";
+
+interface ParsedCookieRow {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: string;
+}
+
+function parseSetCookieHeader(raw: string): ParsedCookieRow {
+  const segments = raw
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const first = segments[0] || "";
+  const eqIdx = first.indexOf("=");
+  const name = eqIdx >= 0 ? first.slice(0, eqIdx).trim() : first;
+  const value = eqIdx >= 0 ? first.slice(eqIdx + 1).trim() : "";
+  let domain = "—";
+  let path = "/";
+  let httpOnly = false;
+  let secure = false;
+  let sameSite = "—";
+
+  for (const attr of segments.slice(1)) {
+    const aEq = attr.indexOf("=");
+    const ak = (aEq >= 0 ? attr.slice(0, aEq) : attr).trim().toLowerCase();
+    const av = aEq >= 0 ? attr.slice(aEq + 1).trim() : "";
+    if (ak === "domain" && av) domain = av;
+    else if (ak === "path" && av) path = av;
+    else if (ak === "httponly") httpOnly = true;
+    else if (ak === "secure") secure = true;
+    else if (ak === "samesite" && av) sameSite = av;
+  }
+
+  return { name, value, domain, path, httpOnly, secure, sameSite };
+}
 
 export const ApiResponsePanel: React.FC<{
   running: boolean;
@@ -30,32 +83,75 @@ export const ApiResponsePanel: React.FC<{
 }) => {
   const { t } = useI18n();
   const [responseTab, setResponseTab] = useState<ApiResponseTab>("body");
-  const [previewStyle, setPreviewStyle] = useState<"formatted" | "raw">(
-    "formatted"
-  );
+  const [previewStyle, setPreviewStyle] = useState<
+    "formatted" | "raw" | "tree"
+  >("formatted");
   const [responseSearch, setResponseSearch] = useState("");
+  const [foldCmd, setFoldCmd] = useState<{
+    action: "collapseAll" | "expandAll";
+    seq: number;
+  } | null>(null);
 
-  const formattedResponseBody = useMemo(() => {
-    if (!response) return "";
-    let content = response.body;
-    if (previewStyle === "formatted") {
-      try {
-        content = JSON.stringify(JSON.parse(response.body), null, 2);
-      } catch {
-        content = response.body;
-      }
+  const losslessJson = useMemo(() => {
+    if (!response || response.isBinary || !response.body.trim()) return null;
+    const res = formatJsonLossless(response.body);
+    return res.ok ? res.formatted : null;
+  }, [response]);
+
+  const detectedSyntax = useMemo<SyntaxLanguage>(() => {
+    if (!response || response.isBinary) return "plain";
+    if (losslessJson !== null) return "json";
+    const ct =
+      response.headers
+        .find(([k]) => k.toLowerCase() === "content-type")?.[1]
+        .toLowerCase() || "";
+    const trimmed = response.body.trimStart();
+    if (
+      trimmed.startsWith("<") ||
+      ct.includes("xml") ||
+      ct.includes("html") ||
+      ct.includes("svg")
+    ) {
+      return "xml";
     }
-    if (!responseSearch.trim()) return content;
+    return "plain";
+  }, [response, losslessJson]);
+
+  const effectivePreviewStyle =
+    previewStyle === "tree" && losslessJson === null
+      ? "formatted"
+      : previewStyle;
+
+  const displayedText = useMemo(() => {
+    if (!response) return "";
+    // CRITICAL: "raw" returns the exact untouched wire `response.body` without re-serializing!
+    const base =
+      effectivePreviewStyle === "formatted" && losslessJson !== null
+        ? losslessJson
+        : response.body;
+    if (!responseSearch.trim()) return base;
     const term = responseSearch.trim().toLowerCase();
-    return content
+    return base
       .split("\n")
       .filter((l) => l.toLowerCase().includes(term))
       .join("\n");
-  }, [response, previewStyle, responseSearch]);
+  }, [response, effectivePreviewStyle, losslessJson, responseSearch]);
+
+  const parsedCookies = useMemo(() => {
+    if (!response) return [];
+    return response.headers
+      .filter(([k]) => k.toLowerCase() === "set-cookie")
+      .map(([, v]) => parseSetCookieHeader(v));
+  }, [response]);
+
+  const extractedEntries = useMemo(
+    () => (response ? Object.entries(response.extractedVars || {}) : []),
+    [response]
+  );
 
   return (
     <>
-      {/* Response Editor (APIWorkbench.swift:346-448) */}
+      {/* Response Editor (`APIWorkbench.swift:346-448`) */}
       <div
         style={{
           flex: 1,
@@ -89,14 +185,19 @@ export const ApiResponsePanel: React.FC<{
                   fontWeight: 600,
                 }}
               >
-                ● {response.status} {response.statusText}
+                ●{" "}
+                {response.statusText?.startsWith(String(response.status))
+                  ? response.statusText
+                  : `${response.status} ${response.statusText}`}
               </span>
               <span
                 className="fs-mono"
                 style={{ fontSize: 11, color: "var(--fs-muted)" }}
               >
                 {response.elapsedMs} ms ·{" "}
-                {response.sizeBytes >= 1024
+                {response.sizeBytes >= 1024 * 1024
+                  ? `${(response.sizeBytes / (1024 * 1024)).toFixed(2)} MB`
+                  : response.sizeBytes >= 1024
                   ? `${(response.sizeBytes / 1024).toFixed(1)} KB`
                   : `${response.sizeBytes} B`}
               </span>
@@ -133,9 +234,26 @@ export const ApiResponsePanel: React.FC<{
               {(
                 [
                   { id: "body", label: t("正文") },
-                  { id: "headers", label: t("响应头") },
-                  { id: "cookies", label: "Cookie" },
-                  { id: "checks", label: t("检查结果") },
+                  {
+                    id: "headers",
+                    label: `${t("响应头")} (${response.headers.length})`,
+                  },
+                  {
+                    id: "cookies",
+                    label:
+                      parsedCookies.length > 0
+                        ? `Cookie (${parsedCookies.length})`
+                        : "Cookie",
+                  },
+                  {
+                    id: "checks",
+                    label:
+                      response.verdicts.length > 0
+                        ? `${t("断言结果")} (${
+                            response.verdicts.filter((v) => v.passed).length
+                          }/${response.verdicts.length})`
+                        : t("断言结果"),
+                  },
                 ] as const
               ).map((rt) => (
                 <button
@@ -164,11 +282,12 @@ export const ApiResponsePanel: React.FC<{
                     display: "flex",
                     alignItems: "center",
                     gap: 6,
+                    flexWrap: "wrap",
                   }}
                 >
                   <input
                     className="fs-input"
-                    style={{ maxWidth: 200, height: 24 }}
+                    style={{ maxWidth: 190, height: 24 }}
                     placeholder={t("搜索正文")}
                     value={responseSearch}
                     onChange={(e) => setResponseSearch(e.target.value)}
@@ -176,31 +295,83 @@ export const ApiResponsePanel: React.FC<{
                   <WorkbenchDropdown
                     ariaLabel={t("视图样式")}
                     compact
-                    width={112}
-                    value={previewStyle}
-                    onChange={(v) => setPreviewStyle(v as "formatted" | "raw")}
+                    width={116}
+                    value={effectivePreviewStyle}
+                    onChange={(v) =>
+                      setPreviewStyle(v as "formatted" | "raw" | "tree")
+                    }
                     choices={[
                       { value: "formatted", label: t("格式化视图") },
                       { value: "raw", label: t("原文") },
+                      ...(losslessJson !== null
+                        ? [{ value: "tree", label: t("折叠树") }]
+                        : []),
                     ]}
                   />
+                  {effectivePreviewStyle === "formatted" &&
+                    losslessJson !== null &&
+                    !responseSearch.trim() && (
+                      <WorkbenchMenuButton
+                        title={t("JSON 折叠")}
+                        ariaLabel={t("JSON 折叠")}
+                        className="fs-btn compact"
+                        items={[
+                          {
+                            label: t("折叠全部"),
+                            onClick: () =>
+                              setFoldCmd((prev) => ({
+                                action: "collapseAll",
+                                seq: (prev?.seq || 0) + 1,
+                              })),
+                          },
+                          {
+                            label: t("展开全部"),
+                            onClick: () =>
+                              setFoldCmd((prev) => ({
+                                action: "expandAll",
+                                seq: (prev?.seq || 0) + 1,
+                              })),
+                          },
+                        ]}
+                      >
+                        <ChevronsDownUp size={11} />
+                        <span>{t("JSON 折叠")}</span>
+                      </WorkbenchMenuButton>
+                    )}
                   <button
                     className="fs-btn compact"
+                    disabled={response.isBinary || !displayedText}
                     onClick={async () => {
-                      await writeText(response.body);
+                      await writeText(displayedText);
                       onToast(t("common.copied"));
                     }}
                   >
-                    {t("common.copy")}
+                    <Copy size={11} /> {t("common.copy")}
                   </button>
                   <button
                     className="fs-btn compact"
+                    disabled={response.reachedDownloadLimit}
                     onClick={async () => {
+                      const ext =
+                        losslessJson !== null
+                          ? "json"
+                          : detectedSyntax === "xml"
+                          ? "xml"
+                          : response.isBinary
+                          ? "bin"
+                          : "txt";
                       const out = await saveFileDialog({
-                        defaultPath: "response.json",
+                        defaultPath: `response.${ext}`,
                       });
                       if (out) {
-                        await Backend.writeLocalTextFile(out, response.body);
+                        if (response.rawBase64) {
+                          await Backend.writeLocalBinaryBase64(
+                            out,
+                            response.rawBase64
+                          );
+                        } else {
+                          await Backend.writeLocalTextFile(out, response.body);
+                        }
                         onToast(t("已保存响应文件"));
                       }
                     }}
@@ -209,21 +380,83 @@ export const ApiResponsePanel: React.FC<{
                   </button>
                 </div>
 
-                <LineNumberedCodeEditor
-                  readOnly
-                  value={formattedResponseBody}
-                  onContextMenu={(e) => {
-                    const sel = window.getSelection()?.toString().trim();
-                    if (sel) {
-                      e.preventDefault();
-                      onSetCtxMenu({
-                        x: e.clientX,
-                        y: e.clientY,
-                        text: sel,
-                      });
-                    }
-                  }}
-                />
+                {response.isBinary && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      padding: "5px 8px",
+                      borderRadius: 4,
+                      background: "var(--fs-surface)",
+                      border: "1px solid var(--fs-track)",
+                      fontSize: 11.5,
+                      color: "var(--fs-warning)",
+                    }}
+                  >
+                    <FileArchive size={13} />
+                    <span>
+                      {t("二进制响应，可点击「另存…」保存原始字节")} (
+                      {response.sizeBytes} B)
+                    </span>
+                  </div>
+                )}
+
+                {response.truncatedPreview && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      padding: "4px 8px",
+                      borderRadius: 4,
+                      background: "var(--fs-surface)",
+                      border: "1px solid var(--fs-track)",
+                      fontSize: 11,
+                      color: "var(--fs-warning)",
+                    }}
+                  >
+                    <AlertTriangle size={12} />
+                    <span>
+                      {response.reachedDownloadLimit
+                        ? t("响应达到 16 MiB 下载上限，无法另存为完整文件。")
+                        : t("响应超过预览上限，已截断显示；另存可导出完整内容")}
+                    </span>
+                  </div>
+                )}
+
+                {!response.isBinary &&
+                  (effectivePreviewStyle === "tree" && losslessJson !== null ? (
+                    <ApiJsonOutlineTree
+                      source={response.body}
+                      searchQuery={responseSearch}
+                      onToast={onToast}
+                    />
+                  ) : (
+                    <SyntaxCodeEditor
+                      readOnly
+                      language={detectedSyntax}
+                      enableFolding={
+                        effectivePreviewStyle === "formatted" &&
+                        losslessJson !== null &&
+                        !responseSearch.trim()
+                      }
+                      foldCommand={foldCmd}
+                      value={displayedText}
+                      style={{ flex: 1, minHeight: 0 }}
+                      onContextMenu={(e) => {
+                        const sel = window.getSelection()?.toString().trim();
+                        if (sel) {
+                          e.preventDefault();
+                          onSetCtxMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            text: sel,
+                          });
+                        }
+                      }}
+                    />
+                  ))}
               </div>
             )}
 
@@ -238,20 +471,23 @@ export const ApiResponsePanel: React.FC<{
                   userSelect: "text",
                 }}
               >
-                {response.headers
-                  .filter(([k]) => k.toLowerCase() !== "set-cookie")
-                  .map(([k, v], idx) => (
+                {response.headers.length === 0 ? (
+                  <span style={{ color: "var(--fs-muted)" }}>
+                    {t("没有可显示的条目。")}
+                  </span>
+                ) : (
+                  response.headers.map(([k, v], idx) => (
                     <div key={idx} style={{ padding: "2px 0" }}>
                       <span style={{ color: "var(--fs-accent)" }}>{k}:</span>{" "}
                       {v}
                     </div>
-                  ))}
+                  ))
+                )}
               </div>
             )}
 
             {responseTab === "cookies" && (
               <div
-                className="fs-mono"
                 style={{
                   flex: 1,
                   overflowY: "auto",
@@ -260,20 +496,37 @@ export const ApiResponsePanel: React.FC<{
                   userSelect: "text",
                 }}
               >
-                {response.headers.filter(
-                  ([k]) => k.toLowerCase() === "set-cookie"
-                ).length === 0 ? (
+                {parsedCookies.length === 0 ? (
                   <span style={{ color: "var(--fs-muted)" }}>
                     {t("没有可显示的条目。")}
                   </span>
                 ) : (
-                  response.headers
-                    .filter(([k]) => k.toLowerCase() === "set-cookie")
-                    .map(([k, v], idx) => (
-                      <div key={idx} style={{ padding: "2px 0" }}>
-                        {k}: {v}
-                      </div>
-                    ))
+                  <table className="fs-grid-table">
+                    <thead>
+                      <tr>
+                        <th>{t("名称")}</th>
+                        <th>{t("值")}</th>
+                        <th>Domain</th>
+                        <th>Path</th>
+                        <th>HttpOnly</th>
+                        <th>Secure</th>
+                        <th>SameSite</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {parsedCookies.map((ck, idx) => (
+                        <tr key={idx}>
+                          <td className="fs-mono">{ck.name}</td>
+                          <td className="fs-mono">{ck.value}</td>
+                          <td className="fs-mono">{ck.domain}</td>
+                          <td className="fs-mono">{ck.path}</td>
+                          <td>{ck.httpOnly ? "✓" : "—"}</td>
+                          <td>{ck.secure ? "✓" : "—"}</td>
+                          <td className="fs-mono">{ck.sameSite}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 )}
               </div>
             )}
@@ -286,7 +539,7 @@ export const ApiResponsePanel: React.FC<{
                   padding: 9,
                   display: "flex",
                   flexDirection: "column",
-                  gap: 5,
+                  gap: 6,
                 }}
               >
                 {response.verdicts.length === 0 ? (
@@ -314,6 +567,35 @@ export const ApiResponsePanel: React.FC<{
                       </span>
                     </div>
                   ))
+                )}
+
+                {extractedEntries.length > 0 && (
+                  <div
+                    style={{
+                      marginTop: 6,
+                      paddingTop: 6,
+                      borderTop: "1px solid var(--fs-track)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                    }}
+                  >
+                    <strong style={{ fontSize: 11.5 }}>
+                      {t("已提取运行变量")}
+                    </strong>
+                    {extractedEntries.map(([k, val]) => (
+                      <div
+                        key={k}
+                        className="fs-mono"
+                        style={{ fontSize: 11, color: "var(--fs-ink)" }}
+                      >
+                        <span style={{ color: "var(--fs-accent)" }}>
+                          {`{{${k}}}`}
+                        </span>{" "}
+                        = {val}
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             )}

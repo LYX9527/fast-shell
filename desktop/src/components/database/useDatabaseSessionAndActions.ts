@@ -4,6 +4,7 @@ import { useI18n } from "../../i18n";
 import type {
   ConnectionProfile,
   CreateTableDraft,
+  DbColumnInfo,
   DbFilterRule,
   DbObjectEntry,
   DbSessionSummary,
@@ -32,7 +33,11 @@ export interface UseDatabaseSessionAndActionsParams {
   setHasSavedPassword: (v: boolean) => void;
   setConnError: (err: string | null) => void;
   setDatabases: (dbs: string[]) => void;
+  objects: DbObjectEntry[];
   setObjects: (objs: DbObjectEntry[]) => void;
+  tableColumns: DbColumnInfo[];
+  lastInspectedObject: DbObjectEntry | null;
+  setLastInspectedObject: (obj: DbObjectEntry | null) => void;
   docs: DatabaseSubDoc[];
   setDocs: React.Dispatch<React.SetStateAction<DatabaseSubDoc[]>>;
   activeDoc: DatabaseSubDoc | undefined;
@@ -47,7 +52,9 @@ export interface UseDatabaseSessionAndActionsParams {
   setTableDraft: (draft: CreateTableDraft) => void;
   setShowCreateTableModal: (v: boolean) => void;
   setDbAdminModal: (next: DbAdminModalState | null) => void;
-  setTableMaintModal: (next: TableMaintModalState | null) => void;
+  setTableMaintModal: React.Dispatch<
+    React.SetStateAction<TableMaintModalState | null>
+  >;
   externalSwitchDatabase: DatabasePaneProps["externalSwitchDatabase"];
   externalOpenObject: DatabasePaneProps["externalOpenObject"];
   externalAction: DatabasePaneProps["externalAction"];
@@ -68,7 +75,11 @@ export function useDatabaseSessionAndActions({
   setHasSavedPassword,
   setConnError,
   setDatabases,
+  objects,
   setObjects,
+  tableColumns,
+  lastInspectedObject,
+  setLastInspectedObject,
   docs,
   setDocs,
   activeDoc,
@@ -223,6 +234,7 @@ export function useDatabaseSessionAndActions({
       setFilters([]);
       setSorts([]);
       setInlineRowDraft(null);
+      setLastInspectedObject(resolvedObj);
       onSelectObjectForInspector(activeSession.sessionId, resolvedObj);
     })();
   }, [externalOpenObject?.nonce]);
@@ -257,39 +269,97 @@ export function useDatabaseSessionAndActions({
     rawTarget?: string,
     colName?: string
   ) => {
-    const [sch, tbl] =
-      rawTarget && rawTarget.includes(".")
-        ? rawTarget.split(".", 2)
-        : [
-            activeDoc?.object?.schema || "",
-            rawTarget || activeDoc?.object?.name || "",
-          ];
+    const fallbackObj = activeDoc?.object ?? lastInspectedObject;
+    let sch = fallbackObj?.schema || "";
+    let tbl = fallbackObj?.name || "";
+    if (rawTarget && rawTarget.trim()) {
+      if (rawTarget.includes(".")) {
+        const [s, tName] = rawTarget.split(".", 2);
+        sch = s;
+        tbl = tName;
+      } else {
+        tbl = rawTarget.trim();
+        const found = objects.find((o) => o.name === tbl);
+        if (found) sch = found.schema;
+      }
+    }
     if (!tbl) return;
+
+    const matchedObj =
+      objects.find((o) => o.name === tbl && (!sch || o.schema === sch)) ??
+      fallbackObj;
+
     const defType =
       commonTypesForEngine(engine).find(
         (c) =>
           c.toLowerCase().includes("char") || c === "TEXT" || c === "String"
       ) || "varchar(64)";
+
+    const existingCol =
+      colName && activeDoc?.object?.name === tbl
+        ? tableColumns.find((c) => c.name === colName)
+        : undefined;
+
     setTableMaintModal({
       action,
       schema: sch,
       tableName: tbl,
+      objectHandle: matchedObj?.handle,
+      isView: matchedObj?.objectType.toUpperCase().includes("VIEW"),
       oldColName: colName,
+      origColType: existingCol?.dataType,
+      origNullable: existingCol?.nullable,
+      origComment: existingCol?.comment,
       inputName:
         action === "renameTable"
           ? tbl
           : action === "duplicateTable"
           ? `${tbl}_copy`
-          : action === "renameColumn"
+          : action === "renameColumn" || action === "editColumn"
           ? colName || ""
           : "",
-      colType: defType,
-      nullable: true,
+      colType: existingCol?.dataType || defType,
+      nullable: existingCol ? existingCol.nullable : true,
       defaultExpr: "",
-      comment: "",
+      comment:
+        action === "commentTable"
+          ? matchedObj?.comment || ""
+          : existingCol?.comment || "",
       copyWithData: true,
       error: null,
     });
+
+    // If editing a column whose metadata isn't in active tableColumns yet, fetch live column metadata!
+    if (
+      action === "editColumn" &&
+      colName &&
+      !existingCol &&
+      session &&
+      matchedObj
+    ) {
+      void Backend.dbGetColumns(session.sessionId, matchedObj.handle)
+        .then((cols) => {
+          const hit = cols.find((c) => c.name === colName);
+          if (!hit) return;
+          setTableMaintModal((prev) =>
+            prev &&
+            prev.action === "editColumn" &&
+            prev.oldColName === colName &&
+            prev.tableName === tbl
+              ? {
+                  ...prev,
+                  colType: hit.dataType,
+                  origColType: hit.dataType,
+                  nullable: hit.nullable,
+                  origNullable: hit.nullable,
+                  comment: hit.comment || "",
+                  origComment: hit.comment || "",
+                }
+              : prev
+          );
+        })
+        .catch(() => {});
+    }
   };
 
   useEffect(() => {
@@ -349,15 +419,29 @@ export function useDatabaseSessionAndActions({
         externalAction.kind as TableMaintAction,
         externalAction.payload
       );
+    } else if (externalAction.kind === "addColumn") {
+      const raw = (externalAction.payload || "").trim();
+      const tblPart = raw.includes("::") ? raw.split("::")[0] : raw || undefined;
+      openTableMaint("addColumn", tblPart);
     } else if (
-      ["addColumn", "renameColumn", "dropColumn"].includes(externalAction.kind)
+      ["editColumn", "renameColumn", "dropColumn"].includes(externalAction.kind)
     ) {
-      const [tblPart, colPart] = (externalAction.payload || "").split("::");
-      openTableMaint(
-        externalAction.kind as TableMaintAction,
-        tblPart,
-        colPart
-      );
+      const raw = (externalAction.payload || "").trim();
+      if (raw.includes("::")) {
+        const [tblPart, colPart] = raw.split("::");
+        openTableMaint(
+          externalAction.kind as TableMaintAction,
+          tblPart || undefined,
+          colPart
+        );
+      } else {
+        // Right Inspector sends payload directly as the column name!
+        openTableMaint(
+          externalAction.kind as TableMaintAction,
+          undefined,
+          raw
+        );
+      }
     } else if (
       externalAction.kind === "filterValue" &&
       externalAction.payload &&

@@ -17,16 +17,30 @@ import type {
   WorkspaceTab,
 } from "../../types";
 import {
-  TerminalConnectionToolsPanel,
+  createRemoteEditorTabDoc,
+  type RemoteEditorTabDoc,
+  RemoteTextEditorHost,
+} from "./RemoteTextEditorHost";
+import { SftpDualPaneManagerModal } from "./SftpDualPaneManagerModal";
+import {
+  buildUniqueRemoteCopyDest,
+  getRemoteClipboard,
+  joinLocalPath,
+  joinRemotePath,
+  sftpTransferQueue,
+} from "./sftpTransferQueue";
+import {
   type ForwardTemplateItem,
+  type InspectorTopTab,
+  TerminalConnectionToolsPanel,
 } from "./TerminalConnectionToolsPanel";
 import {
-  TerminalSftpAndForwardModals,
   type SftpNameEditModalState,
+  TerminalSftpAndForwardModals,
 } from "./TerminalSftpAndForwardModals";
 import {
-  TerminalSftpBrowserPanel,
   type SftpContextMenuState,
+  TerminalSftpBrowserPanel,
 } from "./TerminalSftpBrowserPanel";
 
 export interface TerminalInspectorPaneProps {
@@ -65,7 +79,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
   onToast,
 }) => {
   const { t } = useI18n();
-  const [topTab, setTopTab] = useState<"details" | "forwards">("details");
+  const [topTab, setTopTab] = useState<InspectorTopTab>("details");
 
   const isConnectedSsh = Boolean(
     activeTab &&
@@ -75,7 +89,12 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
   );
   const sshSessionId = isConnectedSsh ? activeTab?.terminalSessionId : undefined;
 
-  // 1:1 default split ratio: 0.64 when connected SSH, 0.50 otherwise (WorkbenchInspector.swift)
+  // Bind App.tsx's transfer sink so live progress & queue operations update topbar + TransferCenter
+  useEffect(() => {
+    sftpTransferQueue.setExternalSink(onRecordTransfer);
+  }, [onRecordTransfer]);
+
+  // 1:1 default split ratio: 0.64 when connected SSH, 0.50 otherwise
   const [toolsRatio, setToolsRatio] = useState(0.5);
   useEffect(() => {
     setToolsRatio(isConnectedSsh ? 0.64 : 0.5);
@@ -85,11 +104,14 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
   const [hasSavedSecret, setHasSavedSecret] = useState(false);
 
-  // Metrics pause toggle
+  // Metrics pause toggle (persists last metrics & bars visible while paused)
   const [metricsPaused, setMetricsPaused] = useState(false);
 
-  // Port forwarding state & 1:1 ForwardEditor modal (width: 400px)
+  // Port forwarding state & ForwardEditor modal
   const [forwards, setForwards] = useState<ForwardRuleInfo[]>([]);
+  const [remoteForwardLocalPorts, setRemoteForwardLocalPorts] = useState<
+    Record<number, number>
+  >({});
   const [forwardTemplates, setForwardTemplates] = useState<
     ForwardTemplateItem[]
   >([]);
@@ -103,23 +125,23 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
   const [fwdTemplateName, setFwdTemplateName] = useState("");
   const [fwdErr, setFwdErr] = useState<string | null>(null);
 
-  // SFTP browser state & 1:1 sheets (RemotePanels.swift)
+  // SFTP browser state & multi-file RemoteTextEditorHost
   const [remoteDir, setRemoteDir] = useState<SftpDirListing | null>(null);
   const [localDir, setLocalDir] = useState<SftpDirListing | null>(null);
   const [sftpLoading, setSftpLoading] = useState(false);
   const [selectedEntry, setSelectedEntry] = useState<SftpEntry | null>(null);
-  const [editingRemoteText, setEditingRemoteText] =
-    useState<RemoteTextSnapshot | null>(null);
+  const [editorDocs, setEditorDocs] = useState<RemoteEditorTabDoc[]>([]);
+  const [activeEditorId, setActiveEditorId] = useState<string | null>(null);
   const [nameEditModal, setNameEditModal] =
     useState<SftpNameEditModalState | null>(null);
   const [goToPathModal, setGoToPathModal] = useState<string | null>(null);
-  const [confirmDeleteEntry, setConfirmDeleteEntry] =
-    useState<SftpEntry | null>(null);
+  const [confirmDeleteEntries, setConfirmDeleteEntries] = useState<
+    SftpEntry[] | null
+  >(null);
   const [sftpCtxMenu, setSftpCtxMenu] = useState<SftpContextMenuState | null>(
     null
   );
   const [expandedSftp, setExpandedSftp] = useState(false);
-  const [remoteFilter, setRemoteFilter] = useState("");
 
   useEffect(() => {
     setRevealedSecret(null);
@@ -145,18 +167,49 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
     return () => clearInterval(timer);
   }, [sshSessionId, topTab]);
 
-  const loadRemotePath = async (path: string) => {
+  const loadRemotePath = async (
+    path: string,
+    appendCursor?: string | null,
+    highlightFileName?: string
+  ) => {
     if (!sshSessionId) return;
     setSftpLoading(true);
     try {
-      const dir = await Backend.sftpListDir(sshSessionId, path);
-      setRemoteDir(dir);
-      setSelectedEntry(null);
+      const dir = await Backend.sftpListDir(sshSessionId, path, appendCursor);
+      setRemoteDir((prev) => {
+        if (appendCursor && prev && prev.canonicalPath === dir.canonicalPath) {
+          const seen = new Set(prev.entries.map((e) => e.path));
+          return {
+            canonicalPath: dir.canonicalPath,
+            entries: [
+              ...prev.entries,
+              ...dir.entries.filter((e) => !seen.has(e.path)),
+            ],
+            nextCursor: dir.nextCursor,
+          };
+        }
+        return dir;
+      });
+      if (highlightFileName) {
+        const match = dir.entries.find((e) => e.name === highlightFileName);
+        setSelectedEntry(match ?? null);
+      } else if (!appendCursor) {
+        setSelectedEntry(null);
+      }
     } catch (e) {
-      onToast(String(e));
+      const msg = String(e);
+      if (!msg.toLowerCase().includes("cancelled")) {
+        onToast(msg);
+      }
     } finally {
       setSftpLoading(false);
     }
+  };
+
+  const handleCancelRemoteLoading = async () => {
+    if (!sshSessionId) return;
+    await Backend.sftpCancelActive(sshSessionId).catch(() => {});
+    setSftpLoading(false);
   };
 
   useEffect(() => {
@@ -170,115 +223,172 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
     }
   }, [sshSessionId, showSftp]);
 
-  const handleUpload = async () => {
+  const hostName = activeProfile?.name || activeTab?.title || "SSH";
+  const hostUserAddr = activeProfile
+    ? `${activeProfile.user}@${activeProfile.host}`
+    : hostName;
+  const profileId = activeProfile?.id || "";
+
+  const enqueueUploadEntries = (entries: SftpEntry[]) => {
+    if (!sshSessionId || !remoteDir) return;
+    const targetRemoteDir = remoteDir.canonicalPath;
+    let enqueued = 0;
+    for (const entry of entries) {
+      if (entry.kind === "symlink" || (entry.kind !== "file" && entry.kind !== "dir")) {
+        continue;
+      }
+      enqueued += 1;
+      const destRemotePath = joinRemotePath(targetRemoteDir, entry.name);
+      sftpTransferQueue.enqueue({
+        sessionId: sshSessionId,
+        profileId,
+        hostName,
+        name: entry.name,
+        remotePath: destRemotePath,
+        localPath: entry.path,
+        isDirectory: entry.kind === "dir",
+        direction: "upload",
+        sizeBytes: entry.size ?? undefined,
+        onComplete: () => {
+          void loadRemotePath(targetRemoteDir);
+        },
+      });
+    }
+    if (enqueued === 0 && entries.length > 0) {
+      onToast(t("只能上传普通文件或文件夹，不支持符号链接。"));
+    } else if (enqueued > 0) {
+      onToast(`${t("已加入上传队列")} (${enqueued})`);
+    }
+  };
+
+  const handleUploadPicker = async () => {
     if (!sshSessionId || !remoteDir) return;
     const picked = await openFileDialog({ multiple: true });
-    const files = Array.isArray(picked)
+    const paths = Array.isArray(picked)
       ? picked
       : typeof picked === "string"
       ? [picked]
       : [];
-    for (const localPath of files) {
-      const baseName = localPath.split(/[\\/]/).pop() || "upload.bin";
-      const remotePath =
-        remoteDir.canonicalPath === "/"
-          ? `/${baseName}`
-          : `${remoteDir.canonicalPath}/${baseName}`;
-      const jobId = `tr-${Date.now()}-${Math.random()}`;
-      const hostName = activeProfile?.name || activeTab?.title || "SSH";
-      const profileId = activeProfile?.id || "";
-      onRecordTransfer({
-        id: jobId,
-        profileId,
-        hostName,
-        name: baseName,
-        remotePath,
-        localPath,
-        direction: "upload",
-        state: "running",
-        startedAt: Date.now(),
-      });
-      try {
-        await Backend.sftpUpload(sshSessionId, localPath, remotePath);
-        onRecordTransfer({
-          id: jobId,
-          profileId,
-          hostName,
-          name: baseName,
-          remotePath,
-          localPath,
-          direction: "upload",
-          state: "completed",
-          startedAt: Date.now(),
-        });
-      } catch (e) {
-        onRecordTransfer({
-          id: jobId,
-          profileId,
-          hostName,
-          name: baseName,
-          remotePath,
-          localPath,
-          direction: "upload",
-          state: "failed",
-          error: String(e),
-          startedAt: Date.now(),
-        });
-      }
-    }
-    if (files.length > 0) {
-      await loadRemotePath(remoteDir.canonicalPath);
-      onToast(t("文件上传完成"));
-    }
+    if (paths.length === 0) return;
+    const stats = await Backend.statLocalPaths(paths);
+    enqueueUploadEntries(stats);
   };
 
-  const handleDownload = async (entry: SftpEntry) => {
+  const handleDownloadSingleFile = async (entry: SftpEntry) => {
     if (!sshSessionId || entry.kind !== "file") return;
     const saveTo = await saveFileDialog({ defaultPath: entry.name });
     if (!saveTo) return;
-    const jobId = `tr-${Date.now()}`;
-    const hostName = activeProfile?.name || activeTab?.title || "SSH";
-    const profileId = activeProfile?.id || "";
-    onRecordTransfer({
-      id: jobId,
+    sftpTransferQueue.enqueue({
+      sessionId: sshSessionId,
       profileId,
       hostName,
       name: entry.name,
       remotePath: entry.path,
       localPath: saveTo,
+      isDirectory: false,
       direction: "download",
-      state: "running",
-      startedAt: Date.now(),
+      sizeBytes: entry.size ?? undefined,
+      onComplete: () => {
+        onToast(t("文件下载完成"));
+      },
     });
-    try {
-      await Backend.sftpDownload(sshSessionId, entry.path, saveTo);
-      onRecordTransfer({
-        id: jobId,
+  };
+
+  const enqueueDownloadEntriesToLocalDir = (
+    entries: SftpEntry[],
+    targetLocalDir: string
+  ) => {
+    if (!sshSessionId || !targetLocalDir) return;
+    let count = 0;
+    for (const entry of entries) {
+      if (entry.kind !== "file" && entry.kind !== "dir") continue;
+      count += 1;
+      const isDir = entry.kind === "dir";
+      const localPath = isDir
+        ? targetLocalDir
+        : joinLocalPath(targetLocalDir, entry.name);
+      sftpTransferQueue.enqueue({
+        sessionId: sshSessionId,
         profileId,
         hostName,
         name: entry.name,
         remotePath: entry.path,
-        localPath: saveTo,
+        localPath,
+        isDirectory: isDir,
         direction: "download",
-        state: "completed",
-        startedAt: Date.now(),
+        sizeBytes: entry.size ?? undefined,
+        onComplete: () => {
+          if (expandedSftp) {
+            void Backend.listLocalDir(targetLocalDir)
+              .then(setLocalDir)
+              .catch(() => {});
+          }
+        },
       });
-      onToast(t("文件下载完成"));
-    } catch (e) {
-      onRecordTransfer({
-        id: jobId,
-        profileId,
-        hostName,
-        name: entry.name,
-        remotePath: entry.path,
-        localPath: saveTo,
-        direction: "download",
-        state: "failed",
-        error: String(e),
-        startedAt: Date.now(),
-      });
-      onToast(String(e));
     }
+    if (count > 0) {
+      onToast(`${t("已加入下载队列")} (${count})`);
+    }
+  };
+
+  const handleBatchDownloadPicker = async (entries: SftpEntry[]) => {
+    if (!sshSessionId || entries.length === 0) return;
+    if (entries.length === 1 && entries[0].kind === "file") {
+      await handleDownloadSingleFile(entries[0]);
+      return;
+    }
+    const pickedDir = await openFileDialog({ directory: true, multiple: false });
+    if (typeof pickedDir !== "string") return;
+    enqueueDownloadEntriesToLocalDir(entries, pickedDir);
+  };
+
+  const handlePasteRemoteClipboard = async (targetDir: string) => {
+    const clip = getRemoteClipboard();
+    if (!sshSessionId || !clip || clip.sessionId !== sshSessionId) return;
+    try {
+      const targetListing =
+        remoteDir?.canonicalPath === targetDir
+          ? remoteDir
+          : await Backend.sftpListDir(sshSessionId, targetDir);
+      const existingNames = new Set(targetListing.entries.map((e) => e.name));
+      const sameDir = clip.sourceDir === targetListing.canonicalPath;
+
+      for (const item of clip.items) {
+        const destPath = buildUniqueRemoteCopyDest(
+          targetListing.canonicalPath,
+          item.name,
+          item.kind,
+          existingNames,
+          sameDir
+        );
+        const destName = destPath.split("/").pop() || item.name;
+        existingNames.add(destName);
+        await Backend.sftpRemoteCopy(sshSessionId, item.path, destPath);
+      }
+      await loadRemotePath(remoteDir?.canonicalPath || targetDir);
+      onToast(t("远端复制完成"));
+    } catch (err) {
+      onToast(String(err));
+    }
+  };
+
+  const handleOpenRemoteText = (snap: RemoteTextSnapshot) => {
+    if (!sshSessionId) return;
+    const docId = `${sshSessionId}::${snap.path}`;
+    setEditorDocs((prev) => {
+      if (prev.some((d) => d.id === docId)) {
+        return prev;
+      }
+      return [
+        ...prev,
+        createRemoteEditorTabDoc({
+          sessionId: sshSessionId,
+          hostDisplay: hostUserAddr,
+          snap,
+        }),
+      ];
+    });
+    setActiveEditorId(docId);
   };
 
   return (
@@ -316,6 +426,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
             setRevealedSecret(null);
           }}
           forwards={forwards}
+          remoteForwardLocalPorts={remoteForwardLocalPorts}
           onSetForwards={setForwards}
           forwardTemplates={forwardTemplates}
           onDeleteForwardTemplate={(id) =>
@@ -332,6 +443,9 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
             setFwdRemotePort(tpl.remotePort);
             setFwdTemplateName(tpl.name);
             setShowForwardModal(true);
+          }}
+          onLocateInSftp={(directory, fileName) => {
+            void loadRemotePath(directory, null, fileName);
           }}
           onCloseTools={onCloseTools}
           onConnectPreview={onConnectPreview}
@@ -377,16 +491,20 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
           sftpCtxMenu={sftpCtxMenu}
           onSelectEntry={setSelectedEntry}
           onSetSftpCtxMenu={setSftpCtxMenu}
-          onLoadRemotePath={loadRemotePath}
+          onLoadRemotePath={(p, cur) => loadRemotePath(p, cur)}
+          onCancelRemoteLoading={handleCancelRemoteLoading}
           onOpenGoToPath={setGoToPathModal}
           onOpenMkdir={() => setNameEditModal({ mode: "mkdir", value: "" })}
           onOpenRename={(entry) =>
             setNameEditModal({ mode: "rename", entry, value: entry.name })
           }
-          onConfirmDelete={setConfirmDeleteEntry}
-          onUpload={handleUpload}
-          onDownload={handleDownload}
-          onOpenRemoteText={setEditingRemoteText}
+          onConfirmDelete={setConfirmDeleteEntries}
+          onUpload={handleUploadPicker}
+          onDropUploadEntries={enqueueUploadEntries}
+          onDownload={handleDownloadSingleFile}
+          onBatchDownload={handleBatchDownloadPicker}
+          onPasteRemoteClipboard={handlePasteRemoteClipboard}
+          onOpenRemoteText={handleOpenRemoteText}
           onOpenExpandedSftp={() => {
             setExpandedSftp(true);
             void Backend.listLocalDir()
@@ -396,6 +514,59 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
           onToast={onToast}
         />
       )}
+
+      <SftpDualPaneManagerModal
+        open={expandedSftp}
+        hasChildDialogOpen={Boolean(
+          nameEditModal ||
+            goToPathModal ||
+            confirmDeleteEntries ||
+            editorDocs.length > 0
+        )}
+        sshSessionId={sshSessionId}
+        activeTab={activeTab}
+        activeProfile={activeProfile}
+        remoteDir={remoteDir}
+        localDir={localDir}
+        sftpLoading={sftpLoading}
+        onSetLocalDir={setLocalDir}
+        onLoadRemotePath={(p, cur) => loadRemotePath(p, cur)}
+        onCancelRemoteLoading={handleCancelRemoteLoading}
+        onOpenRemoteMkdir={() => setNameEditModal({ mode: "mkdir", value: "" })}
+        onOpenLocalMkdir={() =>
+          setNameEditModal({ mode: "localMkdir", value: "" })
+        }
+        onUploadEntriesToRemote={enqueueUploadEntries}
+        onDownloadEntriesToLocal={enqueueDownloadEntriesToLocalDir}
+        onOpenRemoteText={handleOpenRemoteText}
+        onClose={() => setExpandedSftp(false)}
+        onToast={onToast}
+      />
+
+      <RemoteTextEditorHost
+        docs={editorDocs}
+        activeDocId={activeEditorId}
+        onSelectDoc={setActiveEditorId}
+        onUpdateDoc={(id, patch) =>
+          setEditorDocs((prev) =>
+            prev.map((d) => (d.id === id ? { ...d, ...patch } : d))
+          )
+        }
+        onCloseDoc={(id) =>
+          setEditorDocs((prev) => {
+            const next = prev.filter((d) => d.id !== id);
+            if (activeEditorId === id) {
+              setActiveEditorId(next[next.length - 1]?.id ?? null);
+            }
+            return next;
+          })
+        }
+        onCloseAllDocs={() => {
+          setEditorDocs([]);
+          setActiveEditorId(null);
+        }}
+        onToast={onToast}
+      />
 
       <TerminalSftpAndForwardModals
         sshSessionId={sshSessionId}
@@ -418,6 +589,9 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
         onSaveForwardTemplate={(tpl) =>
           setForwardTemplates((prev) => [...prev, tpl])
         }
+        onRecordRemoteForwardLocalPort={(fid, lport) =>
+          setRemoteForwardLocalPorts((prev) => ({ ...prev, [fid]: lport }))
+        }
         onSetForwards={setForwards}
         remoteDir={remoteDir}
         localDir={localDir}
@@ -426,16 +600,9 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
         onSetGoToPathModal={setGoToPathModal}
         nameEditModal={nameEditModal}
         onSetNameEditModal={setNameEditModal}
-        confirmDeleteEntry={confirmDeleteEntry}
-        onSetConfirmDeleteEntry={setConfirmDeleteEntry}
-        editingRemoteText={editingRemoteText}
-        onSetEditingRemoteText={setEditingRemoteText}
-        expandedSftp={expandedSftp}
-        onSetExpandedSftp={setExpandedSftp}
-        remoteFilter={remoteFilter}
-        onSetRemoteFilter={setRemoteFilter}
-        onLoadRemotePath={loadRemotePath}
-        onDownload={handleDownload}
+        confirmDeleteEntries={confirmDeleteEntries}
+        onSetConfirmDeleteEntries={setConfirmDeleteEntries}
+        onLoadRemotePath={(p) => loadRemotePath(p)}
         onToast={onToast}
       />
     </div>

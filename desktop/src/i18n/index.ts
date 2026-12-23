@@ -703,6 +703,86 @@ const desktopOverrides: OverrideMap = {
   "项": { "zh-Hans": "项", en: "items" },
   "项传输中": { "zh-Hans": "项传输中", en: "active" },
   "项排队": { "zh-Hans": "项排队", en: "queued" },
+  "Binary file detected; cannot open in remote text editor": {
+    "zh-Hans": "检测到二进制文件，无法在文本编辑器中打开。",
+    en: "Binary file detected; cannot open in text editor.",
+  },
+  "Remote file exceeds 10 MB; please download to edit locally": {
+    "zh-Hans": "远端文件超过 10 MB，请下载到本地后编辑。",
+    en: "Remote file exceeds 10 MB; please download to edit locally.",
+  },
+  "Invalid remote file path": {
+    "zh-Hans": "远端文件路径无效，无法安全打开。",
+    en: "Invalid remote file path.",
+  },
+  "Edited text contains characters incompatible with original file encoding": {
+    "zh-Hans": "编辑内容包含原文件编码无法表示的字符，未覆盖远端文件。",
+    en: "Edited text contains characters incompatible with the original file encoding.",
+  },
+  "SFTP subsystem unavailable": {
+    "zh-Hans": "该服务器未开启或不支持 SFTP 子系统。",
+    en: "SFTP subsystem is unavailable on this server.",
+  },
+  "Remote SFTP operation timed out": {
+    "zh-Hans": "远端 SFTP 请求超时，请刷新后确认。",
+    en: "Remote SFTP operation timed out.",
+  },
+  "Permission denied on remote server": {
+    "zh-Hans": "服务器拒绝请求或文件权限不足。",
+    en: "Permission denied on remote server.",
+  },
+  "Destination path already exists": {
+    "zh-Hans": "目标路径已存在，未覆盖。",
+    en: "Destination path already exists; not overwritten.",
+  },
+  "Invalid SFTP path or response": {
+    "zh-Hans": "服务器响应无效或超出大小上限。",
+    en: "Invalid SFTP path or server response.",
+  },
+  "Remote file or directory does not exist": {
+    "zh-Hans": "远端文件或目录不存在。",
+    en: "Remote file or directory does not exist.",
+  },
+  "Local file I/O error": {
+    "zh-Hans": "无法读取或写入本机临时文件。",
+    en: "Unable to read or write local file.",
+  },
+  "Operation refused by remote SFTP server": {
+    "zh-Hans": "此操作在当前服务器上不可安全执行（可能缺少扩展或目录写权限）。",
+    en: "Operation refused by remote SFTP server.",
+  },
+  "Operation cancelled": {
+    "zh-Hans": "操作已取消。",
+    en: "Operation cancelled.",
+  },
+  "Remote file was modified concurrently (conflict detected)": {
+    "zh-Hans": "远端文件在编辑期间已发生变化，未覆盖。请重新载入后合并修改。",
+    en: "Remote file changed while editing; not overwritten. Reload to merge changes.",
+  },
+  "Source file changed during transfer": {
+    "zh-Hans": "源文件在传输期间发生变化，请重试。",
+    en: "Source file changed during transfer; please retry.",
+  },
+  "Channel is busy": {
+    "zh-Hans": "文件通道繁忙，请稍后重试。",
+    en: "File channel is busy; please retry shortly.",
+  },
+  "Session is closed": {
+    "zh-Hans": "SSH 会话已断开。",
+    en: "SSH session is closed.",
+  },
+  "Session not found": {
+    "zh-Hans": "未找到对应的 SSH 会话。",
+    en: "SSH session not found.",
+  },
+  "Feature unavailable on this session": {
+    "zh-Hans": "当前会话不支持此功能。",
+    en: "Feature unavailable on this session.",
+  },
+  "SSH tool channel dropped": {
+    "zh-Hans": "SSH 辅助通道已断开。",
+    en: "SSH tool channel dropped.",
+  },
 };
 
 export function formatLocalized(

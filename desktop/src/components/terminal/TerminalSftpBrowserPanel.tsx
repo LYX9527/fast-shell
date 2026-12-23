@@ -71,6 +71,7 @@ export interface TerminalSftpBrowserPanelProps {
   onBatchDownload: (entries: SftpEntry[]) => Promise<void>;
   onPasteRemoteClipboard: (targetDir: string) => Promise<void>;
   onOpenRemoteText: (snap: RemoteTextSnapshot) => void;
+  onRequestOpenRemoteFile?: (remotePath: string) => Promise<void>;
   onOpenExpandedSftp: () => void;
   onToast: (msg: string) => void;
 }
@@ -99,6 +100,7 @@ export const TerminalSftpBrowserPanel: React.FC<
   onBatchDownload,
   onPasteRemoteClipboard,
   onOpenRemoteText,
+  onRequestOpenRemoteFile,
   onOpenExpandedSftp,
   onToast,
 }) => {
@@ -522,6 +524,10 @@ export const TerminalSftpBrowserPanel: React.FC<
                     onDoubleClick={async () => {
                       if (isSymlink || batchMode) return;
                       if (entry.kind === "file" && sshSessionId) {
+                        if (onRequestOpenRemoteFile) {
+                          await onRequestOpenRemoteFile(entry.path);
+                          return;
+                        }
                         try {
                           const snap = await Backend.sftpReadText(
                             sshSessionId,
@@ -529,7 +535,7 @@ export const TerminalSftpBrowserPanel: React.FC<
                           );
                           onOpenRemoteText(snap);
                         } catch (e) {
-                          onToast(String(e));
+                          onToast(t(String(e).replace(/^Error:\s*/i, "").trim()));
                         }
                       }
                     }}
@@ -687,6 +693,7 @@ export const TerminalSftpBrowserPanel: React.FC<
           onOpenMkdir={onOpenMkdir}
           onConfirmDelete={onConfirmDelete}
           onOpenRemoteText={onOpenRemoteText}
+          onRequestOpenRemoteFile={onRequestOpenRemoteFile}
           onToast={onToast}
         />
       )}

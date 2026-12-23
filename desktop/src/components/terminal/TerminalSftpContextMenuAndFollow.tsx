@@ -149,6 +149,7 @@ export const SftpBrowserContextMenu: React.FC<{
   onOpenMkdir: () => void;
   onConfirmDelete: (entries: SftpEntry[]) => void;
   onOpenRemoteText: (snap: RemoteTextSnapshot) => void;
+  onRequestOpenRemoteFile?: (remotePath: string) => Promise<void>;
   onToast: (msg: string) => void;
 }> = ({
   menu,
@@ -165,6 +166,7 @@ export const SftpBrowserContextMenu: React.FC<{
   onOpenMkdir,
   onConfirmDelete,
   onOpenRemoteText,
+  onRequestOpenRemoteFile,
   onToast,
 }) => {
   const { t } = useI18n();
@@ -212,6 +214,10 @@ export const SftpBrowserContextMenu: React.FC<{
                   const target = menu.entry!;
                   onClose();
                   if (!sshSessionId) return;
+                  if (onRequestOpenRemoteFile) {
+                    await onRequestOpenRemoteFile(target.path);
+                    return;
+                  }
                   try {
                     const snap = await Backend.sftpReadText(
                       sshSessionId,
@@ -219,7 +225,7 @@ export const SftpBrowserContextMenu: React.FC<{
                     );
                     onOpenRemoteText(snap);
                   } catch (e) {
-                    onToast(String(e));
+                    onToast(t(String(e).replace(/^Error:\s*/i, "").trim()));
                   }
                 }}
               >

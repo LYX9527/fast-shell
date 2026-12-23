@@ -30,6 +30,7 @@ base64 = "0.22"
 flate2 = "1.0"
 tar = "0.4"
 roxmltree = "0.20"
+encoding_rs = "0.8"
 
 [patch.crates-io]
 russh = { path = "../../build/russh-patched/russh-0.65.4" }

@@ -64,6 +64,7 @@ export interface SftpDualPaneManagerModalProps {
   onUploadEntriesToRemote: (entries: SftpEntry[]) => void;
   onDownloadEntriesToLocal: (entries: SftpEntry[], localTargetDir: string) => void;
   onOpenRemoteText: (snap: RemoteTextSnapshot) => void;
+  onRequestOpenRemoteFile?: (remotePath: string) => Promise<void>;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -85,6 +86,7 @@ export const SftpDualPaneManagerModal: React.FC<SftpDualPaneManagerModalProps> =
   onUploadEntriesToRemote,
   onDownloadEntriesToLocal,
   onOpenRemoteText,
+  onRequestOpenRemoteFile,
   onClose,
   onToast,
 }) => {
@@ -496,6 +498,10 @@ export const SftpDualPaneManagerModal: React.FC<SftpDualPaneManagerModalProps> =
             }
             onDoubleClickFile={async (entry) => {
               if (!sshSessionId) return;
+              if (onRequestOpenRemoteFile) {
+                await onRequestOpenRemoteFile(entry.path);
+                return;
+              }
               try {
                 const snap = await Backend.sftpReadText(
                   sshSessionId,
@@ -503,7 +509,7 @@ export const SftpDualPaneManagerModal: React.FC<SftpDualPaneManagerModalProps> =
                 );
                 onOpenRemoteText(snap);
               } catch (err) {
-                onToast(String(err));
+                onToast(t(String(err).replace(/^Error:\s*/i, "").trim()));
               }
             }}
             onRowPointerDown={(e, entry) =>

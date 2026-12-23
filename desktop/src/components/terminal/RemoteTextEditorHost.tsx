@@ -23,11 +23,15 @@ import {
 
 /* ============================================================================
    Non-Blocking Multi-File Syntax Remote Text Editor (760×540 floating window)
-   Never closes on backdrop click; supports tabs, 24 KiB preview & SHA-256 guard
+   Never closes on backdrop click; supports tabs, 512 KiB preview & SHA-256 guard
    ============================================================================ */
 
-const PREVIEW_LIMIT_BYTES = 24 * 1024;
-const MAX_FULL_FILE_BYTES = 5 * 1024 * 1024;
+const PREVIEW_LIMIT_BYTES = 512 * 1024;
+const MAX_FULL_FILE_BYTES = 10 * 1024 * 1024;
+
+function normalizeBackendError(err: unknown): string {
+  return String(err).replace(/^Error:\s*/i, "").trim();
+}
 
 export interface RemoteEditorTabDoc {
   id: string;
@@ -64,6 +68,7 @@ export function createRemoteEditorTabDoc(params: {
   const shouldPreview = !fullLoad && rawTotal > PREVIEW_LIMIT_BYTES && snap.content.length > PREVIEW_LIMIT_BYTES;
   let initialText = snap.content;
   let loadedBytes = rawTotal;
+  let truncatedByCap = false;
 
   if (shouldPreview) {
     let sliceEnd = PREVIEW_LIMIT_BYTES;
@@ -76,6 +81,7 @@ export function createRemoteEditorTabDoc(params: {
   } else if (snap.content.length > MAX_FULL_FILE_BYTES) {
     initialText = snap.content.slice(0, MAX_FULL_FILE_BYTES);
     loadedBytes = MAX_FULL_FILE_BYTES;
+    truncatedByCap = true;
   }
 
   const language = detectSyntaxLanguage(snap.path, initialText.slice(0, 1024));
@@ -94,7 +100,7 @@ export function createRemoteEditorTabDoc(params: {
     lineEnding: (snap.lineEnding || "LF").toUpperCase(),
     totalBytes: rawTotal,
     loadedBytes,
-    hasMore: shouldPreview,
+    hasMore: shouldPreview || truncatedByCap,
     language,
     cursorLine: 1,
     cursorCol: 1,
@@ -182,11 +188,12 @@ export const RemoteTextEditorHost: React.FC<RemoteTextEditorHostProps> = ({
       });
       onToast(t("远端文件已保存"));
     } catch (err) {
+      const msg = t(normalizeBackendError(err));
       onUpdateDoc(doc.id, {
         saving: false,
-        error: String(err),
+        error: msg,
       });
-      onToast(String(err));
+      onToast(msg);
     }
   };
 
@@ -211,11 +218,12 @@ export const RemoteTextEditorHost: React.FC<RemoteTextEditorHostProps> = ({
         reloading: false,
       });
     } catch (err) {
+      const msg = t(normalizeBackendError(err));
       onUpdateDoc(doc.id, {
         reloading: false,
-        error: String(err),
+        error: msg,
       });
-      onToast(String(err));
+      onToast(msg);
     }
   };
 

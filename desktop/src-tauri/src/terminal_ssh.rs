@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -1020,35 +1020,76 @@ impl TerminalManager {
         operation: i32,
         path: String,
         other: String,
-        file: Option<fs::File>,
+        mut file: Option<fs::File>,
     ) -> Result<Vec<u8>, String> {
-        let id = self.next_tool_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.tool_waiters
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert((session, id), tx);
-        if let Err(prob) = self.engine.ssh_tool(
-            session,
-            SshTool {
-                id,
-                operation,
-                path,
-                other,
-                file,
-            },
-        ) {
+        let should_wait_lane = !matches!(operation, 0 | 8);
+        let deadline = Instant::now() + Duration::from_secs(30);
+
+        let id = loop {
+            let candidate_id = self.next_tool_id.fetch_add(1, Ordering::Relaxed);
+            let (tx, rx) = oneshot::channel();
             self.tool_waiters
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(&(session, id));
-            return Err(format_problem(prob));
-        }
-        let (status, bytes) = rx.await.map_err(|_| "SSH tool channel dropped".to_string())?;
-        if status != 0 {
-            return Err(format_sftp_status(status));
-        }
-        Ok(bytes)
+                .insert((session, candidate_id), tx);
+
+            let file_for_attempt = match file.as_ref() {
+                Some(f) => match f.try_clone() {
+                    Ok(cloned) => Some(cloned),
+                    Err(e) => {
+                        self.tool_waiters
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner())
+                            .remove(&(session, candidate_id));
+                        return Err(format!("Local file handle error: {e}"));
+                    }
+                },
+                None => None,
+            };
+
+            match self.engine.ssh_tool(
+                session,
+                SshTool {
+                    id: candidate_id,
+                    operation,
+                    path: path.clone(),
+                    other: other.clone(),
+                    file: file_for_attempt,
+                },
+            ) {
+                Ok(()) => {
+                    // Release our caller handle immediately so only the engine owns an open OS handle.
+                    // On Windows, this guarantees zero open handles remain once rx.await resolves.
+                    drop(file.take());
+                    let (status, bytes) = rx
+                        .await
+                        .map_err(|_| "SSH tool channel dropped".to_string())?;
+                    if status != 0 {
+                        return Err(format_sftp_status(status));
+                    }
+                    return Ok(bytes);
+                }
+                Err(Problem::Busy | Problem::Limit)
+                    if should_wait_lane && Instant::now() < deadline =>
+                {
+                    self.tool_waiters
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&(session, candidate_id));
+                    drop(rx);
+                    tokio::time::sleep(Duration::from_millis(65)).await;
+                }
+                Err(prob) => {
+                    self.tool_waiters
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&(session, candidate_id));
+                    return Err(format_problem(prob));
+                }
+            }
+        };
+        #[allow(unreachable_code)]
+        Err(format!("Unreachable tool state {id}"))
     }
 
     pub fn cancel_active_tools(&self, session: SessionId) -> usize {
@@ -1075,7 +1116,12 @@ impl TerminalManager {
         cursor: Option<String>,
     ) -> Result<SftpDirListing, String> {
         let cur = cursor.unwrap_or_default();
-        let (raw, paged) = match self.run_ssh_tool(session, 9, path.clone(), cur, None).await {
+        let op9_path = if cur.is_empty() {
+            path.clone()
+        } else {
+            String::new()
+        };
+        let (raw, paged) = match self.run_ssh_tool(session, 9, op9_path, cur, None).await {
             Ok(bytes) => (bytes, true),
             Err(_) => (
                 self.run_ssh_tool(session, 1, path, String::new(), None).await?,
@@ -1159,50 +1205,79 @@ impl TerminalManager {
     }
 
     pub async fn sftp_read_text(&self, session: SessionId, remote_path: String) -> Result<RemoteTextSnapshot, String> {
-        // Probe 64 KiB prefix via opcode 10 first to block binary files before full download
-        if let Ok(prefix) = self
-            .run_ssh_tool(session, 10, remote_path.clone(), String::new(), None)
-            .await
+        const MAX_REMOTE_EDIT_BYTES: u64 = 10 * 1024 * 1024;
+        let clean_path = normalize_remote_edit_path(&remote_path)?;
+
+        // Step 1: Probe first 64 KiB via opcode 10 into a local temp file to block binary files early.
+        let probe_path = std::env::temp_dir().join(format!("fastshell-probe-{}.tmp", rand_nonce()));
         {
+            let probe_file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .read(true)
+                .write(true)
+                .open(&probe_path)
+                .map_err(|e| format!("Local file I/O error: {e}"))?;
+            let probe_res = self
+                .run_ssh_tool(session, 10, clean_path.clone(), String::new(), Some(probe_file))
+                .await;
+            let prefix = fs::read(&probe_path).unwrap_or_default();
+            let _ = fs::remove_file(&probe_path);
+            probe_res?;
             if is_binary_prefix(&prefix) {
                 return Err("Binary file detected; cannot open in remote text editor".into());
             }
         }
 
+        // Step 2: Stream-download the full remote file via opcode 4 (mode "") into a private temp file.
         let tmp_path = std::env::temp_dir().join(format!("fastshell-edit-{}.tmp", rand_nonce()));
-        let file = fs::OpenOptions::new()
+        let dl_file = fs::OpenOptions::new()
             .create(true)
             .truncate(true)
             .read(true)
             .write(true)
             .open(&tmp_path)
-            .map_err(|e| e.to_string())?;
-        let res = self
-            .run_ssh_tool(session, 4, remote_path.clone(), "snapshot-v1".into(), Some(file))
-            .await;
-        let _ = fs::remove_file(&tmp_path);
-        let raw = res?;
-        if raw.len() < 65 || raw[64] != b'\n' {
-            return Err("Malformed remote file snapshot".to_string());
+            .map_err(|e| format!("Local file I/O error: {e}"))?;
+        if let Err(err) = self
+            .run_ssh_tool(session, 4, clean_path.clone(), String::new(), Some(dl_file))
+            .await
+        {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
         }
-        let digest = String::from_utf8_lossy(&raw[..64]).into_owned();
-        let file_bytes = &raw[65..];
+
+        let file_len = fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
+        if file_len > MAX_REMOTE_EDIT_BYTES {
+            let _ = fs::remove_file(&tmp_path);
+            return Err("Remote file exceeds 10 MB; please download to edit locally".into());
+        }
+
+        let file_bytes = match fs::read(&tmp_path) {
+            Ok(bytes) => {
+                let _ = fs::remove_file(&tmp_path);
+                bytes
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("Local file I/O error: {e}"));
+            }
+        };
+
         if is_binary_prefix(&file_bytes[..file_bytes.len().min(65536)]) {
             return Err("Binary file detected; cannot open in remote text editor".into());
         }
-        let (decoded, encoding) = decode_remote_text_bytes(file_bytes)?;
-        let line_ending = if decoded.contains("\r\n") {
-            "CRLF".to_string()
-        } else {
-            "LF".to_string()
-        };
+
+        // Step 3: Compute exact 64-char lowercase hex SHA-256 baseline matching replace_edited (opcode 11).
+        let digest = sha256_lower_hex(&file_bytes);
+        let (decoded, encoding) = decode_remote_text_bytes(&file_bytes)?;
+        let line_ending = detect_strict_line_ending(&decoded);
         let normalized = if line_ending == "CRLF" {
             decoded.replace("\r\n", "\n")
         } else {
             decoded
         };
         Ok(RemoteTextSnapshot {
-            path: remote_path,
+            path: clean_path,
             digest,
             content: normalized,
             encoding,
@@ -1220,12 +1295,18 @@ impl TerminalManager {
         encoding: Option<String>,
         line_ending: Option<String>,
     ) -> Result<String, String> {
+        let clean_path = normalize_remote_edit_path(&remote_path)?;
         let with_le = if line_ending.as_deref() == Some("CRLF") {
             content.replace("\r\n", "\n").replace('\n', "\r\n")
         } else {
-            content
+            content.replace("\r\n", "\n")
         };
-        let wire_bytes = encode_remote_text_bytes(&with_le, encoding.as_deref().unwrap_or("UTF-8"));
+        let wire_bytes = encode_remote_text_bytes(&with_le, encoding.as_deref().unwrap_or("UTF-8"))?;
+        let new_digest = sha256_lower_hex(&wire_bytes);
+        if new_digest == expected_digest {
+            return Ok(new_digest);
+        }
+
         let tmp_path = std::env::temp_dir().join(format!("fastshell-save-{}.tmp", rand_nonce()));
         {
             let mut f = fs::OpenOptions::new()
@@ -1233,23 +1314,22 @@ impl TerminalManager {
                 .truncate(true)
                 .write(true)
                 .open(&tmp_path)
-                .map_err(|e| e.to_string())?;
-            f.write_all(&wire_bytes).map_err(|e| e.to_string())?;
-            f.flush().map_err(|e| e.to_string())?;
+                .map_err(|e| format!("Local file I/O error: {e}"))?;
+            f.write_all(&wire_bytes)
+                .map_err(|e| format!("Local file I/O error: {e}"))?;
+            f.flush()
+                .map_err(|e| format!("Local file I/O error: {e}"))?;
         }
-        let file = fs::File::open(&tmp_path).map_err(|e| e.to_string())?;
+        let file = fs::File::open(&tmp_path).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("Local file I/O error: {e}")
+        })?;
         let res = self
-            .run_ssh_tool(session, 11, remote_path, expected_digest, Some(file))
+            .run_ssh_tool(session, 11, clean_path, expected_digest, Some(file))
             .await;
         let _ = fs::remove_file(&tmp_path);
         res?;
-        use sha2::{Digest, Sha256};
-        let new_digest = Sha256::digest(&wire_bytes);
-        let mut hex = String::with_capacity(64);
-        for b in new_digest {
-            hex.push_str(&format!("{b:02x}"));
-        }
-        Ok(hex)
+        Ok(new_digest)
     }
 
     pub async fn sftp_mkdir(&self, session: SessionId, remote_path: String) -> Result<(), String> {
@@ -1863,6 +1943,51 @@ fn is_binary_prefix(bytes: &[u8]) -> bool {
     bad_ctrl * 20 > bytes.len().min(8192)
 }
 
+fn normalize_remote_edit_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('/') || trimmed.contains('\\') || trimmed.chars().any(char::is_control) {
+        return Err("Invalid remote file path".into());
+    }
+    let parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() || parts.iter().any(|p| matches!(*p, "." | "..")) {
+        return Err("Invalid remote file path".into());
+    }
+    Ok(format!("/{}", parts.join("/")))
+}
+
+fn sha256_lower_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn detect_strict_line_ending(decoded: &str) -> String {
+    let bytes = decoded.as_bytes();
+    let mut crlf = 0usize;
+    let mut lf_only = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            if i > 0 && bytes[i - 1] == b'\r' {
+                crlf += 1;
+            } else {
+                lf_only += 1;
+            }
+        }
+        i += 1;
+    }
+    if crlf > 0 && lf_only == 0 {
+        "CRLF".to_string()
+    } else {
+        "LF".to_string()
+    }
+}
+
 fn decode_remote_text_bytes(bytes: &[u8]) -> Result<(String, String), String> {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         if let Ok(s) = std::str::from_utf8(rest) {
@@ -1894,37 +2019,70 @@ fn decode_remote_text_bytes(bytes: &[u8]) -> Result<(String, String), String> {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return Ok((s.to_owned(), "UTF-8".into()));
     }
-    // Lossless ISO-8859-1 / Latin-1 fallback for legacy single-byte config files
+
+    // Try lossless legacy encodings (matching macOS SFTPTextCodec: GB18030, Big5, Shift_JIS, Windows-1252)
+    let candidates: &[(&encoding_rs::Encoding, &str)] = &[
+        (encoding_rs::GB18030, "GB18030"),
+        (encoding_rs::BIG5, "Big5"),
+        (encoding_rs::SHIFT_JIS, "Shift_JIS"),
+        (encoding_rs::WINDOWS_1252, "Windows-1252"),
+    ];
+    for &(enc, label) in candidates {
+        if let Some(decoded) = enc.decode_without_bom_handling_and_without_replacement(bytes) {
+            let (reencoded, _, had_unmappable) = enc.encode(&decoded);
+            if !had_unmappable && reencoded.as_ref() == bytes {
+                return Ok((decoded.into_owned(), label.to_string()));
+            }
+        }
+    }
+
+    // Lossless ISO-8859-1 / Latin-1 fallback for single-byte legacy config files
     let latin1: String = bytes.iter().map(|&b| char::from(b)).collect();
     Ok((latin1, "ISO-8859-1".into()))
 }
 
-fn encode_remote_text_bytes(text: &str, encoding: &str) -> Vec<u8> {
+fn encode_remote_text_bytes(text: &str, encoding: &str) -> Result<Vec<u8>, String> {
     match encoding {
         "UTF-8 (BOM)" => {
             let mut out = Vec::with_capacity(3 + text.len());
             out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
             out.extend_from_slice(text.as_bytes());
-            out
+            Ok(out)
         }
         "UTF-16LE" => {
             let mut out = vec![0xFF, 0xFE];
             for u in text.encode_utf16() {
                 out.extend_from_slice(&u.to_le_bytes());
             }
-            out
+            Ok(out)
         }
         "UTF-16BE" => {
             let mut out = vec![0xFE, 0xFF];
             for u in text.encode_utf16() {
                 out.extend_from_slice(&u.to_be_bytes());
             }
-            out
+            Ok(out)
         }
-        "ISO-8859-1" if text.chars().all(|c| (c as u32) <= 0xFF) => {
-            text.chars().map(|c| c as u8).collect()
+        "GB18030" | "Big5" | "Shift_JIS" | "Windows-1252" => {
+            let enc = match encoding {
+                "GB18030" => encoding_rs::GB18030,
+                "Big5" => encoding_rs::BIG5,
+                "Shift_JIS" => encoding_rs::SHIFT_JIS,
+                _ => encoding_rs::WINDOWS_1252,
+            };
+            let (encoded, _, had_unmappable) = enc.encode(text);
+            if had_unmappable {
+                return Err("Edited text contains characters incompatible with original file encoding".into());
+            }
+            Ok(encoded.into_owned())
         }
-        _ => text.as_bytes().to_vec(),
+        "ISO-8859-1" => {
+            if !text.chars().all(|c| (c as u32) <= 0xFF) {
+                return Err("Edited text contains characters incompatible with original file encoding".into());
+            }
+            Ok(text.chars().map(|c| c as u8).collect())
+        }
+        _ => Ok(text.as_bytes().to_vec()),
     }
 }
 
@@ -2047,9 +2205,12 @@ fn format_sftp_status(code: i32) -> String {
     }
 }
 
-fn rand_nonce() -> u128 {
-    std::time::SystemTime::now()
+fn rand_nonce() -> String {
+    static NEXT_NONCE: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT_NONCE.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
-        .unwrap_or(0)
+        .unwrap_or(0);
+    format!("{}-{nanos}-{seq}", std::process::id())
 }

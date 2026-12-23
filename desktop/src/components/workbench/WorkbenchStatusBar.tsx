@@ -531,20 +531,21 @@ const ClampedContextMenu: React.FC<{
 };
 
 const WorkbenchCapsuleToast: React.FC<{ text: string }> = ({ text }) => {
-  const lower = text.toLowerCase();
+  const { t } = useI18n();
+  const cleaned = text.replace(/^Error:\s*/i, "").trim();
+  const display = t(cleaned);
+  const probe = `${cleaned} ${display}`.toLowerCase();
   const isErr =
-    text.includes("失败") ||
-    text.includes("错误") ||
-    text.includes("拒绝") ||
-    lower.includes("error") ||
-    lower.includes("fail");
+    /失败|错误|拒绝|超时|不存在|已存在|冲突|无法|不能|不支持|二进制|超过|上限|无效|异常|断开|未提供|繁忙/.test(
+      display
+    ) ||
+    /\b(error|fail|failed|denied|refused|timeout|timed out|conflict|invalid|malformed|binary|cannot|unable|exceed|exceeds|unavailable|busy|closed|not found|incompatible|dropped)\b/.test(
+      probe
+    );
   const isClip =
-    text.includes("复制") ||
-    text.includes("粘贴") ||
-    text.includes("剪贴板") ||
-    lower.includes("cop") ||
-    lower.includes("past") ||
-    lower.includes("clipboard");
+    !isErr &&
+    (/复制|粘贴|剪贴板/.test(display) ||
+      /\b(copy|copied|paste|pasted|clipboard)\b/.test(probe));
 
   return (
     <div className={`fs-toast ${isErr ? "is-error" : ""}`} role="status">
@@ -555,7 +556,7 @@ const WorkbenchCapsuleToast: React.FC<{ text: string }> = ({ text }) => {
       ) : (
         <CheckCircle2 size={12} color="var(--fs-good)" />
       )}
-      <span>{text}</span>
+      <span>{display}</span>
     </div>
   );
 };

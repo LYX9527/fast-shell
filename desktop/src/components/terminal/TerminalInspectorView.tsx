@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   open as openFileDialog,
   save as saveFileDialog,
@@ -132,6 +132,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
   const [selectedEntry, setSelectedEntry] = useState<SftpEntry | null>(null);
   const [editorDocs, setEditorDocs] = useState<RemoteEditorTabDoc[]>([]);
   const [activeEditorId, setActiveEditorId] = useState<string | null>(null);
+  const openingRemotePathsRef = useRef<Set<string>>(new Set());
   const [nameEditModal, setNameEditModal] =
     useState<SftpNameEditModalState | null>(null);
   const [goToPathModal, setGoToPathModal] = useState<string | null>(null);
@@ -391,6 +392,30 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
     setActiveEditorId(docId);
   };
 
+  const handleRequestOpenRemoteFile = async (remotePath: string) => {
+    if (!sshSessionId) return;
+    const docId = `${sshSessionId}::${remotePath}`;
+    if (editorDocs.some((d) => d.id === docId)) {
+      setActiveEditorId(docId);
+      return;
+    }
+    if (openingRemotePathsRef.current.has(docId)) {
+      return;
+    }
+    openingRemotePathsRef.current.add(docId);
+    setSftpLoading(true);
+    try {
+      const snap = await Backend.sftpReadText(sshSessionId, remotePath);
+      handleOpenRemoteText(snap);
+    } catch (err) {
+      const raw = String(err).replace(/^Error:\s*/i, "").trim();
+      onToast(t(raw));
+    } finally {
+      openingRemotePathsRef.current.delete(docId);
+      setSftpLoading(false);
+    }
+  };
+
   return (
     <div
       style={{
@@ -505,6 +530,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
           onBatchDownload={handleBatchDownloadPicker}
           onPasteRemoteClipboard={handlePasteRemoteClipboard}
           onOpenRemoteText={handleOpenRemoteText}
+          onRequestOpenRemoteFile={handleRequestOpenRemoteFile}
           onOpenExpandedSftp={() => {
             setExpandedSftp(true);
             void Backend.listLocalDir()
@@ -539,6 +565,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
         onUploadEntriesToRemote={enqueueUploadEntries}
         onDownloadEntriesToLocal={enqueueDownloadEntriesToLocalDir}
         onOpenRemoteText={handleOpenRemoteText}
+        onRequestOpenRemoteFile={handleRequestOpenRemoteFile}
         onClose={() => setExpandedSftp(false)}
         onToast={onToast}
       />

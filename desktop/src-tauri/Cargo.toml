@@ -1,6 +1,6 @@
 [package]
 name = "fastshell-desktop"
-version = "0.10.15"
+version = "1.0.0"
 description = "FastShell Cross-Platform Workbench (Windows & macOS)"
 authors = ["FastShell"]
 edition = "2021"

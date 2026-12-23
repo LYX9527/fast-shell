@@ -260,7 +260,7 @@ export function buildAutomaticHeaders(
 ): [string, string][] {
   const out: [string, string][] = [
     ["Host", t("从请求地址计算")],
-    ["User-Agent", "FastShell/0.10.15"],
+    ["User-Agent", "FastShell/1.0.0"],
     ["Accept", "*/*"],
     ["Accept-Encoding", "gzip, deflate, br"],
     ["Connection", "keep-alive"],

@@ -17,7 +17,7 @@ mkdir -p "$cache_dir"
 read_app_version() {
     local ver=""
     ver="$(grep -m1 'MARKETING_VERSION = ' "$root/app/FastShell.xcodeproj/project.pbxproj" 2>/dev/null | sed -E 's/.*MARKETING_VERSION = ([0-9.]+);.*/\1/' || true)"
-    printf '%s' "${ver:-0.10.15}"
+    printf '%s' "${ver:-1.0.0}"
 }
 
 sha256_file() {

@@ -237,16 +237,24 @@ actor JDBCDriverStore {
             .appendingPathComponent("com.fastshell.workbench", isDirectory: true)
     }
 
+    static var currentMacAssetTag: String {
+        #if arch(x86_64)
+        "macos-x86_64"
+        #else
+        "macos-arm64"
+        #endif
+    }
+
     static func appVersion() -> String {
         if let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
            !ver.trimmingCharacters(in: .whitespaces).isEmpty {
             return ver
         }
-        return "0.10.15"
+        return "1.0.0"
     }
 
     static func pluginReleaseURLs(for plugin: NativePluginID, version: String = appVersion()) -> [URL] {
-        let filename = "FastShell-Plugin-\(plugin.rawValue)-\(version)-macos-arm64.tar.gz"
+        let filename = "FastShell-Plugin-\(plugin.rawValue)-\(version)-\(currentMacAssetTag).tar.gz"
         var urls: [URL] = []
         if let customBase = ProcessInfo.processInfo.environment["FASTSHELL_PLUGIN_BASE_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !customBase.isEmpty,

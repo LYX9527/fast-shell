@@ -10,13 +10,21 @@ dir="$(cd "$(dirname "$2")" && pwd)"
 out="$dir/$(basename "$2")"
 scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [[ ! -e "$out" && ! -L "$out" ]] || { printf 'Refusing to overwrite %s\n' "$out" >&2; exit 2; }
+expected_arch="${FASTSHELL_TARGET_ARCH:-}"
+if [[ -z "$expected_arch" ]]; then
+    if [[ "$out" == *-macos-x86_64.dmg || "$out" == *-x86_64.dmg ]]; then
+        expected_arch="x86_64"
+    else
+        expected_arch="arm64"
+    fi
+fi
 validate() {
     local helper="$1/Contents/Helpers/mosh-client"
-    /bin/bash "$scripts/build-mosh-macos.sh" --verify-client "$helper" || return 1
+    /bin/bash "$scripts/build-mosh-macos.sh" --verify-client "$helper" "$expected_arch" || return 1
     codesign --verify --strict "$helper" || return 1
     codesign --verify --strict --deep --verbose=2 "$1" || return 1
-    [[ $(lipo -archs "$1/Contents/MacOS/FastShell") == arm64 ]] \
-        || { printf '%s\n' 'The app must target arm64 only' >&2; return 1; }
+    [[ $(lipo -archs "$1/Contents/MacOS/FastShell") == "$expected_arch" ]] \
+        || { printf 'The app must target %s only\n' "$expected_arch" >&2; return 1; }
     [[ $(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$1/Contents/Info.plist") == 14.0 ]] \
         || { printf '%s\n' 'The app must declare macOS 14.0 as its minimum version' >&2; return 1; }
 }

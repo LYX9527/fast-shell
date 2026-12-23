@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="wfTitleZh wfDescZh">
+  <title id="wfTitleZh">FastShell 同窗全链路排障工作流</title>
+  <desc id="wfDescZh">四大核心工作台在同一窗口内通过 TraceID 与自动 SSH 隧道无缝串联。</desc>
+  <defs>
+    <linearGradient id="wfBg" x1="0" y1="0" x2="1200" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#141324"/>
+      <stop offset="1" stop-color="#121b2c"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="360" rx="20" fill="url(#wfBg)" stroke="#3b3657" stroke-width="1.2"/>
+
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <text x="40" y="40" fill="#f7f4ff" font-size="20" font-weight="800">四大核心场景同窗联动 — 告别 5 个软件来回切窗口对 Request ID</text>
+    <text x="40" y="63" fill="#a59ec2" font-size="12.5">左右分屏或 2×2 四宫格自由组合，共享同一套 SSH 跳板隧道、加密凭据库与跨窗格右键直达检索</text>
+
+    <!-- 4 Feature Cards -->
+    <g transform="translate(40, 86)">
+      <!-- Card 1 -->
+      <rect x="0" y="0" width="265" height="242" rx="14" fill="#1b192e" stroke="#5d5086"/>
+      <rect x="18" y="18" width="42" height="24" rx="7" fill="#362c57"/>
+      <text x="39" y="34" fill="#e5d2ff" font-size="11.5" font-weight="800" text-anchor="middle">01</text>
+      <text x="70" y="35" fill="#f6f1ff" font-size="15.5" font-weight="700">终端 · SFTP · 远程桌面</text>
+      <line x1="18" y1="54" x2="247" y2="54" stroke="#332e4d"/>
+      <text x="18" y="78" fill="#cfc9e8" font-size="12">• 本地 Shell 与最多三跳 SSH 跳板</text>
+      <text x="18" y="102" fill="#cfc9e8" font-size="12">• 1Password / SSH Agent / PKI / OTP</text>
+      <text x="18" y="126" fill="#cfc9e8" font-size="12">• 双栏拖放 SFTP + 目录自动跟随</text>
+      <text x="18" y="150" fill="#cfc9e8" font-size="12">• 14 语言高亮远端配置无损编辑</text>
+      <text x="18" y="174" fill="#cfc9e8" font-size="12">• 实时网卡 ↑/↓ 监控与 Docker 日志</text>
+      <text x="18" y="198" fill="#93efe3" font-size="12" font-weight="600">• 内置 RDP / VNC / Mosh / 串口</text>
+      <text x="18" y="224" fill="#8b84aa" font-size="11">支持会话录制回放与多机广播输入</text>
+
+      <!-- Card 2 -->
+      <rect x="285" y="0" width="265" height="242" rx="14" fill="#1a1d32" stroke="#536b96"/>
+      <rect x="303" y="18" width="42" height="24" rx="7" fill="#253a59"/>
+      <text x="324" y="34" fill="#b7deff" font-size="11.5" font-weight="800" text-anchor="middle">02</text>
+      <text x="355" y="35" fill="#f3f8ff" font-size="15.5" font-weight="700">九大 SQL · 五大向量库</text>
+      <line x1="303" y1="54" x2="532" y2="54" stroke="#303b56"/>
+      <text x="303" y="78" fill="#cddbf0" font-size="12">• PG / MySQL / MariaDB / SQLite</text>
+      <text x="303" y="102" fill="#cddbf0" font-size="12">• SQL Server / Oracle / ClickHouse</text>
+      <text x="303" y="126" fill="#cddbf0" font-size="12">• 国产达梦 DM8 / 人大金仓直连</text>
+      <text x="303" y="150" fill="#cddbf0" font-size="12">• 框选统一批量改值 · 多行 TSV 粘贴</text>
+      <text x="303" y="174" fill="#cddbf0" font-size="12">• 库/表可视化设计 · 数据库用户管理</text>
+      <text x="303" y="198" fill="#93efe3" font-size="12" font-weight="600">• Milvus / Qdrant / Weaviate / ES</text>
+      <text x="303" y="224" fill="#889ab8" font-size="11">内置 610px AI 数据库助手与补全</text>
+
+      <!-- Card 3 -->
+      <rect x="570" y="0" width="265" height="242" rx="14" fill="#192130" stroke="#48797f"/>
+      <rect x="588" y="18" width="42" height="24" rx="7" fill="#1e4246"/>
+      <text x="609" y="34" fill="#92efe3" font-size="11.5" font-weight="800" text-anchor="middle">03</text>
+      <text x="640" y="35" fill="#effcfb" font-size="15.5" font-weight="700">Kafka · Redis · MQTT</text>
+      <line x1="588" y1="54" x2="817" y2="54" stroke="#2c464e"/>
+      <text x="588" y="78" fill="#cae6e6" font-size="12">• Kafka Broker / 主题分区 / Lag 诊断</text>
+      <text x="588" y="102" fill="#cae6e6" font-size="12">• 按时间戳或 Offset 无损预览消息</text>
+      <text x="588" y="126" fill="#cae6e6" font-size="12">• 不加入消费组、绝不污染线上位点</text>
+      <text x="588" y="150" fill="#cae6e6" font-size="12">• Redis 模式扫描 / 五大数据结构编辑</text>
+      <text x="588" y="174" fill="#cae6e6" font-size="12">• Redis TTL 管理与交互命令控制台</text>
+      <text x="588" y="198" fill="#93efe3" font-size="12" font-weight="600">• MQTT 3.1–5.0 QoS 0–2 订阅发布</text>
+      <text x="588" y="224" fill="#82a6ab" font-size="11">全系支持一键自动桥接 SSH 隧道</text>
+
+      <!-- Card 4 -->
+      <rect x="855" y="0" width="265" height="242" rx="14" fill="#201a30" stroke="#75558f"/>
+      <rect x="873" y="18" width="42" height="24" rx="7" fill="#412c54"/>
+      <text x="894" y="34" fill="#f0c7ff" font-size="11.5" font-weight="800" text-anchor="middle">04</text>
+      <text x="925" y="35" fill="#fbf2ff" font-size="15.5" font-weight="700">API 联调 · 同窗追踪</text>
+      <line x1="873" y1="54" x2="1102" y2="54" stroke="#3c2d4f"/>
+      <text x="873" y="78" fill="#dfd0ec" font-size="12">• HTTP(S) / GraphQL / Multipart</text>
+      <text x="873" y="102" fill="#dfd0ec" font-size="12">• OAuth 2.0 PKCE / Bearer / Basic</text>
+      <text x="873" y="126" fill="#dfd0ec" font-size="12">• 64 位大整数无损 JSON 高亮折叠</text>
+      <text x="873" y="150" fill="#dfd0ec" font-size="12">• WebSocket 与 SSE 实时事件流</text>
+      <text x="873" y="174" fill="#dfd0ec" font-size="12">• cURL / PowerShell / Postman 导入</text>
+      <text x="873" y="198" fill="#93efe3" font-size="12" font-weight="600">• 选中单号右键直达 SQL / Redis</text>
+      <text x="873" y="224" fill="#9f8cb3" font-size="11">支持环境变量提取与集合顺序运行</text>
+    </g>
+  </g>
+</svg>

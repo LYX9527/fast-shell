@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="470" viewBox="0 0 1200 470" role="img" aria-labelledby="archTitleZh archDescZh">
+  <title id="archTitleZh">FastShell v1.0.0 跨平台纯原生技术架构图</title>
+  <desc id="archDescZh">展示 macOS Swift 6 / AppKit 与 Windows Tauri v2 / WebView2 宿主、共享 Rust 核心引擎、内置零依赖驱动以及按需加载的 Go 纯原生 .fsplugin 进程隔离架构。</desc>
+  <defs>
+    <linearGradient id="archBg" x1="0" y1="0" x2="1200" y2="470" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#141325"/>
+      <stop offset="1" stop-color="#111a2b"/>
+    </linearGradient>
+    <linearGradient id="layerMac" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#292246"/>
+      <stop offset="1" stop-color="#22203b"/>
+    </linearGradient>
+    <linearGradient id="layerWin" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1c2a3f"/>
+      <stop offset="1" stop-color="#1a2436"/>
+    </linearGradient>
+    <linearGradient id="layerRust" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2c223e"/>
+      <stop offset="0.5" stop-color="#232942"/>
+      <stop offset="1" stop-color="#1d2f3c"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="470" rx="20" fill="url(#archBg)" stroke="#3d385a" stroke-width="1.2"/>
+
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <!-- Header -->
+    <text x="40" y="42" fill="#f7f4ff" font-size="22" font-weight="800">FastShell v1.0.0 纯原生分层技术架构（零 JVM · 四端同核）</text>
+    <text x="40" y="66" fill="#a7a0c4" font-size="13">双平台原生 UI 宿主 + 共享 Rust 安全传输核心 + 进程级隔离的按需原生数据插件（.fsplugin）</text>
+
+    <!-- LAYER 1: Dual Native UI Hosts -->
+    <g transform="translate(40, 88)">
+      <!-- macOS Host -->
+      <rect x="0" y="0" width="546" height="96" rx="14" fill="url(#layerMac)" stroke="#6f5c9c" stroke-width="1.2"/>
+      <rect x="18" y="14" width="136" height="22" rx="11" fill="#3a2f5f"/>
+      <text x="86" y="29" fill="#e8d8ff" font-size="11" font-weight="700" text-anchor="middle">macOS 原生宿主</text>
+      <text x="166" y="29" fill="#cbbef0" font-size="11.5" font-weight="600">Apple Silicon (arm64)  ·  Intel (x86_64)</text>
+      <text x="18" y="56" fill="#f6f2ff" font-size="14.5" font-weight="700">Swift 6  +  SwiftUI / AppKit  +  SwiftTerm  +  WorkbenchKit</text>
+      <text x="18" y="78" fill="#afa7cc" font-size="12">Core Animation 浅深色动态外观 · C ABI 静态链接 libfastshell_core.a &amp; libfastshell_rdp.a</text>
+
+      <!-- Windows Host -->
+      <rect x="574" y="0" width="546" height="96" rx="14" fill="url(#layerWin)" stroke="#4d7899" stroke-width="1.2"/>
+      <rect x="592" y="14" width="144" height="22" rx="11" fill="#233d54"/>
+      <text x="664" y="29" fill="#b8f2ea" font-size="11" font-weight="700" text-anchor="middle">Windows 原生宿主</text>
+      <text x="748" y="29" fill="#b5d9ec" font-size="11.5" font-weight="600">x64 (x86_64-msvc)  ·  ARM64 (aarch64-msvc)</text>
+      <text x="592" y="56" fill="#f2fbff" font-size="14.5" font-weight="700">Tauri v2 (Rust Host)  +  React 18 / TypeScript  +  WebView2</text>
+      <text x="592" y="78" fill="#a5c0d4" font-size="12">自研无边框一体化顶栏 · 1:1 界面与快捷键还原 · 原生集成 fastshell-engine &amp; fastshell_rdp.dll</text>
+    </g>
+
+    <!-- Connector Arrows L1 -> L2 -->
+    <g stroke="#7d6eb0" stroke-width="1.4" fill="none" stroke-dasharray="4 3">
+      <path d="M313 184v20"/>
+      <path d="M847 184v20"/>
+    </g>
+
+    <!-- LAYER 2: Shared Rust Core Engine -->
+    <g transform="translate(40, 204)">
+      <rect x="0" y="0" width="1120" height="106" rx="14" fill="url(#layerRust)" stroke="#7c6aa8" stroke-width="1.3"/>
+      <rect x="18" y="14" width="196" height="22" rx="11" fill="#3b2e58"/>
+      <text x="116" y="29" fill="#ebd9ff" font-size="11" font-weight="700" text-anchor="middle">共享 Rust 核心层 (core/ · Rust 1.100)</text>
+      <text x="228" y="29" fill="#95efe3" font-size="11.5" font-weight="600">零 GC · 内存安全 · 统一跨平台终端、加密隧道与远程桌面协议栈</text>
+
+      <!-- 5 Rust Core Modules -->
+      <g transform="translate(18, 46)" font-size="11.5">
+        <rect x="0" y="0" width="208" height="46" rx="8" fill="#181728" stroke="#4c446e"/>
+        <text x="12" y="19" fill="#e5d4ff" font-weight="700">russh 0.65 (Rekey 审计补丁)</text>
+        <text x="12" y="36" fill="#a8a0c6" font-size="10.5">三跳跳板 · Agent / PKI / OTP · -L/-R/-D</text>
+
+        <rect x="219" y="0" width="208" height="46" rx="8" fill="#181728" stroke="#4c446e"/>
+        <text x="231" y="19" fill="#93efe3" font-weight="700">SFTP v3 原子传输与编辑引擎</text>
+        <text x="231" y="36" fill="#a8a0c6" font-size="10.5">并行窗口分块 · SHA-256 乐观锁保存</text>
+
+        <rect x="438" y="0" width="208" height="46" rx="8" fill="#181728" stroke="#4c446e"/>
+        <text x="450" y="19" fill="#cde0ff" font-weight="700">POSIX PTY / Windows ConPTY</text>
+        <text x="450" y="36" fill="#a8a0c6" font-size="10.5">OSC 7 目录跟随 · 录制回放 · 广播输入</text>
+
+        <rect x="657" y="0" width="208" height="46" rx="8" fill="#181728" stroke="#4c446e"/>
+        <text x="669" y="19" fill="#f2c694" font-weight="700">IronRDP 嵌入式远程桌面</text>
+        <text x="669" y="36" fill="#a8a0c6" font-size="10.5">NLA 认证 · 4K 动态重激活 · 剪贴板同步</text>
+
+        <rect x="876" y="0" width="208" height="46" rx="8" fill="#181728" stroke="#4c446e"/>
+        <text x="888" y="19" fill="#f5a9c1" font-weight="700">系统级加密凭据保险库</text>
+        <text x="888" y="36" fill="#a8a0c6" font-size="10.5">macOS Keychain · Windows Credential</text>
+      </g>
+    </g>
+
+    <!-- Connector Arrows L2 -> L3 -->
+    <g stroke="#64839e" stroke-width="1.4" fill="none" stroke-dasharray="4 3">
+      <path d="M313 310v20"/>
+      <path d="M847 310v20"/>
+    </g>
+
+    <!-- LAYER 3: Built-in Native Engines vs On-Demand .fsplugin Workers -->
+    <g transform="translate(40, 330)">
+      <!-- Left: Built-in Zero-Download Engines -->
+      <rect x="0" y="0" width="546" height="114" rx="14" fill="#191c2e" stroke="#4e6988" stroke-width="1.2"/>
+      <rect x="18" y="14" width="166" height="22" rx="11" fill="#21384b"/>
+      <text x="101" y="29" fill="#95efe3" font-size="11" font-weight="700" text-anchor="middle">内置零依赖引擎（免下载秒开）</text>
+      <text x="196" y="29" fill="#a6bed4" font-size="11">主包轻量常驻 · 直接复用 SSH 隧道与自定义 CA</text>
+      <text x="18" y="57" fill="#eef7ff" font-size="13" font-weight="700">• SQLite 3（只读保护 / 读写切换）   • ClickHouse（HTTP/S + DDL）</text>
+      <text x="18" y="78" fill="#eef7ff" font-size="13" font-weight="700">• Redis（键值扫描 / TTL / 控制台）  • MQTT 3.1.1 / 5.0（TCP/TLS/WSS）</text>
+      <text x="18" y="99" fill="#b8cbe0" font-size="12">• 向量库（Milvus / Qdrant / Weaviate / pgvector / ES）  • API（HTTP / GraphQL / WS / SSE）</text>
+
+      <!-- Right: Pure-Native Go .fsplugin Workers -->
+      <rect x="574" y="0" width="546" height="114" rx="14" fill="#1e1a33" stroke="#7c61a8" stroke-width="1.2"/>
+      <rect x="592" y="14" width="222" height="22" rx="11" fill="#392b59"/>
+      <text x="703" y="29" fill="#e8d6ff" font-size="11" font-weight="700" text-anchor="middle">按需纯原生插件 (plugins/ · Go CGO=0)</text>
+      <text x="826" y="29" fill="#c6b7e6" font-size="11">SHA-256 + 签名校验 · JSON-RPC 管道通信</text>
+      <text x="592" y="57" fill="#f7f2ff" font-size="13" font-weight="700">• sql.fsplugin (~7.5 MB, Protocol v4)：一次安装直连七大主力关系库</text>
+      <text x="604" y="77" fill="#d7c8f5" font-size="12">PostgreSQL · MySQL · MariaDB · SQL Server · Oracle · 达梦 DM8 · 人大金仓 KingbaseES</text>
+      <text x="592" y="99" fill="#95efe3" font-size="12.5" font-weight="700">• kafka.fsplugin (~3.8 MB, Protocol v1)：零提交消费预览 · Lag 诊断 · 主题与消息写入</text>
+    </g>
+  </g>
+</svg>

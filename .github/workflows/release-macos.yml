@@ -1,4 +1,4 @@
-name: macOS arm64
+name: Build & Release macOS (Apple Silicon & Intel)
 
 on:
   pull_request:
@@ -23,22 +23,18 @@ jobs:
       build: ${{ steps.inspect.outputs.build }}
       commit: ${{ steps.inspect.outputs.commit }}
       tree: ${{ steps.inspect.outputs.tree }}
-      reuse_run_id: ${{ steps.inspect.outputs.reuse_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
 
-      - name: Inspect version, release notes, and reusable artifact
+      - name: Inspect version and release notes
         id: inspect
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
-          CURRENT_RUN_ID: ${{ github.run_id }}
         run: |
           commit=$(git rev-parse HEAD)
           tree=$(git rev-parse 'HEAD^{tree}')
@@ -50,11 +46,9 @@ jobs:
           fi
 
           python3 - "$commit" "$tree" <<'PY'
-          import json
           import os
           import pathlib
           import re
-          import subprocess
           import sys
 
           commit, tree = sys.argv[1], sys.argv[2]
@@ -84,67 +78,30 @@ jobs:
               if sections != expected:
                   raise SystemExit(f"Missing or out-of-order bilingual feat/fix notes: {sections}")
 
-          reuse_run_id = ""
-          if os.environ["EVENT_NAME"] == "push":
-              repo = os.environ["GH_REPO"]
-              current_run_id = str(os.environ["CURRENT_RUN_ID"])
-              try:
-                  runs_raw = subprocess.check_output(
-                      ["gh", "api", f"repos/{repo}/actions/workflows/release-macos.yml/runs?status=completed&per_page=25"],
-                      text=True,
-                  )
-                  runs = json.loads(runs_raw).get("workflow_runs", [])
-                  tree_cache: dict[str, str] = {commit: tree}
-                  for run in runs:
-                      run_id = str(run.get("id", ""))
-                      if not run_id or run_id == current_run_id or run.get("conclusion") != "success":
-                          continue
-                      event = run.get("event")
-                      head_repo = (run.get("head_repository") or {}).get("full_name")
-                      # Reuse only trusted runs produced from this repository (never external fork PRs).
-                      if event == "push":
-                          pass
-                      elif event == "pull_request" and head_repo == repo:
-                          pass
-                      else:
-                          continue
-                      head_sha = run.get("head_sha") or ""
-                      if not head_sha:
-                          continue
-                      if head_sha not in tree_cache:
-                          commit_raw = subprocess.check_output(
-                              ["gh", "api", f"repos/{repo}/git/commits/{head_sha}"],
-                              text=True,
-                          )
-                          tree_cache[head_sha] = (json.loads(commit_raw).get("tree") or {}).get("sha", "")
-                      if tree_cache[head_sha] != tree:
-                          continue
-                      artifacts_raw = subprocess.check_output(
-                          ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts"],
-                          text=True,
-                      )
-                      artifacts = json.loads(artifacts_raw).get("artifacts", [])
-                      if any(a.get("name") == "fastshell-macos-arm64" and not a.get("expired", True) for a in artifacts):
-                          reuse_run_id = run_id
-                          print(f"Reusing verified macOS package from run {reuse_run_id} (commit {head_sha}, tree {tree})")
-                          break
-              except Exception as exc:
-                  print(f"Note: could not query reusable artifact ({exc}); falling back to fresh macOS build.", file=sys.stderr)
-
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"version={version}\n")
               out.write(f"build={build}\n")
               out.write(f"commit={commit}\n")
               out.write(f"tree={tree}\n")
-              out.write(f"reuse_run_id={reuse_run_id}\n")
           PY
 
   build-macos:
-    name: Build and verify macOS packages
+    name: Build and verify macOS (${{ matrix.label }})
     needs: plan
-    if: needs.plan.outputs.reuse_run_id == ''
     runs-on: macos-26
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            label: Apple Silicon arm64
+            rust_target: aarch64-apple-darwin
+            derived_dir: build/macos-ssh
+          - arch: x86_64
+            label: Intel x86_64
+            rust_target: x86_64-apple-darwin
+            derived_dir: build/macos-ssh-x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,16 +118,18 @@ jobs:
           go-version-file: plugins/go.mod
           cache-dependency-path: plugins/go.sum
 
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install --profile minimal --target aarch64-apple-darwin --no-self-update
+      - name: Install pinned Rust toolchain (${{ matrix.rust_target }})
+        run: |
+          rustup toolchain install --profile minimal --target ${{ matrix.rust_target }} --no-self-update
+          rustup target add ${{ matrix.rust_target }}
 
-      - name: Cache verified Mosh build products
+      - name: Cache verified Mosh build products (${{ matrix.arch }})
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/mosh-macos
-          key: mosh-macos26-arm64-${{ hashFiles('scripts/build-mosh-macos.sh', 'MOSH-NOTICES.txt') }}
+          key: mosh-macos26-${{ matrix.arch }}-${{ hashFiles('scripts/build-mosh-macos.sh', 'MOSH-NOTICES.txt') }}
 
-      - name: Cache Rust dependencies and target artifacts
+      - name: Cache Rust dependencies and target artifacts (${{ matrix.arch }})
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -179,29 +138,31 @@ jobs:
             ~/.cargo/git/db
             build/rust
             build/rdp-rust
-          key: rust-macos26-arm64-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/rdp/Cargo.lock', 'scripts/prepare-russh.sh', 'scripts/build-rust-macos.sh', 'scripts/build-rdp-macos.sh') }}-${{ hashFiles('core/**/Cargo.toml', 'core/**/*.rs') }}
+          key: rust-macos26-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/rdp/Cargo.lock', 'scripts/prepare-russh.sh', 'scripts/build-rust-macos.sh', 'scripts/build-rdp-macos.sh') }}-${{ hashFiles('core/**/Cargo.toml', 'core/**/*.rs') }}
           restore-keys: |
-            rust-macos26-arm64-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/rdp/Cargo.lock', 'scripts/prepare-russh.sh', 'scripts/build-rust-macos.sh', 'scripts/build-rdp-macos.sh') }}-
+            rust-macos26-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/rdp/Cargo.lock', 'scripts/prepare-russh.sh', 'scripts/build-rust-macos.sh', 'scripts/build-rdp-macos.sh') }}-
 
-      - name: Build the local-only Rust core
+      - name: Build the local-only Rust core (${{ matrix.arch }})
         env:
           FASTSHELL_EXPERIMENTAL_SSH: '0'
+          FASTSHELL_TARGET_ARCH: ${{ matrix.arch }}
         run: bash scripts/build-rust-macos.sh
 
-      - name: Build FastShell
+      - name: Build FastShell (${{ matrix.arch }})
         env:
           FASTSHELL_EXPERIMENTAL_SSH: '1'
-          # SwiftTerm's checked-in, lockfile-pinned build-info plugin needs trust on a clean runner.
           FASTSHELL_CI_TRUST_SWIFTPM_PLUGINS: '1'
-        run: bash scripts/build-macos.sh Release
+        run: bash scripts/build-macos.sh Release ${{ matrix.arch }}
 
-      - name: Package and verify app versions and assets
+      - name: Package and verify app versions and assets (${{ matrix.arch }})
         env:
           EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
           EXPECTED_BUILD: ${{ needs.plan.outputs.build }}
           EXPECTED_TREE: ${{ needs.plan.outputs.tree }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          DERIVED_DIR: ${{ matrix.derived_dir }}
         run: |
-          app=build/macos-ssh/Build/Products/Release/FastShell.app
+          app="$DERIVED_DIR/Build/Products/Release/FastShell.app"
           plist="$app/Contents/Info.plist"
           version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
           build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
@@ -211,65 +172,33 @@ jobs:
           tree=$(git rev-parse 'HEAD^{tree}')
           [[ "$tree" == "$EXPECTED_TREE" ]] || { printf '%s\n' 'Checked-out tree does not match planned tree' >&2; exit 1; }
           mkdir dist
-          stem="FastShell-$version-build$build-macos-arm64"
-          sql_plugin="FastShell-Plugin-sql-$version-macos-arm64.tar.gz"
-          kafka_plugin="FastShell-Plugin-kafka-$version-macos-arm64.tar.gz"
-          bash scripts/package-macos.sh "$app" "dist/$stem.dmg"
-          bash scripts/build-plugins-macos.sh --package-release dist "$version"
+          stem="FastShell-$version-build$build-macos-$TARGET_ARCH"
+          sql_plugin="FastShell-Plugin-sql-$version-macos-$TARGET_ARCH.tar.gz"
+          kafka_plugin="FastShell-Plugin-kafka-$version-macos-$TARGET_ARCH.tar.gz"
+          FASTSHELL_TARGET_ARCH="$TARGET_ARCH" bash scripts/package-macos.sh "$app" "dist/$stem.dmg"
+          bash scripts/build-plugins-macos.sh --package-release dist "$version" "$TARGET_ARCH"
           ditto -c -k --sequesterRsrc --keepParent "$app" "dist/$stem.zip"
           ditto -x -k "dist/$stem.zip" "$RUNNER_TEMP/fastshell-zip-check"
           codesign --verify --strict --deep "$RUNNER_TEMP/fastshell-zip-check/FastShell.app"
-          (cd dist && shasum -a 256 "$stem.dmg" "$stem.zip" "$sql_plugin" "$kafka_plugin" > SHA256SUMS.txt)
-          python3 - "$version" "$build" "$commit" "$tree" <<'PY'
+          (cd dist && shasum -a 256 "$stem.dmg" "$stem.zip" "$sql_plugin" "$kafka_plugin" > "SHA256SUMS-macos-$TARGET_ARCH.txt")
+          python3 - "$version" "$build" "$commit" "$tree" "$TARGET_ARCH" <<'PY'
           import json, pathlib, sys
-          version, build, commit, tree = sys.argv[1:5]
-          pathlib.Path("dist/BUILD_INFO.json").write_text(
-              json.dumps({"version": version, "build": build, "commit": commit, "tree": tree}, indent=2) + "\n",
+          version, build, commit, tree, arch = sys.argv[1:6]
+          pathlib.Path(f"dist/BUILD_INFO-{arch}.json").write_text(
+              json.dumps({"version": version, "build": build, "commit": commit, "tree": tree, "arch": arch}, indent=2) + "\n",
               encoding="utf-8",
           )
           PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fastshell-macos-arm64
+          name: fastshell-macos-${{ matrix.arch }}
           path: dist/
           if-no-files-found: error
           retention-days: 14
 
-  verify-reused-package:
-    name: Verify reused same-tree macOS package
-    needs: plan
-    if: github.ref_type != 'tag' && needs.plan.outputs.reuse_run_id != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: fastshell-macos-arm64
-          path: dist
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.plan.outputs.reuse_run_id }}
-
-      - name: Verify artifact manifest and SHA-256 digests
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-          BUILD: ${{ needs.plan.outputs.build }}
-          TREE: ${{ needs.plan.outputs.tree }}
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib
-          info = json.loads(pathlib.Path("dist/BUILD_INFO.json").read_text(encoding="utf-8"))
-          for key, env_name in (("version", "VERSION"), ("build", "BUILD"), ("tree", "TREE")):
-              if info.get(key) != os.environ[env_name]:
-                  raise SystemExit(f"BUILD_INFO {key} mismatch: {info.get(key)!r} != {os.environ[env_name]!r}")
-          PY
-          (cd dist && sha256sum -c SHA256SUMS.txt)
-
   publish:
-    name: Publish matching version tag
+    name: Publish macOS Apple Silicon & Intel packages
     needs: [plan, build-macos]
     if: >-
       always() &&
@@ -279,14 +208,14 @@ jobs:
       !github.event.deleted &&
       !github.event.forced &&
       needs.plan.result == 'success' &&
-      (needs.build-macos.result == 'success' || (needs.build-macos.result == 'skipped' && needs.plan.outputs.reuse_run_id != ''))
+      needs.build-macos.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
       actions: read
     concurrency:
-      group: macos-release-${{ github.ref }}
+      group: github-release-publish-${{ github.ref }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -294,23 +223,19 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
 
-      - name: Download newly built macOS artifact
-        if: needs.plan.outputs.reuse_run_id == ''
+      - name: Download macOS arm64 artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fastshell-macos-arm64
           path: dist
 
-      - name: Download verified same-tree macOS artifact
-        if: needs.plan.outputs.reuse_run_id != ''
+      - name: Download macOS Intel x86_64 artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: fastshell-macos-arm64
+          name: fastshell-macos-x86_64
           path: dist
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.plan.outputs.reuse_run_id }}
 
-      - name: Publish without overwriting an existing release
+      - name: Publish or attach macOS deliverables to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -328,19 +253,41 @@ jobs:
             || { printf '%s\n' 'Checked-out tag does not match planned commit or tree' >&2; exit 1; }
           notes="$GITHUB_WORKSPACE/docs/release-notes/$VERSION-build$BUILD.md"
           [[ -f "$notes" ]] || { printf 'Missing release notes: %s\n' "$notes" >&2; exit 1; }
-          python3 - <<'PY'
-          import json, os, pathlib
-          info = json.loads(pathlib.Path("dist/BUILD_INFO.json").read_text(encoding="utf-8"))
+          for arch in arm64 x86_64; do
+            python3 - "$arch" <<'PY'
+          import json, os, pathlib, sys
+          arch = sys.argv[1]
+          info = json.loads(pathlib.Path(f"dist/BUILD_INFO-{arch}.json").read_text(encoding="utf-8"))
           for key, env_name in (("version", "VERSION"), ("build", "BUILD"), ("tree", "TREE")):
               if info.get(key) != os.environ[env_name]:
-                  raise SystemExit(f"BUILD_INFO {key} mismatch: {info.get(key)!r} != {os.environ[env_name]!r}")
+                  raise SystemExit(f"BUILD_INFO-{arch} {key} mismatch: {info.get(key)!r} != {os.environ[env_name]!r}")
           PY
+          done
           live_commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha) || exit 1
           [[ "$live_commit" == "$COMMIT" ]] || { printf '%s\n' 'The release tag no longer points to the verified commit' >&2; exit 1; }
-          stem="FastShell-$VERSION-build$BUILD-macos-arm64"
-          sql_plugin="FastShell-Plugin-sql-$VERSION-macos-arm64.tar.gz"
-          kafka_plugin="FastShell-Plugin-kafka-$VERSION-macos-arm64.tar.gz"
           cd dist
-          sha256sum -c SHA256SUMS.txt || exit 1
-          gh release create "$TAG" "$stem.dmg" "$stem.zip" "$sql_plugin" "$kafka_plugin" SHA256SUMS.txt \
-            --verify-tag --title "FastShell $VERSION (Build $BUILD)" --notes-file "$notes"
+          sha256sum -c SHA256SUMS-macos-arm64.txt || exit 1
+          sha256sum -c SHA256SUMS-macos-x86_64.txt || exit 1
+          cat SHA256SUMS-macos-arm64.txt SHA256SUMS-macos-x86_64.txt > SHA256SUMS.txt
+
+          assets=(
+            "FastShell-$VERSION-build$BUILD-macos-arm64.dmg"
+            "FastShell-$VERSION-build$BUILD-macos-arm64.zip"
+            "FastShell-Plugin-sql-$VERSION-macos-arm64.tar.gz"
+            "FastShell-Plugin-kafka-$VERSION-macos-arm64.tar.gz"
+            "FastShell-$VERSION-build$BUILD-macos-x86_64.dmg"
+            "FastShell-$VERSION-build$BUILD-macos-x86_64.zip"
+            "FastShell-Plugin-sql-$VERSION-macos-x86_64.tar.gz"
+            "FastShell-Plugin-kafka-$VERSION-macos-x86_64.tar.gz"
+            "SHA256SUMS-macos-arm64.txt"
+            "SHA256SUMS-macos-x86_64.txt"
+            "SHA256SUMS.txt"
+          )
+          title="FastShell $VERSION (Build $BUILD)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber "${assets[@]}"
+            gh release edit "$TAG" --title "$title" --notes-file "$notes"
+          else
+            gh release create "$TAG" "${assets[@]}" --verify-tag --title "$title" --notes-file "$notes" \
+              || (sleep 4 && gh release upload "$TAG" --clobber "${assets[@]}" && gh release edit "$TAG" --title "$title" --notes-file "$notes")
+          fi

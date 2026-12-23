@@ -4,13 +4,13 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/go/bin:$PATH"
 
-if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
-    printf '%s\n' 'error: FastShell native plugins build for Apple Silicon (arm64) only.' >&2
+if [[ "$(uname -s)" != Darwin ]]; then
+    printf '%s\n' 'error: FastShell macOS native plugins must be built & signed on macOS.' >&2
     exit 1
 fi
 
 if ! command -v go >/dev/null 2>&1; then
-    printf '%s\n' 'error: Go toolchain not found. Install Go (arm64) to build FastShell native plugins.' >&2
+    printf '%s\n' 'error: Go toolchain not found. Install Go to build FastShell native plugins.' >&2
     exit 1
 fi
 
@@ -27,7 +27,29 @@ read_app_version() {
     if [[ -z "$ver" || "$ver" == *'$('* ]]; then
         ver="$(grep -m1 'MARKETING_VERSION = ' "$root/app/FastShell.xcodeproj/project.pbxproj" | sed -E 's/.*MARKETING_VERSION = ([0-9.]+);.*/\1/' || true)"
     fi
-    printf '%s' "${ver:-0.11.0}"
+    printf '%s' "${ver:-1.0.0}"
+}
+
+resolve_goarch() {
+    case "$1" in
+        arm64) printf 'arm64' ;;
+        x86_64|amd64) printf 'amd64' ;;
+        *)
+            printf 'error: unsupported macOS plugin arch: %s\n' "$1" >&2
+            exit 1
+            ;;
+    esac
+}
+
+resolve_asset_arch() {
+    case "$1" in
+        arm64) printf 'arm64' ;;
+        x86_64|amd64) printf 'x86_64' ;;
+        *)
+            printf 'error: unsupported macOS plugin arch: %s\n' "$1" >&2
+            exit 1
+            ;;
+    esac
 }
 
 build_plugin_bundle() {
@@ -37,15 +59,18 @@ build_plugin_bundle() {
     local proto="$4"
     local version="$5"
     local out_root="$6"
+    local mac_arch="${7:-arm64}"
+    local goarch
+    goarch="$(resolve_goarch "$mac_arch")"
 
-    local stage="$cache_dir/stage-$id.$$"
+    local stage="$cache_dir/stage-$id-$mac_arch.$$"
     rm -rf "$stage"
     mkdir -p "$stage/$id.fsplugin/bin"
 
     local bin_path="$stage/$id.fsplugin/bin/$bin_name"
     (
         cd "$root/plugins"
-        CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
+        CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" \
             go build -trimpath -ldflags="-s -w" -o "$bin_path" "$cmd_pkg"
     )
     chmod 0755 "$bin_path"
@@ -76,6 +101,8 @@ EOF
 }
 
 app_version="${FASTSHELL_PLUGIN_VERSION:-$(read_app_version)}"
+raw_xcode_arch="${FASTSHELL_TARGET_ARCH:-${ARCHS:-$(uname -m)}}"
+xcode_arch="${raw_xcode_arch%% *}"
 
 case "$mode" in
     --xcode)
@@ -86,8 +113,8 @@ case "$mode" in
         # for offline local development. Release app bundles stay ultra-light and download plugins on demand.
         if [[ "$config" == "Debug" || "${FASTSHELL_EMBED_PLUGINS:-0}" == "1" ]]; then
             mkdir -p "$dest"
-            build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$app_version" "$dest"
-            build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$app_version" "$dest"
+            build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$app_version" "$dest" "$xcode_arch"
+            build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$app_version" "$dest" "$xcode_arch"
         else
             rm -rf "$dest"
         fi
@@ -99,29 +126,38 @@ case "$mode" in
         ;;
 
     --build-dir)
-        dest="${2:?Usage: build-plugins-macos.sh --build-dir <output-dir>}"
-        build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$app_version" "$dest"
-        build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$app_version" "$dest"
+        dest="${2:?Usage: build-plugins-macos.sh --build-dir <output-dir> [arch]}"
+        target_arch="${3:-$xcode_arch}"
+        build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$app_version" "$dest" "$target_arch"
+        build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$app_version" "$dest" "$target_arch"
         ;;
 
     --package-release)
-        dist_dir="${2:?Usage: build-plugins-macos.sh --package-release <dist-dir> [version]}"
+        dist_dir="${2:?Usage: build-plugins-macos.sh --package-release <dist-dir> [version] [arm64|x86_64|all]}"
         rel_version="${3:-$app_version}"
-        bundle_dir="$cache_dir/release-$rel_version"
-        rm -rf "$bundle_dir"
-        mkdir -p "$bundle_dir" "$dist_dir"
-        build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$rel_version" "$bundle_dir"
-        build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$rel_version" "$bundle_dir"
-
-        for id in sql kafka; do
-            archive="$dist_dir/FastShell-Plugin-$id-$rel_version-macos-arm64.tar.gz"
-            COPYFILE_DISABLE=1 tar -czf "$archive" -C "$bundle_dir" "$id.fsplugin"
-            printf 'Packaged %s\n' "$archive"
+        req_arch="${4:-arm64}"
+        if [[ "$req_arch" == "all" ]]; then
+            arch_list=(arm64 x86_64)
+        else
+            arch_list=("$(resolve_asset_arch "$req_arch")")
+        fi
+        mkdir -p "$dist_dir"
+        for a in "${arch_list[@]}"; do
+            bundle_dir="$cache_dir/release-$rel_version-$a"
+            rm -rf "$bundle_dir"
+            mkdir -p "$bundle_dir"
+            build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$rel_version" "$bundle_dir" "$a"
+            build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$rel_version" "$bundle_dir" "$a"
+            for id in sql kafka; do
+                archive="$dist_dir/FastShell-Plugin-$id-$rel_version-macos-$a.tar.gz"
+                COPYFILE_DISABLE=1 tar -czf "$archive" -C "$bundle_dir" "$id.fsplugin"
+                printf 'Packaged %s\n' "$archive"
+            done
         done
         ;;
 
     *)
-        printf '%s\n' 'Usage: build-plugins-macos.sh [--xcode <PlugIns-dir> | --build-dir <dir> | --package-release <dist-dir> [version]]' >&2
+        printf '%s\n' 'Usage: build-plugins-macos.sh [--xcode <PlugIns-dir> | --build-dir <dir> [arch] | --package-release <dist-dir> [version] [arm64|x86_64|all]]' >&2
         exit 2
         ;;
 esac

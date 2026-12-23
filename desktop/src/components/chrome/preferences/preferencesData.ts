@@ -432,7 +432,7 @@ export function findShortcutConflicts(
 }
 
 export const RELEASE_HISTORY_META = {
-  currentVersion: "0.10.15",
+  currentVersion: "1.0.0",
   buildNumber: "1015",
   releasesUrl: "https://github.com/LYX9527/fast-shell/releases",
 } as const;

@@ -11,7 +11,7 @@
 param(
   [ValidateSet("amd64", "arm64")]
   [string]$Arch = "amd64",
-  [string]$Version = "0.10.15",
+  [string]$Version = "1.0.0",
   [switch]$SkipInstaller
 )
 
@@ -19,8 +19,10 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
+$RustTarget = if ($Arch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
 $DistDir = Join-Path $Root "build\windows-dist"
 $PluginRoot = Join-Path $Root "build\windows-plugins\$Arch"
+if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 New-Item -ItemType Directory -Force -Path $PluginRoot | Out-Null
 
@@ -103,12 +105,12 @@ Write-Host "==> [3/5] Preparing audited russh-0.65.4 rekey patch..." -Foreground
 node scripts/prepare-russh.mjs
 if ($LASTEXITCODE -ne 0) { throw "prepare-russh.mjs failed" }
 
-Write-Host "==> [4/5] Building IronRDP bridge library (fastshell_rdp.dll)..." -ForegroundColor Cyan
-cargo build --release --manifest-path desktop/rdp-cdylib/Cargo.toml --locked
-if ($LASTEXITCODE -ne 0) { throw "cargo build rdp-cdylib failed" }
+Write-Host "==> [4/5] Building IronRDP bridge library (fastshell_rdp.dll for $RustTarget)..." -ForegroundColor Cyan
+cargo build --release --manifest-path desktop/rdp-cdylib/Cargo.toml --target $RustTarget --locked
+if ($LASTEXITCODE -ne 0) { throw "cargo build rdp-cdylib ($RustTarget) failed" }
 
 if (-not $SkipInstaller) {
-  Write-Host "==> [5/5] Building Tauri v2 Windows NSIS (.exe) & MSI installers..." -ForegroundColor Cyan
+  Write-Host "==> [5/5] Building Tauri v2 Windows installers ($Arch / $RustTarget)..." -ForegroundColor Cyan
 
   # Stage native .fsplugin bundles into desktop/src-tauri/Plugins so the installer works 100% out-of-the-box!
   $TauriPluginsDir = Join-Path $Root "desktop\src-tauri\Plugins"
@@ -116,9 +118,11 @@ if (-not $SkipInstaller) {
   New-Item -ItemType Directory -Force -Path $TauriPluginsDir | Out-Null
   Copy-Item -Recurse -Force (Join-Path $PluginRoot "sql.fsplugin") $TauriPluginsDir
   Copy-Item -Recurse -Force (Join-Path $PluginRoot "kafka.fsplugin") $TauriPluginsDir
-  $RdpDll = Join-Path $Root "desktop\rdp-cdylib\target\release\fastshell_rdp.dll"
+  $RdpDll = Join-Path $Root "desktop\rdp-cdylib\target\$RustTarget\release\fastshell_rdp.dll"
   if (Test-Path $RdpDll) {
     Copy-Item -Force $RdpDll (Join-Path $TauriPluginsDir "fastshell_rdp.dll")
+  } else {
+    throw "Expected fastshell_rdp.dll at $RdpDll"
   }
 
   $ResOverlay = Join-Path $Root "build\tauri.windows.resources.json"
@@ -133,19 +137,22 @@ if (-not $SkipInstaller) {
   } | ConvertTo-Json -Depth 5
   [System.IO.File]::WriteAllText($ResOverlay, $ResJson)
 
+  # WiX v3 MSI only supports x86/x64; NSIS natively supports both x64 and ARM64 installers.
+  $Bundles = if ($Arch -eq "arm64") { "nsis" } else { "nsis,msi" }
+
   Push-Location (Join-Path $Root "desktop")
   try {
     if (-not (Test-Path "node_modules")) {
       npm ci --no-audit --no-fund
       if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
     }
-    npx tauri build --bundles nsis,msi --config $ResOverlay
-    if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
+    npx tauri build --target $RustTarget --bundles $Bundles --config $ResOverlay
+    if ($LASTEXITCODE -ne 0) { throw "tauri build ($RustTarget) failed" }
   } finally {
     Pop-Location
   }
 
-  $BundleRoot = Join-Path $Root "desktop\src-tauri\target\release\bundle"
+  $BundleRoot = Join-Path $Root "desktop\src-tauri\target\$RustTarget\release\bundle"
   Get-ChildItem -Path (Join-Path $BundleRoot "nsis\*.exe"), (Join-Path $BundleRoot "msi\*.msi") -ErrorAction SilentlyContinue |
     ForEach-Object {
       Copy-Item $_.FullName -Destination (Join-Path $DistDir $_.Name) -Force

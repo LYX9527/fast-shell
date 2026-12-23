@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-pub const APP_VERSION: &str = "0.10.15";
+pub const APP_VERSION: &str = "1.0.0";
 pub const SQL_REQUIRED_PROTOCOL: u32 = 4;
 pub const KAFKA_REQUIRED_PROTOCOL: u32 = 1;
 const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
@@ -97,7 +97,7 @@ pub fn current_platform_asset_tag() -> &'static str {
     }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
-        "macos-amd64"
+        "macos-x86_64"
     }
     #[cfg(all(
         not(windows),

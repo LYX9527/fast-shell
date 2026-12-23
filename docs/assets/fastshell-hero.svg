@@ -1,72 +1,192 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="352" viewBox="0 0 1120 352" role="img" aria-labelledby="title desc">
-  <title id="title">FastShell</title>
-  <desc id="desc">FastShell wordmark beside a terminal illustration with SSH, SFTP, SQL, and HTTP workspace tabs.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="410" viewBox="0 0 1200 410" role="img" aria-labelledby="title desc">
+  <title id="title">FastShell v1.0.0 — Cross-Platform Native Terminal, Data &amp; API Workbench</title>
+  <desc id="desc">FastShell v1.0.0 runs natively on macOS Apple Silicon, macOS Intel, Windows x64, and Windows ARM64 with SSH, SFTP, 9 SQL engines, Kafka, Redis, MQTT, Vector DBs, HTTP/SSE APIs, and RDP/VNC.</desc>
   <defs>
-    <linearGradient id="background" x2="1120" y2="352" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#151429"/>
-      <stop offset="1" stop-color="#111a2b"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="410" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#131223"/>
+      <stop offset="0.52" stop-color="#17162c"/>
+      <stop offset="1" stop-color="#101b2d"/>
     </linearGradient>
-    <radialGradient id="glow">
-      <stop stop-color="#a478ff" stop-opacity=".32"/>
-      <stop offset="1" stop-color="#a478ff" stop-opacity="0"/>
+    <radialGradient id="aura1" cx="76%" cy="42%" r="48%">
+      <stop offset="0" stop-color="#a678ff" stop-opacity="0.30"/>
+      <stop offset="0.6" stop-color="#60d5df" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#131223" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="accent" x1="48" x2="430" y1="0" y2="0" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#d7baff"/>
-      <stop offset="1" stop-color="#96e7e4"/>
+    <radialGradient id="aura2" cx="14%" cy="18%" r="36%">
+      <stop offset="0" stop-color="#8d6eff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#131223" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wordmark" x1="170" y1="0" x2="430" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#dcc3ff"/>
+      <stop offset="0.55" stop-color="#b4d9ff"/>
+      <stop offset="1" stop-color="#8ef0e4"/>
+    </linearGradient>
+    <linearGradient id="pillGlow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2a2446"/>
+      <stop offset="1" stop-color="#1c273b"/>
     </linearGradient>
     <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
-      <path d="M28 0H0V28" fill="none" stroke="#bcafff" stroke-opacity=".11"/>
+      <path d="M28 0H0V28" fill="none" stroke="#c3b6ff" stroke-opacity="0.08"/>
     </pattern>
-    <clipPath id="frame"><rect width="1120" height="352" rx="24"/></clipPath>
+    <clipPath id="cardClip">
+      <rect width="1200" height="410" rx="24"/>
+    </clipPath>
   </defs>
-  <g clip-path="url(#frame)">
-    <rect width="1120" height="352" fill="url(#background)"/>
-    <ellipse cx="830" cy="174" rx="440" ry="275" fill="url(#glow)"/>
-    <path d="M472 0h648v352H472z" fill="url(#grid)"/>
-    <path d="M512 116h54m-95 130h95m484-165h70m-70 178h70" fill="none" stroke="#a291df" stroke-opacity=".5"/>
-    <g fill="#ad9bf2"><circle cx="512" cy="116" r="3"/><circle cx="471" cy="246" r="3"/></g>
-  </g>
-  <rect x=".5" y=".5" width="1119" height="351" rx="23.5" fill="none" stroke="#3b3a55"/>
 
-  <g transform="translate(48 48)">
-    <rect width="48" height="48" rx="13" fill="#292344" stroke="#625382"/>
-    <path d="m13 16 8 5-8 5m10 5q5 6 11 0" fill="none" stroke="#e2ccff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="34" cy="20" r="2.4" fill="#e2ccff"/>
-  </g>
-  <g font-family="ui-sans-serif, system-ui, Helvetica, Arial, sans-serif">
-    <text x="112" y="77" fill="#d7c9ff" font-size="14" font-weight="700" letter-spacing="2.6">NATIVE MACOS WORKBENCH</text>
-    <text x="46" y="182" fill="#fcfaff" font-size="82" font-weight="750" letter-spacing="-4">Fast<tspan fill="url(#accent)">Shell</tspan></text>
-    <text x="50" y="223" fill="#d0cce3" font-size="20">Terminal. Remote access. Data. APIs.</text>
-    <rect x="48" y="266" width="149" height="36" rx="18" fill="#212137" stroke="#54506d"/>
-    <rect x="209" y="266" width="137" height="36" rx="18" fill="#212137" stroke="#54506d"/>
-    <text x="122.5" y="289" fill="#ece6ff" font-size="14" font-weight="600" text-anchor="middle">Apple Silicon</text>
-    <text x="277.5" y="289" fill="#ece6ff" font-size="14" font-weight="600" text-anchor="middle">macOS 14+</text>
-  </g>
+  <g clip-path="url(#cardClip)">
+    <rect width="1200" height="410" fill="url(#bg)"/>
+    <rect width="1200" height="410" fill="url(#aura1)"/>
+    <rect width="1200" height="410" fill="url(#aura2)"/>
+    <rect x="490" y="0" width="710" height="410" fill="url(#grid)"/>
 
-  <g transform="translate(543 53)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
-    <rect x="7" y="9" width="522" height="246" rx="16" fill="#0b0d18" opacity=".6"/>
-    <rect width="522" height="246" rx="16" fill="#1b1a2e" stroke="#64588c"/>
-    <path d="M16 1h490a15 15 0 0 1 15 15v28H1V16A15 15 0 0 1 16 1z" fill="#28233f"/>
-    <path d="M1 44h520m-520 154h520" stroke="#48415e"/>
-    <circle cx="21" cy="22" r="4.5" fill="#ed99b2"/>
-    <circle cx="37" cy="22" r="4.5" fill="#e7c38e"/>
-    <circle cx="53" cy="22" r="4.5" fill="#94dccb"/>
-    <text x="261" y="27" text-anchor="middle" fill="#d8ccef" font-size="13" letter-spacing="1.2">WORKSPACE</text>
-    <text x="24" y="79" fill="#9aefdc" font-size="19">$ <tspan fill="#f5efff">ssh dev@workbench.example</tspan></text>
-    <text x="24" y="112" fill="#cbbde8" font-size="15">Connected to workbench</text>
-    <text x="24" y="163" fill="#d6baff" font-size="18">dev@workbench<tspan fill="#f5efff">:~$</tspan></text>
-    <rect x="208" y="147" width="9" height="18" rx="2" fill="#b3f0e0"/>
-    <g font-size="12" font-weight="700" text-anchor="middle">
-      <rect x="20" y="210" width="62" height="24" rx="6" fill="#3d315d"/>
-      <text x="51" y="226" fill="#f1e4ff">SSH</text>
-      <rect x="92" y="210" width="70" height="24" rx="6" fill="#29263e"/>
-      <text x="127" y="226" fill="#d9cef6">SFTP</text>
-      <rect x="172" y="210" width="62" height="24" rx="6" fill="#29263e"/>
-      <text x="203" y="226" fill="#d9cef6">SQL</text>
-      <rect x="244" y="210" width="70" height="24" rx="6" fill="#29263e"/>
-      <text x="279" y="226" fill="#d9cef6">HTTP</text>
+    <!-- Left Brand & Platform Column -->
+    <g transform="translate(52, 44)">
+      <rect width="48" height="48" rx="13" fill="#282243" stroke="#6f5d96" stroke-width="1.2"/>
+      <path d="M13 16l8 5-8 5m10 5q5 5.5 11 0" fill="none" stroke="#e4cfff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="34" cy="19.5" r="2.3" fill="#92efe3"/>
+
+      <rect x="62" y="10" width="318" height="28" rx="14" fill="url(#pillGlow)" stroke="#5c5182"/>
+      <circle cx="78" cy="24" r="4" fill="#91efe2"/>
+      <text x="91" y="28.5" fill="#e6dcff" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.5">v1.0.0 RELEASE · NATIVE WORKBENCH</text>
     </g>
-    <circle cx="430" cy="222" r="3.5" fill="#a5e6d5"/>
-    <text x="442" y="226" fill="#cdece5" font-size="11">CONNECTED</text>
+
+    <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+      <text x="50" y="172" fill="#fbf9ff" font-size="78" font-weight="800" letter-spacing="-3.5">Fast<tspan fill="url(#wordmark)">Shell</tspan></text>
+      <text x="54" y="212" fill="#dfd9f2" font-size="17.5" font-weight="600">Terminals, Data, Streams &amp; APIs in One Window.</text>
+      <text x="54" y="238" fill="#a8a2c2" font-size="12.5">SSH &amp; SFTP · 9 SQL Engines · 5 Vector DBs</text>
+      <text x="54" y="257" fill="#a8a2c2" font-size="12.5">Kafka / Redis / MQTT · HTTP &amp; SSE · RDP / VNC</text>
+
+      <!-- 4-Architecture Matrix Pills -->
+      <g transform="translate(52, 280)" font-size="12" font-weight="600">
+        <rect x="0" y="0" width="166" height="32" rx="16" fill="#222038" stroke="#5b537e"/>
+        <circle cx="16" cy="16" r="3.5" fill="#d8bfff"/>
+        <text x="90" y="20.5" fill="#efeaff" text-anchor="middle">macOS Apple Silicon</text>
+
+        <rect x="174" y="0" width="120" height="32" rx="16" fill="#222038" stroke="#5b537e"/>
+        <circle cx="190" cy="16" r="3.5" fill="#b7d8ff"/>
+        <text x="241" y="20.5" fill="#efeaff" text-anchor="middle">macOS Intel</text>
+
+        <rect x="302" y="0" width="126" height="32" rx="16" fill="#1e273c" stroke="#4d6b8a"/>
+        <circle cx="318" cy="16" r="3.5" fill="#8ef0e4"/>
+        <text x="372" y="20.5" fill="#e8fbf9" text-anchor="middle">Windows x64</text>
+
+        <rect x="0" y="42" width="144" height="32" rx="16" fill="#1e273c" stroke="#4d6b8a"/>
+        <circle cx="16" cy="58" r="3.5" fill="#8ef0e4"/>
+        <text x="79" y="62.5" fill="#e8fbf9" text-anchor="middle">Windows ARM64</text>
+
+        <rect x="152" y="42" width="166" height="32" rx="16" fill="#26213d" stroke="#7561a3"/>
+        <text x="235" y="62.5" fill="#e4d2ff" text-anchor="middle">Zero-JDK · .fsplugin</text>
+
+        <rect x="326" y="42" width="102" height="32" rx="16" fill="#202536" stroke="#505c78"/>
+        <text x="377" y="62.5" fill="#cfe2ff" text-anchor="middle">MIT License</text>
+      </g>
+    </g>
+
+    <!-- Right Multi-Pane Native Workbench Window Illustration -->
+    <g transform="translate(534, 34)">
+      <rect x="8" y="12" width="628" height="342" rx="16" fill="#070811" opacity="0.62"/>
+      <rect width="628" height="342" rx="16" fill="#191829" stroke="#5e5384" stroke-width="1.2"/>
+
+      <!-- Custom Unified Frameless Titlebar -->
+      <path d="M16 1h596a15 15 0 0 1 15 15v26H1V16A15 15 0 0 1 16 1z" fill="#242038"/>
+      <line x1="1" y1="42" x2="627" y2="42" stroke="#3f3959"/>
+      <circle cx="20" cy="21" r="4.5" fill="#ee96b0"/>
+      <circle cx="35" cy="21" r="4.5" fill="#e8c48d"/>
+      <circle cx="50" cy="21" r="4.5" fill="#92decb"/>
+
+      <g font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" font-weight="600">
+        <rect x="76" y="10" width="94" height="24" rx="6" fill="#352c52" stroke="#7d69b5"/>
+        <text x="123" y="25.5" fill="#f4ecff" text-anchor="middle">prod-gw-01</text>
+
+        <rect x="176" y="10" width="98" height="24" rx="6" fill="#2a2640"/>
+        <text x="225" y="25.5" fill="#cfc7e8" text-anchor="middle">PostgreSQL</text>
+
+        <rect x="280" y="10" width="84" height="24" rx="6" fill="#2a2640"/>
+        <text x="322" y="25.5" fill="#cfc7e8" text-anchor="middle">Kafka Prod</text>
+
+        <rect x="370" y="10" width="88" height="24" rx="6" fill="#2a2640"/>
+        <text x="414" y="25.5" fill="#cfc7e8" text-anchor="middle">Orders API</text>
+
+        <rect x="520" y="11" width="92" height="22" rx="11" fill="#1f2d3d" stroke="#487786"/>
+        <circle cx="534" cy="22" r="3.2" fill="#8ef0e4"/>
+        <text x="571" y="25.5" fill="#bcefeb" font-size="10" text-anchor="middle">SSH TUNNEL</text>
+      </g>
+
+      <!-- Left Sidebar Tree -->
+      <rect x="1" y="43" width="116" height="273" fill="#161524"/>
+      <line x1="117" y1="43" x2="117" y2="316" stroke="#383350"/>
+      <g font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" fill="#bdb6d6">
+        <text x="12" y="63" fill="#8c85a8" font-size="9.5" font-weight="700">CONNECTIONS</text>
+        <rect x="7" y="72" width="103" height="22" rx="5" fill="#2d2647"/>
+        <circle cx="17" cy="83" r="3" fill="#92efe3"/>
+        <text x="26" y="86.5" fill="#f3edff" font-weight="600">prod-gw-01</text>
+        <circle cx="17" cy="107" r="3" fill="#d3b8ff"/>
+        <text x="26" y="110.5">orders_pg16</text>
+        <circle cx="17" cy="130" r="3" fill="#f0c38e"/>
+        <text x="26" y="133.5">sqlserver_core</text>
+        <circle cx="17" cy="153" r="3" fill="#8ec8ff"/>
+        <text x="26" y="156.5">clickhouse_bi</text>
+        <circle cx="17" cy="176" r="3" fill="#95e6cb"/>
+        <text x="26" y="179.5">kafka_events</text>
+        <circle cx="17" cy="199" r="3" fill="#f29cb8"/>
+        <text x="26" y="202.5">redis_session</text>
+        <circle cx="17" cy="222" r="3" fill="#b9c6ff"/>
+        <text x="26" y="225.5">win_bastion</text>
+      </g>
+
+      <!-- Split 2x2 Stage -->
+      <line x1="372" y1="43" x2="372" y2="316" stroke="#383350"/>
+      <line x1="117" y1="180" x2="627" y2="180" stroke="#383350"/>
+
+      <!-- Top-Left Pane: SSH Terminal -->
+      <g transform="translate(128, 56)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">
+        <text x="0" y="12" fill="#8d84ab" font-size="10">SSH · 2-Hop Jump · OSC 133</text>
+        <text x="0" y="34" fill="#91efe2">$ <tspan fill="#f4efff">rg "req_98f2a" /var/log/api.log</tspan></text>
+        <text x="0" y="54" fill="#c7bee3">15:24:09 WARN trace=req_98f2a</text>
+        <text x="0" y="72" fill="#e9c38e">  order_id=202612230918 latency=412ms</text>
+        <rect x="0" y="84" width="228" height="22" rx="5" fill="#292342" stroke="#665594"/>
+        <text x="9" y="98.5" fill="#e6d6ff" font-size="10">Right-Click → Filter in Open SQL Tab</text>
+      </g>
+
+      <!-- Top-Right Pane: SQL Data Grid -->
+      <g transform="translate(383, 56)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">
+        <text x="0" y="12" fill="#8d84ab" font-size="10">SQL · orders · sql.fsplugin (No JVM)</text>
+        <rect x="0" y="21" width="232" height="20" rx="4" fill="#25223a"/>
+        <text x="8" y="34.5" fill="#d7c8ff" font-weight="700">order_id       status    amount</text>
+        <rect x="0" y="44" width="232" height="21" rx="4" fill="#312952" stroke="#7d68b8" stroke-width="0.9"/>
+        <text x="8" y="58" fill="#ffffff">202612230918   PAID      $1,280</text>
+        <text x="8" y="79" fill="#bfb7dc">202612230919   PENDING   $640</text>
+        <text x="8" y="99" fill="#92efe3" font-size="10">✓ Batch Cell Edit · Multi-Row TSV Paste</text>
+      </g>
+
+      <!-- Bottom-Left Pane: SFTP Syntax Editor & Live Telemetry -->
+      <g transform="translate(128, 192)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">
+        <text x="0" y="12" fill="#8d84ab" font-size="10">SFTP Editor · nginx.conf (SHA-256 CAS)</text>
+        <rect x="0" y="20" width="232" height="66" rx="6" fill="#141322" stroke="#342f4c"/>
+        <text x="8" y="37" fill="#c9a7ff">upstream <tspan fill="#f3eeff">api_backend {</tspan></text>
+        <text x="8" y="53" fill="#91efe2">  server <tspan fill="#f3eeff">10.0.4.18:8080 max_fails=2;</tspan></text>
+        <text x="8" y="69" fill="#f3eeff">} <tspan fill="#8a82a8"># Atomic POSIX-rename save</tspan></text>
+        <text x="0" y="106" fill="#9beadc" font-size="10">CPU 18% · MEM 4.2G · eth0 ↑1.8MB/s ↓6.4MB/s</text>
+      </g>
+
+      <!-- Bottom-Right Pane: API Lossless JSON & SSE Stream -->
+      <g transform="translate(383, 192)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">
+        <text x="0" y="12" fill="#8d84ab" font-size="10">API Workbench · HTTP / GraphQL / SSE</text>
+        <rect x="0" y="20" width="60" height="18" rx="4" fill="#1d3b38"/>
+        <text x="30" y="32.5" fill="#8ef0e4" font-size="10" font-weight="700" text-anchor="middle">200 OK</text>
+        <text x="68" y="32.5" fill="#bdb5d8" font-size="10">38 ms · Lossless 64-bit JSON</text>
+        <rect x="0" y="44" width="232" height="64" rx="6" fill="#141322" stroke="#342f4c"/>
+        <text x="8" y="60" fill="#d7baff">"traceId"<tspan fill="#f3eeff">: </tspan><tspan fill="#92efe3">"req_98f2a"</tspan><tspan fill="#f3eeff">,</tspan></text>
+        <text x="8" y="76" fill="#d7baff">"snowflakeId"<tspan fill="#f3eeff">: </tspan><tspan fill="#f0c48e">90071992547409931</tspan><tspan fill="#f3eeff">,</tspan></text>
+        <text x="8" y="92" fill="#d7baff">"kafkaLag"<tspan fill="#f3eeff">: </tspan><tspan fill="#92efe3">0</tspan></text>
+      </g>
+
+      <!-- Status Bar -->
+      <line x1="1" y1="316" x2="627" y2="316" stroke="#383350"/>
+      <circle cx="16" cy="329" r="3.5" fill="#8ef0e4"/>
+      <text x="26" y="332.5" fill="#cfc8e8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">Connected · Rust Core + Go Native .fsplugin · Keychain / DPAPI Vault</text>
+      <text x="613" y="332.5" fill="#b9adff" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10" font-weight="700" text-anchor="end">FastShell 1.0</text>
+    </g>
   </g>
+  <rect x="0.6" y="0.6" width="1198.8" height="408.8" rx="23.4" fill="none" stroke="#3d385a" stroke-width="1.2"/>
 </svg>

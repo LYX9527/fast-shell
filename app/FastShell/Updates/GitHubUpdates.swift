@@ -56,10 +56,18 @@ struct GitHubUpdateRelease: Identifiable, Sendable {
         return (entries.compactMap(Self.init), entries.count)
     }
 
+    static var currentMacDmgSuffix: String {
+        #if arch(x86_64)
+        "-macos-x86_64.dmg"
+        #else
+        "-macos-arm64.dmg"
+        #endif
+    }
+
     /// Display only. Authorization always comes from the signed manifest, never filenames.
     var reportedBuild: Int? {
         let prefix = "FastShell-\(version.text)-build"
-        let suffix = "-macos-arm64.dmg"
+        let suffix = Self.currentMacDmgSuffix
         let builds = Set(assets.compactMap { name -> Int? in
             guard name.hasPrefix(prefix), name.hasSuffix(suffix) else { return nil }
             let digits = name.dropFirst(prefix.count).dropLast(suffix.count)
@@ -104,7 +112,7 @@ struct SignedUpdateManifest: Sendable {
         guard let manifest = try? JSONDecoder().decode(Payload.self, from: data),
               let version = UpdateVersion(manifest.version), version == release.version, version > installedVersion,
               (1...999_999_999).contains(manifest.build), manifest.build > installedBuild,
-              manifest.asset == "FastShell-\(manifest.version)-build\(manifest.build)-macos-arm64.dmg",
+              manifest.asset == "FastShell-\(manifest.version)-build\(manifest.build)\(GitHubUpdateRelease.currentMacDmgSuffix)",
               (1...maxPackageBytes).contains(manifest.size), manifest.sha256.utf8.count == 64,
               manifest.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
             throw UpdateError.invalidManifest

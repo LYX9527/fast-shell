@@ -17,8 +17,15 @@ sha256() { local sum; sum=$(/usr/bin/shasum -a 256 < "$1") || return; printf '%s
 
 verify_macho() {
     local binary="$1"
+    local expected_arch="${2:-}"
     [[ -f "$binary" && ! -L "$binary" && -x "$binary" ]] || fail "missing executable: $binary"
-    [[ $(/usr/bin/xcrun lipo -archs "$binary") == arm64 ]] || fail "expected arm64 only: $binary"
+    local actual_arch
+    actual_arch="$(/usr/bin/xcrun lipo -archs "$binary")"
+    if [[ -n "$expected_arch" ]]; then
+        [[ "$actual_arch" == "$expected_arch" ]] || fail "expected $expected_arch only (got $actual_arch): $binary"
+    else
+        [[ "$actual_arch" == arm64 || "$actual_arch" == x86_64 ]] || fail "expected single-arch arm64 or x86_64: $binary"
+    fi
     /usr/bin/xcrun otool -hv "$binary" | /usr/bin/awk '
         $1 == "MH_MAGIC_64" && $5 == "EXECUTE" { found++ }
         END { exit (found != 1) }
@@ -43,15 +50,19 @@ verify_macho() {
     ' || fail "unexpected dynamic dependency or dyld search configuration: $binary"
 }
 
-if [[ ${1:-} == --verify-client && $# == 2 ]]; then
-    verify_macho "$2"
+if [[ ${1:-} == --verify-client && ( $# == 2 || $# == 3 ) ]]; then
+    verify_macho "$2" "${3:-}"
     exit 0
 fi
 if [[ $# != 0 && ! ( ${1:-} == --install && $# == 3 ) && ! ( ${1:-} == --source-archive && $# == 2 ) ]]; then
-    printf 'Usage: %s [--install CLIENT_PATH LICENSE_DIRECTORY | --verify-client CLIENT_PATH | --source-archive OUTPUT.tar.gz]\n' "$0" >&2
+    printf 'Usage: %s [--install CLIENT_PATH LICENSE_DIRECTORY | --verify-client CLIENT_PATH [ARCH] | --source-archive OUTPUT.tar.gz]\n' "$0" >&2
     exit 2
 fi
-[[ $(/usr/bin/uname -s) == Darwin && $(/usr/bin/uname -m) == arm64 ]] || fail 'build on an Apple Silicon Mac'
+[[ $(/usr/bin/uname -s) == Darwin ]] || fail 'build on macOS'
+host_arch="$(/usr/bin/uname -m)"
+raw_target_arch="${FASTSHELL_TARGET_ARCH:-${ARCHS:-$host_arch}}"
+target_arch="${raw_target_arch%% *}"
+[[ "$target_arch" == arm64 || "$target_arch" == x86_64 ]] || fail "unsupported target arch: $target_arch"
 
 /bin/mkdir -p "$cache/archives" "$cache/products"
 stage=$(/usr/bin/mktemp -d "$cache/work.XXXXXX")
@@ -82,9 +93,10 @@ if [[ ${1:-} == --source-archive ]]; then
     exit 0
 fi
 
-# Reuse only products built from this recipe with the selected toolchain and SDK.
+# Reuse only products built from this recipe with the selected toolchain, SDK, and target architecture.
 sdk=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
 key=$({
+    printf 'arch=%s\n' "$target_arch"
     sha256 "$root/scripts/build-mosh-macos.sh"
     sha256 "$notice"
     /usr/bin/xcrun --sdk macosx --show-sdk-build-version
@@ -114,6 +126,23 @@ if [[ ! -f "$product/SHA256SUMS" ]] || ! (cd "$product" && /usr/bin/shasum -a 25
     mosh="$stage/mosh-source/mosh-1.4.0"
     protobuf="$stage/protobuf"
 
+    protobuf_archs="$target_arch"
+    configure_cross_flags=()
+    if [[ "$target_arch" != "$host_arch" ]]; then
+        # Build universal protoc + libprotobuf.a so protoc executes natively on host_arch without Rosetta
+        # while libprotobuf.a links cleanly into target_arch mosh-client.
+        protobuf_archs="$host_arch;$target_arch"
+        case "$host_arch" in
+            arm64) build_triple="aarch64-apple-darwin" ;;
+            *) build_triple="x86_64-apple-darwin" ;;
+        esac
+        case "$target_arch" in
+            arm64) host_triple="aarch64-apple-darwin" ;;
+            *) host_triple="x86_64-apple-darwin" ;;
+        esac
+        configure_cross_flags=("--build=$build_triple" "--host=$host_triple")
+    fi
+
     build() (
         # Ignore Xcode and workstation include/link flags; no Homebrew headers or libraries.
         unset CC CXX CFLAGS CXXFLAGS CPPFLAGS LDFLAGS LIBS MAKEFLAGS MFLAGS CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH
@@ -121,7 +150,7 @@ if [[ ! -f "$product/SHA256SUMS" ]] || ! (cd "$product" && /usr/bin/shasum -a 25
         export PATH=/usr/bin:/bin:/usr/sbin:/sbin SDKROOT="$sdk" MACOSX_DEPLOYMENT_TARGET=14.0
         export SOURCE_DATE_EPOCH=1667174400 ZERO_AR_DATE=1
         "$cmake" -S "$stage/protobuf-source/protobuf-21.12" -B "$stage/protobuf-build" -G 'Unix Makefiles' \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_OSX_ARCHITECTURES="$protobuf_archs" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_OSX_SYSROOT="$sdk" \
             -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
             -DCMAKE_CXX_FLAGS="-ffile-prefix-map=\"$stage\"=/usr/src/mosh" \
@@ -134,16 +163,17 @@ if [[ ! -f "$product/SHA256SUMS" ]] || ! (cd "$product" && /usr/bin/shasum -a 25
         # Supply the pkg-config results explicitly: static Protobuf and SDK ncurses. Apple ld
         # does not implement the GNU -Bstatic flags that Mosh's --enable-static-* options use.
         CC=/usr/bin/clang CXX=/usr/bin/clang++ CONFIG_SITE=/dev/null \
-            CFLAGS='-O2 -arch arm64' CXXFLAGS='-O2 -std=c++14 -arch arm64' LDFLAGS='-arch arm64' \
+            CFLAGS="-O2 -arch $target_arch" CXXFLAGS="-O2 -std=c++14 -arch $target_arch" LDFLAGS="-arch $target_arch" \
             ac_cv_path_PROTOC=../../protobuf/bin/protoc PKG_CONFIG=/usr/bin/false \
             TINFO_CFLAGS=-D_DARWIN_C_SOURCE TINFO_LIBS=-lncurses \
             protobuf_CFLAGS=-I../../protobuf/include protobuf_LIBS=../../protobuf/lib/libprotobuf.a \
-            /bin/sh ./configure --enable-client --enable-server --disable-examples --disable-completion \
+            /bin/sh ./configure ${configure_cross_flags[@]+"${configure_cross_flags[@]}"} \
+                --enable-client --enable-server --disable-examples --disable-completion \
                 --disable-ufw --without-utempter --with-crypto-library=apple-common-crypto &&
         /usr/bin/make -j "$jobs" PROTOC=../../../../protobuf/bin/protoc \
             protobuf_CFLAGS=-I../../../../protobuf/include protobuf_LIBS=../../../../protobuf/lib/libprotobuf.a
     )
-    printf '%s\n' 'Building Mosh 1.4.0 and static Protobuf for macOS 14 arm64…' >&2
+    printf 'Building Mosh 1.4.0 and static Protobuf for macOS 14 %s…\n' "$target_arch" >&2
     if ! build >"$stage/build.log" 2>&1; then
         /usr/bin/tail -n 80 "$stage/build.log" >&2
         fail 'upstream build failed'
@@ -153,9 +183,13 @@ if [[ ! -f "$product/SHA256SUMS" ]] || ! (cd "$product" && /usr/bin/shasum -a 25
     /usr/bin/install -m 0644 "$stage/protobuf-source/protobuf-21.12/LICENSE" "$stage/$key/Protobuf.txt"
     /usr/bin/install -m 0644 "$notice" "$stage/$key/THIRD-PARTY-NOTICES.txt"
     for binary in mosh-client mosh-server; do
-        verify_macho "$stage/$key/$binary"
-        version=$("$stage/$key/$binary" --version)
-        [[ "$version" == "$binary (mosh 1.4.0) [build "* ]] || fail "unexpected $binary version: $version"
+        verify_macho "$stage/$key/$binary" "$target_arch"
+        if [[ "$target_arch" == "$host_arch" ]]; then
+            version=$("$stage/$key/$binary" --version)
+            [[ "$version" == "$binary (mosh 1.4.0) [build "* ]] || fail "unexpected $binary version: $version"
+        else
+            /usr/bin/grep -a -q "mosh 1.4.0" "$stage/$key/$binary" || fail "missing mosh 1.4.0 version marker in $binary"
+        fi
     done
     (cd "$stage/$key" && /usr/bin/shasum -a 256 mosh-client mosh-server Mosh.txt Protobuf.txt THIRD-PARTY-NOTICES.txt > SHA256SUMS)
     # Publish the validated cache atomically; concurrent builds may produce the same entry.
@@ -167,7 +201,7 @@ if [[ ! -f "$product/SHA256SUMS" ]] || ! (cd "$product" && /usr/bin/shasum -a 25
         /bin/mv -n "$stage/$key" "$cache/products/"
     fi
 fi
-verify_macho "$product/mosh-client"
+verify_macho "$product/mosh-client" "$target_arch"
 
 if [[ $# == 0 ]]; then
     printf 'Client: %s/mosh-client\nLoopback reference server: %s/mosh-server\n' "$product" "$product"

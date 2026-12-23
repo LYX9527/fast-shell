@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="wfTitleEn wfDescEn">
+  <title id="wfTitleEn">FastShell Unified Debugging Workflow</title>
+  <desc id="wfDescEn">Four engineering workbenches connected in one window with shared SSH tunnels and one-click TraceID correlation.</desc>
+  <defs>
+    <linearGradient id="wfBg" x1="0" y1="0" x2="1200" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#141324"/>
+      <stop offset="1" stop-color="#121b2c"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="360" rx="20" fill="url(#wfBg)" stroke="#3b3657" stroke-width="1.2"/>
+
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="40" y="40" fill="#f7f4ff" font-size="20" font-weight="800">Four Engineering Workbenches in One Window — Stop Context-Switching Across 5 Apps</text>
+    <text x="40" y="63" fill="#a59ec2" font-size="12.5">Combine side-by-side or 2×2 grid splits with shared SSH jump tunnels, OS-encrypted vaults, and cross-pane TraceID lookup</text>
+
+    <g transform="translate(40, 86)">
+      <!-- Card 1 -->
+      <rect x="0" y="0" width="265" height="242" rx="14" fill="#1b192e" stroke="#5d5086"/>
+      <rect x="18" y="18" width="42" height="24" rx="7" fill="#362c57"/>
+      <text x="39" y="34" fill="#e5d2ff" font-size="11.5" font-weight="800" text-anchor="middle">01</text>
+      <text x="70" y="35" fill="#f6f1ff" font-size="15" font-weight="700">Shell · SFTP · Desktop</text>
+      <line x1="18" y1="54" x2="247" y2="54" stroke="#332e4d"/>
+      <text x="18" y="78" fill="#cfc9e8" font-size="12">• Local Shell &amp; 3-Hop SSH Jump</text>
+      <text x="18" y="102" fill="#cfc9e8" font-size="12">• 1Password / SSH Agent / PKI / OTP</text>
+      <text x="18" y="126" fill="#cfc9e8" font-size="12">• Dual-pane SFTP + CWD auto-follow</text>
+      <text x="18" y="150" fill="#cfc9e8" font-size="12">• 14-lang syntax remote config editor</text>
+      <text x="18" y="174" fill="#cfc9e8" font-size="12">• Live NIC ↑/↓ &amp; Docker log streaming</text>
+      <text x="18" y="198" fill="#93efe3" font-size="12" font-weight="600">• Built-in RDP / VNC / Mosh / Serial</text>
+      <text x="18" y="224" fill="#8b84aa" font-size="11">Session replay &amp; multi-host broadcast</text>
+
+      <!-- Card 2 -->
+      <rect x="285" y="0" width="265" height="242" rx="14" fill="#1a1d32" stroke="#536b96"/>
+      <rect x="303" y="18" width="42" height="24" rx="7" fill="#253a59"/>
+      <text x="324" y="34" fill="#b7deff" font-size="11.5" font-weight="800" text-anchor="middle">02</text>
+      <text x="355" y="35" fill="#f3f8ff" font-size="15" font-weight="700">9 SQL · 5 Vector DBs</text>
+      <line x1="303" y1="54" x2="532" y2="54" stroke="#303b56"/>
+      <text x="303" y="78" fill="#cddbf0" font-size="12">• PG / MySQL / MariaDB / SQLite</text>
+      <text x="303" y="102" fill="#cddbf0" font-size="12">• SQL Server / Oracle / ClickHouse</text>
+      <text x="303" y="126" fill="#cddbf0" font-size="12">• Dameng DM8 &amp; KingbaseES native</text>
+      <text x="303" y="150" fill="#cddbf0" font-size="12">• Batch cell edit &amp; multi-row TSV paste</text>
+      <text x="303" y="174" fill="#cddbf0" font-size="12">• Visual table designer &amp; user admin</text>
+      <text x="303" y="198" fill="#93efe3" font-size="12" font-weight="600">• Milvus / Qdrant / Weaviate / ES</text>
+      <text x="303" y="224" fill="#889ab8" font-size="11">610px AI SQL Assistant &amp; autocomplete</text>
+
+      <!-- Card 3 -->
+      <rect x="570" y="0" width="265" height="242" rx="14" fill="#192130" stroke="#48797f"/>
+      <rect x="588" y="18" width="42" height="24" rx="7" fill="#1e4246"/>
+      <text x="609" y="34" fill="#92efe3" font-size="11.5" font-weight="800" text-anchor="middle">03</text>
+      <text x="640" y="35" fill="#effcfb" font-size="15" font-weight="700">Kafka · Redis · MQTT</text>
+      <line x1="588" y1="54" x2="817" y2="54" stroke="#2c464e"/>
+      <text x="588" y="78" fill="#cae6e6" font-size="12">• Kafka brokers, partitions &amp; lag</text>
+      <text x="588" y="102" fill="#cae6e6" font-size="12">• Seek by timestamp or offset safely</text>
+      <text x="588" y="126" fill="#cae6e6" font-size="12">• Zero consumer-group offset pollution</text>
+      <text x="588" y="150" fill="#cae6e6" font-size="12">• Redis pattern scan &amp; type editors</text>
+      <text x="588" y="174" fill="#cae6e6" font-size="12">• Redis TTL controls &amp; live console</text>
+      <text x="588" y="198" fill="#93efe3" font-size="12" font-weight="600">• MQTT 3.1–5.0 QoS 0–2 Pub/Sub</text>
+      <text x="588" y="224" fill="#82a6ab" font-size="11">One-click automatic SSH tunnel bridge</text>
+
+      <!-- Card 4 -->
+      <rect x="855" y="0" width="265" height="242" rx="14" fill="#201a30" stroke="#75558f"/>
+      <rect x="873" y="18" width="42" height="24" rx="7" fill="#412c54"/>
+      <text x="894" y="34" fill="#f0c7ff" font-size="11.5" font-weight="800" text-anchor="middle">04</text>
+      <text x="925" y="35" fill="#fbf2ff" font-size="15" font-weight="700">API &amp; Trace Correlation</text>
+      <line x1="873" y1="54" x2="1102" y2="54" stroke="#3c2d4f"/>
+      <text x="873" y="78" fill="#dfd0ec" font-size="12">• HTTP(S) / GraphQL / Multipart</text>
+      <text x="873" y="102" fill="#dfd0ec" font-size="12">• OAuth 2.0 PKCE / Bearer / Basic</text>
+      <text x="873" y="126" fill="#dfd0ec" font-size="12">• Lossless 64-bit JSON syntax folding</text>
+      <text x="873" y="150" fill="#dfd0ec" font-size="12">• WebSocket &amp; SSE live stream debug</text>
+      <text x="873" y="174" fill="#dfd0ec" font-size="12">• cURL / PowerShell / Postman import</text>
+      <text x="873" y="198" fill="#93efe3" font-size="12" font-weight="600">• Right-click ID → SQL / Redis jump</text>
+      <text x="873" y="224" fill="#9f8cb3" font-size="11">Chained env extraction &amp; runner</text>
+    </g>
+  </g>
+</svg>

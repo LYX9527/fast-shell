@@ -1,4 +1,4 @@
-name: Build & Release Windows
+name: Build & Release Windows (x64 & ARM64)
 
 on:
   workflow_dispatch:
@@ -11,9 +11,21 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows x64 Installer & Native Plugins
+    name: Build Windows ${{ matrix.label }} Installer & Plugins
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            label: x64
+            rust_target: x86_64-pc-windows-msvc
+            artifact_name: FastShell-Windows-x64
+          - arch: arm64
+            label: ARM64
+            rust_target: aarch64-pc-windows-msvc
+            artifact_name: FastShell-Windows-arm64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,11 +48,27 @@ jobs:
           go-version-file: plugins/go.mod
           cache-dependency-path: plugins/go.sum
 
-      - name: Install Pinned Rust Toolchain (1.100.0 MSVC)
+      - name: Ensure MSVC ARM64 C/C++ Build Tools (ARM64 Cross-Compile)
+        if: matrix.arch == 'arm64'
+        shell: pwsh
         run: |
-          rustup toolchain install --profile minimal --target x86_64-pc-windows-msvc --no-self-update
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          $arm64Cl = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $arm64Cl) {
+            Write-Host "Installing Visual Studio VC.Tools.ARM64 component..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            Start-Process -FilePath $installer -ArgumentList "modify", "--installPath", "`"$vsPath`"", "--add", "Microsoft.VisualStudio.Component.VC.Tools.ARM64", "--quiet", "--norestart" -Wait -NoNewWindow
+          } else {
+            Write-Host "Found MSVC ARM64 compiler: $($arm64Cl.FullName)"
+          }
 
-      - name: Cache Cargo Registry & Target
+      - name: Install Pinned Rust Toolchain (1.100.0 ${{ matrix.rust_target }})
+        run: |
+          rustup toolchain install --profile minimal --target ${{ matrix.rust_target }} --no-self-update
+          rustup target add ${{ matrix.rust_target }}
+
+      - name: Cache Cargo Registry & Target (${{ matrix.arch }})
         uses: actions/cache@v4
         with:
           path: |
@@ -49,7 +77,7 @@ jobs:
             ~/.cargo/git/db
             desktop/src-tauri/target
             desktop/rdp-cdylib/target
-          key: windows-x64-rust-${{ hashFiles('rust-toolchain.toml', 'desktop/src-tauri/Cargo.lock', 'desktop/rdp-cdylib/Cargo.lock') }}
+          key: windows-${{ matrix.arch }}-rust-${{ hashFiles('rust-toolchain.toml', 'desktop/src-tauri/Cargo.lock', 'desktop/rdp-cdylib/Cargo.lock') }}
 
       - name: Install Frontend Dependencies
         working-directory: desktop
@@ -61,25 +89,71 @@ jobs:
           python scripts/generate-desktop-icons.py
           node scripts/prepare-russh.mjs
 
-      - name: Package Windows NSIS (-setup.exe), MSI & .fsplugin Archives
+      - name: Package Windows ${{ matrix.label }} Installer & .fsplugin Archives
         shell: pwsh
         run: |
-          $ver = if ("${{ github.ref_name }}" -like "v*") { "${{ github.ref_name }}".TrimStart("v") } else { "0.10.15" }
-          ./scripts/build-windows.ps1 -Arch amd64 -Version $ver
+          $ver = if ("${{ github.ref_name }}" -like "v*") { "${{ github.ref_name }}".TrimStart("v") } else { "1.0.0" }
+          ./scripts/build-windows.ps1 -Arch ${{ matrix.arch }} -Version $ver
 
-      - name: Upload Windows Build Artifacts
+      - name: Upload Windows ${{ matrix.label }} Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: FastShell-Windows-x64
+          name: ${{ matrix.artifact_name }}
           path: build/windows-dist/*
           if-no-files-found: error
 
-      - name: Attach Windows Deliverables to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  publish-windows:
+    name: Publish Windows x64 & ARM64 Assets to GitHub Release
+    needs: build-windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: github-release-publish-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows x64 Artifacts
+        uses: actions/download-artifact@v4
         with:
-          files: |
-            build/windows-dist/*.exe
-            build/windows-dist/*.msi
-            build/windows-dist/*.tar.gz
-            build/windows-dist/SHA256SUMS-windows-*.txt
+          name: FastShell-Windows-x64
+          path: dist-win
+
+      - name: Download Windows ARM64 Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: FastShell-Windows-arm64
+          path: dist-win
+
+      - name: Verify Checksums and Upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          pbxproj_build=$(python3 -c 'import pathlib,re; p=pathlib.Path("app/FastShell.xcodeproj/project.pbxproj").read_text(); print(re.findall(r"\bCURRENT_PROJECT_VERSION\s*=\s*([^;\s]+)\s*;", p)[0])')
+          notes="$GITHUB_WORKSPACE/docs/release-notes/$version-build$pbxproj_build.md"
+          cd dist-win
+          sha256sum -c SHA256SUMS-windows-amd64.txt
+          sha256sum -c SHA256SUMS-windows-arm64.txt
+          cat SHA256SUMS-windows-amd64.txt SHA256SUMS-windows-arm64.txt > SHA256SUMS-windows.txt
+
+          assets=(*.exe *.msi *.tar.gz SHA256SUMS-windows-amd64.txt SHA256SUMS-windows-arm64.txt SHA256SUMS-windows.txt)
+          title="FastShell $version (Build $pbxproj_build)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber "${assets[@]}"
+            if [[ -f "$notes" ]]; then
+              gh release edit "$TAG" --title "$title" --notes-file "$notes"
+            fi
+          else
+            if [[ -f "$notes" ]]; then
+              gh release create "$TAG" "${assets[@]}" --verify-tag --title "$title" --notes-file "$notes" \
+                || (sleep 4 && gh release upload "$TAG" --clobber "${assets[@]}")
+            else
+              gh release create "$TAG" "${assets[@]}" --verify-tag --title "$title" --generate-notes \
+                || (sleep 4 && gh release upload "$TAG" --clobber "${assets[@]}")
+            fi
+          fi

@@ -19,8 +19,10 @@ use std::{
 use tokio::sync::{watch, Notify};
 
 const INPUT_CAPACITY: usize = 512;
-const MAX_WIDTH: u16 = 1920;
-const MAX_HEIGHT: u16 = 1080;
+const DEFAULT_DESKTOP_WIDTH: u16 = 1920;
+const DEFAULT_DESKTOP_HEIGHT: u16 = 1080;
+const MAX_WIDTH: u16 = 4096;
+const MAX_HEIGHT: u16 = 4096;
 
 #[repr(i32)]
 #[derive(Clone, Copy)]

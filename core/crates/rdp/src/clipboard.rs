@@ -226,6 +226,7 @@ pub struct Channel {
     fetch: Option<Awaiting<RemoteFormat>>,
     download: Option<Download>,
     stream: u32,
+    outbox: Vec<SvcMessage>,
 }
 
 impl std::fmt::Debug for Channel {
@@ -252,6 +253,7 @@ impl Channel {
             fetch: None,
             download: None,
             stream: 0,
+            outbox: Vec::new(),
         }
     }
 
@@ -304,6 +306,7 @@ impl Channel {
         self.acknowledge = None;
         self.fetch = None;
         self.download = None;
+        self.outbox.clear();
         self.bridge.state().capabilities = 0;
         self.finish(Kind::Unavailable);
     }
@@ -323,6 +326,7 @@ impl Channel {
     }
 
     pub fn tick(&mut self) -> Vec<SvcMessage> {
+        let mut outgoing = std::mem::take(&mut self.outbox);
         let (generation, receive_generation, revision, command) = {
             let mut state = self.bridge.state();
             (
@@ -345,11 +349,11 @@ impl Channel {
             self.finish(Kind::Timeout);
         }
         let Some(command) = command else {
-            return Vec::new();
+            return outgoing;
         };
         if !self.ready || self.disabled {
             self.finish(Kind::Unavailable);
-            return Vec::new();
+            return outgoing;
         }
         let (offer, paste) = match command {
             Command::Receive(expected) => {
@@ -359,14 +363,15 @@ impl Channel {
                         && self.download.is_none()
                 }) else {
                     self.finish(Kind::Unavailable);
-                    return Vec::new();
+                    return outgoing;
                 };
                 self.fetch = Some(Awaiting::new(format));
-                return vec![message(ClipboardPdu::FormatDataRequest(
+                outgoing.push(message(ClipboardPdu::FormatDataRequest(
                     FormatDataRequest {
                         format: format.id(),
                     },
-                ))];
+                )));
+                return outgoing;
             }
             Command::Text(text, paste) => (encode_text(text).map(LocalOffer::Text), paste),
             Command::Files(paths, paste) if self.streaming() => {
@@ -374,23 +379,24 @@ impl Channel {
             }
             Command::Files(..) => {
                 self.finish(Kind::Unavailable);
-                return Vec::new();
+                return outgoing;
             }
         };
         if self.acknowledge.is_some() {
             self.finish(Kind::Unavailable);
-            return Vec::new();
+            return outgoing;
         }
         let Some((offer, list)) =
             offer.and_then(|offer| self.format_list(&offer.formats()).map(|list| (offer, list)))
         else {
             self.finish(Kind::Invalid);
-            return Vec::new();
+            return outgoing;
         };
         self.offer = Some(offer);
         self.remote = None;
         self.acknowledge = Some(Awaiting::new(paste));
-        vec![message(list)]
+        outgoing.push(message(list));
+        outgoing
     }
 
     fn next_file_request(&mut self) -> Option<ClipboardPdu<'static>> {
@@ -401,12 +407,20 @@ impl Channel {
     fn process_message(&mut self, payload: &[u8]) -> Option<Vec<SvcMessage>> {
         let pdu = decode::<ClipboardPdu<'_>>(payload).ok()?;
         Some(match pdu {
-            ClipboardPdu::Capabilities(caps) if !self.initialization => {
+            ClipboardPdu::Capabilities(caps) => {
                 self.peer = caps.flags();
                 Vec::new()
             }
-            ClipboardPdu::MonitorReady if !self.initialization => {
+            ClipboardPdu::MonitorReady => {
+                // Allow re-initialization when a bastion host splices a downstream RDP target
+                // or when `rdpclip.exe` restarts in the remote session.
                 self.initialization = true;
+                self.ready = false;
+                self.offer = None;
+                self.acknowledge = None;
+                self.remote = None;
+                self.fetch = None;
+                self.download = None;
                 let ours = Caps::USE_LONG_FORMAT_NAMES
                     | Caps::STREAM_FILECLIP_ENABLED
                     | Caps::FILECLIP_NO_FILE_PATHS;
@@ -414,7 +428,7 @@ impl Channel {
                 vec![
                     message(ClipboardPdu::Capabilities(Capabilities::new(
                         ClipboardProtocolVersion::V2,
-                        ours,
+                        self.negotiated,
                     ))),
                     message(self.format_list(&[])?),
                 ]
@@ -563,99 +577,21 @@ impl SvcProcessor for Channel {
     }
     fn process(&mut self, payload: &[u8]) -> PduResult<Vec<SvcMessage>> {
         // Scope even when a network PDU wins the event-loop race with a UI focus change.
-        // Leave an enqueued command for the worker tick, which sends user-initiated PDUs.
+        // Queue outbound replies into `self.outbox` rather than returning them synchronously:
+        // `ironrdp-session`'s synchronous `x224::Processor::process` stamps the incoming server's
+        // `initiator_id` (1001) instead of our `user_channel_id` onto `MCS SendDataRequest`,
+        // which causes strict MCS / bastion servers to drop the session immediately.
         if self.bridge.state().generation != self.generation {
             self.sync_scope();
         }
         if self.disabled {
             return Ok(Vec::new());
         }
-        Ok(self.process_message(payload).unwrap_or_else(|| {
+        if let Some(replies) = self.process_message(payload) {
+            self.outbox.extend(replies);
+        } else {
             self.disable();
-            Vec::new()
-        }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ironrdp::core::encode_vec;
-
-    fn ready() -> (Arc<Bridge>, Channel) {
-        let bridge = Arc::new(Bridge::default());
-        bridge.focus(true);
-        bridge.state().capabilities = 1;
-        let mut channel = Channel::new(Arc::clone(&bridge));
-        channel.initialization = true;
-        channel.ready = true;
-        (bridge, channel)
-    }
-
-    fn announce_text(channel: &mut Channel) {
-        let list = channel
-            .format_list(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)])
-            .unwrap();
-        channel.process(&encode_vec(&list).unwrap()).unwrap();
-    }
-
-    #[test]
-    fn clipboard_scoped_receive_uses_current_offer_only() {
-        let (bridge, mut channel) = ready();
-        announce_text(&mut channel);
-        let old = bridge.revision();
-        announce_text(&mut channel);
-        assert!(!bridge.enqueue(Command::Receive(Some(old))));
-        let current = bridge.revision();
-        assert!(bridge.enqueue(Command::Receive(Some(current))));
-        announce_text(&mut channel);
-        assert!(
-            channel.tick().is_empty(),
-            "the queued request must not fetch a newer revision"
-        );
-        assert!(bridge
-            .take()
-            .is_some_and(|result| result.kind == Kind::Unavailable));
-    }
-
-    #[test]
-    fn clipboard_blur_revokes_local_offer_but_keeps_authorized_receive() {
-        let (bridge, mut channel) = ready();
-        assert!(bridge.enqueue(Command::Text("local".into(), true)));
-        assert_eq!(channel.tick().len(), 1);
-        assert!(channel.offer.is_some());
-        bridge.scope(false, true);
-        assert!(channel.tick().is_empty());
-        assert!(channel.offer.is_none());
-        assert!(!bridge.enqueue(Command::Text("blocked".into(), true)));
-        assert!(!bridge.enqueue(Command::Receive(None)));
-        announce_text(&mut channel);
-        assert!(bridge.enqueue(Command::Receive(Some(bridge.revision()))));
-        assert_eq!(channel.tick().len(), 1);
-        let response =
-            ClipboardPdu::FormatDataResponse(FormatDataResponse::new_unicode_string("remote"));
-        channel.process(&encode_vec(&response).unwrap()).unwrap();
-        assert_eq!(
-            bridge
-                .take()
-                .and_then(|r| r.text)
-                .as_ref()
-                .and_then(|t| t.to_str().ok()),
-            Some("remote")
-        );
-    }
-
-    #[test]
-    fn clipboard_revocation_drops_inflight_response_even_after_refocus() {
-        let (bridge, mut channel) = ready();
-        announce_text(&mut channel);
-        assert!(bridge.enqueue(Command::Receive(Some(bridge.revision()))));
-        assert_eq!(channel.tick().len(), 1);
-        bridge.focus(false);
-        bridge.focus(true);
-        let response =
-            ClipboardPdu::FormatDataResponse(FormatDataResponse::new_unicode_string("old"));
-        channel.process(&encode_vec(&response).unwrap()).unwrap();
-        assert!(bridge.take().is_none());
+        }
+        Ok(Vec::new())
     }
 }

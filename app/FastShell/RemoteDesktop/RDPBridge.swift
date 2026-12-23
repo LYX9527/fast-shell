@@ -76,7 +76,7 @@ struct RDPHandle: @unchecked Sendable {
         var info = FS_RDPFrameInfo()
         guard let lease = fs_rdp_take_frame(pointer, &info) else { return nil }
         let width = Int(info.width), height = Int(info.height)
-        guard let bytes = info.bytes, (1...1_920).contains(width), (1...1_080).contains(height),
+        guard let bytes = info.bytes, (1...4_096).contains(width), (1...4_096).contains(height),
               info.length == width * height * 4,
               let provider = CGDataProvider(dataInfo: UnsafeMutableRawPointer(lease), data: bytes,
                                             size: info.length, releaseData: { lease, _, _ in

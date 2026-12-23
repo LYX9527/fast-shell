@@ -1,7 +1,9 @@
 use super::{agent_exec, docker, facts, metrics, sftp, Core, Engine, EventKind, Problem, SessionId, Wake};
 use crate::{writable_job, SshTool, MIN_BATCH};
 use russh::{client, Channel, ChannelMsg};
-use std::{future::Future, os::unix::fs::MetadataExt, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, MutexGuard}, time::Duration};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+use std::{future::Future, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, MutexGuard}, time::Duration};
 use tokio::{io::{AsyncRead, AsyncWrite}, sync::{Notify, Semaphore, SemaphorePermit}, time::{sleep_until, timeout_at, Instant}};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -180,9 +182,7 @@ impl Engine {
             return Err(Problem::Invalid);
         }
         let destination = if tool.operation == 4 {
-            let metadata = tool.file.as_ref().and_then(|file| file.metadata().ok())
-                .filter(|metadata| metadata.is_file()).ok_or(Problem::Invalid)?;
-            Some((metadata.dev(), metadata.ino()))
+            file_destination_identity(tool.file.as_ref())?
         } else { None };
         let mut state = self.core.lock();
         let job = writable_job(&mut state, session)?;
@@ -536,6 +536,61 @@ impl DownloadChannels {
         let permit = self.permits.acquire_many(DOWNLOAD_LANES.len() as u32).await.expect("download permits never close");
         request().await.map(|stream| (stream, permit)).map_err(|_| UNAVAILABLE)
     }
+}
+
+#[cfg(unix)]
+fn file_destination_identity(file: Option<&std::fs::File>) -> Result<Option<FileIdentity>, Problem> {
+    let metadata = file
+        .and_then(|f| f.metadata().ok())
+        .filter(|m| m.is_file())
+        .ok_or(Problem::Invalid)?;
+    Ok(Some((metadata.dev(), metadata.ino())))
+}
+
+#[cfg(windows)]
+fn file_destination_identity(file: Option<&std::fs::File>) -> Result<Option<FileIdentity>, Problem> {
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FILETIME {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct BY_HANDLE_FILE_INFORMATION {
+        file_attributes: u32,
+        creation_time: FILETIME,
+        last_access_time: FILETIME,
+        last_write_time: FILETIME,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(
+            h_file: *mut core::ffi::c_void,
+            lp_file_information: *mut BY_HANDLE_FILE_INFORMATION,
+        ) -> i32;
+    }
+
+    let f = file.ok_or(Problem::Invalid)?;
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(Problem::Invalid);
+    }
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: f owns a valid Windows file handle for the duration of the call.
+    let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return Err(Problem::System);
+    }
+    let file_index = (u64::from(info.file_index_high) << 32) | u64::from(info.file_index_low);
+    Ok(Some((u64::from(info.volume_serial_number), file_index)))
 }
 
 async fn run_download<H: client::Handler>(

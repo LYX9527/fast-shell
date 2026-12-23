@@ -328,8 +328,11 @@ private struct WorkbenchCommands: Commands {
             let layout = windowID.map { workspace.layout(in: $0) }
             let selected = windowID.flatMap { workspace.selected(in: $0) }
             let tabCount = layout?.tabCount ?? 0
-            Button(label("终端工具…")) { terminalToolsAction?(.tools) }
-                .disabled(terminalToolsAction == nil)
+            let canOpenTerminalTools = layout?.selectedContent == .terminal && selected?.isConnectedRemoteTerminal == true
+            if canOpenTerminalTools {
+                Button(label("终端工具…")) { terminalToolsAction?(.tools) }
+                    .disabled(terminalToolsAction == nil)
+            }
             Menu(label("命令导航")) {
                 Button(label("跳到上一条命令")) { selected?.surface.jumpToPrompt(previous: true) }
                 Button(label("跳到下一条命令")) { selected?.surface.jumpToPrompt(previous: false) }
@@ -386,6 +389,7 @@ struct FastShellApp: App {
                 .environmentObject(databases)
                 .environmentObject(vectorDBs)
                 .workbenchLocale(settings)
+                .task { databases.bindSSHWorkspace(workspace) }
         } defaultValue: {
             UUID()
         }

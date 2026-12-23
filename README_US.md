@@ -50,15 +50,13 @@ Open **Terminal Tools** from the top-right toolbar to reveal the drawer below th
 
 | Workbench | What you can do |
 | :--- | :--- |
-| **SQL** | Connect to PostgreSQL, MySQL, or MariaDB, or open an existing local SQLite file. Browse tables, views, columns, and DDL; page through, filter, and sort rows. Hover near a header divider until the resize cursor appears, then drag to change the column width. Click the column title to sort. Use SQL completion and run a selection or the current statement. Edit, insert, or delete rows on eligible server tables in the table browser. SQLite is read-only. |
+| **SQL** | Connect to PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, DM8, or KingbaseES, or open an existing local SQLite file. Browse tables, views, columns, and DDL; page through, filter, and sort rows. Hover near a header divider until the resize cursor appears, then drag to change the column width. Click the column title to sort. Use SQL completion and run a selection or the current statement. Server profiles support custom CA certificates and one-click SSH tunnel bridging via saved FastShell SSH hosts. Edit, insert, or delete rows on eligible relational tables in the table browser; SQLite opens read-only by default with an optional read-write toggle; ClickHouse connects over HTTP(S) with a read-only table browser. |
 | **Vector databases** | Connect to Milvus, Qdrant, Weaviate, pgvector, or Elasticsearch. Inspect collection, table, or index metadata, browse records, and supply a numeric vector for top-K similarity search. Create collections, write JSON, or delete records by ID where the backend permits. FastShell does not generate vectors from text. |
 | **Redis** | Scan keys by pattern or open a known key, switch logical databases, inspect and edit common data types and TTLs, and view server and keyspace information. A console accepts a set of common commands. Standalone instances only; Cluster and Sentinel are not supported. |
 | **MQTT** | Connect with MQTT 3.1, 3.1.1, or 5.0 over TCP, TLS, WS, or WSS. Publish and subscribe at QoS 0–2, set retained messages or a Last Will, and filter recent traffic. Subscription filters are saved locally; prior broker subscriptions and in-flight QoS state are not restored. |
 | **Kafka** | Inspect brokers, topics, partitions, and consumer lag. Read from the earliest or latest position, a timestamp, or an offset; pause and resume, and inspect keys, values, and headers. Select and copy across lines in JSON and text previews, or use the context menu to copy a cell in an information table. Create or delete topics and publish individual messages. Browsing does not join a consumer group or commit offsets. |
 
-**Drivers are installed on demand.** Install the required JDBC driver or Kafka client through Driver Management. Both use a shared app-managed Temurin 21 runtime. Launching FastShell or opening Driver Management does not start a download. Redis, MQTT, and vector databases need no additional drivers.
-
-**Additional JDBC databases.** SQL Server, Oracle, ClickHouse, DM8, and KingbaseES support connecting, browsing tables and columns, paging, and running SQL. Install the Java runtime first, then use Driver Management to import a Java 21-compatible JAR you obtained from the vendor and verified yourself. For ClickHouse, use the JDBC v2 `all` JAR, which includes its dependencies. A driver runs with your user permissions; FastShell records its hash to detect file changes, not to verify the publisher. These engines do not support grid edits, DDL display, or custom CAs. Direct SQL still runs with the database account's permissions. Oracle Thin uses a service name and shows only the current schema. ClickHouse uses its HTTP(S) port. DM8 and KingbaseES are limited to loopback addresses and can be used with a separate SSH tunnel.
+**Pure native engines and on-demand plugins (no JDK or JARs).** SQLite, ClickHouse, Redis, MQTT, and vector databases are built in and work out of the box. PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, DM8, and KingbaseES share a single Apple Silicon native relational plugin (`sql.fsplugin`), and Kafka uses a native messaging plugin (`kafka.fsplugin`)—no Java runtime download or vendor JAR import is required. Install plugins in one click from a connection tab or manage them in **Plugin Management**. Launching FastShell or opening Plugin Management never starts a download automatically, and every plugin binary is verified against its SHA-256 digest and macOS code signature before installation and launch.
 
 ### API workbench
 
@@ -118,7 +116,7 @@ Saved credentials remain encrypted in the local catalogs. Their master keys are 
 
 ## Build from source
 
-Builds require Apple Silicon, a full installation of Xcode 26.2 or later, rustup, an ARM64 JDK 21, and CMake 3.20 or later. The JDK compiles the Java workers. CMake builds the bundled Mosh client and is not needed at runtime. The first build downloads and verifies the Mosh and Protobuf sources; later builds can use the cache offline. See the [Mosh notices and build instructions](MOSH-NOTICES.txt).
+Builds require Apple Silicon, a full installation of Xcode 26.2 or later, rustup, Go 1.24 or later (arm64), and CMake 3.20 or later. Go compiles the pure-native SQL and Kafka plugins (`CGO_ENABLED=0`). CMake builds the bundled Mosh client and neither Go nor CMake is needed at runtime. The first build downloads and verifies the Mosh and Protobuf sources; later builds can use the cache offline. See the [Mosh notices and build instructions](MOSH-NOTICES.txt).
 
 From the repository root, run:
 
@@ -130,15 +128,15 @@ rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-darwin
 FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release
 ```
 
-The build creates `build/macos-ssh/Build/Products/Release/FastShell.app`. Set `FASTSHELL_JDK_HOME` if you need to specify the JDK path. The command uses the same SSH build flag as the [release workflow](.github/workflows/release-macos.yml).
+The build creates `build/macos-ssh/Build/Products/Release/FastShell.app` (`Debug` builds automatically embed the native `.fsplugin` bundles inside `Contents/Resources/Plugins/` for local testing, while `Release` builds package standalone on-demand plugin archives via `bash scripts/build-plugins-macos.sh --package-release dist <version>`). The command uses the same SSH build flag as the [release workflow](.github/workflows/release-macos.yml).
 
 | Source entry point | What's inside |
 | :--- | :--- |
 | [`WorkbenchView.swift`](app/FastShell/Workbench/WorkbenchView.swift) | Connection sidebar, tabs, panes, and workbench routes |
-| [`WorkbenchKit`](app/Packages/WorkbenchKit/) · [`WorkbenchConnectorCatalog.swift`](app/FastShell/Workbench/WorkbenchConnectorCatalog.swift) | `WorkbenchCore` defines connector protocols, `WorkbenchConnectors` supplies connection and transport implementations, and `WorkbenchUI` supplies shared UI components. The app registers 11 built-in workbenches and does not load third-party plugins. |
+| [`WorkbenchKit`](app/Packages/WorkbenchKit/) · [`WorkbenchConnectorCatalog.swift`](app/FastShell/Workbench/WorkbenchConnectorCatalog.swift) | `WorkbenchCore` defines connector protocols, `WorkbenchConnectors` supplies connection and transport implementations (including built-in native SQLite and ClickHouse backends), and `WorkbenchUI` supplies shared UI components. The app registers 11 built-in workbenches and loads only hash- and signature-verified first-party native data plugins. |
 | [`DatabaseWorkbench.swift`](app/FastShell/Database/DatabaseWorkbench.swift) · [`VectorDBWorkspaceViews.swift`](app/FastShell/VectorDB/VectorDBWorkspaceViews.swift) · [`ServiceWorkbenchTab.swift`](app/FastShell/Services/ServiceWorkbenchTab.swift) | SQL, vector databases, and messaging workbenches |
 | [`APIWorkbench.swift`](app/FastShell/API/APIWorkbench.swift) | Request editing, response inspection, and stream mode |
-| [`core/`](core/) · [`database/`](database/) | Rust terminal and remote-protocol code, plus JDBC and Kafka Java workers |
+| [`core/`](core/) · [`plugins/`](plugins/) | Rust terminal and remote-protocol code, plus pure-native SQL and Kafka out-of-process plugins (`.fsplugin`) |
 
 ## Contribute a translation
 

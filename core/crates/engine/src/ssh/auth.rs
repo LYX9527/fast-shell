@@ -15,13 +15,22 @@ use russh::{
     },
     AgentAuthError, MethodKind,
 };
+#[cfg(unix)]
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::{
-    os::unix::fs::{FileTypeExt, MetadataExt},
-    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
-use tokio::{net::UnixStream, time::timeout};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    time::timeout,
+};
+#[cfg(unix)]
+use tokio::net::UnixStream;
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::ClientOptions;
 
 const MAX_KEYBOARD_ROUNDS: usize = 32;
 const KEYBOARD_LIMIT: Duration = Duration::from_secs(300);
@@ -248,6 +257,7 @@ fn keyboard_payload(
     Ok(payload)
 }
 
+#[cfg(unix)]
 fn trusted_agent_path(path: String, uid: u32) -> Option<PathBuf> {
     let path = if path.is_empty() {
         PathBuf::from(std::env::var_os("SSH_AUTH_SOCK")?)
@@ -276,6 +286,7 @@ fn trusted_agent_path(path: String, uid: u32) -> Option<PathBuf> {
     Some(socket)
 }
 
+#[cfg(unix)]
 async fn authenticate_agent(handle: &mut Handle, user: &str, path: String) -> Result<(), Failure> {
     let unavailable = Failure::SshAgentUnavailable;
     // SAFETY: geteuid has no arguments or memory preconditions.
@@ -295,7 +306,39 @@ async fn authenticate_agent(handle: &mut Handle, user: &str, path: String) -> Re
     if !stream.peer_cred().is_ok_and(|peer| peer.uid() == uid) {
         return Err(unavailable);
     }
+    authenticate_agent_stream(handle, user, stream).await
+}
 
+#[cfg(windows)]
+async fn authenticate_agent(handle: &mut Handle, user: &str, path: String) -> Result<(), Failure> {
+    let unavailable = Failure::SshAgentUnavailable;
+    let pipe_name = if !path.is_empty() {
+        path
+    } else if let Some(sock) = std::env::var_os("SSH_AUTH_SOCK").and_then(|s| s.into_string().ok()) {
+        if sock.is_empty() {
+            r"\\.\pipe\openssh-ssh-agent".to_string()
+        } else {
+            sock
+        }
+    } else {
+        r"\\.\pipe\openssh-ssh-agent".to_string()
+    };
+    if !pipe_name.starts_with(r"\\.\pipe\") || pipe_name.chars().any(char::is_control) {
+        return Err(unavailable);
+    }
+    let stream = ClientOptions::new().open(&pipe_name).map_err(|_| unavailable)?;
+    authenticate_agent_stream(handle, user, stream).await
+}
+
+async fn authenticate_agent_stream<S>(
+    handle: &mut Handle,
+    user: &str,
+    stream: S,
+) -> Result<(), Failure>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    let unavailable = Failure::SshAgentUnavailable;
     // Only this host-verified transport can request signatures; there is no agent
     // channel or relay. Session binding is local and explicitly non-forwarded.
     let mut agent = AgentClient::connect(stream);
@@ -363,13 +406,16 @@ async fn authenticate_agent(handle: &mut Handle, user: &str, path: String) -> Re
     Err(Failure::SshAuthRejected)
 }
 
-async fn agent_key(
+async fn agent_key<S>(
     handle: &mut Handle,
-    agent: &mut AgentClient<UnixStream>,
+    agent: &mut AgentClient<S>,
     user: &str,
     key: PublicKey,
     hash: Option<HashAlg>,
-) -> Result<Option<AuthResult>, Failure> {
+) -> Result<Option<AuthResult>, Failure>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
     match timeout(
         AGENT_SIGN_LIMIT,
         handle.authenticate_publickey_with(user, key, hash, agent),

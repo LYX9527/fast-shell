@@ -1,0 +1,446 @@
+import React, { useEffect, useState } from "react";
+import { Server } from "lucide-react";
+import { callBackend } from "../../api";
+import { useI18n } from "../../i18n";
+import type { ConnectionProfile } from "../../types";
+import { RedisKeyBrowserAndInspector } from "./RedisKeyBrowserAndInspector";
+import {
+  RedisModals,
+  RedisOverviewAndConsole,
+} from "./RedisOverviewConsoleAndModal";
+import {
+  type RedisEditActionKind,
+  type RedisEditSheetState,
+  type RedisKeyDataType,
+  type RedisKeyDetail,
+  type RedisKeySummary,
+  ServicePageHeader,
+} from "./ServicePageHeader";
+
+export interface RedisWorkbenchPaneProps {
+  profile: ConnectionProfile;
+  externalSearchKey?: { key: string; nonce: number } | null;
+  onStatusMessage: (msg: string) => void;
+}
+
+export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
+  profile,
+  externalSearchKey,
+  onStatusMessage,
+}) => {
+  const { t } = useI18n();
+  const [sessionId, setSessionId] = useState<number | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [dbIndex, setDbIndex] = useState("0");
+  const [showDbInput, setShowDbInput] = useState(false);
+  const [customDbInput, setCustomDbInput] = useState("");
+
+  const [pattern, setPattern] = useState("");
+  const [patternEncoding, setPatternEncoding] = useState<"UTF-8" | "Base64">(
+    "UTF-8"
+  );
+  const [nextCursor, setNextCursor] = useState("0");
+  const [keys, setKeys] = useState<RedisKeySummary[]>([]);
+
+  const [selectedKey, setSelectedKey] = useState<RedisKeyDetail | null>(null);
+  const [viewBase64, setViewBase64] = useState(false);
+
+  // `实例概览` (`RedisWorkbench.swift:388-459`)
+  const [showOverview, setShowOverview] = useState(true);
+  const [infoMetrics, setInfoMetrics] = useState<Record<string, string>>({});
+
+  // `命令控制台` (`RedisWorkbench.swift:460-493`)
+  const [showConsole, setShowConsole] = useState(false);
+  const [cliInput, setCliInput] = useState("");
+  const [cliOutput, setCliOutput] = useState("");
+  const [pendingWriteCmd, setPendingWriteCmd] = useState<string | null>(null);
+
+  // `RedisEditSheet` (`430px` 2-step modal, `RedisWorkbench.swift:565-743`)
+  const [editSheet, setEditSheet] = useState<RedisEditSheetState | null>(null);
+
+  const loadInfoOverview = async (sid: number) => {
+    try {
+      const raw = await callBackend<string>("redis_raw_command", {
+        sessionId: sid,
+        commandLine: "INFO",
+      });
+      const parsed: Record<string, string> = {};
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line || line.startsWith("#")) continue;
+        const idx = line.indexOf(":");
+        if (idx > 0) {
+          parsed[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+        }
+      }
+      setInfoMetrics(parsed);
+    } catch {
+      // INFO optional if restricted by ACL
+    }
+  };
+
+  const scanKeys = async (sid: number, matchPattern: string, cursor = "0") => {
+    setError(null);
+    try {
+      const page = await callBackend<{
+        nextCursor: string;
+        keys: RedisKeySummary[];
+      }>("redis_scan", {
+        sessionId: sid,
+        cursor,
+        pattern: matchPattern.trim() || "*",
+        count: 200,
+      });
+      setKeys(page.keys);
+      setNextCursor(page.nextCursor || "0");
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const inspectKey = async (sid: number, key: string) => {
+    try {
+      const detail = await callBackend<RedisKeyDetail>("redis_get_key", {
+        sessionId: sid,
+        key,
+      });
+      setSelectedKey(detail);
+      setViewBase64(false);
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const connectRedis = async () => {
+    setConnecting(true);
+    setError(null);
+    try {
+      const sid = await callBackend<number>("redis_connect", {
+        profileId: profile.id,
+      });
+      setSessionId(sid);
+      setDbIndex(String(profile.database || "0"));
+      await Promise.all([scanKeys(sid, pattern), loadInfoOverview(sid)]);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const disconnectRedis = async () => {
+    if (sessionId != null) {
+      await callBackend("redis_disconnect", { sessionId }).catch(() => {});
+    }
+    setSessionId(null);
+    setKeys([]);
+    setSelectedKey(null);
+    setInfoMetrics({});
+  };
+
+  const switchRedisDatabase = async (nextDb: string) => {
+    if (sessionId === null) return;
+    try {
+      await callBackend("redis_raw_command", {
+        sessionId,
+        commandLine: `SELECT ${nextDb}`,
+      });
+      setDbIndex(nextDb);
+      setSelectedKey(null);
+      await scanKeys(sessionId, pattern);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  useEffect(() => {
+    if (externalSearchKey && sessionId != null) {
+      const k = externalSearchKey.key.trim();
+      setPattern(`*${k}*`);
+      void scanKeys(sessionId, `*${k}*`);
+      void inspectKey(sessionId, k);
+    }
+  }, [externalSearchKey?.nonce]);
+
+  const openEditSheet = (action: RedisEditActionKind) => {
+    const curType = (selectedKey?.keyType?.toLowerCase() ||
+      "string") as RedisKeyDataType;
+    setEditSheet({
+      action,
+      targetKey: selectedKey?.key || "",
+      keyType: action === "create" ? "string" : curType,
+      encoding: "UTF-8",
+      keyName: "",
+      fieldOrScore: "",
+      value:
+        action === "put" && curType === "string"
+          ? selectedKey?.stringValue || ""
+          : "",
+      ttlSeconds:
+        selectedKey && selectedKey.ttl > 0 ? String(selectedKey.ttl) : "3600",
+      pendingSummary: null,
+      error: null,
+    });
+  };
+
+  const editSheetTitle = (
+    action: RedisEditActionKind,
+    kType: string
+  ): string => {
+    switch (action) {
+      case "create":
+        return t("新建键");
+      case "put":
+        return kType === "string"
+          ? t("替换值")
+          : kType === "list"
+          ? t("追加到末尾")
+          : t("添加或更新条目");
+      case "rename":
+        return t("重命名键");
+      case "expire":
+        return t("设置有效期");
+      case "persist":
+        return t("移除有效期");
+      case "delete":
+        return t("删除键");
+    }
+  };
+
+  const reviewEditSheet = () => {
+    if (!editSheet) return;
+    const title = editSheetTitle(editSheet.action, editSheet.keyType);
+    if (editSheet.action === "create" && !editSheet.keyName.trim()) {
+      setEditSheet({ ...editSheet, error: t("请输入键名。") });
+      return;
+    }
+    if (editSheet.action === "rename" && !editSheet.keyName.trim()) {
+      setEditSheet({ ...editSheet, error: t("请输入新键名。") });
+      return;
+    }
+    if (
+      editSheet.action === "expire" &&
+      (!/^\d+$/.test(editSheet.ttlSeconds.trim()) ||
+        Number(editSheet.ttlSeconds) <= 0)
+    ) {
+      setEditSheet({ ...editSheet, error: t("请输入整数秒。") });
+      return;
+    }
+
+    const target =
+      editSheet.action === "create"
+        ? editSheet.keyName.trim()
+        : editSheet.targetKey;
+    const cmdName =
+      editSheet.action === "delete"
+        ? "DEL"
+        : editSheet.action === "rename"
+        ? `RENAMENX ${target} ${editSheet.keyName.trim()}`
+        : editSheet.action === "expire"
+        ? `EXPIRE ${target} ${editSheet.ttlSeconds.trim()}`
+        : editSheet.action === "persist"
+        ? `PERSIST ${target}`
+        : editSheet.keyType === "hash"
+        ? `HSET ${target} ${editSheet.fieldOrScore}`
+        : editSheet.keyType === "list"
+        ? `RPUSH ${target}`
+        : editSheet.keyType === "set"
+        ? `SADD ${target}`
+        : editSheet.keyType === "zset"
+        ? `ZADD ${target} ${editSheet.fieldOrScore || "0"}`
+        : `SET ${target}`;
+
+    setEditSheet({
+      ...editSheet,
+      error: null,
+      pendingSummary: `${title}\n${t("目标键")}：${target}\n${t(
+        "命令"
+      )}：${cmdName}`,
+    });
+  };
+
+  const executeEditSheet = async () => {
+    if (!editSheet || sessionId === null) return;
+    try {
+      if (editSheet.action === "create" || editSheet.action === "put") {
+        const key =
+          editSheet.action === "create"
+            ? editSheet.keyName.trim()
+            : editSheet.targetKey;
+        await callBackend("redis_set_key", {
+          sessionId,
+          key,
+          keyType: editSheet.keyType,
+          value: editSheet.value,
+          fieldOrScore: editSheet.fieldOrScore,
+          ttlSeconds: null,
+        });
+        setEditSheet(null);
+        await scanKeys(sessionId, pattern);
+        await inspectKey(sessionId, key);
+      } else if (editSheet.action === "delete") {
+        await callBackend("redis_delete_key", {
+          sessionId,
+          key: editSheet.targetKey,
+        });
+        setSelectedKey(null);
+        setEditSheet(null);
+        await scanKeys(sessionId, pattern);
+      } else if (editSheet.action === "rename") {
+        await callBackend("redis_raw_command", {
+          sessionId,
+          commandLine: `RENAMENX "${editSheet.targetKey}" "${editSheet.keyName.trim()}"`,
+        });
+        const newK = editSheet.keyName.trim();
+        setEditSheet(null);
+        await scanKeys(sessionId, pattern);
+        await inspectKey(sessionId, newK);
+      } else if (editSheet.action === "expire") {
+        await callBackend("redis_raw_command", {
+          sessionId,
+          commandLine: `EXPIRE "${editSheet.targetKey}" ${editSheet.ttlSeconds.trim()}`,
+        });
+        setEditSheet(null);
+        await inspectKey(sessionId, editSheet.targetKey);
+      } else if (editSheet.action === "persist") {
+        await callBackend("redis_raw_command", {
+          sessionId,
+          commandLine: `PERSIST "${editSheet.targetKey}"`,
+        });
+        setEditSheet(null);
+        await inspectKey(sessionId, editSheet.targetKey);
+      }
+      onStatusMessage(t("已保存键值"));
+    } catch (e) {
+      setEditSheet({ ...editSheet, error: String(e), pendingSummary: null });
+    }
+  };
+
+  const runCliCommand = async (cmd: string, confirmed = false) => {
+    if (sessionId === null || !cmd.trim()) return;
+    const firstWord = cmd.trim().split(/\s+/)[0].toUpperCase();
+    const isWrite =
+      /^(SET|DEL|UNLINK|FLUSHDB|FLUSHALL|HSET|HDEL|LPUSH|RPUSH|LPOP|RPOP|SADD|SREM|ZADD|ZREM|EXPIRE|PERSIST|RENAME|RENAMENX|INCR|DECR|XADD|XDEL)$/i.test(
+        firstWord
+      );
+    if (isWrite && !confirmed) {
+      setPendingWriteCmd(cmd.trim());
+      return;
+    }
+    try {
+      const out = await callBackend<string>("redis_raw_command", {
+        sessionId,
+        commandLine: cmd.trim(),
+      });
+      setCliOutput(out);
+    } catch (err) {
+      setCliOutput(String(err));
+    }
+  };
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        flex: 1,
+        minHeight: 0,
+        background: "var(--fs-surface)",
+      }}
+    >
+      <ServicePageHeader
+        profile={profile}
+        icon={<Server size={15} />}
+        connected={sessionId !== null}
+        connecting={connecting}
+        onConnect={() => void connectRedis()}
+        onDisconnect={() => void disconnectRedis()}
+      />
+
+      {error && (
+        <div
+          style={{
+            padding: "8px 14px",
+            color: "var(--fs-error)",
+            fontSize: 12,
+            borderBottom: "1px solid var(--fs-track)",
+          }}
+        >
+          {error}
+        </div>
+      )}
+
+      {sessionId === null ? (
+        <div style={{ padding: 14, color: "var(--fs-muted)", fontSize: 12 }}>
+          {t("连接后可选择数据库、浏览键和查看实例状态。")}
+        </div>
+      ) : (
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: 14,
+            display: "flex",
+            flexDirection: "column",
+            gap: 12,
+          }}
+        >
+          <RedisKeyBrowserAndInspector
+            sessionId={sessionId}
+            dbIndex={dbIndex}
+            showDbInput={showDbInput}
+            setShowDbInput={setShowDbInput}
+            customDbInput={customDbInput}
+            setCustomDbInput={setCustomDbInput}
+            infoMetrics={infoMetrics}
+            switchRedisDatabase={switchRedisDatabase}
+            pattern={pattern}
+            setPattern={setPattern}
+            patternEncoding={patternEncoding}
+            setPatternEncoding={setPatternEncoding}
+            nextCursor={nextCursor}
+            keys={keys}
+            selectedKey={selectedKey}
+            viewBase64={viewBase64}
+            setViewBase64={setViewBase64}
+            scanKeys={scanKeys}
+            inspectKey={inspectKey}
+            openEditSheet={openEditSheet}
+            editSheetTitle={editSheetTitle}
+          />
+
+          <RedisOverviewAndConsole
+            sessionId={sessionId}
+            dbIndex={dbIndex}
+            showOverview={showOverview}
+            setShowOverview={setShowOverview}
+            infoMetrics={infoMetrics}
+            loadInfoOverview={loadInfoOverview}
+            showConsole={showConsole}
+            setShowConsole={setShowConsole}
+            cliInput={cliInput}
+            setCliInput={setCliInput}
+            cliOutput={cliOutput}
+            runCliCommand={runCliCommand}
+          />
+        </div>
+      )}
+
+      <RedisModals
+        profile={profile}
+        sessionId={sessionId}
+        dbIndex={dbIndex}
+        editSheet={editSheet}
+        setEditSheet={setEditSheet}
+        editSheetTitle={editSheetTitle}
+        reviewEditSheet={reviewEditSheet}
+        executeEditSheet={executeEditSheet}
+        pendingWriteCmd={pendingWriteCmd}
+        setPendingWriteCmd={setPendingWriteCmd}
+        runCliCommand={runCliCommand}
+      />
+    </div>
+  );
+};

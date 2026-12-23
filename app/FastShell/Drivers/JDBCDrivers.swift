@@ -4,25 +4,118 @@ import Foundation
 import Security
 import WorkbenchConnectors
 
-struct JDBCArtifact: Sendable {
-    let url: URL
-    let filename: String
-    let size: Int
-    let digest: String
+enum NativePluginID: String, CaseIterable, Codable, Sendable {
+    case sql
+    case kafka
 
-    static func maven(_ path: String, size: Int, digest: String) -> Self {
-        .init(url: URL(string: "https://repo.maven.apache.org/maven2/\(path)")!,
-              filename: String(path.split(separator: "/").last!), size: size, digest: digest)
+    var titleResource: LocalizedStringResource {
+        switch self {
+        case .sql: "关系型数据库插件"
+        case .kafka: "Kafka 消息插件"
+        }
     }
 
-    func valid(at path: URL) -> Bool { Self.matches(path, size: size, digest: digest) }
+    var title: String { WorkbenchLocalization.string(titleResource) }
+    func title(locale: Locale) -> String { WorkbenchLocalization.string(titleResource, locale: locale) }
 
-    static func matches(_ path: URL, size: Int, digest: String) -> Bool {
+    var expectedProtocol: Int {
+        switch self {
+        case .sql: 4
+        case .kafka: 1
+        }
+    }
+
+    var binaryName: String {
+        switch self {
+        case .sql: "fastshell-plugin-sql"
+        case .kafka: "fastshell-plugin-kafka"
+        }
+    }
+
+    var bundleFolderName: String { "\(rawValue).fsplugin" }
+
+    var summaryDetail: LocalizedStringResource {
+        switch self {
+        case .sql:
+            "支持 PostgreSQL、MySQL、MariaDB、SQL Server、Oracle、达梦 DM8 与人大金仓 KingbaseES。"
+        case .kafka:
+            "支持 Broker 节点、主题分区、消费组积压查看、消息预览发布与 Schema Registry。"
+        }
+    }
+}
+
+struct NativePluginManifest: Codable, Equatable, Sendable {
+    let version: Int
+    let id: String
+    let pluginVersion: String
+    let protocolVersion: Int
+    let executable: String
+    let size: Int
+    let sha256: String
+
+    private enum CodingKeys: String, CodingKey {
+        case version, id, pluginVersion
+        case protocolVersion = "protocol"
+        case executable, size, sha256
+    }
+}
+
+enum NativePluginVerifier {
+    static let maxManifestBytes = 8192
+    static let maxBinaryBytes = 96 * 1024 * 1024
+    static let maxArchiveBytes = 96 * 1024 * 1024
+
+    static func verifiedExecutable(in bundleDirectory: URL, plugin: NativePluginID) -> URL? {
+        guard isRealDirectory(bundleDirectory) else { return nil }
+        let manifestURL = bundleDirectory.appendingPathComponent("manifest.json", isDirectory: false)
+        guard let manifestBytes = readRegularFile(manifestURL, maxBytes: maxManifestBytes),
+              let manifest = try? JSONDecoder().decode(NativePluginManifest.self, from: manifestBytes),
+              manifest.version == 1,
+              manifest.id == plugin.rawValue,
+              manifest.protocolVersion == plugin.expectedProtocol,
+              manifest.executable == "bin/\(plugin.binaryName)",
+              (1...maxBinaryBytes).contains(manifest.size),
+              manifest.sha256.utf8.count == 64,
+              manifest.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            return nil
+        }
+
+        let binDir = bundleDirectory.appendingPathComponent("bin", isDirectory: true)
+        guard isRealDirectory(binDir) else { return nil }
+        let binaryURL = binDir.appendingPathComponent(plugin.binaryName, isDirectory: false)
+        guard matchesRegularExecutable(binaryURL, size: manifest.size, digest: manifest.sha256),
+              hasValidCodeSignature(binaryURL) else {
+            return nil
+        }
+        return binaryURL
+    }
+
+    static func isRealDirectory(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+        return values.isDirectory == true && values.isSymbolicLink == false
+    }
+
+    static func readRegularFile(_ url: URL, maxBytes: Int) -> Data? {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              (1...Int64(maxBytes)).contains(info.st_size),
+              let data = try? handle.read(upToCount: maxBytes + 1),
+              data.count == Int(info.st_size) else {
+            return nil
+        }
+        return data
+    }
+
+    static func matchesRegularExecutable(_ path: URL, size: Int, digest: String) -> Bool {
         let fd = open(path.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return false }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
-        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size == size else { return false }
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size == size, (info.st_mode & 0o111) != 0 else { return false }
         var hash = SHA256()
         do {
             var read = 0
@@ -32,7 +125,18 @@ struct JDBCArtifact: Sendable {
                 hash.update(data: chunk)
             }
             return read == size && hash.finalize().map { String(format: "%02x", $0) }.joined() == digest
-        } catch { return false }
+        } catch {
+            return false
+        }
+    }
+
+    static func hasValidCodeSignature(_ binaryURL: URL) -> Bool {
+        var staticCode: SecStaticCode?
+        let flags = SecCSFlags(rawValue: 0)
+        guard SecStaticCodeCreateWithPath(binaryURL as CFURL, flags, &staticCode) == errSecSuccess,
+              let staticCode else { return false }
+        let checkFlags = SecCSFlags(rawValue: UInt32(kSecCSCheckAllArchitectures))
+        return SecStaticCodeCheckValidity(staticCode, checkFlags, nil) == errSecSuccess
     }
 }
 
@@ -46,8 +150,16 @@ extension JDBCEngine {
         case .sqlServer: "SQL Server"
         case .oracle: "Oracle"
         case .clickHouse: "ClickHouse"
-        case .dm: "DM"
-        case .kingbase: "KingbaseES"
+        case .dm: WorkbenchLocalization.string("达梦 DM8")
+        case .kingbase: WorkbenchLocalization.string("人大金仓 KingbaseES")
+        }
+    }
+
+    func title(locale: Locale) -> String {
+        switch self {
+        case .dm: WorkbenchLocalization.string("达梦 DM8", locale: locale)
+        case .kingbase: WorkbenchLocalization.string("人大金仓 KingbaseES", locale: locale)
+        default: title
         }
     }
 
@@ -78,299 +190,355 @@ extension JDBCEngine {
         if self == .oracle && tls == .verify { return 2484 }
         return port
     }
-
-    var version: String {
-        switch self {
-        case .postgres: "42.7.15"
-        case .mysql: "9.7.0"
-        case .mariadb: "3.5.8"
-        case .sqlite: "3.54.1.0"
-        default: "local" // Separate location, not a vendor version.
-        }
-    }
-
-    var localDriverDetail: LocalizedStringResource {
-        switch self {
-        case .sqlServer: "导入支持 Java 21 的 Microsoft JDBC 驱动 JAR。"
-        case .oracle: "导入支持 Java 21 的 Oracle Thin JDBC 驱动 JAR（无需钱包）。"
-        case .clickHouse: "导入 ClickHouse JDBC v2 的 all JAR（包含依赖）。"
-        case .dm: "导入支持 Java 21 的达梦 DM8 JDBC 驱动 JAR。"
-        case .kingbase: "导入支持 Java 21 的 KingbaseES JDBC 驱动 JAR。"
-        default: ""
-        }
-    }
-
-    var license: String {
-        switch self {
-        case .postgres: "BSD 2-Clause"
-        case .mysql: "GPLv2 + Universal FOSS Exception"
-        case .mariadb: "LGPL-2.1-or-later"
-        case .sqlite: "Apache-2.0 / SQLite public domain"
-        default: ""
-        }
-    }
-    var artifacts: [JDBCArtifact] {
-        let slf4j = JDBCArtifact.maven("org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17.jar", size: 69_908,
-                                      digest: "7b751d952061954d5abfed7181c1f645d336091b679891591d63329c622eb832")
-        switch self {
-        case .postgres:
-            return [
-                .maven("org/postgresql/postgresql/42.7.15/postgresql-42.7.15.jar", size: 1_223_422,
-                       digest: "9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef8881"),
-                .maven("org/checkerframework/checker-qual/3.55.1/checker-qual-3.55.1.jar", size: 241_885,
-                       digest: "857658c8bdcbff794949a8d9922f88d63ee3751c203c7cd7d21ea97f9e745288"),
-            ]
-        case .mysql:
-            return [
-                .maven("com/mysql/mysql-connector-j/9.7.0/mysql-connector-j-9.7.0.jar", size: 2_607_237,
-                       digest: "0353648eaa1c91e0f4020c959abf756bc866ffd583df22ae6b6f6e0cbd43eb44"),
-                .maven("com/google/protobuf/protobuf-java/4.31.1/protobuf-java-4.31.1.jar", size: 1_873_183,
-                       digest: "d60dfe7c68a0d38a248cca96924f289dc7e1966a887ee7cae397701af08575ae"),
-            ]
-        case .mariadb:
-            return [.maven("org/mariadb/jdbc/mariadb-java-client/3.5.8/mariadb-java-client-3.5.8.jar", size: 767_410,
-                           digest: "6127dc7858047b3d4482899139640b0e2ab2b8abdeb708cfb8c011117771cddf"), slf4j]
-        case .sqlite:
-            return [.maven("org/xerial/sqlite-jdbc/3.54.1.0/sqlite-jdbc-3.54.1.0.jar", size: 12_132_578,
-                           digest: "f8dce420a6016278497f4f0560f65602b9db858de141b541cf91a4644ebe4639"), slf4j]
-        default: return []
-        }
-    }
 }
 
 actor JDBCDriverStore {
     enum Status: Equatable, Sendable {
-        case missing, ready, invalid
-        var title: String { switch self { case .missing: WorkbenchLocalization.string("未安装"); case .ready: WorkbenchLocalization.string("已安装"); case .invalid: WorkbenchLocalization.string("校验失败") } }
+        case builtIn, bundled, missing, ready, invalid
+
+        var isAvailable: Bool {
+            switch self {
+            case .builtIn, .bundled, .ready: true
+            case .missing, .invalid: false
+            }
+        }
+
+        var titleResource: LocalizedStringResource {
+            switch self {
+            case .builtIn: "内置"
+            case .bundled: "插件已加载"
+            case .missing: "未安装"
+            case .ready: "插件已加载"
+            case .invalid: "校验未通过"
+            }
+        }
+
+        var title: String { WorkbenchLocalization.string(titleResource) }
+        func title(locale: Locale) -> String { WorkbenchLocalization.string(titleResource, locale: locale) }
     }
 
-    private struct ImportReceipt: Codable {
-        let version: Int
-        let engine: JDBCEngine
-        let size: Int
-        let sha256: String
-    }
-
-    private static let maxJarBytes = 128 * 1024 * 1024
-    private static let importedJar = "driver.jar"
-    private static let importReceipt = "receipt.json"
-    private static let badJar = JDBCError(localizing: "不是此数据库可用的 JDBC 驱动 JAR，或该文件超过 128 MiB、包含外部依赖路径。")
-
-    static let runtimeName = "Temurin 21.0.13.1+2"
-    private static let runtimeFolder = "jdk-21.0.13.1+2-jre"
-    private static let runtime = JDBCArtifact(
-        url: URL(string: "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13.1_2.tar.gz")!,
-        filename: "temurin21-arm64.tar.gz", size: 47_946_379,
-        digest: "848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260")
+    static let sqlPluginName = NativePluginID.sql.title
 
     private let root: URL?
+    private let bundledRoot: URL?
     private var installing = false
-    init(root: URL? = nil) { self.root = root }
+
+    static var defaultBundledRoot: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("Plugins", isDirectory: true)
+    }
+
+    init(root: URL? = nil, bundledRoot: URL? = JDBCDriverStore.defaultBundledRoot) {
+        self.root = root
+        self.bundledRoot = bundledRoot
+    }
 
     static func supportDirectory() throws -> URL {
         try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
             .appendingPathComponent("com.fastshell.workbench", isDirectory: true)
     }
 
-    private nonisolated func location(_ engine: JDBCEngine?) throws -> URL {
-        let base = try root ?? Self.supportDirectory().appendingPathComponent("DatabaseDrivers", isDirectory: true)
-        return if let engine { base.appendingPathComponent("\(engine.rawValue.lowercased())-\(engine.version)", isDirectory: true) }
-        else { base.appendingPathComponent(Self.runtimeFolder, isDirectory: true) }
+    static func appVersion() -> String {
+        if let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+           !ver.trimmingCharacters(in: .whitespaces).isEmpty {
+            return ver
+        }
+        return "0.10.15"
+    }
+
+    static func pluginReleaseURLs(for plugin: NativePluginID, version: String = appVersion()) -> [URL] {
+        let filename = "FastShell-Plugin-\(plugin.rawValue)-\(version)-macos-arm64.tar.gz"
+        var urls: [URL] = []
+        if let customBase = ProcessInfo.processInfo.environment["FASTSHELL_PLUGIN_BASE_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !customBase.isEmpty,
+           let base = URL(string: customBase.hasSuffix("/") ? customBase : customBase + "/"),
+           let customURL = URL(string: filename, relativeTo: base)?.absoluteURL {
+            urls.append(customURL)
+        }
+        if let gh = URL(string: "https://github.com/LYX9527/fast-shell/releases/download/v\(version)/\(filename)") {
+            urls.append(gh)
+        }
+        return urls
+    }
+
+    private nonisolated func pluginsDirectory() throws -> URL {
+        try root ?? Self.supportDirectory().appendingPathComponent("Plugins", isDirectory: true)
+    }
+
+    private nonisolated func installedBundleURL(_ plugin: NativePluginID) throws -> URL {
+        try pluginsDirectory().appendingPathComponent(plugin.bundleFolderName, isDirectory: true)
+    }
+
+    private nonisolated func bundledPluginURL(_ plugin: NativePluginID) -> URL? {
+        bundledRoot?.appendingPathComponent(plugin.bundleFolderName, isDirectory: true)
+    }
+
+    func sqlPluginStatus() throws -> Status {
+        try pluginStatus(.sql)
+    }
+
+    func pluginStatus(_ plugin: NativePluginID) throws -> Status {
+        if let bundled = bundledPluginURL(plugin),
+           NativePluginVerifier.verifiedExecutable(in: bundled, plugin: plugin) != nil {
+            return .bundled
+        }
+        let installed = try installedBundleURL(plugin)
+        do {
+            let values = try installed.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink == false else { return .invalid }
+        } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) {
+            return .missing
+        } catch {
+            return .invalid
+        }
+        return NativePluginVerifier.verifiedExecutable(in: installed, plugin: plugin) != nil ? .ready : .invalid
     }
 
     func statuses() throws -> (Status, [JDBCEngine: Status]) {
-        try (status(nil), Dictionary(uniqueKeysWithValues: JDBCEngine.allCases.map { ($0, try status($0)) }))
+        let sql = try pluginStatus(.sql)
+        var map: [JDBCEngine: Status] = [:]
+        for engine in JDBCEngine.allCases {
+            map[engine] = engine.isBuiltInNative ? .builtIn : sql
+        }
+        return (sql, map)
     }
 
     func status(_ engine: JDBCEngine?) throws -> Status {
-        try Self.status(at: location(engine), engine: engine)
+        guard let engine else { return try pluginStatus(.sql) }
+        return engine.isBuiltInNative ? .builtIn : try pluginStatus(.sql)
     }
 
-    /// A local-only lookup for features sharing the database driver's pinned runtime.
-    nonisolated func verifiedJavaExecutable() throws -> URL? {
-        let directory = try location(nil)
-        guard Self.status(at: directory, engine: nil) == .ready else { return nil }
-        return directory.appendingPathComponent("Contents/Home/bin/java")
-    }
-
-    private static func status(at directory: URL, engine: JDBCEngine?) -> Status {
-        do {
-            let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard values.isDirectory == true, values.isSymbolicLink == false else { return .invalid }
-        } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) { return .missing }
-        catch { return .invalid }
-        if let engine {
-            if engine.requiresLocalDriver { return verifiedImport(at: directory, engine: engine) ? .ready : .invalid }
-            return engine.artifacts.allSatisfy { $0.valid(at: directory.appendingPathComponent($0.filename)) } ? .ready : .invalid
+    nonisolated func verifiedPluginExecutable(_ plugin: NativePluginID) throws -> URL? {
+        if let bundled = bundledPluginURL(plugin),
+           let exe = NativePluginVerifier.verifiedExecutable(in: bundled, plugin: plugin) {
+            return exe
         }
-        return Self.verifyRuntime(directory) ? .ready : .invalid
+        let installed = try installedBundleURL(plugin)
+        return NativePluginVerifier.verifiedExecutable(in: installed, plugin: plugin)
     }
 
-    private static func verifiedImport(at directory: URL, engine: JDBCEngine) -> Bool {
-        // The JAR manifest may refer to optional sibling dependencies. No additional files are allowed on this classpath.
-        guard let contents = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
-              Set(contents) == [importedJar, importReceipt] else { return false }
-        let fd = open(directory.appendingPathComponent(importReceipt).path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { return false }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var info = stat()
-        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, (1...4096).contains(info.st_size),
-              let bytes = try? handle.read(upToCount: 4097), bytes.count == info.st_size,
-              let receipt = try? JSONDecoder().decode(ImportReceipt.self, from: bytes),
-              receipt.version == 1, receipt.engine == engine, (1...maxJarBytes).contains(receipt.size),
-              receipt.sha256.utf8.count == 64, receipt.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
-        else { return false }
-        return JDBCArtifact.matches(directory.appendingPathComponent(importedJar), size: receipt.size, digest: receipt.sha256)
+    func installSQLPlugin() async throws {
+        try await installPlugin(.sql)
     }
 
-    func importDriver(_ engine: JDBCEngine, from file: URL) throws {
-        guard engine.requiresLocalDriver else { throw Self.badJar }
-        guard !installing else { throw JDBCError(localizing: "请等待安装完成。") }
-        guard try status(engine) == .missing else { throw JDBCError(localizing: "请先移除现有的本地 JDBC 驱动，再导入。") }
-        guard let java = try verifiedJavaExecutable() else { throw JDBCError(localizing: "导入 JDBC 驱动前，请先安装共享 Java 运行时。") }
-        guard let bridge = Bundle.main.url(forResource: "FastShellJDBC", withExtension: "jar") else {
-            throw JDBCError(localizing: "缺少 FastShell JDBC 工作进程。请重新安装应用。")
-        }
-        guard !bridge.path.contains(":") else { throw JDBCError(localizing: "JDBC 工作进程路径不能包含冒号。") }
-        guard file.isFileURL, file.pathExtension.lowercased() == "jar" else { throw Self.badJar }
-        let scoped = file.startAccessingSecurityScopedResource()
-        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
-        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw Self.badJar }
-        let source = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var info = stat()
-        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
-              (1...Int64(Self.maxJarBytes)).contains(info.st_size) else { throw Self.badJar }
-
-        let target = try location(engine)
-        let parent = target.deletingLastPathComponent()
-        let fm = FileManager.default
-        try fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let stage = try JDBCScratch(parent: parent, prefix: ".import")
-        let directory = stage.url.appendingPathComponent("driver", isDirectory: true)
-        try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        let jar = directory.appendingPathComponent(Self.importedJar)
-        guard fm.createFile(atPath: jar.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
-        let dest = try FileHandle(forWritingTo: jar)
-        defer { try? dest.close() }
-        var size = 0
-        var hash = SHA256()
-        while let chunk = try source.read(upToCount: 131_072), !chunk.isEmpty {
-            try Task.checkCancellation()
-            size += chunk.count
-            guard size <= info.st_size else { throw Self.badJar }
-            try dest.write(contentsOf: chunk)
-            hash.update(data: chunk)
-        }
-        guard size == info.st_size else { throw Self.badJar }
-        try dest.synchronize()
-
-        let probe = Process()
-        probe.executableURL = java
-        probe.currentDirectoryURL = stage.url
-        probe.arguments = ["-Xmx128m", "-Djava.io.tmpdir=\(stage.url.path)", "-cp", bridge.path,
-                           "fastshell.jdbc.Worker", "--inspect-driver", engine.rawValue, jar.path]
-        probe.environment = ["PATH": "/usr/bin:/bin", "HOME": stage.url.path]
-        probe.standardInput = FileHandle.nullDevice
-        probe.standardOutput = FileHandle.nullDevice
-        probe.standardError = FileHandle.nullDevice
-        try probe.run()
-        probe.waitUntilExit()
-        guard probe.terminationStatus == 0 else { throw Self.badJar }
-
-        let receipt = ImportReceipt(version: 1, engine: engine, size: size,
-                                    sha256: hash.finalize().map { String(format: "%02x", $0) }.joined())
-        let receiptURL = directory.appendingPathComponent(Self.importReceipt)
-        try JSONEncoder().encode(receipt).write(to: receiptURL)
-        guard chmod(receiptURL.path, 0o600) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        try Task.checkCancellation()
-        try fm.moveItem(at: directory, to: target) // Publish both files atomically; never overwrite a driver.
-    }
-
-    private static func verifyRuntime(_ path: URL) -> Bool {
-        var code: SecStaticCode?, requirement: SecRequirement?
-        let rule = "anchor apple generic and certificate leaf[subject.OU] = \"JCDTMS22B4\""
-        let flags = SecCSFlags(rawValue: 0)
-        let checkFlags = SecCSFlags(rawValue: UInt32(kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode))
-        // Pin the vendor on both the complete bundle seal and bin/java, not just the launcher.
-        guard SecRequirementCreateWithString(rule as CFString, flags, &requirement) == errSecSuccess, let requirement,
-              SecStaticCodeCreateWithPath(path as CFURL, flags, &code) == errSecSuccess, let bundle = code,
-              SecStaticCodeCheckValidity(bundle, checkFlags, requirement) == errSecSuccess else { return false }
-        let home = path.appendingPathComponent("Contents/Home", isDirectory: true)
-        guard let release = try? String(contentsOf: home.appendingPathComponent("release"), encoding: .utf8),
-              release.split(separator: "\n").contains("JAVA_RUNTIME_VERSION=\"21.0.13.1+2-LTS\"") else { return false }
-        guard SecStaticCodeCreateWithPath(home.appendingPathComponent("bin/java") as CFURL, flags, &code) == errSecSuccess,
-              let executable = code else { return false }
-        return SecStaticCodeCheckValidity(executable, checkFlags, requirement) == errSecSuccess
-    }
-
-    func install(_ engine: JDBCEngine?) async throws {
-        guard engine?.requiresLocalDriver != true else { throw JDBCError(localizing: "此数据库需要导入本地 JDBC 驱动 JAR。") }
-        guard !installing else { throw JDBCError(localizing: "已有驱动正在下载。") }
+    func installPlugin(_ plugin: NativePluginID) async throws {
+        guard !installing else { throw JDBCError(localizing: "已有插件正在下载安装。") }
         installing = true
         defer { installing = false }
-        guard try status(engine) != .ready else { return }
-        let target = try location(engine)
+        let current = try pluginStatus(plugin)
+        if current == .bundled || current == .ready { return }
+
+        let target = try installedBundleURL(plugin)
+        let (stage, archive) = try prepareInstallStage(for: plugin, target: target)
+        try await NativePluginDownload.fetch(urls: Self.pluginReleaseURLs(for: plugin), into: archive)
+        try await extractAndCommit(archive: archive, stage: stage, target: target, plugin: plugin)
+    }
+
+    func importPluginArchive(_ plugin: NativePluginID, from sourceURL: URL) async throws {
+        guard !installing else { throw JDBCError(localizing: "已有插件正在下载安装。") }
+        installing = true
+        defer { installing = false }
+
+        let target = try installedBundleURL(plugin)
+        let (stage, archive) = try prepareInstallStage(for: plugin, target: target)
+        if NativePluginVerifier.isRealDirectory(sourceURL) {
+            let sourceBundle: URL
+            if sourceURL.lastPathComponent == plugin.bundleFolderName {
+                sourceBundle = sourceURL
+            } else {
+                sourceBundle = sourceURL.appendingPathComponent(plugin.bundleFolderName, isDirectory: true)
+            }
+            let stagedBundle = try copyVerifiedDirectoryBundle(from: sourceBundle, into: stage, plugin: plugin)
+            try commitVerifiedBundle(stagedBundle, to: target, plugin: plugin)
+            return
+        }
+        try copyRegularFile(from: sourceURL, to: archive, maxBytes: NativePluginVerifier.maxArchiveBytes, mode: 0o600)
+        try await extractAndCommit(archive: archive, stage: stage, target: target, plugin: plugin)
+    }
+
+    private func prepareInstallStage(for plugin: NativePluginID, target: URL) throws -> (JDBCScratch, URL) {
         let parent = target.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let stage = try JDBCScratch(parent: parent, prefix: ".install")
-        let install: URL
-        if let engine {
-            for artifact in engine.artifacts { try await JDBCDownload.get(artifact, into: stage.url.appendingPathComponent(artifact.filename)) }
-            install = stage.url.appendingPathComponent("driver", isDirectory: true)
-            try FileManager.default.createDirectory(at: install, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            for artifact in engine.artifacts {
-                try FileManager.default.moveItem(at: stage.url.appendingPathComponent(artifact.filename), to: install.appendingPathComponent(artifact.filename))
+        guard NativePluginVerifier.isRealDirectory(parent) else {
+            throw JDBCError(localizing: "本机插件目录无效。")
+        }
+        let stage = try JDBCScratch(parent: parent, prefix: ".install-\(plugin.rawValue)")
+        let archive = stage.url.appendingPathComponent("\(plugin.rawValue).tar.gz")
+        return (stage, archive)
+    }
+
+    private nonisolated func copyVerifiedDirectoryBundle(from sourceBundle: URL, into stage: JDBCScratch, plugin: NativePluginID) throws -> URL {
+        let scoped = sourceBundle.startAccessingSecurityScopedResource()
+        defer { if scoped { sourceBundle.stopAccessingSecurityScopedResource() } }
+        guard NativePluginVerifier.isRealDirectory(sourceBundle) else {
+            throw JDBCError(localizing: "未找到对应的插件内容，请确认选择了匹配的插件包。")
+        }
+        let stagedBundle = stage.url.appendingPathComponent(plugin.bundleFolderName, isDirectory: true)
+        let stagedBinDir = stagedBundle.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagedBinDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try copyRegularFile(
+            from: sourceBundle.appendingPathComponent("manifest.json", isDirectory: false),
+            to: stagedBundle.appendingPathComponent("manifest.json", isDirectory: false),
+            maxBytes: NativePluginVerifier.maxManifestBytes,
+            mode: 0o644
+        )
+        try copyRegularFile(
+            from: sourceBundle.appendingPathComponent("bin/\(plugin.binaryName)", isDirectory: false),
+            to: stagedBinDir.appendingPathComponent(plugin.binaryName, isDirectory: false),
+            maxBytes: NativePluginVerifier.maxBinaryBytes,
+            mode: 0o755
+        )
+        return stagedBundle
+    }
+
+    private nonisolated func copyRegularFile(from sourceURL: URL, to destination: URL, maxBytes: Int, mode: mode_t) throws {
+        let scoped = sourceURL.startAccessingSecurityScopedResource()
+        defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
+        let srcFD = open(sourceURL.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard srcFD >= 0 else {
+            throw JDBCError(localizing: "无法读取所选插件文件，请选择有效的本地插件安装包。")
+        }
+        let srcHandle = FileHandle(fileDescriptor: srcFD, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(srcFD, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              (1...Int64(maxBytes)).contains(info.st_size) else {
+            throw JDBCError(localizing: "插件文件大小无效或超过上限。")
+        }
+        let dstFD = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
+        guard dstFD >= 0 else {
+            throw JDBCError(localizing: "无法创建插件安装暂存文件。")
+        }
+        let dstHandle = FileHandle(fileDescriptor: dstFD, closeOnDealloc: true)
+        var copied: Int64 = 0
+        while let chunk = try srcHandle.read(upToCount: 131_072), !chunk.isEmpty {
+            copied += Int64(chunk.count)
+            guard copied <= Int64(maxBytes) else {
+                throw JDBCError(localizing: "插件包超过大小上限。")
             }
-        } else {
-            let archive = stage.url.appendingPathComponent(Self.runtime.filename)
-            try await JDBCDownload.get(Self.runtime, into: archive)
-            let directory = stage.url
-            try await Task.detached(priority: .utility) {
-                // The archive has a pinned SHA-256 and no links; extraction occurs in a private directory.
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-                process.arguments = ["-xf", archive.path, "--no-same-owner", "--no-same-permissions", "-C", directory.path]
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                process.environment = ["PATH": "/usr/bin:/bin", "COPYFILE_DISABLE": "1"]
-                try process.run()
-                process.waitUntilExit()
-                guard process.terminationStatus == 0 else { throw JDBCError(localizing: "无法解压已校验的 Java 运行时。") }
-            }.value
-            install = stage.url.appendingPathComponent(Self.runtimeFolder, isDirectory: true)
-            guard Self.verifyRuntime(install) else { throw JDBCError(localizing: "Java 运行时签名或版本不符。") }
+            try dstHandle.write(contentsOf: chunk)
         }
+        guard copied == info.st_size else {
+            throw JDBCError(localizing: "插件包读取不完整，请重试。")
+        }
+        _ = fchmod(dstFD, mode)
+    }
+
+    private func extractAndCommit(archive: URL, stage: JDBCScratch, target: URL, plugin: NativePluginID) async throws {
+        let extractDir = stage.url.appendingPathComponent("extracted", isDirectory: true)
+        try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try await Task.detached(priority: .utility) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            process.arguments = ["-xzf", archive.path, "--no-same-owner", "--no-same-permissions", "-C", extractDir.path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            process.environment = ["PATH": "/usr/bin:/bin", "COPYFILE_DISABLE": "1"]
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                throw JDBCError(localizing: "无法解压插件安装包，请确认所选文件完整有效。")
+            }
+        }.value
+
+        let extractedBundle = extractDir.appendingPathComponent(plugin.bundleFolderName, isDirectory: true)
+        try commitVerifiedBundle(extractedBundle, to: target, plugin: plugin)
+    }
+
+    private func commitVerifiedBundle(_ stagedBundle: URL, to target: URL, plugin: NativePluginID) throws {
+        guard NativePluginVerifier.verifiedExecutable(in: stagedBundle, plugin: plugin) != nil else {
+            throw JDBCError(localizing: "插件校验未通过或与当前类型不匹配，未安装任何内容。")
+        }
+
         try Task.checkCancellation()
-        if try status(engine) == .missing { try FileManager.default.moveItem(at: install, to: target) }
-        else { _ = try FileManager.default.replaceItemAt(target, withItemAt: install, options: .usingNewMetadataOnly) }
+        if renameatx_np(AT_FDCWD, stagedBundle.path, AT_FDCWD, target.path, UInt32(RENAME_EXCL)) == 0 {
+            return
+        }
+        if errno == EEXIST {
+            if renameatx_np(AT_FDCWD, stagedBundle.path, AT_FDCWD, target.path, UInt32(RENAME_SWAP)) == 0 {
+                return
+            }
+        }
+        throw JDBCError(localizing: "无法完成插件安装，请检查磁盘空间和目录权限。")
     }
 
-    func remove(_ engine: JDBCEngine?) throws {
-        guard !installing else { throw JDBCError(localizing: "请等待安装完成。") }
-        if try status(engine) != .missing { try FileManager.default.removeItem(at: location(engine)) }
+    func removeSQLPlugin() throws {
+        try removePlugin(.sql)
     }
 
-    func executable(for engine: JDBCEngine, bridge: URL? = nil) throws -> JDBCLaunch {
-        guard try status(nil) == .ready, try status(engine) == .ready else {
-            throw JDBCError(localizing: "Java 运行时或此数据库的 JDBC 驱动未安装或校验失败。请打开「驱动管理」。")
+    func removePlugin(_ plugin: NativePluginID) throws {
+        guard !installing else { throw JDBCError(localizing: "请等待插件安装完成。") }
+        let target = try installedBundleURL(plugin)
+        let parentDir = target.deletingLastPathComponent()
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        let parentFD = open(parentDir.path, flags)
+        if parentFD == -1 {
+            if errno == ENOENT { return }
+            throw JDBCError(localizing: "无法访问本机插件目录。")
         }
-        guard let bridge = bridge ?? Bundle.main.url(forResource: "FastShellJDBC", withExtension: "jar") else {
-            throw JDBCError(localizing: "缺少 FastShell JDBC 工作进程。请重新安装应用。")
+        defer { close(parentFD) }
+
+        var targetStat = stat()
+        if fstatat(parentFD, plugin.bundleFolderName, &targetStat, AT_SYMLINK_NOFOLLOW) != 0 {
+            if errno == ENOENT { return }
+            throw JDBCError(localizing: "无法检查要卸载的插件目录。")
         }
-        let directory = try location(engine)
-        let filenames = engine.requiresLocalDriver ? [Self.importedJar] : engine.artifacts.map(\.filename)
-        let jars = [bridge] + filenames.map { directory.appendingPathComponent($0) }
-        guard jars.allSatisfy({ !$0.path.contains(":") }) else { throw JDBCError(localizing: "JDBC 工作进程路径不能包含冒号。") }
-        return JDBCLaunch(java: try location(nil).appendingPathComponent("Contents/Home/bin/java"),
-                          classpath: jars.map(\.path).joined(separator: ":"), engine: engine)
+        guard (targetStat.st_mode & S_IFMT) == S_IFDIR else {
+            throw JDBCError(localizing: "本地插件目录状态异常，已取消卸载。")
+        }
+
+        let topItems = try FileManager.default.contentsOfDirectory(atPath: target.path)
+        let allowedTop: Set<String> = ["manifest.json", "manifest.sig", "bin"]
+        guard topItems.allSatisfy(allowedTop.contains) else {
+            throw JDBCError(localizing: "插件目录含有非托管文件，未卸载。")
+        }
+        let binURL = target.appendingPathComponent("bin", isDirectory: true)
+        if FileManager.default.fileExists(atPath: binURL.path) {
+            guard NativePluginVerifier.isRealDirectory(binURL) else {
+                throw JDBCError(localizing: "插件 bin 路径异常，未卸载。")
+            }
+            let binItems = try FileManager.default.contentsOfDirectory(atPath: binURL.path)
+            guard binItems.allSatisfy({ $0 == plugin.binaryName }) else {
+                throw JDBCError(localizing: "插件 bin 目录含有非托管文件，未卸载。")
+            }
+        }
+        try FileManager.default.removeItem(at: target)
+    }
+
+    func executable(for engine: JDBCEngine) throws -> JDBCLaunch {
+        if engine.isBuiltInNative {
+            return .builtIn(engine)
+        }
+        guard let binary = try verifiedPluginExecutable(.sql) else {
+            throw JDBCError(localizing: "关系型数据库插件未安装或校验未通过，请先安装插件。")
+        }
+        return .plugin(executable: binary, engine: engine)
     }
 }
 
+enum NativePluginDownload {
+    static func fetch(urls: [URL], into destination: URL) async throws {
+        guard !urls.isEmpty else {
+            throw JDBCError(localizing: "未配置可用的插件下载地址。")
+        }
+        var lastError: Error?
+        for url in urls {
+            do {
+                try await fetchSingle(url: url, into: destination)
+                return
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+        if let jdbcErr = lastError as? JDBCError { throw jdbcErr }
+        throw JDBCError(localizing: "未能下载插件包，请检查网络连接或使用离线包导入。")
+    }
 
-enum JDBCDownload {
-    static func get(_ artifact: JDBCArtifact, into file: URL) async throws {
-        guard artifact.url.scheme == "https" else { throw JDBCError(localizing: "驱动下载只允许 HTTPS。") }
+    private static func fetchSingle(url: URL, into file: URL) async throws {
+        let isLocalLoopbackHTTP = url.scheme == "http" && (url.host == "127.0.0.1" || url.host == "::1")
+        guard url.scheme == "https" || isLocalLoopbackHTTP else {
+            throw JDBCError(localizing: "插件下载仅允许 HTTPS。")
+        }
         let config = URLSessionConfiguration.ephemeral
         config.tlsMinimumSupportedProtocolVersion = .TLSv12
         config.httpShouldSetCookies = false
@@ -379,27 +547,30 @@ enum JDBCDownload {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 25
         config.timeoutIntervalForResource = 180
-        let delegate = AllowVendorRedirect(runtime: artifact.url.host == "github.com", maximum: artifact.size)
+
+        let delegate = AllowPluginRedirect(maximum: NativePluginVerifier.maxArchiveBytes)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (temp, response) = try await session.download(from: artifact.url)
+
+        let (temp, response) = try await session.download(from: url)
         defer { try? FileManager.default.removeItem(at: temp) }
-        guard (response as? HTTPURLResponse)?.statusCode == 200, artifact.valid(at: temp) else {
-            throw JDBCError(localizing: "下载文件与发布清单不一致，未安装任何内容。")
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw JDBCError(localizing: "暂时无法获取在线插件包，请稍后重试或导入离线包。")
         }
         try FileManager.default.moveItem(at: temp, to: file)
     }
 }
 
-private final class AllowVendorRedirect: NSObject, URLSessionDownloadDelegate {
-    private let runtime: Bool
+private final class AllowPluginRedirect: NSObject, URLSessionDownloadDelegate {
     private let maximum: Int
-    init(runtime: Bool, maximum: Int) { self.runtime = runtime; self.maximum = maximum }
+    init(maximum: Int) { self.maximum = maximum }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        let allowed = runtime && request.url?.scheme == "https" &&
-            request.url?.host.map { ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains($0) } == true
+        let allowed = request.url?.scheme == "https" &&
+            request.url?.host.map {
+                ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains($0)
+            } == true
         completionHandler(allowed ? request : nil)
     }
 

@@ -29,16 +29,18 @@ extension WorkbenchView {
                 .keyboardShortcut("k", modifiers: [.command, .shift])
                 .accessibilityLabel("快速连接")
                 .help("快速连接 (⌘⇧K)")
-                Button(action: toggleTerminalTools) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "rectangle.bottomthird.inset.filled").font(.system(size: 13))
-                        Text("终端工具").font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
-                    }.padding(.horizontal, compact ? 6 : 8).frame(height: 28)
+                if canUseTerminalTools {
+                    Button(action: toggleTerminalTools) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "rectangle.bottomthird.inset.filled").font(.system(size: 13))
+                            Text("终端工具").font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
+                        }.padding(.horizontal, compact ? 6 : 8).frame(height: 28)
+                    }
+                    .buttonStyle(WorkbenchButton(ink: accent, fill: showsTerminalToolsDrawer ? PanelPalette.selected : .clear))
+                    .accessibilityLabel("终端工具")
+                    .accessibilityAddTraits(showsTerminalToolsDrawer ? .isSelected : [])
+                    .help("终端工具")
                 }
-                .buttonStyle(WorkbenchButton(ink: accent, fill: terminalToolsOpen ? PanelPalette.selected : .clear))
-                .accessibilityLabel("终端工具")
-                .accessibilityAddTraits(terminalToolsOpen ? .isSelected : [])
-                .help("终端工具")
                 iconButton("arrow.up.arrow.down", localized("传输中心"), active: model.transfers.pendingCount > 0) {
                     transferSheetSize = workbenchSheetSize(for: hostSize, minimum: CGSize(width: 524, height: 396),
                                                           maximum: CGSize(width: 930, height: 610))
@@ -98,7 +100,7 @@ extension WorkbenchView {
             case let .api(id):
                 if let tab = content.apiTabs.tabs[id] { contentTab(page, pane: pane, title: tab.request.name, symbol: "bolt.horizontal.circle").id(page) }
             case .drivers:
-                contentTab(page, pane: pane, title: localized("驱动管理"), symbol: "shippingbox").id(page)
+                contentTab(page, pane: pane, title: localized("插件管理"), symbol: "shippingbox").id(page)
             case .terminal: EmptyView()
             }
         }

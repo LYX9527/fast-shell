@@ -155,6 +155,16 @@ public struct JDBCInsertValue: Equatable, Sendable {
     public init(column: Int, value: String?) { (self.column, self.value) = (column, value) }
 }
 
+public struct JDBCCellEdit: Equatable, Sendable {
+    public let row: Int
+    public let column: Int
+    public let value: String?
+
+    public init(row: Int, column: Int, value: String?) {
+        (self.row, self.column, self.value) = (row, column, value)
+    }
+}
+
 public struct JDBCTablePage: Sendable {
     public let snapshot: UInt32
     public let editable: [Bool]

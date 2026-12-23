@@ -33,6 +33,10 @@ struct DatabaseDataGrid: View {
     var tableEdit: DatabaseGridEdit? = nil
     var allowsLocalEdits = false
     var onSelectionChange: (([Int]) -> Void)? = nil
+    var onRangeSelectionChange: ((DatabaseGridSelection?) -> Void)? = nil
+    var editableCellCount: ((DatabaseGridSelection) -> Int)? = nil
+    var onBatchEdit: ((DatabaseGridSelection, Bool) -> Void)? = nil
+    var onPaste: ((DatabaseGridSelection?) -> Void)? = nil
     var onDeleteRows: (([Int]) -> Void)? = nil
     var canDeleteRows: (([Int]) -> Bool)? = nil
     var selectionEnabled = true
@@ -98,12 +102,16 @@ struct DatabaseDataGrid: View {
             localValues = [:]
             localNotice = nil
             onSelectionChange?([])
+            onRangeSelectionChange?(nil)
         }
         .onChange(of: result.id, initial: true) {
             measuredWidths = ColumnWidthSample(resultID: result.id, widths: sampleColumnWidths())
         }
         .onChange(of: result.columns) { resizedWidths = [:] }
-        .onChange(of: selection) { _, new in onSelectionChange?(new.map { Array($0.rows) } ?? []) }
+        .onChange(of: selection) { _, new in
+            onSelectionChange?(new.map { Array($0.rows) } ?? [])
+            onRangeSelectionChange?(new.map { DatabaseGridSelection(rows: $0.rows, columns: $0.columns) })
+        }
         .onChange(of: edit?.id) { old, new in
             if old != nil && new == nil && selection != nil { hasKeyboardFocus = true }
         }
@@ -155,12 +163,36 @@ struct DatabaseDataGrid: View {
                     return move(row: row, column: column, extend: press.modifiers == .shift, scroll: scroll)
                 }
                 .onKeyPress(.return) {
-                    guard inlineEdit == nil, let selection, selection.isSingle else { return .ignored }
-                    return activateCell(selection.anchor) ? .handled : .ignored
+                    guard inlineEdit == nil, let selection else { return .ignored }
+                    if selection.isSingle {
+                        return activateCell(selection.anchor) ? .handled : .ignored
+                    }
+                    let range = DatabaseGridSelection(rows: selection.rows, columns: selection.columns)
+                    if let onBatchEdit, (editableCellCount?(range) ?? 0) > 0 {
+                        onBatchEdit(range, false)
+                        return .handled
+                    }
+                    return .ignored
+                }
+                .onKeyPress("a", phases: .down) { press in
+                    guard selectionEnabled, inlineEdit == nil, press.modifiers == .command,
+                          rowCount > 0, !result.columns.isEmpty else { return .ignored }
+                    selection = Selection(
+                        anchor: Address(row: 0, column: 0),
+                        end: Address(row: rowCount - 1, column: result.columns.count - 1)
+                    )
+                    hasKeyboardFocus = true
+                    return .handled
                 }
                 .onKeyPress("c", phases: .down) { press in
                     guard inlineEdit == nil, press.modifiers == .command, let selection else { return .ignored }
                     copy(selection)
+                    return .handled
+                }
+                .onKeyPress("v", phases: .down) { press in
+                    guard inlineEdit == nil, press.modifiers == .command, let onPaste else { return .ignored }
+                    let range = selection.map { DatabaseGridSelection(rows: $0.rows, columns: $0.columns) }
+                    onPaste(range)
                     return .handled
                 }
             }
@@ -344,11 +376,37 @@ struct DatabaseDataGrid: View {
         }
         .workbenchContextMenu(at: { point in
             let rowTitle = WorkbenchLocalization.string("第 \(rowNumber) 行", locale: locale)
-            var rowActions = [WorkbenchPopupItem(WorkbenchLocalization.string("复制整行", locale: locale), icon: "list.bullet") { copyRow(row) }]
+            let multiRows = selection?.rows.contains(row) == true ? selection.map { Array($0.rows) } ?? [row] : [row]
+            var rowActions: [WorkbenchPopupItem] = []
+            if multiRows.count > 1, !result.columns.isEmpty {
+                let fullRows = Selection(
+                    anchor: Address(row: multiRows.first!, column: 0),
+                    end: Address(row: multiRows.last!, column: result.columns.count - 1)
+                )
+                rowActions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制所选 \(multiRows.count) 行", locale: locale), icon: "list.bullet") {
+                    copy(fullRows, entireRow: true)
+                })
+                rowActions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制所选 \(multiRows.count) 行（含表头）", locale: locale), icon: "tablecells") {
+                    copy(fullRows, entireRow: true, includeHeader: true)
+                })
+            } else {
+                rowActions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制整行", locale: locale), icon: "list.bullet") { copyRow(row) })
+                if !result.columns.isEmpty {
+                    let singleFull = Selection(anchor: Address(row: row, column: 0), end: Address(row: row, column: result.columns.count - 1))
+                    rowActions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制整行（含表头）", locale: locale), icon: "tablecells") {
+                        copy(singleFull, entireRow: true, includeHeader: true)
+                    })
+                }
+            }
+            if let onPaste {
+                let range = selection.map { DatabaseGridSelection(rows: $0.rows, columns: $0.columns) }
+                rowActions.append(WorkbenchPopupItem(WorkbenchLocalization.string("粘贴数据到当前表…", locale: locale), icon: "doc.on.clipboard", separator: true, shortcutHint: "⌘V") {
+                    onPaste(range)
+                })
+            }
             if let onDeleteRows {
-                let rows = selection?.rows.contains(row) == true ? selection.map { Array($0.rows) } ?? [row] : [row]
-                rowActions.append(WorkbenchPopupItem(WorkbenchLocalization.string("删除所选 \(rows.count) 行…", locale: locale), icon: "trash",
-                                                     enabled: canDeleteRows?(rows) == true, separator: true) { onDeleteRows(rows) })
+                rowActions.append(WorkbenchPopupItem(WorkbenchLocalization.string("删除所选 \(multiRows.count) 行…", locale: locale), icon: "trash",
+                                                     enabled: canDeleteRows?(multiRows) == true, destructive: true, separator: true) { onDeleteRows(multiRows) })
             }
             guard let point, let column = column(at: point.x, edges: edges) else { return (rowTitle, rowActions) }
             let address = Address(row: row, column: column)
@@ -410,11 +468,22 @@ struct DatabaseDataGrid: View {
 
     private func cellActions(_ cell: TabularCell, at address: Address) -> [WorkbenchPopupItem] {
         var actions: [WorkbenchPopupItem] = []
+        if let selection, !selection.isSingle, selection.contains(address) {
+            let range = DatabaseGridSelection(rows: selection.rows, columns: selection.columns)
+            let batchCount = editableCellCount?(range) ?? 0
+            if let onBatchEdit, batchCount > 0 {
+                actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("统一编辑选中 \(batchCount) 格…", locale: locale), icon: "square.and.pencil", shortcutHint: "↩") {
+                    onBatchEdit(range, false)
+                })
+                actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("将选中 \(batchCount) 格设为 NULL…", locale: locale), icon: "nosign") {
+                    onBatchEdit(range, true)
+                })
+            }
+            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制选中区域", locale: locale), icon: "selection.pin.in.out", shortcutHint: "⌘C") { copy(selection) })
+            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制选中区域（含表头）", locale: locale), icon: "tablecells") { copy(selection, includeHeader: true) })
+        }
         if cell.kind != .oversized {
             actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制单元格", locale: locale), icon: "doc.on.doc") { copyText(displayText(cell)) })
-        }
-        if let selection, !selection.isSingle, selection.contains(address) {
-            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制选中区域", locale: locale), icon: "selection.pin.in.out", shortcutHint: "⌘C") { copy(selection) })
         }
         if let edit = inlineEdit, edit.row == address.row, edit.column == address.column {
             actions = [
@@ -423,7 +492,7 @@ struct DatabaseDataGrid: View {
                 WorkbenchPopupItem(edit.isNull ? WorkbenchLocalization.string("输入值", locale: locale) : WorkbenchLocalization.string("设为 NULL", locale: locale), icon: "pencil", enabled: !edit.busy, action: edit.toggleNull),
                 WorkbenchPopupItem(WorkbenchLocalization.string("取消编辑", locale: locale), icon: "xmark", enabled: !edit.busy, action: edit.cancel)
             ]
-        } else if isEditable(address) {
+        } else if isEditable(address), (selection == nil || selection?.isSingle == true || selection?.contains(address) == false) {
             actions.insert(WorkbenchPopupItem(WorkbenchLocalization.string("编辑单元格", locale: locale), icon: "pencil") { activateCell(address) }, at: 0)
         }
         return actions
@@ -542,23 +611,33 @@ struct DatabaseDataGrid: View {
         copy(wholeRow, entireRow: true)
     }
 
-    private func copy(_ selection: Selection, entireRow: Bool = false) {
+    private func copy(_ selection: Selection, entireRow: Bool = false, includeHeader: Bool = false) {
         guard selection.rows.allSatisfy({ row in
             selection.columns.allSatisfy { column in cell(at: Address(row: row, column: column))?.kind != .oversized }
         }) else {
             toast?.show(.init(text: WorkbenchLocalization.string("选区含超过读取上限的值，未复制", locale: locale), icon: "exclamationmark.circle"))
             return
         }
-        if selection.isSingle, !entireRow {
+        if selection.isSingle, !entireRow, !includeHeader {
             if let cell = cell(at: selection.anchor) { copyText(displayText(cell)) }
             return
         }
+        func quoteField(_ value: String) -> String {
+            guard value.contains(where: { $0.isNewline || $0 == "\t" || $0 == "\"" }) else { return value }
+            return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        var lines: [String] = []
+        if includeHeader {
+            let headerLine = selection.columns.map { col in
+                result.columns.indices.contains(col) ? quoteField(result.columns[col]) : ""
+            }.joined(separator: "\t")
+            lines.append(headerLine)
+        }
         // Quote fields containing whitespace delimiters so each record keeps its original shape.
-        let lines = selection.rows.map { row in
+        lines += selection.rows.map { row in
             selection.columns.map { column in
                 let value = cell(at: Address(row: row, column: column)).map(displayText) ?? ""
-                guard value.contains(where: { $0.isNewline || $0 == "\t" || $0 == "\"" }) else { return value }
-                return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                return quoteField(value)
             }.joined(separator: "\t")
         }
         copyText(lines.joined(separator: "\n"), message: entireRow ? "已复制整行" : "已复制选中区域")

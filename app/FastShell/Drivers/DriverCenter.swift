@@ -1,9 +1,9 @@
+import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 import WorkbenchConnectors
 
 enum DriverCategory: String, CaseIterable, Identifiable {
-    case database, messaging, runtime
+    case database, messaging
 
     var id: Self { self }
 
@@ -11,7 +11,6 @@ enum DriverCategory: String, CaseIterable, Identifiable {
         switch self {
         case .database: "数据库"
         case .messaging: "消息服务"
-        case .runtime: "共享运行时"
         }
     }
 }
@@ -26,13 +25,8 @@ struct DriverCenter: View {
     @EnvironmentObject private var model: DatabaseWorkbenchModel
     @Binding var category: DriverCategory
     let back: @MainActor () -> Void
-    private enum Removal { case jdbc(JDBCEngine?), kafka }
+    private enum Removal { case sql, kafka }
     @State private var removal: Removal?
-    @State private var pendingImport: JDBCEngine?
-    @State private var pickerEngine: JDBCEngine?
-    @State private var pickingJar = false
-    @State private var importing: JDBCEngine?
-    @State private var importFailure: String?
 
     var body: some View {
         ScrollView {
@@ -40,74 +34,37 @@ struct DriverCenter: View {
         }
         .background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
         .task { await model.refreshManagedDrivers() }
-        .alert("卸载已安装组件？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+        .alert("卸载已安装插件？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
                presenting: removal) { component in
             Button("卸载", role: .destructive) {
                 Task {
                     switch component {
+                    case .sql: await model.uninstallSQLPlugin()
                     case .kafka: await model.uninstallKafkaDriver()
-                    case let .jdbc(engine): await model.changeDriver(engine, remove: true)
                     }
                 }
             }
             Button("取消", role: .cancel) {}
         } message: { component in
             switch component {
-            case .kafka: Text("只卸载 FastShell 下载的 Kafka 驱动。共享 Java、数据库驱动和已保存的连接均会保留。之后可按需重新安装。")
-            case let .jdbc(engine?): Text("移除 \(engine.title) 不会删除连接配置或数据库文件。")
-            case .jdbc(nil): Text("数据库和 Kafka 共用 Java 运行时。移除后需重新安装才能连接，不会删除连接配置或数据。")
+            case .sql:
+                Text("卸载关系型数据库插件后，已保存的数据库连接配置和凭据均会保留，之后可随时重新安装。")
+            case .kafka:
+                Text("卸载 Kafka 消息插件后，已保存的连接配置会保留，之后可随时重新安装。")
             }
-        }
-        .alert("信任此 JDBC 驱动？", isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
-               presenting: pendingImport) { engine in
-            Button("选择 JAR…") { pickerEngine = engine; pickingJar = true }
-            Button("取消", role: .cancel) {}
-        } message: { _ in
-            Text("JDBC 驱动是可执行代码。连接时它会以你的用户权限运行，可以读取你能访问的文件、接触数据库凭据，并访问网络。请只选择从数据库厂商获取且已自行核验的 JAR。FastShell 记录文件大小和 SHA-256 来检测后续修改，不验证发布者身份。")
-        }
-        .fileImporter(isPresented: $pickingJar, allowedContentTypes: [UTType(filenameExtension: "jar") ?? .data]) { result in
-            guard let engine = pickerEngine else { return }
-            pickerEngine = nil
-            guard case let .success(file) = result else { return }
-            importJar(file, for: engine)
-        }
-    }
-
-    private func importJar(_ file: URL, for engine: JDBCEngine) {
-        guard importing == nil, model.canRemoveDriver(engine) else {
-            importFailure = localized("请先断开数据库连接并等待驱动操作完成，再导入 JAR。")
-            return
-        }
-        importing = engine
-        importFailure = nil
-        Task {
-            defer { importing = nil }
-            do { try await model.drivers.importDriver(engine, from: file) }
-            catch let error as JDBCError { importFailure = error.workbenchDescription(locale: locale) }
-            catch { importFailure = localized("无法导入 JDBC 驱动。请检查文件权限和本机存储空间。") }
-            await model.refreshDrivers()
         }
     }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Text("驱动管理").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text("插件管理").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 WorkbenchAction("返回", compact: true, action: back)
             }
-            Text("打开此页只检查本机。仅在点击安装时下载，安装前会校验完整性。")
+            Text("按需管理数据库与消息组件插件。内置组件可直接连接，扩展插件安装后立即生效。")
                 .font(.system(size: 12)).foregroundStyle(PanelPalette.muted)
             categorySelector
-            if let importing {
-                Text("正在导入 \(importing.title)…").font(.system(size: 12)).foregroundStyle(PanelPalette.accent)
-                WorkbenchActivityLine()
-            }
-            if let importFailure { Text(importFailure).font(.system(size: 12)).foregroundStyle(PanelPalette.error) }
-            if category == .database {
-                Text("JDBC 驱动需要「共享运行时」中的 Java；Redis 无需安装。")
-                    .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-            }
             categoryContents
             if let installing = model.installing {
                 Text("正在处理 \(installing)…").font(.system(size: 12)).foregroundStyle(PanelPalette.accent)
@@ -126,99 +83,126 @@ struct DriverCenter: View {
                 Button { category = item } label: {
                     Text(item.title).font(.system(size: 11, weight: selected ? .semibold : .regular))
                         .lineLimit(1).minimumScaleFactor(0.8)
-                        .padding(.horizontal, 5).frame(maxWidth: .infinity, minHeight: 23)
+                        .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 23)
                 }
                 .buttonStyle(WorkbenchButton(ink: selected ? PanelPalette.ink : PanelPalette.muted,
                                             fill: selected ? PanelPalette.selected : .clear))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
-        }.padding(3).frame(maxWidth: 360)
+        }.padding(3).frame(maxWidth: 260)
             .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 6))
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("驱动分类")
+            .accessibilityLabel("插件分类")
     }
 
     private var categoryContents: some View {
         VStack(spacing: 0) {
             switch category {
             case .database:
-                ForEach(JDBCEngine.allCases) { engine in
-                    if engine.requiresLocalDriver { localJdbcRow(engine) }
-                    else { jdbcRow(engine, title: engine.title, detail: "\(engine.version) · Maven Central · \(engine.license)", status: model.statuses[engine]) }
-                    DatabaseRule()
-                }
-                builtInRow(.redis, detail: "使用 macOS 网络框架，无需额外安装。")
+                sqlPackRow
+                DatabaseRule()
+                builtInEngineRow(.sqlite, detail: "支持本地 SQLite 数据库文件浏览、DDL 查看，默认只读保护并可按需切换读写编辑。")
+                DatabaseRule()
+                builtInEngineRow(.clickHouse, detail: "通过 HTTP(S) 接口连接 ClickHouse，支持表浏览、SQL 查询、自定义 CA 与 DDL 查看。")
+                DatabaseRule()
+                builtInServiceRow(.redis, detail: "支持键值扫描、常见数据类型查看与编辑、TTL 管理及命令控制台。")
             case .messaging:
                 kafkaRow
                 DatabaseRule()
-                builtInRow(.mqtt, detail: "使用 macOS 网络框架，无需额外安装。")
-            case .runtime:
-                jdbcRow(nil, title: JDBCDriverStore.runtimeName, detail: "数据库 JDBC 与 Kafka 共用 · Eclipse Foundation · Apple Silicon", status: model.runtime)
+                builtInServiceRow(.mqtt, detail: "支持 MQTT 3.1 / 3.1.1 / 5.0 消息订阅、发布与会话筛选。")
             }
         }.background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 7))
     }
 
-    private var kafkaRow: some View {
-        driverRow(title: KafkaDriverStore.title, detail: "\(KafkaDriverStore.version) · Maven Central · Apache 2.0\n缺少共享 Java 运行时时，会随 Kafka 一起按需安装。", symbol: ServiceKind.kafka.symbol) {
+    private var sqlPackRow: some View {
+        let status = model.sqlPlugin
+        return driverRow(title: NativePluginID.sql.title(locale: locale), detail: NativePluginID.sql.summaryDetail, symbol: "cylinder.split.1x2") {
             VStack(alignment: .trailing, spacing: 7) {
-                if model.kafkaDriver == .ready, let runtime = model.runtime, runtime != .ready {
-                    statusLabel("缺少可用的 Java 运行时", color: PanelPalette.warning)
-                } else { driverStatus(model.kafkaDriver) }
-                if !model.kafkaReady {
-                    WorkbenchAction(model.kafkaDriver == .invalid ? "重新下载" : model.kafkaDriver == .ready ? "安装运行时" : "下载并安装",
-                                    primary: true, compact: true) { Task { await model.installKafkaDriver() } }
-                        .disabled(model.installing != nil || model.kafkaDriver == nil || model.runtime == nil || model.kafkaInUseNow)
+                pluginStatusLabel(status)
+                if status == .missing || status == .invalid {
+                    HStack(spacing: 6) {
+                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.sql) }
+                            .disabled(model.installing != nil || status == nil)
+                        WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: true, compact: true) {
+                            Task { await model.installSQLPlugin() }
+                        }.disabled(model.installing != nil || status == nil)
+                    }
+                } else if status == .ready {
+                    HStack(spacing: 6) {
+                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.sql) }
+                            .disabled(!model.canUninstallSQLPlugin)
+                        WorkbenchAction("卸载…", compact: true) { removal = .sql }
+                            .disabled(!model.canUninstallSQLPlugin)
+                    }
+                    if model.sqlInUseNow { statusLabel("数据库正在使用", color: PanelPalette.muted) }
                 }
-                if model.kafkaDriver == .ready || model.kafkaDriver == .invalid {
-                    WorkbenchAction("卸载…", compact: true) { removal = .kafka }.disabled(!model.canUninstallKafka)
+            }
+        }
+    }
+
+    private var kafkaRow: some View {
+        let status = model.kafkaDriver
+        return driverRow(title: NativePluginID.kafka.title(locale: locale), detail: NativePluginID.kafka.summaryDetail, symbol: ServiceKind.kafka.symbol) {
+            VStack(alignment: .trailing, spacing: 7) {
+                pluginStatusLabel(status)
+                if status == .missing || status == .invalid {
+                    HStack(spacing: 6) {
+                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.kafka) }
+                            .disabled(model.installing != nil || status == nil || model.kafkaInUseNow)
+                        WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: true, compact: true) {
+                            Task { await model.installKafkaDriver() }
+                        }.disabled(model.installing != nil || status == nil || model.kafkaInUseNow)
+                    }
+                } else if status == .ready {
+                    HStack(spacing: 6) {
+                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.kafka) }
+                            .disabled(!model.canUninstallKafka)
+                        WorkbenchAction("卸载…", compact: true) { removal = .kafka }
+                            .disabled(!model.canUninstallKafka)
+                    }
                     if model.kafkaInUseNow { statusLabel("Kafka 正在使用", color: PanelPalette.muted) }
                 }
             }
         }
     }
 
-    private func builtInRow(_ kind: ServiceKind, detail: LocalizedStringResource) -> some View {
+    private func chooseAndImportPlugin(_ target: NativePluginID) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = localized("导入")
+        panel.message = localized("选择 \(target.title(locale: locale)) 安装包")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            switch target {
+            case .sql: await model.importSQLPluginArchive(from: url)
+            case .kafka: await model.importKafkaPluginArchive(from: url)
+            }
+        }
+    }
+
+    private func builtInEngineRow(_ engine: JDBCEngine, detail: LocalizedStringResource) -> some View {
+        driverRow(title: engine.title(locale: locale), detail: detail, symbol: engine.symbol) {
+            statusLabel("内置", color: PanelPalette.good)
+        }
+    }
+
+    private func builtInServiceRow(_ kind: ServiceKind, detail: LocalizedStringResource) -> some View {
         driverRow(title: kind.title, detail: detail, symbol: kind.symbol) {
-            statusLabel("内置 · 无需下载", color: PanelPalette.good)
+            statusLabel("内置", color: PanelPalette.good)
         }
     }
 
-    private func localJdbcRow(_ engine: JDBCEngine) -> some View {
-        let status = model.statuses[engine]
-        return driverRow(title: engine.title, detail: engine.localDriverDetail, symbol: engine.symbol) {
-            VStack(alignment: .trailing, spacing: 7) {
-                driverStatus(status)
-                if status == .missing {
-                    WorkbenchAction("导入 JAR…", primary: true, compact: true) { pendingImport = engine }
-                        .disabled(importing != nil || model.runtime != .ready || !model.canRemoveDriver(engine))
-                    if model.runtime != .ready { statusLabel("请先安装共享 Java 运行时", color: PanelPalette.muted) }
-                } else if status == .ready || status == .invalid {
-                    WorkbenchAction("移除…", compact: true) { removal = .jdbc(engine) }
-                        .disabled(importing != nil || !model.canRemoveDriver(engine))
-                }
-            }
+    private func pluginStatusLabel(_ status: JDBCDriverStore.Status?) -> some View {
+        let color: Color = switch status {
+        case .builtIn, .bundled, .ready: PanelPalette.good
+        case .invalid: PanelPalette.error
+        default: PanelPalette.muted
         }
-    }
-
-    private func jdbcRow(_ engine: JDBCEngine?, title: String, detail: LocalizedStringResource, status: JDBCDriverStore.Status?) -> some View {
-        driverRow(title: title, detail: detail, symbol: engine?.symbol ?? "cpu") {
-            VStack(alignment: .trailing, spacing: 7) {
-                driverStatus(status)
-                if status == .ready {
-                    WorkbenchAction("移除…", compact: true) { removal = .jdbc(engine) }.disabled(!model.canRemoveDriver(engine))
-                } else {
-                    WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: status == .missing, compact: true) {
-                        Task { await model.changeDriver(engine) }
-                    }.disabled(model.installing != nil || status == nil)
-                }
-            }
-        }
-    }
-
-    private func driverStatus(_ status: JDBCDriverStore.Status?) -> some View {
-        Text(verbatim: status?.title ?? localized("检查中"))
+        return Text(verbatim: status?.title(locale: locale) ?? localized("检查中"))
             .font(.system(size: 11))
-            .foregroundStyle(status == .ready ? PanelPalette.good : status == .invalid ? PanelPalette.error : PanelPalette.muted)
+            .foregroundStyle(color)
             .fixedSize()
     }
 

@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import FastShellCore
 import Foundation
+import WorkbenchConnectors
 
 extension WorkspaceModel {
     @discardableResult
@@ -46,6 +47,33 @@ extension WorkspaceModel {
         let result = bridge.stopForward(session, id: id)
         guard result == FS_OK || result == FS_NOT_FOUND else { throw ToolFailure(message: WorkbenchLocalization.string("无法停止这条转发。")) }
         refreshForwards(session)
+    }
+
+    func startDatabaseTunnelForward(sshProfileID: UUID, sshName: String?, remoteHost: String, remotePort: UInt16,
+                                    label: String) throws -> (session: UInt64, ruleID: Int32, localPort: UInt16) {
+        guard let bridge else {
+            throw JDBCError(localizing: "SSH 引擎未就绪，无法建立数据库隧道。")
+        }
+        guard let activeTab = tabs.first(where: {
+            $0.phase == .active && $0.profile?.id == sshProfileID && hasRemoteSession($0.id)
+        }) else {
+            let display = sshName ?? sshProfileID.uuidString
+            throw JDBCError(localizing: "请先在左侧打开并连接 SSH 主机「\(display)」，数据库将自动复用该会话建立临时加密隧道。")
+        }
+        guard forwardSequence < .max else {
+            throw JDBCError(localizing: "本次运行的 SSH 转发编号已用完。")
+        }
+        forwardSequence += 1
+        let ruleID = forwardSequence
+        let result = bridge.startForward(activeTab.id, id: ruleID, ipv6: false, localPort: 0,
+                                         host: remoteHost, remotePort: remotePort)
+        guard result.status == FS_OK, result.port > 0 else {
+            throw JDBCError(localizing: "无法通过 SSH 主机建立本地回环转发通道。")
+        }
+        let rule = LiveForward(id: ruleID, label: "DB · \(label)", ipv6: false,
+                               localPort: result.port, remotePort: remotePort, mode: .local)
+        liveForwards[activeTab.id, default: []].append(rule)
+        return (activeTab.id, ruleID, result.port)
     }
 
     func refreshForwards(_ session: UInt64) {

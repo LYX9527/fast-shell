@@ -33,7 +33,30 @@ extension WorkbenchView {
             var items = [WorkbenchPopupItem(opened ? localized("查看连接") : localized("打开连接"), icon: "bolt.horizontal") { selectDatabase(profile) }]
             if let session, session.connected, let live = session.profile {
                 let idle = session.operation == nil && !session.hasWriteDraft
-                items.append(WorkbenchPopupItem(live.isServer ? localized("刷新数据库") : localized("刷新对象"), icon: "arrow.clockwise", enabled: idle) {
+                let sqliteLocked = live.engine == .sqlite && !session.sqliteReadWrite
+                if DatabaseAdminSQL.supportsCatalogCRUD(live.engine) {
+                    items.append(WorkbenchPopupItem(localized("新建数据库…"), icon: "plus.circle", enabled: idle, separator: true) {
+                        selectDatabase(profile)
+                        session.activeCatalogModal = .create
+                    })
+                }
+                if let activeDB = session.activeDatabase, session.branches[activeDB] != nil {
+                    items.append(WorkbenchPopupItem(localized("新建查询"), icon: "plus", enabled: idle) {
+                        selectDatabase(profile)
+                        session.createQuery(in: activeDB)
+                    })
+                    items.append(WorkbenchPopupItem(localized("新建表…"), icon: "tablecells", enabled: idle && !sqliteLocked) {
+                        selectDatabase(profile)
+                        session.activeTableModal = .create(database: activeDB)
+                    })
+                }
+                if DatabaseUserSQL.supportsUserManagement(live.engine) {
+                    items.append(WorkbenchPopupItem(localized("用户管理"), icon: "person.2", enabled: idle) {
+                        selectDatabase(profile)
+                        session.openUsersManager()
+                    })
+                }
+                items.append(WorkbenchPopupItem(live.isServer ? localized("刷新数据库") : localized("刷新对象"), icon: "arrow.clockwise", enabled: idle, separator: true) {
                     guard connections.databases[profile.id] === session, session.connected,
                           session.operation == nil, !session.hasWriteDraft else { return }
                     if live.isServer { session.reloadDatabases() }

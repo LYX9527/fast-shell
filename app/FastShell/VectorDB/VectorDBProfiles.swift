@@ -100,7 +100,7 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         case .milvus: "通过 Milvus RESTful v2 接口直连，无需额外驱动；保存仅更新本机配置。"
         case .qdrant: "通过 Qdrant REST API 直连（支持自建与 Qdrant Cloud），无需额外驱动；保存仅更新本机配置。"
         case .weaviate: "通过 Weaviate REST / GraphQL API 直连（支持自建与 Weaviate Cloud），无需额外驱动；保存仅更新本机配置。"
-        case .pgvector: "通过原生 PostgreSQL v3 协议直连 pgvector（支持 SCRAM-SHA-256 / MD5 与 SSL/TLS），无需安装 Java 或 JDBC 驱动。"
+        case .pgvector: "通过 PostgreSQL 协议直连 pgvector，支持 SCRAM-SHA-256 / MD5 认证与 SSL/TLS。"
         case .elasticsearch: "通过 Elasticsearch 8+ REST / kNN API 直连（支持 Basic 账号密码或 Elastic Cloud API Key），无需额外驱动。"
         }
     }

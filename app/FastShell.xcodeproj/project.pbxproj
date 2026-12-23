@@ -79,6 +79,9 @@
 		15FAA00000000000000000A8 /* DatabaseSQLEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B8; };
 		15FAA00000000000000000A9 /* DatabaseDataGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B9; };
 		6C2167095D77480FB9B1933A /* DatabaseGridPointerControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 761B4716552E452392C48B63; };
+		DB47C4000000000000000001 /* DatabaseBatchOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB47C4000000000000000101; };
+		DB47C4000000000000000002 /* DatabaseCatalogAndTableCRUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB47C4000000000000000102; };
+		DB47C4000000000000000003 /* DatabaseUserManagement.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB47C4000000000000000103; };
 		15FAAABC0000000000000066 /* DatabaseSchema.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAAABC0000000000000067; };
 		15FAA00000000000000000D1 /* RDPProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E1; };
 		15FAA00000000000000000D2 /* RDPSessionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000E2; };
@@ -284,6 +287,9 @@
 		15FAA00000000000000000B8 /* DatabaseSQLEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSQLEditor.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B9 /* DatabaseDataGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseDataGrid.swift; sourceTree = "<group>"; };
 		761B4716552E452392C48B63 /* DatabaseGridPointerControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseGridPointerControls.swift; sourceTree = "<group>"; };
+		DB47C4000000000000000101 /* DatabaseBatchOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseBatchOperations.swift; sourceTree = "<group>"; };
+		DB47C4000000000000000102 /* DatabaseCatalogAndTableCRUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseCatalogAndTableCRUD.swift; sourceTree = "<group>"; };
+		DB47C4000000000000000103 /* DatabaseUserManagement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseUserManagement.swift; sourceTree = "<group>"; };
 		15FAAABC0000000000000067 /* DatabaseSchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSchema.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000E1 /* RDPProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RDPProfiles.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000E2 /* RDPSessionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RDPSessionModel.swift; sourceTree = "<group>"; };
@@ -628,6 +634,8 @@
 				B032825A000000000000010C /* DatabaseAISQL.swift */,
 				B032825A000000000000010D /* DatabaseAISQLPanel.swift */,
 				B8DAC5090000000000000101 /* DatabaseAISQLite.swift */,
+				DB47C4000000000000000101 /* DatabaseBatchOperations.swift */,
+				DB47C4000000000000000102 /* DatabaseCatalogAndTableCRUD.swift */,
 				E0A7A2722849FAC5665C8455 /* DatabaseConnectionEditor.swift */,
 				15FAA00000000000000000B9 /* DatabaseDataGrid.swift */,
 				761B4716552E452392C48B63 /* DatabaseGridPointerControls.swift */,
@@ -641,6 +649,7 @@
 				0A891389C712463ABA93FBD5 /* DatabaseSessionTableNavigation.swift */,
 				3D38D3B80E3243598D769FA9 /* DatabaseSessionWrites.swift */,
 				15FAA00000000000000000B7 /* DatabaseTableBrowser.swift */,
+				DB47C4000000000000000103 /* DatabaseUserManagement.swift */,
 				15FAA00000000000000000B3 /* DatabaseWorkbench.swift */,
 				15FAA00000000000000000B6 /* DatabaseWorkspaceViews.swift */,
 				8214498D28AFD8B3B94E659D /* JDBCProfiles.swift */,
@@ -780,7 +789,7 @@
 		15FAA0000000000000000002 /* FastShell */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 15FAA0000000000000000062;
-			buildPhases = (15FAA0000000000000000051, 15FAA00000000000000000C2, 15FAA0000000000000000052, 15FAA0000000000000000031, 15FAA0000000000000000053, 15FAA00000000000000000C1, 15FAA00000000000000000C3, 15FAA00000000000000000C4, 56CB69010000000000000021,);
+			buildPhases = (15FAA0000000000000000051, 15FAA00000000000000000C2, 15FAA0000000000000000052, 15FAA0000000000000000031, 15FAA0000000000000000053, 15FAA00000000000000000C1, 15FAA00000000000000000C4, 56CB69010000000000000021,);
 			buildRules = ();
 			dependencies = ();
 			name = FastShell;
@@ -831,17 +840,17 @@
 			shellPath = /bin/bash;
 			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-rust-macos.sh\"\n";
 		};
-		15FAA00000000000000000C1 /* Build JDBC worker */ = {
+		15FAA00000000000000000C1 /* Build native plugins */ = {
 			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = ();
-			inputFileListPaths = ("$(SRCROOT)/../database/jdbc/Sources.xcfilelist",);
-			inputPaths = ("$(SRCROOT)/../scripts/build-jdbc-macos.sh",);
-			name = "Build JDBC worker";
-			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FastShellJDBC.jar",);
+			inputPaths = ("$(SRCROOT)/../scripts/build-plugins-macos.sh",);
+			name = "Build native plugins";
+			outputPaths = ("$(DERIVED_FILE_DIR)/fastshell-plugins.stamp",);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
-			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-jdbc-macos.sh\" \"$SCRIPT_OUTPUT_FILE_0\" \"$TARGET_TEMP_DIR/FastShellJDBC\"\n";
+			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-plugins-macos.sh\" --xcode \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Plugins\" \"$DERIVED_FILE_DIR/fastshell-plugins.stamp\"\n";
 		};
 		15FAA00000000000000000C2 /* Build embedded RDP */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -854,18 +863,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
 			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-rdp-macos.sh\"\n";
-		};
-		15FAA00000000000000000C3 /* Build Kafka worker */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
-			files = ();
-			inputFileListPaths = ("$(SRCROOT)/../database/kafka/Sources.xcfilelist",);
-			inputPaths = ("$(SRCROOT)/../scripts/build-kafka-macos.sh",);
-			name = "Build Kafka worker";
-			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FastShellKafka.jar",);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/bash;
-			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-kafka-macos.sh\" \"$SCRIPT_OUTPUT_FILE_0\" \"$TARGET_TEMP_DIR/FastShellKafka\"\n";
 		};
 		15FAA00000000000000000C4 /* Build and sign Mosh client */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -929,6 +926,9 @@
 				A725B8EE42E2468E99F053A5 /* DatabaseSessionTableNavigation.swift in Sources */,
 				89E803347BF64073A7452443 /* DatabaseSessionWrites.swift in Sources */,
 				6C2167095D77480FB9B1933A /* DatabaseGridPointerControls.swift in Sources */,
+				DB47C4000000000000000001 /* DatabaseBatchOperations.swift in Sources */,
+				DB47C4000000000000000002 /* DatabaseCatalogAndTableCRUD.swift in Sources */,
+				DB47C4000000000000000003 /* DatabaseUserManagement.swift in Sources */,
 				15FAA00000000000000000D1, 15FAA00000000000000000D2, 15FAA00000000000000000D3, 15FAA00000000000000000D4, 15FAA00000000000000000D5, 15FAA00000000000000000D6, 15FAA00000000000000000D7, 15FAA00000000000000000D8,
 				15FAA0000000000000000F10, 15FAA0000000000000000F11, 15FAA0000000000000000F12, 15FAA0000000000000000F13, 15FAA0000000000000000F14, 15FAA0000000000000000F15, 15FAA0000000000000000F16, 15FAA0000000000000000F17,
 				15FAA0000000000000000F18, 15FAA0000000000000000F19, 15FAA0000000000000000F1A, 15FAA0000000000000000F1B, 15FAA0000000000000000F1C,

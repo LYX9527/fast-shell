@@ -100,6 +100,8 @@ struct WorkbenchView: View {
     var activePage: WorkbenchContent { layout.selectedContent }
     var selectedID: UInt64? { layout.selectedID }
     var selected: SessionTab? { model.selected(in: windowID) }
+    var canUseTerminalTools: Bool { activePage == .terminal && selected?.isConnectedRemoteTerminal == true }
+    var showsTerminalToolsDrawer: Bool { terminalToolsOpen && canUseTerminalTools }
 
     let surface = PanelPalette.surface
     let raised = PanelPalette.raised, ink = PanelPalette.ink
@@ -236,28 +238,37 @@ struct WorkbenchView: View {
 
     private var commandWorkspace: some View {
         GeometryReader { geometry in
+            let drawerOpen = showsTerminalToolsDrawer
             VStack(spacing: 0) {
                 workArea.frame(maxWidth: .infinity, maxHeight: .infinity)
                 // The drawer has its own viewport; the terminal above remains visible and usable.
                 TerminalOperations(model: model, windowID: windowID,
                     sessionID: activePage == .terminal ? selectedID : nil, recordingSession: terminalToolSession,
-                    isOpen: terminalToolsOpen, close: toggleTerminalTools)
-                    .frame(height: terminalToolsOpen ? min(270, max(132, geometry.size.height * 0.45)) : 0, alignment: .bottom)
-                    .clipped().opacity(terminalToolsOpen ? 1 : 0)
-                    .disabled(!terminalToolsOpen).allowsHitTesting(terminalToolsOpen).accessibilityHidden(!terminalToolsOpen)
+                    isOpen: drawerOpen, close: toggleTerminalTools)
+                    .frame(height: drawerOpen ? min(270, max(132, geometry.size.height * 0.45)) : 0, alignment: .bottom)
+                    .clipped().opacity(drawerOpen ? 1 : 0)
+                    .disabled(!drawerOpen).allowsHitTesting(drawerOpen).accessibilityHidden(!drawerOpen)
             }
         }
     }
 
     func toggleTerminalTools() {
-        if terminalToolsOpen {
+        if showsTerminalToolsDrawer {
             withAnimation(WorkbenchMotion.panel(reduceMotion: reduceMotion)) { terminalToolsOpen = false }
             terminalToolSession = nil
             refreshTerminalFocus()
-        } else { openTerminalTools() }
+        } else if canUseTerminalTools {
+            openTerminalTools()
+        }
     }
 
     func openTerminalTools(recording: UInt64? = nil) {
+        if let recording {
+            guard tabs.contains(where: { $0.id == recording && $0.isConnectedRemoteTerminal }) else { return }
+            activate(recording)
+        } else {
+            guard canUseTerminalTools else { return }
+        }
         terminalToolSession = recording
         withAnimation(WorkbenchMotion.panel(reduceMotion: reduceMotion)) { terminalToolsOpen = true }
     }
@@ -279,8 +290,18 @@ struct WorkbenchView: View {
         shellLifecycle
         .onChange(of: activePage) { _, page in
             if page == .terminal { refreshTerminalFocus() }
-            else { focusedProfileID = nil }
+            else {
+                focusedProfileID = nil
+                terminalToolsOpen = false
+                terminalToolSession = nil
+            }
             focusedRDPProfileID = nil
+        }
+        .onChange(of: canUseTerminalTools) { _, allowed in
+            if !allowed && terminalToolsOpen {
+                terminalToolsOpen = false
+                terminalToolSession = nil
+            }
         }
         .onChange(of: layout.isSplit) { _, _ in splitFraction = 0.5 }
         .onChange(of: layout.isGrid) { _, _ in rowSplitFraction = 0.5 }
@@ -464,7 +485,7 @@ struct WorkbenchView: View {
             case let .api(id):
                 Image(systemName: "bolt.horizontal.circle").foregroundStyle(accent).accessibilityHidden(true)
                 Text(content.apiTabs.tabs[id]?.running == true ? localized("API · 请求进行中") : localized("API 工作台")).lineLimit(1)
-            case .drivers: Text(databases.installing.map { localized("正在处理 \($0)") } ?? localized("驱动管理")).lineLimit(1)
+            case .drivers: Text(databases.installing.map { localized("正在处理 \($0)") } ?? localized("插件管理")).lineLimit(1)
             }
             Spacer(minLength: 4)
             if let recording = tabs.first(where: { $0.surface.recordingStatus.isRecording }) {

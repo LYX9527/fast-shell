@@ -87,18 +87,26 @@ struct KafkaWorkbench: View {
                     .foregroundStyle(PanelPalette.muted)
                 status
                 if drivers.kafkaBusy {
-                    Label("正在处理 Kafka 所需组件", systemImage: "ellipsis.circle").foregroundStyle(PanelPalette.warning)
+                    Label("正在安装插件…", systemImage: "arrow.down.circle").foregroundStyle(PanelPalette.accent)
                     WorkbenchActivityLine()
                 } else if drivers.kafkaReady {
-                    Label("Kafka 驱动已就绪", systemImage: "checkmark.circle").foregroundStyle(PanelPalette.good)
-                } else if drivers.kafkaDriver == nil || drivers.runtime == nil {
-                    Label("正在检查本机 Kafka 驱动", systemImage: "ellipsis.circle").foregroundStyle(PanelPalette.muted)
-                } else if drivers.kafkaDriver == .ready {
-                    Label("Kafka 需要共享 Java 运行时", systemImage: "exclamationmark.circle").foregroundStyle(PanelPalette.warning)
+                    Label("插件已加载", systemImage: "checkmark.circle").foregroundStyle(PanelPalette.good)
+                } else if drivers.kafkaDriver == nil {
+                    Label("正在检查插件状态…", systemImage: "ellipsis.circle").foregroundStyle(PanelPalette.muted)
                 } else {
-                    Label("Kafka 驱动不可用", systemImage: "exclamationmark.circle").foregroundStyle(PanelPalette.warning)
+                    Label("未安装 Kafka 插件，安装后即可连接。", systemImage: "arrow.down.circle").foregroundStyle(PanelPalette.warning)
+                    if let err = drivers.driverFailure {
+                        Text(err).foregroundStyle(PanelPalette.error)
+                    }
                 }
-                WorkbenchAction("驱动管理", primary: !drivers.kafkaReady && !drivers.kafkaBusy, compact: true, action: showDrivers)
+                HStack(spacing: 8) {
+                    if !drivers.kafkaReady && !drivers.kafkaBusy {
+                        WorkbenchAction("安装插件", primary: true, compact: true) {
+                            Task { _ = await drivers.installKafkaDriver() }
+                        }
+                    }
+                    WorkbenchAction("插件管理", compact: true, action: showDrivers)
+                }
             }.frame(maxWidth: 600, alignment: .leading).padding(14)
         }
     }

@@ -141,6 +141,9 @@ struct SessionTab: Identifiable {
     var isExternalTerminal: Bool { externalProfile != nil || dockerTarget != nil }
     var isMosh: Bool { externalProfile?.kind == .mosh }
     var supportsCommandInsertion: Bool { !isExternalTerminal || isMosh }
+    var isConnectedRemoteTerminal: Bool {
+        (profile != nil || externalProfile != nil || dockerTarget != nil) && phase == .active && shellOpened
+    }
 }
 
 struct SSHFailureDetails {

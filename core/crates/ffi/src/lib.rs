@@ -5,7 +5,10 @@ use fastshell_engine::{
     Engine, ExternalTerminal, Problem, Size, SshAuth, SshEndpoint, SshKeyError, SshTool,
     MAX_KEY_PASSPHRASE, MAX_PRIVATE_KEY, MAX_SSH_AGENT_PATH, MAX_SSH_AUTH_PAYLOAD, MAX_WRITE,
 };
+#[cfg(unix)]
 use std::os::fd::BorrowedFd;
+#[cfg(windows)]
+use std::os::windows::io::{BorrowedHandle, RawHandle};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::{ptr, slice};
 
@@ -418,8 +421,25 @@ pub unsafe extern "C" fn fs_ssh_tool(
             let Ok(other) = copy_utf8(other, other_len, 4096) else { return INVALID; };
             if operation == 17 && !matches!(other.as_str(), "" | "user-approved") { return INVALID; }
             let file = if fd >= 0 {
-                let Ok(owned) = BorrowedFd::borrow_raw(fd).try_clone_to_owned() else { return code(Problem::System); };
-                let file = std::fs::File::from(owned);
+                #[cfg(unix)]
+                let file = {
+                    let Ok(owned) = BorrowedFd::borrow_raw(fd).try_clone_to_owned() else { return code(Problem::System); };
+                    std::fs::File::from(owned)
+                };
+                #[cfg(windows)]
+                let file = {
+                    extern "C" {
+                        fn _get_osfhandle(fd: i32) -> isize;
+                    }
+                    let raw = _get_osfhandle(fd);
+                    if raw == -1 {
+                        return code(Problem::System);
+                    }
+                    let Ok(owned) = BorrowedHandle::borrow_raw(raw as RawHandle).try_clone_to_owned() else {
+                        return code(Problem::System);
+                    };
+                    std::fs::File::from(owned)
+                };
                 if !file.metadata().is_ok_and(|m| m.is_file()) { return INVALID; }
                 Some(file)
             } else { None };

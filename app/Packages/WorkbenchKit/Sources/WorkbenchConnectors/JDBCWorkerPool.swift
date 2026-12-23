@@ -2,8 +2,6 @@ import Darwin
 import Foundation
 import os
 
-/// The launch paths select the driver and runtime; filesystem identities also distinguish an
-/// installation replaced at the same path. No per-connection credentials belong in this key.
 private struct JDBCWorkerKey: Hashable, Sendable {
     private struct Artifact: Hashable, Sendable {
         let device: Int32
@@ -23,12 +21,14 @@ private struct JDBCWorkerKey: Hashable, Sendable {
         }
     }
 
-    let launch: JDBCLaunch
-    private let artifacts: [Artifact?]
+    let executable: URL
+    let engine: JDBCEngine
+    private let artifact: Artifact?
 
-    init(_ launch: JDBCLaunch) {
-        self.launch = launch
-        artifacts = ([launch.java.path] + launch.classpath.split(separator: ":").map(String.init)).map(Artifact.init)
+    init(executable: URL, engine: JDBCEngine) {
+        self.executable = executable
+        self.engine = engine
+        self.artifact = Artifact(executable.path)
     }
 }
 
@@ -44,13 +44,16 @@ final class JDBCWorkerPool: Sendable {
     private let entries = OSAllocatedUnfairLock(initialState: [JDBCWorkerKey: Entry]())
 
     func acquire(_ launch: JDBCLaunch) throws -> Lease {
-        let key = JDBCWorkerKey(launch)
+        guard case let .plugin(executable) = launch.mode else {
+            throw JDBCError(localizing: "内置数据库引擎不使用外部插件进程。")
+        }
+        let key = JDBCWorkerKey(executable: executable, engine: launch.engine)
         return try entries.withLock { entries in
             var entry: Entry
             if let existing = entries[key], existing.worker.isRunning {
                 entry = existing
             } else {
-                entry = Entry(worker: try JDBCWorkerProcess(launch), leases: 0)
+                entry = Entry(worker: try JDBCWorkerProcess(executable: executable, engine: launch.engine), leases: 0)
             }
             let id = try entry.worker.makeSessionID()
             entry.leases += 1
@@ -64,7 +67,6 @@ final class JDBCWorkerPool: Sendable {
             guard var entry = entries[key], entry.worker === worker else { return }
             entry.leases -= 1
             if entry.leases == 0 {
-                // No session can be affected by stopping the now-unowned process.
                 worker.stop()
                 entries.removeValue(forKey: key)
             } else {

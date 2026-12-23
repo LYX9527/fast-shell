@@ -1,16 +1,31 @@
 #![deny(unsafe_op_in_unsafe_fn)]
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-compile_error!("The local PTY adapter is implemented for macOS and Linux.");
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+compile_error!("The local PTY adapter is implemented for macOS, Linux, and Windows.");
 
+#[cfg(unix)]
 mod pty;
+#[cfg(windows)]
+mod pty_windows;
+#[cfg(windows)]
+use pty_windows as pty;
+
 #[cfg(feature = "ssh")]
 mod ssh;
+
+#[cfg(unix)]
 mod worker;
+#[cfg(windows)]
+mod worker_windows;
+#[cfg(windows)]
+use worker_windows as worker;
 
 pub use pty::ExternalTerminal;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{self, Write};
+#[cfg(unix)]
+use std::io::Write;
+use std::io;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -197,8 +212,18 @@ pub struct Event {
     pub kind: EventKind,
 }
 
+#[cfg(unix)]
+type LocalWakeSender = UnixStream;
+#[cfg(windows)]
+type LocalWakeSender = pty::WakeSender;
+
+#[cfg(unix)]
+type LocalWakeReceiver = UnixStream;
+#[cfg(windows)]
+type LocalWakeReceiver = pty::WakeReceiver;
+
 enum Wake {
-    Local(UnixStream),
+    Local(LocalWakeSender),
     #[cfg(feature = "ssh")]
     Ssh(Arc<ssh::Wake>),
 }
@@ -225,8 +250,15 @@ impl Job {
         }
         match &self.wake {
             Wake::Local(socket) => {
-                // A full socket already contains a wakeup; actual work is in shared state.
-                let _ = (&*socket).write(&[1]);
+                #[cfg(unix)]
+                {
+                    // A full socket already contains a wakeup; actual work is in shared state.
+                    let _ = (&*socket).write(&[1]);
+                }
+                #[cfg(windows)]
+                {
+                    pty::notify_wake(socket);
+                }
             }
             #[cfg(feature = "ssh")]
             Wake::Ssh(wake) => {
@@ -707,11 +739,17 @@ impl Engine {
     }
 }
 
-fn pty_wake_pair() -> io::Result<(UnixStream, UnixStream)> {
+#[cfg(unix)]
+fn pty_wake_pair() -> io::Result<(LocalWakeSender, LocalWakeReceiver)> {
     let (sender, receiver) = UnixStream::pair()?;
     sender.set_nonblocking(true)?;
     receiver.set_nonblocking(true)?;
     Ok((sender, receiver))
+}
+
+#[cfg(windows)]
+fn pty_wake_pair() -> io::Result<(LocalWakeSender, LocalWakeReceiver)> {
+    pty::wake_pair()
 }
 
 fn insert_job(state: &mut Shared, wake: Wake, accepting_input: bool) -> Result<SessionId, Problem> {

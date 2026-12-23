@@ -3,7 +3,7 @@ import Dispatch
 import Foundation
 import os
 
-/// One driver process. The reader only routes replies, the writer only emits complete frames,
+/// One native SQL plugin process. The reader only routes replies, the writer only emits complete frames,
 /// and callers wait on their own request, never on a different database session.
 final class JDBCWorkerProcess: @unchecked Sendable {
     enum Admission: Error { case busy }
@@ -11,8 +11,8 @@ final class JDBCWorkerProcess: @unchecked Sendable {
     private static let version: UInt8 = 3
     private static let headerBytes = 10
     private static let maximumQueuedBytes = 16 * 1024 * 1024
-    private static let channelClosed = JDBCError(localizing: "数据库工作进程通道已关闭。")
-    private static let workerExited = JDBCError(localizing: "数据库工作进程已退出。")
+    private static let channelClosed = JDBCError(localizing: "数据库插件进程通道已关闭。")
+    private static let workerExited = JDBCError(localizing: "数据库插件进程已退出。")
 
     private struct State: Sendable {
         var running = true
@@ -23,34 +23,28 @@ final class JDBCWorkerProcess: @unchecked Sendable {
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
-    private let writer = DispatchQueue(label: "com.fastshell.workbench.jdbc-writer", qos: .userInitiated)
-    // Process configuration is immutable after init; only the first stop transition signals it.
+    private let writer = DispatchQueue(label: "com.fastshell.workbench.sql-plugin-writer", qos: .userInitiated)
     private let process = Process()
     private let pipes = (input: Pipe(), output: Pipe())
 
-    init(_ launch: JDBCLaunch) throws {
+    init(executable: URL, engine: JDBCEngine) throws {
         let scratch = try JDBCScratch()
         let input = pipes.input.fileHandleForWriting
         guard fcntl(input.fileDescriptor, F_SETFL, O_NONBLOCK) == 0,
               fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
-            throw JDBCError(localizing: "无法建立数据库工作进程通道。")
+            throw JDBCError(localizing: "无法建立数据库插件进程通道。")
         }
-        process.executableURL = launch.java
-        process.arguments = ["-Xms8m", "-Xmx160m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
-                             "-XX:-HeapDumpOnOutOfMemoryError", "-XX:+ExitOnOutOfMemoryError",
-                             "-Djava.io.tmpdir=\(scratch.url.path)", "-Duser.home=\(scratch.url.path)",
-                             "-cp", launch.classpath, "fastshell.jdbc.Worker", launch.engine.rawValue]
-        process.environment = ["PATH": "/usr/bin:/bin", "HOME": scratch.url.path]
+        process.executableURL = executable
+        process.arguments = [engine.rawValue]
+        process.environment = ["PATH": "/usr/bin:/bin", "HOME": scratch.url.path, "TMPDIR": scratch.url.path]
         process.currentDirectoryURL = scratch.url
         process.standardInput = pipes.input
         process.standardOutput = pipes.output
         process.standardError = FileHandle.nullDevice
         process.terminationHandler = { [scratch] _ in withExtendedLifetime(scratch) {} }
         do { try process.run() }
-        catch { throw JDBCError(localizing: "无法启动已安装的 Java 运行时。") }
+        catch { throw JDBCError(localizing: "无法启动已安装的数据库插件。") }
 
-        // Don't retain the worker across a blocking read. In particular, an idle reader
-        // must not keep the process alive after the last lease is released.
         let output = pipes.output.fileHandleForReading
         Thread.detachNewThread { [weak self, output] in
             let fd = output.fileDescriptor
@@ -84,7 +78,15 @@ final class JDBCWorkerProcess: @unchecked Sendable {
         enqueue(frame)
     }
 
-    func exchange(session: UInt32, operation: UInt8, payload: Data, seconds: Double, replyLimit: Int) throws -> JDBCWire {
+    func cancelRequest(_ request: UInt32, session: UInt32) {
+        var payload = JDBCWire()
+        payload.integer(request)
+        let frame = Self.frame(request: 0, session: session, operation: 22, body: payload.data)
+        enqueue(frame)
+    }
+
+    func exchange(session: UInt32, operation: UInt8, payload: Data, seconds: Double, replyLimit: Int,
+                  nonDestructiveCancel: Bool = false) throws -> JDBCWire {
         try Task.checkCancellation()
         let reply = Reply(session: session, limit: replyLimit)
         let bytes = 4 + Self.headerBytes + payload.count
@@ -99,10 +101,17 @@ final class JDBCWorkerProcess: @unchecked Sendable {
         defer { _ = state.withLock { $0.requests.removeValue(forKey: request) } }
         let deadline = DispatchTime.now() + seconds
         enqueue(Self.frame(request: request, session: session, operation: operation, body: payload), request: request, reserved: bytes)
-        return try reply.wait(until: deadline)
+        do {
+            return try reply.wait(until: deadline)
+        } catch is CancellationError where nonDestructiveCancel {
+            cancelRequest(request, session: session)
+            // Drain the cancelled reply briefly so the session lane remains ordered and reusable.
+            _ = try? reply.waitIgnoringTaskCancellation(until: DispatchTime.now() + .milliseconds(400))
+            throw CancellationError()
+        }
     }
 
-    func stop(reason: JDBCError = JDBCError(localizing: "数据库工作进程已退出。")) {
+    func stop(reason: JDBCError = JDBCError(localizing: "数据库插件进程已退出。")) {
         let pending = state.withLock { state -> [Reply]? in
             guard state.running else { return nil }
             state.running = false
@@ -137,7 +146,6 @@ final class JDBCWorkerProcess: @unchecked Sendable {
                 guard pending.session == session, frame.count <= pending.limit else { throw JDBCWire.invalid }
                 return pending
             }
-            // That lane was closed or the caller timed out while the reply was in flight.
             return nil
         }
         reply?.complete(.success(wire))
@@ -216,7 +224,7 @@ final class JDBCWorkerProcess: @unchecked Sendable {
             while true {
                 try Task.checkCancellation()
                 let now = DispatchTime.now()
-                guard now < deadline else { throw JDBCError(localizing: "数据库工作进程超时，连接已关闭。") }
+                guard now < deadline else { throw JDBCError(localizing: "数据库插件进程超时，连接已关闭。") }
                 if ready.wait(timeout: min(now + .milliseconds(35), deadline)) == .success {
                     try Task.checkCancellation()
                     guard let reply = result.withLock({ $0 }) else { throw JDBCWire.invalid }
@@ -224,5 +232,14 @@ final class JDBCWorkerProcess: @unchecked Sendable {
                 }
             }
         }
+
+        func waitIgnoringTaskCancellation(until deadline: DispatchTime) throws -> JDBCWire {
+            let now = DispatchTime.now()
+            guard now < deadline, ready.wait(timeout: deadline) == .success,
+                  let reply = result.withLock({ $0 }) else { throw Self.timedOut }
+            return try reply.get()
+        }
+
+        private static let timedOut = JDBCError(localizing: "数据库操作取消超时。")
     }
 }

@@ -1,55 +1,136 @@
 import Dispatch
 import Foundation
+import os
 import WorkbenchCore
 
-/// One ordered JDBC session on a shared worker. Cancellation retires only this session.
+private final class ReleaseHook: Sendable {
+    private let callback: OSAllocatedUnfairLock<(@Sendable () -> Void)?>
+    init(_ action: (@Sendable () -> Void)?) { self.callback = OSAllocatedUnfairLock(initialState: action) }
+    func runOnce() {
+        let action = callback.withLock { current -> (@Sendable () -> Void)? in
+            defer { current = nil }
+            return current
+        }
+        action?()
+    }
+    deinit { runOnce() }
+}
+
+/// Unified SQL session actor dispatching to built-in native engines (SQLite / ClickHouse)
+/// or out-of-process native SQL plugin lanes.
 public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, OperationPreviewSession {
+    private enum Backend {
+        case sqlite(SQLiteNativeBackend)
+        case clickHouse(ClickHouseNativeBackend)
+        case plugin(JDBCTransport)
+    }
+
     private let queue = DispatchSerialQueue(label: "com.fastshell.workbench.jdbc-session", qos: .userInitiated)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
-    private var transport: JDBCTransport
-    private let treeSessionID = UUID()
 
-    init(_ launch: JDBCLaunch) { transport = JDBCTransport(launch) }
+    private let engine: JDBCEngine
+    private var backend: Backend
+    private let treeSessionID = UUID()
+    private var localCatalogItems: [JDBCTreeItem] = []
+    private var releaseHook: ReleaseHook?
+
+    init(_ launch: JDBCLaunch) {
+        self.engine = launch.engine
+        switch (launch.mode, launch.engine) {
+        case (.builtIn, .sqlite):
+            self.backend = .sqlite(SQLiteNativeBackend())
+        case (.builtIn, .clickHouse):
+            self.backend = .clickHouse(ClickHouseNativeBackend())
+        default:
+            self.backend = .plugin(JDBCTransport(launch))
+        }
+    }
 
     func open(_ profile: JDBCConnection, password: String) throws {
-        guard transport.closed, transport.engine == profile.engine, password.utf8.count <= 4096, !password.utf8.contains(0) else {
+        let hook = ReleaseHook(profile.onClose)
+        guard closed, engine == profile.engine, password.utf8.count <= 4096, !password.utf8.contains(0) else {
+            hook.runOnce()
             throw JDBCError(localizing: "连接参数无效。")
         }
-        try Task.checkCancellation()
-        var payload = JDBCWire()
-        payload.text(profile.host)
-        payload.integer(profile.port)
-        payload.text(profile.engine == .sqlite ? URL(fileURLWithPath: profile.database).resolvingSymlinksInPath().path : profile.database)
-        payload.text(profile.user)
-        payload.text(password)
-        payload.integer(UInt8(profile.tls.rawValue))
-        if let trustedCA = profile.trustedCA {
-            guard profile.engine.acceptsCustomCA, profile.tls == .verify, (1...JDBCConnection.maximumCABytes).contains(trustedCA.count) else {
-                throw JDBCError(localizing: "自定义 CA 仅与证书验证模式一起使用。")
+        self.releaseHook = hook
+        do {
+            try Task.checkCancellation()
+
+        switch backend {
+        case .sqlite(let sqlite):
+            let resolvedPath = URL(fileURLWithPath: profile.database).resolvingSymlinksInPath().path
+            try sqlite.open(path: resolvedPath, readWrite: profile.readWrite)
+
+        case .clickHouse(let ch):
+            try ch.open(profile, password: password)
+
+        case .plugin(var transport):
+            var payload = JDBCWire()
+            payload.text(profile.host)
+            payload.integer(profile.port)
+            payload.text(profile.database)
+            payload.text(profile.user)
+            payload.text(password)
+            payload.integer(UInt8(profile.tls.rawValue))
+            let sniOverride = profile.tlsServerName?.trimmingCharacters(in: .whitespaces) ?? ""
+            if let trustedCA = profile.trustedCA {
+                guard profile.engine.acceptsCustomCA, profile.tls == .verify,
+                      (1...JDBCConnection.maximumCABytes).contains(trustedCA.count) else {
+                    throw JDBCError(localizing: "自定义 CA 仅与证书验证模式一起使用。")
+                }
+                payload.integer(UInt32(trustedCA.count))
+                payload.data.append(trustedCA)
+                if !sniOverride.isEmpty { payload.text(sniOverride) }
+            } else if !sniOverride.isEmpty {
+                payload.integer(UInt32(0))
+                payload.text(sniOverride)
             }
-            payload.integer(UInt32(trustedCA.count))
-            payload.data.append(trustedCA)
+            try transport.start()
+            do {
+                _ = try transport.exchange(1, payload, seconds: 16)
+                self.backend = .plugin(transport)
+            } catch {
+                transport.close()
+                self.backend = .plugin(transport)
+                throw error
+            }
         }
-        try transport.start()
-        do { _ = try transport.exchange(1, payload, seconds: 16) }
-        catch { close(); throw error }
+        } catch {
+            close()
+            throw error
+        }
     }
 
     private func definition(of object: UInt32) throws -> JDBCDDL {
-        var body = JDBCWire()
-        body.integer(object)
-        body.integer(UInt8(1)) // Preserve snapshots when inspecting read-only metadata.
-        var wire = try transport.exchange(8, body)
-        let result = try JDBCDDL(approximate: wire.boolean(), truncated: wire.boolean(), text: wire.text())
-        try wire.end()
-        return result
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.definition(of: object, preserveSnapshots: true)
+        case .clickHouse(let ch):
+            return try ch.definition(of: object)
+        case .plugin(var transport):
+            var body = JDBCWire()
+            body.integer(object)
+            body.integer(UInt8(1))
+            var wire = try withTransport(&transport) { try $0.exchange(8, body) }
+            let result = try JDBCDDL(approximate: wire.boolean(), truncated: wire.boolean(), text: wire.text())
+            try wire.end()
+            return result
+        }
     }
 
     private func columns(of object: UInt32) throws -> TabularResult {
-        var input = JDBCWire()
-        input.integer(object)
-        input.integer(UInt8(1)) // Metadata only: keep existing grid edit snapshots.
-        return try decode(transport.exchange(3, input))
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.columns(of: object, preserveSnapshots: true)
+        case .clickHouse(let ch):
+            return try ch.columns(of: object)
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.integer(object)
+            input.integer(UInt8(1))
+            let wire = try withTransport(&transport) { try $0.exchange(3, input) }
+            return try decode(wire)
+        }
     }
 
     public func completionColumns(of object: UInt32) throws -> [String] {
@@ -57,10 +138,10 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
     }
 
     public func mysqlAISchema(of object: UInt32) throws -> JDBCMySQLAISchema {
-        guard transport.engine == .mysql else { throw JDBCWire.invalid }
+        guard case .plugin(var transport) = backend, transport.engine == .mysql else { throw JDBCWire.invalid }
         var input = JDBCWire()
         input.integer(object)
-        var wire = try transport.exchange(18, input, seconds: 8)
+        var wire = try withTransport(&transport) { try $0.exchange(18, input, seconds: 8) }
         func name() throws -> String {
             let text = try wire.text(atMost: 128)
             guard !text.isEmpty, !text.utf8.contains(0) else { throw JDBCWire.invalid }
@@ -128,14 +209,15 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
     }
 
     public func mysqlAIDiscovery(tables: [UInt32], terms: [String]) throws -> JDBCMySQLAIDiscovery {
-        guard transport.engine == .mysql, tables.count <= 12, terms.count <= 8,
+        guard case .plugin(var transport) = backend, transport.engine == .mysql,
+              tables.count <= 12, terms.count <= 8,
               terms.allSatisfy({ (1...60).contains($0.utf8.count) && !$0.utf8.contains(0) }) else { throw JDBCWire.invalid }
         var input = JDBCWire()
         input.integer(UInt8(tables.count))
         for table in tables { input.integer(table) }
         input.integer(UInt8(terms.count))
         for term in terms { input.text(term) }
-        var wire = try transport.exchange(19, input, seconds: 6)
+        var wire = try withTransport(&transport) { try $0.exchange(19, input, seconds: 6) }
         let limited = try wire.boolean()
         var columns: [JDBCMySQLAIDiscovery.ColumnHint] = []
         for _ in 0..<(try wire.count(atMost: 352)) {
@@ -148,9 +230,9 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
         return .init(columns: columns, limited: limited)
     }
 
-    /// A nil row limit asks MySQL for a time-bounded whole-table aggregate, without returning individual rows.
     public func mysqlAISample(of object: UInt32, columns: [String], rowLimit: Int?) throws -> JDBCMySQLAISample {
-        guard transport.engine == .mysql, (1...80).contains(columns.count), rowLimit.map({ (1...4096).contains($0) }) != false,
+        guard case .plugin(var transport) = backend, transport.engine == .mysql,
+              (1...80).contains(columns.count), rowLimit.map({ (1...4096).contains($0) }) != false,
               Set(columns.map { Data($0.utf8) }).count == columns.count,
               columns.allSatisfy({ (1...128).contains($0.utf8.count) && !$0.utf8.contains(0) }) else { throw JDBCWire.invalid }
         var input = JDBCWire()
@@ -158,7 +240,7 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
         input.integer(UInt16(rowLimit ?? 0))
         input.integer(UInt8(columns.count))
         for column in columns { input.text(column) }
-        var wire = try transport.exchange(21, input, seconds: 5)
+        var wire = try withTransport(&transport) { try $0.exchange(21, input, seconds: 5) }
         func counter(_ wire: inout JDBCWire) throws -> Int {
             let value: UInt64 = try wire.integer()
             guard let count = Int(exactly: value) else { throw JDBCWire.invalid }
@@ -184,9 +266,17 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
         guard !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, sql.utf8.count <= 65536, !sql.utf8.contains(0) else {
             throw JDBCError(localizing: "请输入 SQL（最多 64 KiB）。")
         }
-        var input = JDBCWire()
-        input.text(sql)
-        return try decode(transport.exchange(5, input))
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.executeQuery(sql)
+        case .clickHouse(let ch):
+            return try ch.executeQuery(sql)
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.text(sql)
+            let wire = try withTransport(&transport) { try $0.exchange(5, input) }
+            return try decode(wire)
+        }
     }
 
     public func browse(_ object: UInt32, _ options: JDBCTableRequest) throws -> JDBCTablePage {
@@ -194,87 +284,215 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
               options.filters.count <= 16, options.sorts.count <= 8,
               options.filters.allSatisfy({ (0..<128).contains($0.column) && validTableValue($0.value) && validTableValue($0.upperValue) }),
               options.sorts.allSatisfy({ (0..<128).contains($0.column) }) else { throw JDBCError(localizing: "筛选、排序或分页参数无效。") }
-        var request = JDBCWire()
-        request.integer(object)
-        request.integer(UInt32(options.offset))
-        request.integer(UInt32(options.size))
-        request.integer(options.matchAny ? UInt8(1) : UInt8(0))
-        request.integer(UInt32(options.filters.count))
-        for item in options.filters {
-            request.integer(UInt32(item.column))
-            request.integer(item.operation.rawValue)
-            request.text(item.value)
-            request.text(item.upperValue)
+
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.browse(object, options)
+        case .clickHouse(let ch):
+            return try ch.browse(object, options)
+        case .plugin(var transport):
+            var request = JDBCWire()
+            request.integer(object)
+            request.integer(UInt32(options.offset))
+            request.integer(UInt32(options.size))
+            request.integer(options.matchAny ? UInt8(1) : UInt8(0))
+            request.integer(UInt32(options.filters.count))
+            for item in options.filters {
+                request.integer(UInt32(item.column))
+                request.integer(item.operation.rawValue)
+                request.text(item.value)
+                request.text(item.upperValue)
+            }
+            request.integer(UInt32(options.sorts.count))
+            for item in options.sorts {
+                request.integer(UInt32(item.column))
+                request.integer(item.ascending ? UInt8(1) : UInt8(0))
+            }
+            request.integer(UInt8(1))
+            request.integer(UInt8(1))
+            request.integer(UInt8(1))
+            var reply = try withTransport(&transport) { try $0.exchange(9, request) }
+            let snapshot: UInt32 = try reply.integer()
+            let count = try reply.count(atMost: 128)
+            var editable: [Bool] = []
+            for _ in 0..<count { editable.append(try reply.boolean()) }
+            let sql = try reply.text()
+            let maskRows = try reply.count(atMost: options.size)
+            guard snapshot == 0 ? count == 0 && maskRows == 0 : count > 0 && maskRows > 0 else { throw JDBCWire.invalid }
+            var editableCells: [Bool] = []
+            editableCells.reserveCapacity(maskRows * count)
+            for _ in 0..<(maskRows * count) { editableCells.append(try reply.boolean()) }
+            let insertCapable = try reply.boolean()
+            let insertCount = try reply.count(atMost: 128)
+            guard insertCapable == (insertCount > 0) else { throw JDBCWire.invalid }
+            var insertColumns: [JDBCInsertColumn] = []
+            for _ in 0..<insertCount {
+                let raw: UInt8 = try reply.integer()
+                guard (1...7).contains(raw) else { throw JDBCWire.invalid }
+                insertColumns.append(.init(rawValue: raw))
+            }
+            let deleteCount = try reply.count(atMost: options.size)
+            var deletableRows: [Bool] = []
+            for _ in 0..<deleteCount { deletableRows.append(try reply.boolean()) }
+            let result = try decode(reply)
+            guard snapshot == 0 || (count == result.columns.count && maskRows == result.rows.count),
+                  insertCount == 0 || insertCount == result.columns.count,
+                  deleteCount == 0 || (snapshot != 0 && deleteCount == result.rows.count) else { throw JDBCWire.invalid }
+            return JDBCTablePage(snapshot: snapshot, editable: editable, editableCells: editableCells,
+                                 insertColumns: insertColumns, deletableRows: deletableRows, sql: sql, result: result)
         }
-        request.integer(UInt32(options.sorts.count))
-        for item in options.sorts {
-            request.integer(UInt32(item.column))
-            request.integer(item.ascending ? UInt8(1) : UInt8(0))
-        }
-        request.integer(UInt8(1)) // Exact prepared statement used for this page.
-        request.integer(UInt8(1)) // Per-cell edit flags, not guesses based on display text.
-        request.integer(UInt8(1)) // Row insertion and snapshot deletion capabilities.
-        var reply = try transport.exchange(9, request)
-        let snapshot: UInt32 = try reply.integer()
-        let count = try reply.count(atMost: 128)
-        var editable: [Bool] = []
-        for _ in 0..<count { editable.append(try reply.boolean()) }
-        let sql = try reply.text()
-        let maskRows = try reply.count(atMost: options.size)
-        guard snapshot == 0 ? count == 0 && maskRows == 0 : count > 0 && maskRows > 0 else { throw JDBCWire.invalid }
-        var editableCells: [Bool] = []
-        editableCells.reserveCapacity(maskRows * count)
-        for _ in 0..<(maskRows * count) { editableCells.append(try reply.boolean()) }
-        let insertCapable = try reply.boolean()
-        let insertCount = try reply.count(atMost: 128)
-        guard insertCapable == (insertCount > 0) else { throw JDBCWire.invalid }
-        var insertColumns: [JDBCInsertColumn] = []
-        for _ in 0..<insertCount {
-            let raw: UInt8 = try reply.integer()
-            guard (1...7).contains(raw) else { throw JDBCWire.invalid }
-            insertColumns.append(.init(rawValue: raw))
-        }
-        let deleteCount = try reply.count(atMost: options.size)
-        var deletableRows: [Bool] = []
-        for _ in 0..<deleteCount { deletableRows.append(try reply.boolean()) }
-        let result = try decode(reply)
-        guard snapshot == 0 || (count == result.columns.count && maskRows == result.rows.count),
-              insertCount == 0 || insertCount == result.columns.count,
-              deleteCount == 0 || (snapshot != 0 && deleteCount == result.rows.count) else { throw JDBCWire.invalid }
-        return JDBCTablePage(snapshot: snapshot, editable: editable, editableCells: editableCells,
-                             insertColumns: insertColumns, deletableRows: deletableRows, sql: sql, result: result)
     }
 
     private func planInsert(object: UInt32, values: [JDBCInsertValue]) throws -> String {
-        try mutationPlan(12, payload: insertPayload(object: object, values: values))
+        _ = try insertPayload(object: object, values: values)
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.previewInsert(object: object, values: values)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持表格内直接插入行，请通过 SQL 编辑器执行 INSERT。")
+        case .plugin:
+            return try mutationPlan(12, payload: insertPayload(object: object, values: values))
+        }
     }
 
     private func applyInsert(object: UInt32, values: [JDBCInsertValue]) throws {
-        try applyMutation(13, payload: insertPayload(object: object, values: values), expected: 1)
+        _ = try insertPayload(object: object, values: values)
+        switch backend {
+        case .sqlite(let sqlite):
+            try sqlite.applyInsert(object: object, values: values)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持表格内直接插入行。")
+        case .plugin:
+            try applyMutation(13, payload: insertPayload(object: object, values: values), expected: 1)
+        }
     }
 
     private func planDelete(snapshot: UInt32, rows: [Int]) throws -> String {
-        try mutationPlan(14, payload: deletePayload(snapshot: snapshot, rows: rows), seconds: 25 + 0.3 * Double(rows.count))
+        _ = try deletePayload(snapshot: snapshot, rows: rows)
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.previewDelete(snapshot: snapshot, rows: rows)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持表格内直接删除行。")
+        case .plugin:
+            return try mutationPlan(14, payload: deletePayload(snapshot: snapshot, rows: rows), seconds: 25 + 0.3 * Double(rows.count))
+        }
     }
 
     private func applyDelete(snapshot: UInt32, rows: [Int]) throws {
-        // Revalidating every row can require several round trips per row over a remote connection.
-        try applyMutation(15, payload: deletePayload(snapshot: snapshot, rows: rows), expected: rows.count,
-                          seconds: 25 + 0.7 * Double(rows.count))
+        _ = try deletePayload(snapshot: snapshot, rows: rows)
+        switch backend {
+        case .sqlite(let sqlite):
+            try sqlite.applyDelete(snapshot: snapshot, rows: rows)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持表格内直接删除行。")
+        case .plugin:
+            try applyMutation(15, payload: deletePayload(snapshot: snapshot, rows: rows), expected: rows.count,
+                              seconds: 25 + 0.7 * Double(rows.count))
+        }
+    }
+
+    private func planEdit(snapshot: UInt32, row: Int, column: Int, value: String?) throws -> String {
+        _ = try tableEdit(snapshot: snapshot, row: row, column: column, value: value)
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.previewEdit(snapshot: snapshot, row: row, column: column, value: value)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持单元格直接修改。")
+        case .plugin(var transport):
+            var result = try withTransport(&transport) {
+                try $0.exchange(10, tableEdit(snapshot: snapshot, row: row, column: column, value: value))
+            }
+            let sql = try result.text()
+            try result.end()
+            return sql
+        }
+    }
+
+    private func applyEdit(snapshot: UInt32, row: Int, column: Int, value: String?) throws {
+        _ = try tableEdit(snapshot: snapshot, row: row, column: column, value: value)
+        switch backend {
+        case .sqlite(let sqlite):
+            try sqlite.applyEdit(snapshot: snapshot, row: row, column: column, value: value)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持单元格直接修改。")
+        case .plugin(var transport):
+            var result = try withTransport(&transport) {
+                try $0.exchange(11, tableEdit(snapshot: snapshot, row: row, column: column, value: value))
+            }
+            let updated: Int64 = try result.integer()
+            try result.end()
+            guard updated == 1 else { throw JDBCError(localizing: "未能确认恰好一行已更新。请刷新数据后核对。") }
+        }
+    }
+
+    private func planBatchEdit(snapshot: UInt32, edits: [JDBCCellEdit]) throws -> String {
+        let payload = try batchEditPayload(snapshot: snapshot, edits: edits)
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.previewBatchEdit(snapshot: snapshot, edits: edits)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持单元格直接修改。")
+        case .plugin:
+            return try mutationPlan(23, payload: payload, seconds: 30 + 0.05 * Double(edits.count))
+        }
+    }
+
+    private func applyBatchEdit(snapshot: UInt32, edits: [JDBCCellEdit]) throws {
+        let payload = try batchEditPayload(snapshot: snapshot, edits: edits)
+        switch backend {
+        case .sqlite(let sqlite):
+            try sqlite.applyBatchEdit(snapshot: snapshot, edits: edits)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持单元格直接修改。")
+        case .plugin:
+            try applyMutation(24, payload: payload, expected: edits.count, seconds: 45 + 0.05 * Double(edits.count))
+        }
+    }
+
+    private func planBatchInsert(object: UInt32, rows: [[JDBCInsertValue]]) throws -> String {
+        let payload = try batchInsertPayload(object: object, rows: rows)
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.previewBatchInsert(object: object, rows: rows)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持表格内直接插入行，请通过 SQL 编辑器执行 INSERT。")
+        case .plugin:
+            return try mutationPlan(25, payload: payload, seconds: 30 + 0.05 * Double(rows.count))
+        }
+    }
+
+    private func applyBatchInsert(object: UInt32, rows: [[JDBCInsertValue]]) throws {
+        let payload = try batchInsertPayload(object: object, rows: rows)
+        switch backend {
+        case .sqlite(let sqlite):
+            try sqlite.applyBatchInsert(object: object, rows: rows)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持表格内直接插入行。")
+        case .plugin:
+            try applyMutation(26, payload: payload, expected: rows.count, seconds: 45 + 0.08 * Double(rows.count))
+        }
     }
 
     private func mutationPlan(_ op: UInt8, payload: JDBCWire, seconds: Double = 25) throws -> String {
-        var reply = try transport.exchange(op, payload, seconds: seconds)
+        guard case .plugin(var transport) = backend else { throw JDBCWire.invalid }
+        var reply = try withTransport(&transport) { try $0.exchange(op, payload, seconds: seconds) }
         let sql = try reply.text()
         try reply.end()
         return sql
     }
 
     private func applyMutation(_ op: UInt8, payload: JDBCWire, expected: Int, seconds: Double = 25) throws {
-        var reply = try transport.exchange(op, payload, seconds: seconds)
+        guard case .plugin(var transport) = backend else { throw JDBCWire.invalid }
+        var reply = try withTransport(&transport) { try $0.exchange(op, payload, seconds: seconds) }
         let count: Int64 = try reply.integer()
         try reply.end()
         guard count == Int64(expected) else { throw JDBCError(localizing: "无法确认写入结果。请刷新数据后核对，不要重复提交。") }
+    }
+
+    private func withTransport<T>(_ transport: inout JDBCTransport, _ work: (inout JDBCTransport) throws -> T) throws -> T {
+        defer { self.backend = .plugin(transport) }
+        return try work(&transport)
     }
 
     private func insertPayload(object: UInt32, values: [JDBCInsertValue]) throws -> JDBCWire {
@@ -304,22 +522,66 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
         return input
     }
 
-    private func planEdit(snapshot: UInt32, row: Int, column: Int, value: String?) throws -> String {
-        var result = try transport.exchange(10, tableEdit(snapshot: snapshot, row: row, column: column, value: value))
-        let sql = try result.text()
-        try result.end()
-        return sql
-    }
-
-    private func applyEdit(snapshot: UInt32, row: Int, column: Int, value: String?) throws {
-        var result = try transport.exchange(11, tableEdit(snapshot: snapshot, row: row, column: column, value: value))
-        let updated: Int64 = try result.integer()
-        try result.end()
-        guard updated == 1 else { throw JDBCError(localizing: "未能确认恰好一行已更新。请刷新数据后核对。") }
-    }
-
     private func validTableValue(_ value: String) -> Bool {
         value.utf8.count <= 4096 && !value.utf8.contains(0)
+    }
+
+    private func validBatchCellValue(_ value: String) -> Bool {
+        value.utf8.count <= 65_536 && !value.utf8.contains(0)
+    }
+
+    private func batchEditPayload(snapshot: UInt32, edits: [JDBCCellEdit]) throws -> JDBCWire {
+        guard snapshot > 0, (1...1000).contains(edits.count) else {
+            throw JDBCError(localizing: "单元格更新参数无效。")
+        }
+        var totalBytes = 8
+        var input = JDBCWire()
+        input.integer(snapshot)
+        input.integer(UInt32(edits.count))
+        for item in edits {
+            guard (0..<200).contains(item.row), (0..<128).contains(item.column),
+                  validBatchCellValue(item.value ?? "") else {
+                throw JDBCError(localizing: "单元格更新参数无效。")
+            }
+            let text = item.value ?? ""
+            totalBytes += 13 + text.utf8.count
+            guard totalBytes <= JDBCGridLimits.cellBytes else {
+                throw JDBCError(localizing: "新值超过 4 MiB，未更新。")
+            }
+            input.integer(UInt32(item.row))
+            input.integer(UInt32(item.column))
+            input.integer(item.value == nil ? UInt8(1) : UInt8(0))
+            input.text(text)
+        }
+        return input
+    }
+
+    private func batchInsertPayload(object: UInt32, rows: [[JDBCInsertValue]]) throws -> JDBCWire {
+        guard (1...500).contains(rows.count) else {
+            throw JDBCError(localizing: "单次最多粘贴新增 500 行。")
+        }
+        var totalBytes = 8
+        var input = JDBCWire()
+        input.integer(object)
+        input.integer(UInt32(rows.count))
+        for values in rows {
+            guard values.count <= 128, Set(values.map(\.column)).count == values.count,
+                  values.allSatisfy({ (0..<128).contains($0.column) && validBatchCellValue($0.value ?? "") }) else {
+                throw JDBCError(localizing: "新增数据超出大小上限。每个字段最多 64 KiB。")
+            }
+            input.integer(UInt32(values.count))
+            totalBytes += 4
+            for item in values {
+                totalBytes += 5 + (item.value?.utf8.count ?? 0)
+                guard totalBytes <= JDBCGridLimits.cellBytes else {
+                    throw JDBCError(localizing: "新增数据超出大小上限。单批最多 4 MiB。")
+                }
+                input.integer(UInt32(item.column))
+                input.integer(item.value == nil ? UInt8(1) : UInt8(0))
+                if let value = item.value { input.text(value) }
+            }
+        }
+        return input
     }
 
     private func tableEdit(snapshot: UInt32, row: Int, column: Int, value: String?) throws -> JDBCWire {
@@ -338,8 +600,25 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
         return request
     }
 
-    public var closed: Bool { transport.closed }
-    public func close() { transport.close() }
+    public var closed: Bool {
+        switch backend {
+        case .sqlite(let sqlite): sqlite.isClosed
+        case .clickHouse(let ch): ch.isClosed
+        case .plugin(let transport): transport.closed
+        }
+    }
+
+    public func close() {
+        switch backend {
+        case .sqlite(let sqlite): sqlite.close()
+        case .clickHouse(let ch): ch.close()
+        case .plugin(var transport):
+            transport.close()
+            self.backend = .plugin(transport)
+        }
+        releaseHook?.runOnce()
+        releaseHook = nil
+    }
 
     private func decode(_ wire: JDBCWire) throws -> TabularResult {
         var body = wire
@@ -363,10 +642,8 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
     }
 }
 
-
 public enum JDBCTreeRequest: Equatable, Sendable { case catalogs, relations }
 
-/// A single-use continuation for one captured catalog listing.
 public struct JDBCTreeCursor: Sendable {
     fileprivate let session: UUID
     fileprivate let request: JDBCTreeRequest
@@ -375,7 +652,7 @@ public struct JDBCTreeCursor: Sendable {
 
 public enum JDBCTreeItem: Sendable {
     case catalog(String)
-    case relation(JDBCObject) // The worker handle in JDBCObject is only valid in the listing session.
+    case relation(JDBCObject)
 }
 
 public enum JDBCDetailRequest: Sendable {
@@ -388,12 +665,14 @@ public enum JDBCDetail: Sendable {
 
 public enum JDBCOperation: ConnectorOperation {
     case edit(snapshot: UInt32, row: Int, column: Int, value: String?)
+    case batchEdit(snapshot: UInt32, edits: [JDBCCellEdit])
     case insert(object: UInt32, values: [JDBCInsertValue])
+    case batchInsert(object: UInt32, rows: [[JDBCInsertValue]])
     case delete(snapshot: UInt32, rows: [Int])
 
     public var effect: ConnectorOperationEffect {
         switch self {
-        case .edit, .insert: .modifies
+        case .edit, .batchEdit, .insert, .batchInsert: .modifies
         case .delete: .destructive
         }
     }
@@ -402,29 +681,65 @@ public enum JDBCOperation: ConnectorOperation {
 extension JDBCSession {
     public func listObjects(_ request: JDBCTreeRequest, after cursor: JDBCTreeCursor?) throws -> ConnectorPage<JDBCTreeItem, JDBCTreeCursor> {
         if let cursor, cursor.session != treeSessionID || cursor.request != request { throw JDBCWire.invalid }
-        var input = JDBCWire()
-        input.integer(cursor?.token ?? 0)
-        var wire = try transport.exchange(request == .relations ? 16 : 17, input)
-        let limited = try wire.boolean()
-        let token: UInt64 = try wire.integer()
-        let count = try wire.count(atMost: 1000)
-        guard token == 0 || (!limited && count > 0 && token != cursor?.token) else { throw JDBCWire.invalid }
-        var items: [JDBCTreeItem] = []
-        items.reserveCapacity(count)
-        for _ in 0..<count {
-            switch request {
-            case .catalogs:
-                let name = try wire.text()
-                guard !name.isEmpty, !name.utf8.contains(0) else { throw JDBCWire.invalid }
-                items.append(.catalog(name))
-            case .relations:
-                items.append(.relation(try JDBCObject(id: wire.integer(), catalog: wire.text(), schema: wire.text(),
-                                                       name: wire.text(), type: wire.text(), comment: wire.text())))
+
+        switch backend {
+        case .sqlite(let sqlite):
+            if cursor == nil {
+                switch request {
+                case .catalogs:
+                    localCatalogItems = []
+                case .relations:
+                    localCatalogItems = try sqlite.listRelations().map(JDBCTreeItem.relation)
+                }
             }
+            return pageLocalItems(request: request, after: cursor)
+
+        case .clickHouse(let ch):
+            if cursor == nil {
+                switch request {
+                case .catalogs:
+                    localCatalogItems = try ch.listDatabases().map(JDBCTreeItem.catalog)
+                case .relations:
+                    localCatalogItems = try ch.listRelations().map(JDBCTreeItem.relation)
+                }
+            }
+            return pageLocalItems(request: request, after: cursor)
+
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.integer(cursor?.token ?? 0)
+            var wire = try withTransport(&transport) { try $0.exchange(request == .relations ? 16 : 17, input) }
+            let limited = try wire.boolean()
+            let token: UInt64 = try wire.integer()
+            let count = try wire.count(atMost: 1000)
+            guard token == 0 || (!limited && count > 0 && token != cursor?.token) else { throw JDBCWire.invalid }
+            var items: [JDBCTreeItem] = []
+            items.reserveCapacity(count)
+            for _ in 0..<count {
+                switch request {
+                case .catalogs:
+                    let name = try wire.text()
+                    guard !name.isEmpty, !name.utf8.contains(0) else { throw JDBCWire.invalid }
+                    items.append(.catalog(name))
+                case .relations:
+                    items.append(.relation(try JDBCObject(id: wire.integer(), catalog: wire.text(), schema: wire.text(),
+                                                          name: wire.text(), type: wire.text(), comment: wire.text())))
+                }
+            }
+            try wire.end()
+            let next = token == 0 ? nil : JDBCTreeCursor(session: treeSessionID, request: request, token: token)
+            return .init(items: items, next: next, limited: limited)
         }
-        try wire.end()
-        let next = token == 0 ? nil : JDBCTreeCursor(session: treeSessionID, request: request, token: token)
-        return .init(items: items, next: next, limited: limited)
+    }
+
+    private func pageLocalItems(request: JDBCTreeRequest, after cursor: JDBCTreeCursor?) -> ConnectorPage<JDBCTreeItem, JDBCTreeCursor> {
+        let start = Int(cursor?.token ?? 0)
+        guard start <= localCatalogItems.count else { return .init(items: [], next: nil, limited: false) }
+        let pageSize = 1000
+        let end = min(start + pageSize, localCatalogItems.count)
+        let slice = Array(localCatalogItems[start..<end])
+        let next = end < localCatalogItems.count ? JDBCTreeCursor(session: treeSessionID, request: request, token: UInt64(end)) : nil
+        return .init(items: slice, next: next, limited: false)
     }
 
     public func readDetail(_ request: JDBCDetailRequest) throws -> JDBCDetail {
@@ -437,7 +752,9 @@ extension JDBCSession {
     public func previewOperation(_ operation: JDBCOperation) throws -> String {
         switch operation {
         case let .edit(snapshot, row, column, value): try planEdit(snapshot: snapshot, row: row, column: column, value: value)
+        case let .batchEdit(snapshot, edits): try planBatchEdit(snapshot: snapshot, edits: edits)
         case let .insert(object, values): try planInsert(object: object, values: values)
+        case let .batchInsert(object, rows): try planBatchInsert(object: object, rows: rows)
         case let .delete(snapshot, rows): try planDelete(snapshot: snapshot, rows: rows)
         }
     }
@@ -445,7 +762,9 @@ extension JDBCSession {
     public func performOperation(_ operation: JDBCOperation) throws {
         switch operation {
         case let .edit(snapshot, row, column, value): try applyEdit(snapshot: snapshot, row: row, column: column, value: value)
+        case let .batchEdit(snapshot, edits): try applyBatchEdit(snapshot: snapshot, edits: edits)
         case let .insert(object, values): try applyInsert(object: object, values: values)
+        case let .batchInsert(object, rows): try applyBatchInsert(object: object, rows: rows)
         case let .delete(snapshot, rows): try applyDelete(snapshot: snapshot, rows: rows)
         }
     }

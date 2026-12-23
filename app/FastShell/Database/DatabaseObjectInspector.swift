@@ -18,11 +18,17 @@ struct JDBCObjectInspector: View {
         let schema: DatabaseSchema
     }
 
+    private var isEditableTable: Bool {
+        guard let object = session.object, !object.isView else { return false }
+        if session.profile?.engine == .sqlite && !session.sqliteReadWrite { return false }
+        return true
+    }
+
     private var schemaDialect: DatabaseSchema.Dialect? {
-        guard let object = session.object, ["TABLE", "BASE TABLE"].contains(object.type) else { return nil }
+        guard isEditableTable, let object = session.object, ["TABLE", "BASE TABLE"].contains(object.type) else { return nil }
         return switch session.profile?.engine {
         case .mysql, .mariadb: .mysql
-        case .postgres: .postgres
+        case .postgres, .kingbase: .postgres
         default: nil
         }
     }
@@ -52,9 +58,15 @@ struct JDBCObjectInspector: View {
                         if showingDDL {
                             WorkbenchAction("复制 DDL", compact: true, action: copyDefinition)
                                 .disabled(session.definition == nil)
-                        } else if schemaDialect != nil {
-                            DatabaseIconButton("plus", "新增字段") { beginSchemaEdit(.add) }
-                                .disabled(!canEditSchema)
+                        } else if isEditableTable {
+                            DatabaseIconButton("plus", "新增字段") {
+                                if schemaDialect != nil {
+                                    beginSchemaEdit(.add)
+                                } else if let db = session.inspectedDatabase, let obj = session.object {
+                                    session.activeTableModal = .addColumn(database: db, object: obj)
+                                }
+                            }
+                            .disabled(!canEditSchema)
                         }
                     }
                 }.padding(9)
@@ -68,6 +80,12 @@ struct JDBCObjectInspector: View {
         }.background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
         .onChange(of: session.object) { resetInspector() }
         .onChange(of: session.inspectedDatabase) { resetInspector() }
+        .onChange(of: session.requestedInspectorDDL) { _, wanted in
+            if wanted {
+                showingDDL = true
+                session.requestedInspectorDDL = false
+            }
+        }
         .onChange(of: session.definition) { _, definition in
             if let definition, let action = pendingSchemaAction { presentSchema(action, definition: definition) }
         }
@@ -101,14 +119,22 @@ struct JDBCObjectInspector: View {
         guard !definition.truncated,
               let schema = DatabaseSchema(dialect: dialect, namespace: namespace, table: object.name, database: database,
                                           ddl: definition.text, action: action) else {
-            schemaFailure = WorkbenchLocalization.string("无法安全生成此字段变更。请查看 DDL，并在 SQL 查询中手动处理。", locale: locale)
+            switch action {
+            case .add:
+                session.activeTableModal = .addColumn(database: database, object: object)
+            case let .edit(colName, _):
+                session.activeTableModal = .renameColumn(database: database, object: object, columnName: colName)
+            case let .drop(colName):
+                session.activeTableModal = .dropColumn(database: database, object: object, columnName: colName)
+            }
             return
         }
         schemaSheet = SchemaSheet(schema: schema)
     }
 
     private func resetInspector() {
-        showingDDL = false
+        showingDDL = session.requestedInspectorDDL
+        if session.requestedInspectorDDL { session.requestedInspectorDDL = false }
         pendingSchemaAction = nil
         schemaSheet = nil
         schemaFailure = nil
@@ -168,11 +194,27 @@ struct JDBCObjectInspector: View {
                     .fixedSize().padding(.horizontal, 4).padding(.vertical, 2)
                     .background(PanelPalette.track, in: RoundedRectangle(cornerRadius: 3))
             }
-            if schemaDialect != nil, !name.isEmpty {
+            if isEditableTable, !name.isEmpty {
                 WorkbenchMenuButton(label: WorkbenchLocalization.string("字段操作：\(name)", locale: locale), items: {
-                    [WorkbenchPopupItem(WorkbenchLocalization.string("编辑字段…", locale: locale), icon: "pencil", enabled: comment?.kind != .oversized) {
-                        beginSchemaEdit(.edit(name, comment: comment?.value ?? ""))
-                    }, WorkbenchPopupItem(WorkbenchLocalization.string("删除字段…", locale: locale), icon: "trash", destructive: true) { beginSchemaEdit(.drop(name)) }]
+                    var menu: [WorkbenchPopupItem] = []
+                    if schemaDialect != nil {
+                        menu.append(WorkbenchPopupItem(WorkbenchLocalization.string("编辑字段…", locale: locale), icon: "pencil", enabled: comment?.kind != .oversized) {
+                            beginSchemaEdit(.edit(name, comment: comment?.value ?? ""))
+                        })
+                    }
+                    menu.append(WorkbenchPopupItem(WorkbenchLocalization.string("重命名字段…", locale: locale), icon: "character.cursor.ibeam") {
+                        if let db = session.inspectedDatabase, let obj = session.object {
+                            session.activeTableModal = .renameColumn(database: db, object: obj, columnName: name)
+                        }
+                    })
+                    menu.append(WorkbenchPopupItem(WorkbenchLocalization.string("删除字段…", locale: locale), icon: "trash", destructive: true) {
+                        if schemaDialect != nil {
+                            beginSchemaEdit(.drop(name))
+                        } else if let db = session.inspectedDatabase, let obj = session.object {
+                            session.activeTableModal = .dropColumn(database: db, object: obj, columnName: name)
+                        }
+                    })
+                    return menu
                 }) {
                     Image(systemName: "ellipsis").font(.system(size: 10, weight: .semibold)).frame(width: 19, height: 18)
                 }.buttonStyle(WorkbenchButton(ink: PanelPalette.muted)).disabled(!canEditSchema)

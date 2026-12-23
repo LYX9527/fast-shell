@@ -55,19 +55,27 @@ struct JDBCProfile: Codable, Identifiable, Equatable, Sendable {
     let tls: TLS
     let groupID: UUID?
     let trustedCA: Data? // One public DER X.509 certificate, scoped to this profile.
-    // Optional storage preserves compatibility with v1/v2 files written before icon selection.
+    let sshProfileID: UUID? // Optional saved FastShell SSH bastion profile ID for auto-tunneled connections.
     private let customIcon: ServerIconPreset?
+    private let writableSQLiteFlag: Bool?
+
     private enum CodingKeys: String, CodingKey {
-        case id, name, engine, host, port, database, user, tls, groupID, trustedCA
+        case id, name, engine, host, port, database, user, tls, groupID, trustedCA, sshProfileID
         case customIcon = "icon"
+        case writableSQLiteFlag = "sqliteWritable"
     }
+
     var icon: ServerIconPreset { customIcon ?? .database }
+    var sqliteWritable: Bool { engine == .sqlite && (writableSQLiteFlag == true) }
 
     init(id: UUID, name: String, engine: JDBCEngine, host: String, port: UInt16, database: String,
-         user: String, tls: TLS, groupID: UUID?, trustedCA: Data?, icon: ServerIconPreset = .database) {
+         user: String, tls: TLS, groupID: UUID?, trustedCA: Data?, icon: ServerIconPreset = .database,
+         sshProfileID: UUID? = nil, sqliteWritable: Bool = false) {
         (self.id, self.name, self.engine, self.host, self.port) = (id, name, engine, host, port)
         (self.database, self.user, self.tls, self.groupID, self.trustedCA) = (database, user, tls, groupID, trustedCA)
+        self.sshProfileID = engine == .sqlite ? nil : sshProfileID
         self.customIcon = icon == .database ? nil : icon
+        self.writableSQLiteFlag = (engine == .sqlite && sqliteWritable) ? true : nil
     }
 
     var isServer: Bool { engine != .sqlite && database.isEmpty }
@@ -80,17 +88,23 @@ struct JDBCProfile: Codable, Identifiable, Equatable, Sendable {
 
     func using(database: String) -> Self {
         .init(id: id, name: name, engine: engine, host: host, port: port, database: database, user: user, tls: tls,
-              groupID: groupID, trustedCA: trustedCA, icon: icon)
+              groupID: groupID, trustedCA: trustedCA, icon: icon, sshProfileID: sshProfileID, sqliteWritable: sqliteWritable)
+    }
+
+    func using(sqliteWritable: Bool) -> Self {
+        .init(id: id, name: name, engine: engine, host: host, port: port, database: database, user: user, tls: tls,
+              groupID: groupID, trustedCA: trustedCA, icon: icon, sshProfileID: sshProfileID, sqliteWritable: sqliteWritable)
     }
 
     func grouped(in groupID: UUID?) -> Self {
         .init(id: id, name: name, engine: engine, host: host, port: port, database: database, user: user, tls: tls,
-              groupID: groupID, trustedCA: trustedCA, icon: icon)
+              groupID: groupID, trustedCA: trustedCA, icon: icon, sshProfileID: sshProfileID, sqliteWritable: sqliteWritable)
     }
 
     static func validate(id: UUID, name: String, engine: JDBCEngine, host: String, port: String, database: String,
                          user: String, tls: TLS, groupID: UUID? = nil, trustedCA: Data? = nil,
-                         icon: ServerIconPreset = .database) throws -> Self {
+                         icon: ServerIconPreset = .database, sshProfileID: UUID? = nil,
+                         sqliteWritable: Bool = false) throws -> Self {
         func field(_ value: String, limit: Int, message: LocalizedStringResource) throws -> String {
             let text = value.trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty, text.utf8.count <= limit, !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
@@ -102,43 +116,45 @@ struct JDBCProfile: Codable, Identifiable, Equatable, Sendable {
         guard tls != .encryptOnly || engine == .mysql else { throw JDBCError(localizing: "仅加密模式目前只支持 MySQL。") }
         if engine == .sqlite {
             guard trustedCA == nil else { throw JDBCError(localizing: "SQLite 文件连接不使用自定义 CA。") }
+            guard sshProfileID == nil else { throw JDBCError(localizing: "本地 SQLite 文件连接不使用 SSH 隧道。") }
             guard database.hasPrefix("/"), database.utf8.count < 4_096, !database.utf8.contains(0) else { throw JDBCError(localizing: "请选择 SQLite 文件。") }
             return Self(id: id, name: title, engine: engine, host: "", port: 0, database: database, user: "", tls: .verify,
-                        groupID: groupID, trustedCA: nil, icon: icon)
+                        groupID: groupID, trustedCA: nil, icon: icon, sshProfileID: nil, sqliteWritable: sqliteWritable)
         }
         let input = host.trimmingCharacters(in: .whitespaces)
         guard let normalized = ProfileDraft.normalizedHost(input), let number = UInt16(port), number > 0 else {
             throw JDBCError(localizing: "请检查主机名和端口（1–65535）。")
         }
-        guard tls != .local || ["127.0.0.1", "::1"].contains(normalized) else { throw JDBCError(localizing: "只有回环地址可以不使用 TLS。") }
+        guard tls != .local || sshProfileID != nil || ["127.0.0.1", "::1"].contains(normalized) else {
+            throw JDBCError(localizing: "只有回环地址或已绑定 SSH 隧道的连接可以不使用数据库 TLS。")
+        }
         guard engine.connectionTLSModes.contains(tls) else { throw JDBCError(localizing: "此数据库不支持所选的连接加密模式。") }
         if trustedCA != nil && !engine.acceptsCustomCA { throw JDBCError(localizing: "此数据库不支持自定义 CA。") }
         let catalog = database.trimmingCharacters(in: .whitespaces)
         guard catalog.utf8.count <= 512, !database.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
             throw JDBCError(localizing: "数据库名称无效（最多 512 字节）。")
         }
-        if engine.requiresLocalDriver && catalog.isEmpty { throw JDBCError(localizing: "请填写数据库名称、服务名或模式名。") }
-        if [.oracle, .clickHouse, .kingbase].contains(engine),
-           catalog.range(of: #"^[A-Za-z0-9_][A-Za-z0-9_.-]*$"#, options: .regularExpression) == nil {
-            throw JDBCError(localizing: "名称须以字母、数字或下划线开头，只能包含英文字母、数字、下划线、点和连字符。")
+        if engine.requiresCatalogOnConnect && catalog.isEmpty {
+            throw JDBCError(localizing: "请填写数据库名称或服务名。")
         }
         let username = try field(user, limit: 512, message: "请输入用户名（最多 512 字节）。")
         guard tls == .verify || trustedCA == nil else { throw JDBCError(localizing: "自定义 CA 仅与证书验证模式一起使用。") }
         return Self(id: id, name: title, engine: engine, host: normalized, port: number, database: catalog,
-                    user: username, tls: tls, groupID: groupID, trustedCA: try trustedCA.map(JDBCCertificate.validate), icon: icon)
+                    user: username, tls: tls, groupID: groupID, trustedCA: try trustedCA.map(JDBCCertificate.validate),
+                    icon: icon, sshProfileID: sshProfileID, sqliteWritable: false)
     }
 
     func isSameLogin(as other: Self) -> Bool {
         id == other.id && engine == other.engine && host == other.host && port == other.port && database == other.database && user == other.user
     }
 
+    // IMPORTANT: Keep exact v2 AAD byte layout so saved AES-GCM database passwords unlock seamlessly across upgrades.
     private var endpointScope: Data {
         Data(["FastShell JDBC password v2", id.uuidString, engine.rawValue, host, String(port), database,
               user, String(tls.rawValue)].joined(separator: "\0").utf8)
     }
 
     fileprivate var credentialScope: Data {
-        // Preserve pre-CA ciphertext when there is no custom CA. A replacement of the stored CA must not unlock it.
         guard let trustedCA else { return endpointScope }
         var scope = endpointScope
         scope.append(0)
@@ -151,11 +167,13 @@ struct JDBCProfile: Codable, Identifiable, Equatable, Sendable {
 
     func canReusePassword(from previous: Self, resettingToDefault: Bool) -> Bool {
         sharesEndpointScope(with: previous) || (resettingToDefault && tls == .automatic && isSameLogin(as: previous))
+            || (isSameLogin(as: previous) && trustedCA == previous.trustedCA)
     }
 
     fileprivate func validated() throws -> Self {
         try Self.validate(id: id, name: name, engine: engine, host: host, port: String(port),
-                          database: database, user: user, tls: tls, groupID: groupID, trustedCA: trustedCA, icon: icon)
+                          database: database, user: user, tls: tls, groupID: groupID, trustedCA: trustedCA,
+                          icon: icon, sshProfileID: sshProfileID, sqliteWritable: sqliteWritable)
     }
 }
 
@@ -204,7 +222,6 @@ actor JDBCProfiles {
             guard catalog.version == 2 else { throw JDBCError(localizing: "不支持此版本的数据库连接目录。") }
             records = catalog.records
         } else if let legacy = try oldPath(), let bytes = try read(legacy, cap: 2_000_000) {
-            // v1 stores metadata only. This upgrade never reads or removes old Keychain items.
             records = try JSONDecoder().decode([JDBCProfile].self, from: bytes).map { Record(profile: $0, sealed: nil) }
         } else { return [] }
         guard records.count <= maxConnections, Set(records.map { $0.profile.id }).count == records.count else {
@@ -271,7 +288,6 @@ actor JDBCProfiles {
                 sealed = try seal(password, for: profile, with: key)
             } else if sealed == nil, let previous, let oldSealed = previous.sealed,
                       profile.canReusePassword(from: previous.profile, resettingToDefault: resettingToDefault) {
-                // Rebind only after the editor explicitly changes trust for the same login.
                 guard let key = try readKey(beside: location) else { throw keyFailure }
                 let oldPassword = try unseal(oldSealed, for: previous.profile, with: key)
                 sealed = try seal(oldPassword, for: profile, with: key)
@@ -282,7 +298,6 @@ actor JDBCProfiles {
         }
     }
 
-    /// The entire selected import, including ciphertext, is published in one atomic write.
     func append(_ additions: [NewJDBCConnection]) throws -> [JDBCProfile] {
         try locked { location in
             var records = try records(at: location)
@@ -393,12 +408,11 @@ actor JDBCProfiles {
     }
 }
 
-
 extension JDBCTLS {
     var title: String {
         switch self {
         case .verify: WorkbenchLocalization.string("验证证书与主机名")
-        case .local: WorkbenchLocalization.string("不使用 TLS（仅回环地址）")
+        case .local: WorkbenchLocalization.string("不使用数据库 TLS（仅回环或 SSH 隧道）")
         case .encryptOnly: WorkbenchLocalization.string("仅加密，不验证服务器身份")
         case .automatic: WorkbenchLocalization.string("自动（默认）")
         }
@@ -406,8 +420,13 @@ extension JDBCTLS {
 }
 
 extension JDBCProfile {
-    func connectorConfiguration(using launch: JDBCLaunch) -> JDBCConnection {
-        JDBCConnection(launch: launch, engine: engine, host: host, port: port, database: database,
-                       user: user, tls: tls, trustedCA: trustedCA)
+    func connectorConfiguration(using launch: JDBCLaunch, hostOverride: String? = nil, portOverride: UInt16? = nil,
+                                tlsOverride: JDBCTLS? = nil, tlsServerName: String? = nil,
+                                readWriteOverride: Bool? = nil,
+                                onClose: (@Sendable () -> Void)? = nil) -> JDBCConnection {
+        JDBCConnection(launch: launch, engine: engine, host: hostOverride ?? host, port: portOverride ?? port,
+                       database: database, user: user, tls: tlsOverride ?? tls, trustedCA: trustedCA,
+                       tlsServerName: tlsServerName, readWrite: readWriteOverride ?? sqliteWritable,
+                       onClose: onClose)
     }
 }

@@ -156,11 +156,10 @@ jobs:
           [[ $(uname -m) == arm64 ]] || { printf '%s\n' 'An arm64 runner is required' >&2; exit 1; }
           xcodebuild -version
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
         with:
-          distribution: temurin
-          java-version: '21'
-          architecture: arm64
+          go-version-file: plugins/go.mod
+          cache-dependency-path: plugins/go.sum
 
       - name: Install pinned Rust toolchain
         run: rustup toolchain install --profile minimal --target aarch64-apple-darwin --no-self-update
@@ -194,7 +193,7 @@ jobs:
           FASTSHELL_EXPERIMENTAL_SSH: '1'
           # SwiftTerm's checked-in, lockfile-pinned build-info plugin needs trust on a clean runner.
           FASTSHELL_CI_TRUST_SWIFTPM_PLUGINS: '1'
-        run: FASTSHELL_JDK_HOME="$JAVA_HOME" bash scripts/build-macos.sh Release
+        run: bash scripts/build-macos.sh Release
 
       - name: Package and verify app versions and assets
         env:
@@ -213,11 +212,14 @@ jobs:
           [[ "$tree" == "$EXPECTED_TREE" ]] || { printf '%s\n' 'Checked-out tree does not match planned tree' >&2; exit 1; }
           mkdir dist
           stem="FastShell-$version-build$build-macos-arm64"
+          sql_plugin="FastShell-Plugin-sql-$version-macos-arm64.tar.gz"
+          kafka_plugin="FastShell-Plugin-kafka-$version-macos-arm64.tar.gz"
           bash scripts/package-macos.sh "$app" "dist/$stem.dmg"
+          bash scripts/build-plugins-macos.sh --package-release dist "$version"
           ditto -c -k --sequesterRsrc --keepParent "$app" "dist/$stem.zip"
           ditto -x -k "dist/$stem.zip" "$RUNNER_TEMP/fastshell-zip-check"
           codesign --verify --strict --deep "$RUNNER_TEMP/fastshell-zip-check/FastShell.app"
-          (cd dist && shasum -a 256 "$stem.dmg" "$stem.zip" > SHA256SUMS.txt)
+          (cd dist && shasum -a 256 "$stem.dmg" "$stem.zip" "$sql_plugin" "$kafka_plugin" > SHA256SUMS.txt)
           python3 - "$version" "$build" "$commit" "$tree" <<'PY'
           import json, pathlib, sys
           version, build, commit, tree = sys.argv[1:5]
@@ -336,7 +338,9 @@ jobs:
           live_commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha) || exit 1
           [[ "$live_commit" == "$COMMIT" ]] || { printf '%s\n' 'The release tag no longer points to the verified commit' >&2; exit 1; }
           stem="FastShell-$VERSION-build$BUILD-macos-arm64"
+          sql_plugin="FastShell-Plugin-sql-$VERSION-macos-arm64.tar.gz"
+          kafka_plugin="FastShell-Plugin-kafka-$VERSION-macos-arm64.tar.gz"
           cd dist
           sha256sum -c SHA256SUMS.txt || exit 1
-          gh release create "$TAG" "$stem.dmg" "$stem.zip" SHA256SUMS.txt \
+          gh release create "$TAG" "$stem.dmg" "$stem.zip" "$sql_plugin" "$kafka_plugin" SHA256SUMS.txt \
             --verify-tag --title "FastShell $VERSION (Build $BUILD)" --notes-file "$notes"

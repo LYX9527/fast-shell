@@ -34,6 +34,7 @@ struct DatabaseDocument: Identifiable {
     enum Content {
         case table(DatabaseTableDocument)
         case query(DatabaseQueryDocument)
+        case users
     }
 
     let id = UUID()
@@ -48,6 +49,9 @@ struct DatabaseDocument: Identifiable {
         case let .query(query):
             let title: LocalizedStringResource = "查询 \(query.number)"
             return locale.map { WorkbenchLocalization.string(title, locale: $0) } ?? WorkbenchLocalization.string(title)
+        case .users:
+            let title: LocalizedStringResource = "用户管理"
+            return locale.map { WorkbenchLocalization.string(title, locale: $0) } ?? WorkbenchLocalization.string(title)
         }
     }
 
@@ -55,6 +59,7 @@ struct DatabaseDocument: Identifiable {
         switch content {
         case let .table(table): table.object.type.contains("VIEW") ? "eye" : "tablecells"
         case .query: "chevron.left.forwardslash.chevron.right"
+        case .users: "person.2"
         }
     }
 }

@@ -1,0 +1,85 @@
+name: Build & Release Windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64 Installer & Native Plugins
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Go Toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: plugins/go.mod
+          cache-dependency-path: plugins/go.sum
+
+      - name: Install Pinned Rust Toolchain (1.100.0 MSVC)
+        run: |
+          rustup toolchain install --profile minimal --target x86_64-pc-windows-msvc --no-self-update
+
+      - name: Cache Cargo Registry & Target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            desktop/src-tauri/target
+            desktop/rdp-cdylib/target
+          key: windows-x64-rust-${{ hashFiles('rust-toolchain.toml', 'desktop/src-tauri/Cargo.lock', 'desktop/rdp-cdylib/Cargo.lock') }}
+
+      - name: Install Frontend Dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+
+      - name: Prepare Patched russh, Icons & Bilingual i18n
+        run: |
+          python scripts/export-web-i18n.py
+          python scripts/generate-desktop-icons.py
+          node scripts/prepare-russh.mjs
+
+      - name: Package Windows NSIS (-setup.exe), MSI & .fsplugin Archives
+        shell: pwsh
+        run: |
+          $ver = if ("${{ github.ref_name }}" -like "v*") { "${{ github.ref_name }}".TrimStart("v") } else { "0.10.15" }
+          ./scripts/build-windows.ps1 -Arch amd64 -Version $ver
+
+      - name: Upload Windows Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FastShell-Windows-x64
+          path: build/windows-dist/*
+          if-no-files-found: error
+
+      - name: Attach Windows Deliverables to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/windows-dist/*.exe
+            build/windows-dist/*.msi
+            build/windows-dist/*.tar.gz
+            build/windows-dist/SHA256SUMS-windows-*.txt

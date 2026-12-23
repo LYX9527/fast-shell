@@ -223,7 +223,7 @@ struct ServiceProfileEditor: View {
                 }
                 if profile.caPEM != nil { WorkbenchAction("用系统信任", compact: true) { profile.caPEM = nil } }
             }
-            Text(profile.caPEM == nil ? (profile.kind == .kafka ? "使用 Java 运行时的信任库并验证主机名。" : "验证系统信任链和主机名，不允许跳过验证。") : "仅信任所选 CA，仍验证证书有效期和主机名。")
+            Text(profile.caPEM == nil ? "验证系统信任链和主机名，不允许跳过验证。" : "仅信任所选 CA，仍验证证书有效期和主机名。")
                 .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
         }
     }

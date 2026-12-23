@@ -32,7 +32,7 @@ struct JDBCConnectionDialog: View {
                         .frame(width: 508, height: 420)
                 }
             }
-            .frame(width: managingDrivers ? 508 : 440, height: managingDrivers ? 420 : nil)
+            .frame(width: managingDrivers ? 508 : 450, height: managingDrivers ? 420 : nil)
             .interactiveDismissDisabled(busy || managingDrivers)
     }
 }
@@ -54,13 +54,15 @@ private struct JDBCConnectionEditor: View {
     @State private var name: String
     @State private var group: UUID?
     @State private var icon: ServerIconPreset
-    @State private var fieldsHeight: CGFloat = 282
+    @State private var fieldsHeight: CGFloat = 290
     @State private var host: String
     @State private var port: String
     @State private var database: String
     @State private var user: String
     @State private var tls: JDBCProfile.TLS
     @State private var trustedCA: Data?
+    @State private var sshProfileID: UUID?
+    @State private var sqliteWritable: Bool
     @State private var password = ""
     @State private var remember = true
     @State private var savedPassword = false
@@ -94,6 +96,8 @@ private struct JDBCConnectionEditor: View {
         _user = State(initialValue: initial?.user ?? "")
         _tls = State(initialValue: initial?.tls ?? .automatic)
         _trustedCA = State(initialValue: initial?.trustedCA)
+        _sshProfileID = State(initialValue: initial?.sshProfileID)
+        _sqliteWritable = State(initialValue: initial?.sqliteWritable ?? false)
     }
 
     var body: some View {
@@ -103,13 +107,13 @@ private struct JDBCConnectionEditor: View {
                 Spacer()
                 if let chooseKind { WorkbenchAction("更换连接类型", compact: true, action: chooseKind).disabled(busy) }
             }
-            Text("保存仅更新此 Mac 上的配置，不会连接数据库。")
+            Text("保存仅更新此 Mac 上的配置，不会立即连接数据库。")
                 .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
             ScrollView {
                 fields.disabled(busy)
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fieldsHeight = $0 }
             }
-            .frame(height: min(390, fieldsHeight))
+            .frame(height: min(410, fieldsHeight))
             .scrollBounceBehavior(.basedOnSize)
             if let message {
                 Label(message, systemImage: success ? "checkmark.circle" : "exclamationmark.circle")
@@ -121,9 +125,9 @@ private struct JDBCConnectionEditor: View {
                 WorkbenchAction("取消", shortcut: .cancelAction, action: cancel).disabled(busy)
                 WorkbenchAction("保存连接", primary: true, shortcut: .defaultAction, action: save).disabled(busy)
             }
-            if busy { WorkbenchActivityLine() }
+            if busy || model.installing != nil { WorkbenchActivityLine() }
         }
-        .padding(16).frame(width: 440)
+        .padding(16).frame(width: 450)
         .background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { outcome in
             guard case let .success(file) = outcome else { return }
@@ -137,13 +141,16 @@ private struct JDBCConnectionEditor: View {
             port = ""
             tls = next.defaultTLS
             trustedCA = nil
+            if next == .sqlite { sshProfileID = nil }
             message = nil
         }
         .onChange(of: tls) { _, mode in resettingToDefault = initial != nil && initial?.tls != .automatic && mode == .automatic }
         .onChange(of: trustedCA) { _, _ in message = nil }
+        .onChange(of: sshProfileID) { _, _ in message = nil }
         .onChange(of: groups.map(\.id)) { _, ids in if let group, !ids.contains(group) { self.group = nil } }
         .onChange(of: [name, host, port, database, user, tls.title, password]) { message = nil }
         .task {
+            await model.refreshSSHHosts()
             guard let initial, initial.engine != .sqlite else { return }
             do {
                 let exists = try await model.hasPassword(for: initial)
@@ -159,7 +166,7 @@ private struct JDBCConnectionEditor: View {
     private var fields: some View {
         VStack(spacing: 9) {
             field("数据库类型") {
-                WorkbenchDropdown(label: WorkbenchLocalization.string("数据库类型", locale: locale), selection: $engine, choices: JDBCEngine.allCases.map { ($0, $0.title) }) {
+                WorkbenchDropdown(label: WorkbenchLocalization.string("数据库类型", locale: locale), selection: $engine, choices: JDBCEngine.allCases.map { ($0, $0.title(locale: locale)) }) {
                     Image(systemName: engine.symbol).foregroundStyle(PanelPalette.accent)
                 }.disabled(initial != nil)
             }
@@ -167,38 +174,73 @@ private struct JDBCConnectionEditor: View {
             field("分组") { WorkbenchDropdown(WorkbenchLocalization.string("分组", locale: locale), selection: $group, choices: ConnectionGroupTree(groups).choices) }
             field("图标") { ServerIconPicker(selection: $icon) }
             if !model.ready(engine) {
-                field("驱动") {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Label(driverStatus, systemImage: "info.circle")
+                field("插件") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(pluginStatusText, systemImage: "shippingbox")
                             .foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
-                        WorkbenchAction("驱动管理", compact: true, action: showDrivers)
+                        HStack(spacing: 6) {
+                            WorkbenchAction("安装插件", primary: true, compact: true) {
+                                Task {
+                                    let ok = await model.installSQLPlugin()
+                                    if !ok, let err = model.driverFailure {
+                                        success = false
+                                        message = err
+                                    }
+                                }
+                            }.disabled(model.installing != nil)
+                            WorkbenchAction("插件管理", compact: true, action: showDrivers)
+                        }
                     }
                 }
             }
             if engine == .sqlite { fileFields } else { networkFields }
-            field(nil) {
-                WorkbenchAction(advanced ? "收起高级设置" : "高级设置…", compact: true) { advanced.toggle() }
+            if engine != .sqlite {
+                field(nil) {
+                    WorkbenchAction(advanced ? "收起高级设置" : "高级设置…", compact: true) { advanced.toggle() }
+                }
+                if advanced { advancedFields }
             }
-            if advanced { advancedFields }
         }.font(.system(size: 12))
     }
 
     private var fileFields: some View {
-        field("数据库文件") {
-            VStack(alignment: .leading, spacing: 5) {
-                WorkbenchAction("选择文件…", compact: true) { chooseFile(.database) }
-                Text(verbatim: database.isEmpty ? WorkbenchLocalization.string("未选择文件", locale: locale) : URL(fileURLWithPath: database).lastPathComponent)
-                    .lineLimit(1).truncationMode(.middle).help(database)
-                Text("以只读模式打开已有 SQLite 数据库。")
-            }.foregroundStyle(PanelPalette.muted)
+        Group {
+            field("数据库文件") {
+                VStack(alignment: .leading, spacing: 5) {
+                    WorkbenchAction("选择文件…", compact: true) { chooseFile(.database) }
+                    Text(verbatim: database.isEmpty ? WorkbenchLocalization.string("未选择文件", locale: locale) : URL(fileURLWithPath: database).lastPathComponent)
+                        .lineLimit(1).truncationMode(.middle).help(database)
+                }.foregroundStyle(PanelPalette.muted)
+            }
+            field("写入权限") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("允许修改表格数据与执行写入 SQL", isOn: $sqliteWritable).toggleStyle(.checkbox)
+                    Text(sqliteWritable ? "已开启读写模式，连接后也可在工作台顶部随时切回只读保护。" : "默认以只读保护模式打开，连接后可在工作台顶部一键解锁读写。")
+                        .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
+    }
+
+    private var sshChoices: [(UUID?, String)] {
+        [(nil, WorkbenchLocalization.string("不使用（直连）", locale: locale))]
+            + model.sshHosts.map { ($0.id as UUID?, "\($0.name) (\($0.user)@\($0.host))") }
     }
 
     private var networkFields: some View {
         Group {
-            field("主机") { WorkbenchField(label: WorkbenchLocalization.string("主机", locale: locale), text: $host, placeholder: engine.loopbackOnly ? "127.0.0.1 / ::1" : WorkbenchLocalization.string("DNS 名称、IPv4 或 IPv6", locale: locale)) }
+            field("SSH 隧道") {
+                VStack(alignment: .leading, spacing: 4) {
+                    WorkbenchDropdown(WorkbenchLocalization.string("SSH 隧道", locale: locale), selection: $sshProfileID, choices: sshChoices)
+                    if sshProfileID != nil {
+                        Text("连接数据库时将自动复用该 SSH 会话建立本地随机端口转发。")
+                            .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            field("主机") { WorkbenchField(label: WorkbenchLocalization.string("主机", locale: locale), text: $host, placeholder: WorkbenchLocalization.string("DNS 名称、IPv4 或 IPv6（隧道模式下填内网目标地址）", locale: locale)) }
             field("端口") { WorkbenchField(label: WorkbenchLocalization.string("端口", locale: locale), text: $port, placeholder: String(engine.defaultPort(for: tls) ?? 0)) }
-            if engine.requiresLocalDriver {
+            if engine.requiresCatalogOnConnect || engine == .dm || engine == .kingbase || engine == .sqlServer {
                 field(targetLabel) {
                     WorkbenchField(label: WorkbenchLocalization.string(targetLabel, locale: locale), text: $database,
                                    placeholder: WorkbenchLocalization.string(targetPlaceholder, locale: locale))
@@ -224,7 +266,7 @@ private struct JDBCConnectionEditor: View {
             if !password.isEmpty || !usesSavedPassword {
                 field(nil) { Toggle("加密保存密码", isOn: $remember).toggleStyle(.checkbox) }
             }
-            if !engine.requiresLocalDriver, let initial, initial.tls != .automatic, tls != .automatic, !advanced {
+            if let initial, initial.tls != .automatic, tls != .automatic, engine.connectionTLSModes.contains(.automatic), !advanced {
                 field(nil) {
                     WorkbenchAction("使用默认连接方式", compact: true, action: useDefaultConnection)
                         .help("沿用当前账号；优先加密，服务器不提供时可能使用明文。")
@@ -235,31 +277,25 @@ private struct JDBCConnectionEditor: View {
 
     private var advancedFields: some View {
         Group {
-            if engine != .sqlite {
-                if !engine.requiresLocalDriver {
-                    field("数据库") {
-                        WorkbenchField(label: WorkbenchLocalization.string("数据库（选填）", locale: locale), text: $database, placeholder: WorkbenchLocalization.string("留空列出可访问的数据库", locale: locale))
-                    }
+            if !engine.requiresCatalogOnConnect && engine != .dm && engine != .kingbase && engine != .sqlServer {
+                field("数据库") {
+                    WorkbenchField(label: WorkbenchLocalization.string("数据库（选填）", locale: locale), text: $database, placeholder: WorkbenchLocalization.string("留空列出可访问的数据库", locale: locale))
                 }
-                if !engine.loopbackOnly {
-                    field("连接加密") {
-                        WorkbenchDropdown(WorkbenchLocalization.string("连接加密", locale: locale), selection: $tls,
-                                          choices: engine.connectionTLSModes.map { mode in
-                            (mode, engine.requiresLocalDriver && mode == .local ? WorkbenchLocalization.string("允许非 TLS（仅回环地址）", locale: locale) : mode.title)
-                        })
-                    }
+            }
+            field("连接加密") {
+                WorkbenchDropdown(WorkbenchLocalization.string("连接加密", locale: locale), selection: $tls,
+                                  choices: engine.connectionTLSModes.map { ($0, $0.title) })
+            }
+            if tls == .verify && engine.acceptsCustomCA { field("自定义 CA") { caFields } }
+            if tls == .automatic || tls == .encryptOnly {
+                field(nil) {
+                    Text(tls == .automatic ? "自动模式不强制校验服务器证书；服务器不提供加密时将回退到普通连接。公网直连建议启用证书验证或搭配 SSH 隧道。"
+                         : "连接会加密，但不验证服务器身份，存在中间人风险。")
+                        .font(.system(size: 11)).foregroundStyle(PanelPalette.warning).fixedSize(horizontal: false, vertical: true)
                 }
-                if tls == .verify && engine.acceptsCustomCA { field("自定义 CA") { caFields } }
-                if tls == .automatic || tls == .encryptOnly {
-                    field(nil) {
-                        Text(tls == .automatic ? "自动模式不校验服务器身份；服务器不提供加密时可能明文连接。公网连接建议验证服务器身份。"
-                             : "连接会加密，但不验证服务器身份，存在中间人风险。")
-                            .font(.system(size: 11)).foregroundStyle(PanelPalette.warning).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                if usesSavedPassword && password.isEmpty {
-                    field(nil) { Toggle("保存时移除已保存的密码", isOn: $removePassword).toggleStyle(.checkbox) }
-                }
+            }
+            if usesSavedPassword && password.isEmpty {
+                field(nil) { Toggle("保存时移除已保存的密码", isOn: $removePassword).toggleStyle(.checkbox) }
             }
         }
     }
@@ -274,19 +310,18 @@ private struct JDBCConnectionEditor: View {
 
     private var targetHint: LocalizedStringResource? {
         switch engine {
-        case .dm, .kingbase: "此数据库目前只支持回环地址（127.0.0.1 或 ::1），可配合独立的 SSH 隧道。"
-        case .clickHouse: "使用 ClickHouse 的 HTTP(S) 端口，而非原生 TCP 端口。"
-        case .oracle: "使用 Oracle Thin 服务名，浏览树只显示当前模式。"
+        case .clickHouse: "请填写 ClickHouse 的 HTTP(S) 端口（默认 8443 或 8123）。"
+        case .oracle: "请填写 Oracle 服务名（例如 FREEPDB1）。"
         default: nil
         }
     }
 
     private var targetPlaceholder: LocalizedStringResource {
         switch engine {
-        case .oracle: "如 FREEPDB1，不支持 SID"
-        case .dm: "要浏览的模式（区分大小写）"
-        case .clickHouse: "如 default"
-        default: "必填数据库名称"
+        case .oracle: "如 FREEPDB1（必填）"
+        case .clickHouse: "如 default（必填）"
+        case .dm: "选填，留空列出所有模式"
+        default: "选填，留空列出可访问的数据库"
         }
     }
 
@@ -307,8 +342,8 @@ private struct JDBCConnectionEditor: View {
                 Text(verbatim: "SHA-256  \(JDBCCertificate.fingerprint(trustedCA))")
                     .font(.system(size: 10, design: .monospaced)).textSelection(.enabled)
             }
-            Text(trustedCA == nil ? "可留空，使用默认信任库。私有 CA 支持单张 PEM 或 DER 证书。"
-                 : "仅信任此连接指定的 CA，仍校验证书与主机名或 IP 是否匹配。")
+            Text(trustedCA == nil ? "可留空，使用 macOS 系统信任库。私有 CA 支持单张 PEM 或 DER 证书。"
+                 : "仅信任此连接指定的 CA，仍校验证书与目标主机名或 IP 是否匹配。")
                 .font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
         }.foregroundStyle(PanelPalette.muted)
     }
@@ -346,11 +381,9 @@ private struct JDBCConnectionEditor: View {
         }
     }
 
-    private var driverStatus: String {
-        if let installing = model.installing { return WorkbenchLocalization.string("正在处理 \(installing)", locale: locale) }
-        let runtime = model.runtime.map { WorkbenchLocalization.string("Java 运行时\($0.title)", locale: locale) } ?? WorkbenchLocalization.string("正在检查 Java 运行时", locale: locale)
-        let driver = model.statuses[engine].map { WorkbenchLocalization.string("\(engine.title) 驱动\($0.title)", locale: locale) } ?? WorkbenchLocalization.string("正在检查 \(engine.title) 驱动", locale: locale)
-        return "\(runtime) · \(driver)"
+    private var pluginStatusText: String {
+        if let installing = model.installing { return WorkbenchLocalization.string("正在安装 \(installing)…", locale: locale) }
+        return WorkbenchLocalization.string("未安装关系型数据库插件", locale: locale)
     }
 
     private func form() throws -> JDBCProfile {
@@ -362,7 +395,9 @@ private struct JDBCConnectionEditor: View {
         let port = port.trimmingCharacters(in: .whitespaces)
         return try JDBCProfile.validate(id: id, name: title.isEmpty ? engine.title : title, engine: engine, host: host,
                                         port: port.isEmpty ? engine.defaultPort(for: tls).map(String.init) ?? "" : port, database: database,
-                                        user: user, tls: tls, groupID: group, trustedCA: tls == .verify ? trustedCA : nil, icon: icon)
+                                        user: user, tls: tls, groupID: group, trustedCA: tls == .verify ? trustedCA : nil,
+                                        icon: icon, sshProfileID: engine == .sqlite ? nil : sshProfileID,
+                                        sqliteWritable: engine == .sqlite ? sqliteWritable : false)
     }
 
     private func copySavedPassword() {
@@ -373,7 +408,6 @@ private struct JDBCConnectionEditor: View {
         Task {
             defer { busy = false }
             do {
-                // Use the saved profile and its exact credential scope, not this unsaved draft.
                 guard let saved = try await model.savedPassword(for: initial) else {
                     savedPassword = false
                     message = WorkbenchLocalization.string("此连接没有可复制的已保存密码。", locale: locale)

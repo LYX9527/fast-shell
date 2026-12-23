@@ -50,15 +50,13 @@ Mosh 会先通过 FastShell 的 SSH 核对主机密钥并登录，再连接至�
 
 | 工作台 | 可以做什么 |
 | :--- | :--- |
-| **SQL** | 连接 PostgreSQL、MySQL、MariaDB，或打开已有的本地 SQLite 文件。浏览表和视图、查看列与 DDL、分页筛选和排序。将鼠标移到表头分隔线附近，出现横向调整光标后即可拖动列宽；点击列名仍可排序。SQL 编辑器支持补全与执行选区或当前语句。符合条件的服务器表可在表浏览器内编辑、插入或删除行；SQLite 始终只读。 |
+| **SQL** | 连接 PostgreSQL、MySQL、MariaDB、SQL Server、Oracle、ClickHouse、达梦 DM8、人大金仓 KingbaseES，或打开已有的本地 SQLite 文件。浏览表和视图、查看列与 DDL、分页筛选和排序。将鼠标移到表头分隔线附近，出现横向调整光标后即可拖动列宽；点击列名仍可排序。SQL 编辑器支持补全与执行选区或当前语句。服务器连接支持自定义 CA 证书，并可直接复用已保存的 SSH 主机自动建立隧道。符合条件的关系型表可在表浏览器内编辑、插入或删除行；SQLite 默认只读保护，可按需一键切换为读写编辑；ClickHouse 使用 HTTP(S) 端口，表浏览器为只读。 |
 | **向量数据库** | 支持 Milvus、Qdrant、Weaviate、pgvector 和 Elasticsearch。查看集合、表或索引及其元数据，分页浏览记录，输入数值向量执行 Top-K 相似度查询。按后端支持的范围创建集合、写入 JSON 或按 ID 删除记录；不会把文本自动转换为向量。 |
 | **Redis** | 按模式扫描键或直达指定键，切换逻辑库，检查并编辑常见数据类型和 TTL，查看实例与键空间信息。控制台支持一组常用命令；仅支持独立实例，不支持 Cluster 或 Sentinel。 |
 | **MQTT** | 通过 TCP、TLS、WS 或 WSS 使用 MQTT 3.1、3.1.1 或 5.0。发布与订阅 QoS 0–2 消息，配置保留消息或遗嘱，并过滤最近的收发记录。订阅筛选器保存于本地；不会恢复 Broker 上旧会话的订阅或在途 QoS 状态。 |
 | **Kafka** | 检查 Broker、主题、分区及消费组 Lag。按最早、最新、时间或偏移量开始读消息，暂停后继续，并查看键、值和消息头。JSON 和文本预览可跨行选择并复制，信息表格可从右键菜单复制单元格。支持主题创建、删除和单条消息发布。浏览消息不会加入消费组或提交偏移量。 |
 
-**驱动按需安装。** 在应用的「驱动管理」中安装相应 JDBC 驱动或 Kafka 客户端，它们共用应用管理的 Temurin 21 运行时。启动应用、打开管理页不会触发下载。Redis、MQTT 和向量库无需额外驱动。
-
-**扩展 JDBC 数据库。** SQL Server、Oracle、ClickHouse、达梦 DM8 和人大金仓 KingbaseES 支持连接、浏览表及列、分页和运行 SQL。先安装 Java 运行时，再在「驱动管理」导入自己从厂商获取并核验的 Java 21 兼容 JAR；ClickHouse 需要包含依赖的 JDBC v2 `all` JAR。驱动以当前用户权限运行，FastShell 记录哈希来检测文件变化，不验证发布者。上述数据库暂不支持表格写入、DDL 查看或自定义 CA；直接执行 SQL 仍按数据库账号权限运行。Oracle Thin 使用服务名且仅浏览当前模式；ClickHouse 使用 HTTP(S) 端口；达梦和人大金仓暂限回环地址，可配合独立的 SSH 隧道。
+**纯原生架构，免 JDK 按需安装插件。** SQLite、ClickHouse、Redis、MQTT 和向量库均内置于应用，开箱即用。PostgreSQL、MySQL、MariaDB、SQL Server、Oracle、达梦 DM8 与人大金仓 KingbaseES 共用一份官方 Apple Silicon 原生关系库插件（`sql.fsplugin`），Kafka 使用原生消息插件（`kafka.fsplugin`），无需下载 Java 运行时或手动导入 JAR。可在连接工作台内一键安装并连接，或在「插件管理」按需安装与卸载；启动应用或打开管理页不会触发下载，插件安装与启动前均校验 SHA-256 与 macOS 代码签名。
 
 ### API 工作台
 
@@ -118,7 +116,7 @@ xattr -d com.apple.quarantine /Applications/FastShell.app
 
 ## 源码构建
 
-需要 Apple Silicon、完整版 Xcode 26.2 或更高版本、rustup、ARM64 JDK 21 和 CMake 3.20 或更高版本。JDK 用于编译 Java 工作进程；CMake 用于构建内置 Mosh 客户端，运行应用时不需要 CMake。首次构建会下载并校验 Mosh 与 Protobuf 源码，后续可使用缓存离线构建。详见 [Mosh 第三方许可与构建说明](MOSH-NOTICES.txt)。
+需要 Apple Silicon、完整版 Xcode 26.2 或更高版本、rustup、Go 1.24 或更高版本（arm64）和 CMake 3.20 或更高版本。Go 用于编译 SQL 与 Kafka 原生插件（`CGO_ENABLED=0`）；CMake 用于构建内置 Mosh 客户端，运行应用时不需要 Go 或 CMake。首次构建会下载并校验 Mosh 与 Protobuf 源码，后续可使用缓存离线构建。详见 [Mosh 第三方许可与构建说明](MOSH-NOTICES.txt)。
 
 在仓库根目录运行：
 
@@ -130,15 +128,15 @@ rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-darwin
 FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release
 ```
 
-生成的应用位于 `build/macos-ssh/Build/Products/Release/FastShell.app`。如需指定 JDK 路径，设置 `FASTSHELL_JDK_HOME`。上面的构建开关与[发布工作流](.github/workflows/release-macos.yml)一致，用于启用 SSH。
+生成的应用位于 `build/macos-ssh/Build/Products/Release/FastShell.app`（`Debug` 构建会自动将原生插件嵌入 `Contents/Resources/Plugins/` 以便本地免下载联调；`Release` 构建可通过 `bash scripts/build-plugins-macos.sh --package-release dist <version>` 生成按需下载的独立插件包）。上面的构建开关与[发布工作流](.github/workflows/release-macos.yml)一致，用于启用 SSH。
 
 | 源码入口 | 内容 |
 | :--- | :--- |
 | [`WorkbenchView.swift`](app/FastShell/Workbench/WorkbenchView.swift) | 连接侧栏、标签、窗格与工作台入口 |
-| [`WorkbenchKit`](app/Packages/WorkbenchKit/) · [`WorkbenchConnectorCatalog.swift`](app/FastShell/Workbench/WorkbenchConnectorCatalog.swift) | `WorkbenchCore` 定义连接器协议，`WorkbenchConnectors` 提供连接与传输实现，`WorkbenchUI` 提供共用界面组件；应用内注册 11 类工作台，暂不加载第三方插件 |
+| [`WorkbenchKit`](app/Packages/WorkbenchKit/) · [`WorkbenchConnectorCatalog.swift`](app/FastShell/Workbench/WorkbenchConnectorCatalog.swift) | `WorkbenchCore` 定义连接器协议，`WorkbenchConnectors` 提供连接与传输实现（含内置 SQLite 与 ClickHouse 原生后端），`WorkbenchUI` 提供共用界面组件；应用内注册 11 类工作台，仅加载受控验签的官方原生数据插件 |
 | [`DatabaseWorkbench.swift`](app/FastShell/Database/DatabaseWorkbench.swift) · [`VectorDBWorkspaceViews.swift`](app/FastShell/VectorDB/VectorDBWorkspaceViews.swift) · [`ServiceWorkbenchTab.swift`](app/FastShell/Services/ServiceWorkbenchTab.swift) | SQL、向量库和消息服务的工作台 |
 | [`APIWorkbench.swift`](app/FastShell/API/APIWorkbench.swift) | 请求编辑器、响应查看和流模式 |
-| [`core/`](core/) · [`database/`](database/) | Rust 终端和远程协议核心、JDBC 与 Kafka Java 工作进程 |
+| [`core/`](core/) · [`plugins/`](plugins/) | Rust 终端和远程协议核心、SQL 与 Kafka 纯原生工作进程插件（`.fsplugin`） |
 
 ## 贡献翻译
 

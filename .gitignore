@@ -9,6 +9,10 @@
 *.xcarchive
 *.dmg
 /build/
+/desktop/node_modules/
+/desktop/dist/
+/desktop/src-tauri/gen/
+/desktop/src-tauri/Plugins/
 
 # Local development handbook
 /DEVELOPMENT.md
@@ -21,6 +25,14 @@
 /core/crates/ffi/tests/
 /scripts/test-*.sh
 /scripts/*-fixture.py
+/desktop/src/mocks/
+/desktop/src/devPreviewMock*
+/desktop/src/**/*.test.*
+/desktop/src/**/*.spec.*
+/desktop/src-tauri/src/*_tests.rs
+/desktop/src-tauri/src/tests.rs
+/desktop/src-tauri/tests/
+/plugins/**/*_test.go
 /docs/*
 !/docs/assets/
 !/docs/release-notes/

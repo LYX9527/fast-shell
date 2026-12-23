@@ -3,13 +3,18 @@
 use super::wire::{Attrs, FXF_CREAT, FXF_EXCL, FXF_READ, FXF_WRITE, FX_UNSUPPORTED, WINDOW};
 use super::{local, safe_file_path, Client, Error, Result, MAX_PATH};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::os::unix::fs::{FileExt, MetadataExt};
+#[cfg(windows)]
+use std::os::windows::fs::FileExt as WinFileExt;
 use std::{
     fs::{File, Metadata},
-    io::{ErrorKind, Read as _},
-    os::unix::fs::{FileExt, MetadataExt},
+    io::{self, ErrorKind},
     sync::Arc,
     time::Duration,
 };
+#[cfg(unix)]
+use std::io::Read as _;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     time::Instant,
@@ -19,6 +24,93 @@ pub(super) const SNIFF_PREFIX: u64 = 64 * 1024;
 pub(super) const CHUNK: usize = 32 * 1024;
 
 pub(super) type Report<'a> = &'a mut (dyn FnMut(u64, Option<u64>) + Send);
+
+#[cfg(unix)]
+fn file_read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    file.read_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn file_read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    file.seek_read(buf, offset)
+}
+
+#[cfg(unix)]
+fn file_read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    file.read_exact_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn file_read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset) {
+            Ok(0) => return Err(io::Error::from(ErrorKind::UnexpectedEof)),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn file_write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    file.write_all_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn file_write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        match file.seek_write(buf, offset) {
+            Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero)),
+            Ok(n) => {
+                buf = &buf[n..];
+                offset += n as u64;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn os_random_u128() -> io::Result<u128> {
+    let mut random = [0u8; 16];
+    File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(u128::from_be_bytes(random))
+}
+
+#[cfg(windows)]
+fn os_random_u128() -> io::Result<u128> {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut core::ffi::c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    let mut random = [0u8; 16];
+    // SAFETY: fills stack buffer using Windows system CSPRNG.
+    let status = unsafe {
+        BCryptGenRandom(
+            core::ptr::null_mut(),
+            random.as_mut_ptr(),
+            random.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::other("BCryptGenRandom failed"));
+    }
+    Ok(u128::from_be_bytes(random))
+}
 
 struct Progress<'a> {
     report: Report<'a>,
@@ -97,7 +189,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 .checked_add(chunk.len() as u64)
                 .ok_or(Error::Invalid)?;
             file = local(move || {
-                file.write_all_at(&chunk, offset)?;
+                file_write_all_at(&file, &chunk, offset)?;
                 Ok(file)
             })
             .await?;
@@ -162,7 +254,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 let length = data.len() as u64;
                 let matches = local(move || {
                     let mut retained = vec![0; data.len()];
-                    file.read_exact_at(&mut retained, verified)?;
+                    file_read_exact_at(&file, &mut retained, verified)?;
                     Ok(data == retained)
                 })
                 .await?;
@@ -192,7 +284,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 // Write only contiguous windows. This bounded positional write must
                 // finish before cancellation can release the lane or hand off the FD.
                 // spawn_blocking jobs can outlive their cancelled caller.
-                let write = || file.write_all_at(&data, copied);
+                let write = || file_write_all_at(&file, &data, copied);
                 let result = match tokio::runtime::Handle::current().runtime_flavor() {
                     tokio::runtime::RuntimeFlavor::MultiThread => {
                         tokio::task::block_in_place(write)
@@ -279,13 +371,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     async fn open_staging(&mut self, dest: &str, label: &'static str) -> Result<(String, Vec<u8>)> {
         let split = dest.rfind('/').map_or(0, |i| i + 1);
         let (prefix, _) = dest.split_at(split);
-        let random = local(move || {
-            // A fixed local OS RNG, never a server- or user-supplied pathname.
-            let mut random = [0u8; 16];
-            File::open("/dev/urandom")?.read_exact(&mut random)?;
-            Ok(u128::from_be_bytes(random))
-        })
-        .await?;
+        let random = local(os_random_u128).await?;
         let temp = format!("{prefix}.fastshell-{label}-{random:032x}");
         if temp.len() > MAX_PATH || temp == dest {
             return Err(Error::Invalid);
@@ -380,7 +466,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             let read;
             (file, data, read) = local(move || {
                 data.resize(count, 0);
-                let result = file.read_exact_at(&mut data, offset);
+                let result = file_read_exact_at(&file, &mut data, offset);
                 Ok((file, data, result))
             })
             .await?;
@@ -616,7 +702,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         loop {
             let count;
             (file, buf, count) = local(move || loop {
-                match file.read_at(&mut buf, offset) {
+                match file_read_at(&file, &mut buf, offset) {
                     Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                     result => return Ok((file, buf, result?)),
                 }
@@ -658,6 +744,7 @@ fn snapshot(path: &str, attrs: &Attrs) -> Option<[u8; 32]> {
     Some(hash.finalize().into())
 }
 
+#[cfg(unix)]
 fn same_local_source(a: &Metadata, b: &Metadata) -> bool {
     a.dev() == b.dev()
         && a.ino() == b.ino()
@@ -667,6 +754,14 @@ fn same_local_source(a: &Metadata, b: &Metadata) -> bool {
         && a.mtime_nsec() == b.mtime_nsec()
         && a.ctime() == b.ctime()
         && a.ctime_nsec() == b.ctime_nsec()
+}
+
+#[cfg(windows)]
+fn same_local_source(a: &Metadata, b: &Metadata) -> bool {
+    a.len() == b.len()
+        && a.modified().ok() == b.modified().ok()
+        && a.created().ok() == b.created().ok()
+        && a.permissions().readonly() == b.permissions().readonly()
 }
 
 fn needs_serial<T>(replies: &[Result<T>]) -> Result<bool> {

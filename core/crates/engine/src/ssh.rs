@@ -237,8 +237,12 @@ impl Engine {
     }
 
     pub fn ssh_agent(&self, session: SessionId, id: i32, path: String) -> Result<(), Problem> {
+        #[cfg(unix)]
+        let valid_agent_path = path.starts_with('/');
+        #[cfg(windows)]
+        let valid_agent_path = path.starts_with(r"\\.\pipe\") || std::path::Path::new(&path).is_absolute();
         if path.len() > MAX_SSH_AGENT_PATH
-            || (!path.is_empty() && (!path.starts_with('/') || path.chars().any(char::is_control)))
+            || (!path.is_empty() && (!valid_agent_path || path.chars().any(char::is_control)))
         {
             return Err(Problem::Invalid);
         }

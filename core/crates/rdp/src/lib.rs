@@ -559,7 +559,6 @@ pub unsafe extern "C" fn fs_rdp_clipboard_send_files(
     }
     let mut files = Vec::with_capacity(count);
     for &path in unsafe { std::slice::from_raw_parts(paths, count) } {
-        use std::os::unix::ffi::OsStrExt as _;
         if path.is_null() {
             return false;
         }
@@ -567,7 +566,18 @@ pub unsafe extern "C" fn fs_rdp_clipboard_send_files(
         if bytes.len() > 4096 {
             return false;
         }
-        let path = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+        #[cfg(unix)]
+        let path = {
+            use std::os::unix::ffi::OsStrExt as _;
+            std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+        };
+        #[cfg(windows)]
+        let path = {
+            let Ok(text) = std::str::from_utf8(bytes) else {
+                return false;
+            };
+            std::path::PathBuf::from(text)
+        };
         if !path.is_absolute() {
             return false;
         }

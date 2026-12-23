@@ -7,16 +7,22 @@ use super::{
 use ironrdp::cliprdr::pdu::*;
 use std::{
     collections::HashSet,
-    ffi::{CStr, CString, OsStr},
+    ffi::CString,
     fs::{File, OpenOptions},
     io::Write,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+#[cfg(unix)]
+use std::{
+    ffi::{CStr, OsStr},
     os::unix::{
         ffi::OsStrExt,
         fs::{FileExt, OpenOptionsExt},
     },
-    path::{Path, PathBuf},
-    time::Instant,
 };
+#[cfg(windows)]
+use std::os::windows::fs::FileExt as WinFileExt;
 
 const MAX_UPLOAD_RANGE: usize = 1024 * 1024;
 const DOWNLOAD_RANGE: usize = 64 * 1024;
@@ -45,13 +51,19 @@ impl LocalFiles {
                 if !basename(name) || !names.insert(name.to_lowercase()) {
                     return None;
                 }
-                // O_NONBLOCK avoids waiting on a FIFO even if it was swapped in; O_NOFOLLOW
-                // excludes a leaf symlink. Keep the exact opened inode, not a path to reopen later.
+                #[cfg(unix)]
                 let data = OpenOptions::new()
                     .read(true)
                     .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                     .open(path)
                     .ok()?;
+                #[cfg(windows)]
+                let data = {
+                    if std::fs::symlink_metadata(path).ok()?.file_type().is_symlink() {
+                        return None;
+                    }
+                    OpenOptions::new().read(true).open(path).ok()?
+                };
                 let metadata = data.metadata().ok()?;
                 if !metadata.is_file() {
                     return None;
@@ -108,7 +120,21 @@ impl LocalFiles {
         }
         let count = requested.min(usize::try_from(file.size.checked_sub(request.position)?).ok()?);
         let mut bytes = vec![0; count];
+        #[cfg(unix)]
         file.data.read_exact_at(&mut bytes, request.position).ok()?;
+        #[cfg(windows)]
+        {
+            let mut slice = bytes.as_mut_slice();
+            let mut pos = request.position;
+            while !slice.is_empty() {
+                let n = file.data.seek_read(slice, pos).ok()?;
+                if n == 0 {
+                    return None;
+                }
+                slice = &mut slice[n..];
+                pos += n as u64;
+            }
+        }
         Some(FileContentsResponse::new_data_response(id, bytes))
     }
 }
@@ -116,6 +142,7 @@ impl LocalFiles {
 pub(super) struct PrivateDirectory(PathBuf);
 
 impl PrivateDirectory {
+    #[cfg(unix)]
     fn create() -> Option<Self> {
         let template = std::env::temp_dir().join("FastShell-RDP-XXXXXX");
         let mut bytes = CString::new(template.as_os_str().as_bytes())
@@ -129,6 +156,32 @@ impl PrivateDirectory {
             unsafe { CStr::from_ptr(path) }.to_bytes(),
         ))))
     }
+
+    #[cfg(windows)]
+    fn create() -> Option<Self> {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut core::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        let mut rnd = [0u8; 12];
+        // SAFETY: generates 96 bits of cryptographic randomness for unique private directory name.
+        if unsafe { BCryptGenRandom(core::ptr::null_mut(), rnd.as_mut_ptr(), 12, 2) } != 0 {
+            return None;
+        }
+        let mut hex = String::with_capacity(24);
+        for b in rnd {
+            use core::fmt::Write as _;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        let dir = std::env::temp_dir().join(format!("FastShell-RDP-{hex}"));
+        std::fs::create_dir(&dir).ok()?;
+        Some(Self(dir))
+    }
 }
 
 impl Drop for PrivateDirectory {
@@ -139,13 +192,27 @@ impl Drop for PrivateDirectory {
 
 fn downloaded_file(directory: &Path, name: &str) -> Option<(File, CString)> {
     let path = directory.join(name); // Name was validated before any filesystem access.
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .ok()?;
-    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    #[cfg(unix)]
+    let (file, c_path) = {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .ok()?;
+        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        (file, c_path)
+    };
+    #[cfg(windows)]
+    let (file, c_path) = {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .ok()?;
+        let c_path = CString::new(path.to_str()?).ok()?;
+        (file, c_path)
+    };
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
@@ -165,7 +232,7 @@ fn downloaded_file(directory: &Path, name: &str) -> Option<(File, CString)> {
             return None;
         }
     }
-    Some((file, path))
+    Some((file, c_path))
 }
 
 pub(super) struct Download {

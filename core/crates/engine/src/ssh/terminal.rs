@@ -202,6 +202,7 @@ pub(super) async fn write_input(
     }
 }
 
+#[cfg(unix)]
 fn signal_number(signal: Sig) -> i32 {
     match signal {
         Sig::ABRT => libc::SIGABRT,
@@ -217,6 +218,26 @@ fn signal_number(signal: Sig) -> i32 {
         Sig::TERM => libc::SIGTERM,
         Sig::USR1 => libc::SIGUSR1,
         Sig::Custom(name) if name == "USR2" => libc::SIGUSR2,
+        _ => -1,
+    }
+}
+
+#[cfg(windows)]
+fn signal_number(signal: Sig) -> i32 {
+    match signal {
+        Sig::HUP => 1,
+        Sig::INT => 2,
+        Sig::QUIT => 3,
+        Sig::ILL => 4,
+        Sig::ABRT => 6,
+        Sig::FPE => 8,
+        Sig::KILL => 9,
+        Sig::USR1 => 10,
+        Sig::SEGV => 11,
+        Sig::Custom(name) if name == "USR2" => 12,
+        Sig::PIPE => 13,
+        Sig::ALRM => 14,
+        Sig::TERM => 15,
         _ => -1,
     }
 }

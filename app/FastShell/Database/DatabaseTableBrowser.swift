@@ -1,17 +1,23 @@
 import SwiftUI
 import WorkbenchConnectors
+import WorkbenchUI
 
 struct DatabaseTableBrowser: View {
     @Environment(\.locale) private var locale
+    @Environment(\.workbenchToast) private var toasts
+    @Environment(\.databaseGridClipboard) private var clipboard
     @ObservedObject var session: DatabaseSessionModel
     let document: DatabaseDocument
     let table: DatabaseTableDocument
     @State private var rulesOpen = false
     @State private var rules = JDBCTableRequest()
     @State private var selectedRows: [Int] = []
+    @State private var selectedRange: DatabaseGridSelection?
     @State private var selectedPage: UUID?
     @State private var resizedWidths: [Int: CGFloat] = [:]
     @State private var widthColumns: [String] = []
+    @State private var batchEditRequest: DatabaseBatchEditRequest?
+    @State private var pasteRequest: DatabasePasteRequest?
 
     private var idle: Bool { session.operation == nil && !session.hasWriteDraft }
     private var activeRowDraft: DatabaseRowDraft? {
@@ -53,6 +59,12 @@ struct DatabaseTableBrowser: View {
             widthColumns = columns
             resizedWidths = [:]
         }
+        .sheet(item: $batchEditRequest) { req in
+            DatabaseBatchEditSheet(session: session, request: req)
+        }
+        .sheet(item: $pasteRequest) { req in
+            DatabasePasteRowsSheet(session: session, request: req)
+        }
     }
 
     private var toolbar: some View {
@@ -79,28 +91,63 @@ struct DatabaseTableBrowser: View {
         let sortAction: ((Int) -> Void)? = idle && !rulesOpen ? { session.sortTable(document.id, column: $0) } : nil
         let editAction: ((Int, Int) -> Void)? = idle ? { session.beginEdit(document.id, row: $0, column: $1) } : nil
         let deleteAction: (([Int]) -> Void)? = page.deletableRows.contains(true) ? { session.beginDelete(document.id, rows: $0) } : nil
+        let canPaste = idle && !rulesOpen && (!page.insertColumns.isEmpty || page.snapshot != 0)
+        let pasteAction: ((DatabaseGridSelection?) -> Void)? = canPaste ? { openPasteDialog(selection: $0) } : nil
+        let batchAction: ((DatabaseGridSelection, Bool) -> Void)? = idle && !rulesOpen && page.snapshot != 0 ? { sel, toNull in
+            openBatchEditDialog(selection: sel, initialNull: toNull)
+        } : nil
         let exitRows: (() -> Void)? = activeRowDraft == nil ? nil : { session.cancelRows() }
         return DatabaseDataGrid(result: page.result, rowOffset: table.request.offset,
                                 sortColumn: sort?.column, ascending: sort?.ascending ?? true,
                                 onSort: sortAction, onEdit: editAction, tableEdit: activeEdit,
                                 onSelectionChange: { selectedPage = page.result.id; selectedRows = $0 },
+                                onRangeSelectionChange: { selectedPage = page.result.id; selectedRange = $0 },
+                                editableCellCount: { session.editableCoordinates(in: page, selection: $0).count },
+                                onBatchEdit: batchAction,
+                                onPaste: pasteAction,
                                 onDeleteRows: deleteAction, canDeleteRows: { idle && !rulesOpen && page.canDelete(rows: $0) },
                                 selectionEnabled: activeRowDraft == nil, onExitRowDraft: exitRows,
                                 resizedWidths: $resizedWidths)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func openBatchEditDialog(selection: DatabaseGridSelection, initialNull: Bool = false) {
+        if let req = session.makeBatchEditRequest(documentID: document.id, selection: selection, initialNull: initialNull) {
+            batchEditRequest = req
+        }
+    }
+
+    private func openPasteDialog(selection: DatabaseGridSelection?) {
+        let clipText = clipboard().string(forType: .string)
+        if let req = session.makePasteRequest(documentID: document.id, selection: selection, clipboardText: clipText) {
+            pasteRequest = req
+        } else {
+            toasts?.show(.init(text: WorkbenchLocalization.string("剪贴板中没有可粘贴的表格数据", locale: locale), icon: "exclamationmark.circle"))
+        }
+    }
+
     private func footer(_ page: JDBCTablePage) -> some View {
         let count = page.result.rows.count
         let rows = selectedPage == page.result.id ? selectedRows : []
+        let range = selectedPage == page.result.id ? selectedRange : nil
+        let batchCount = range.flatMap { !$0.isSingle ? session.editableCoordinates(in: page, selection: $0).count : nil } ?? 0
         let canDelete = idle && !rulesOpen && page.canDelete(rows: rows)
+        let canPaste = idle && !rulesOpen && (!page.insertColumns.isEmpty || page.snapshot != 0)
         let selectionNote: LocalizedStringResource = !rows.isEmpty && !page.canDelete(rows: rows)
             ? "部分所选行无法核对原值，不能删除" : "删除所选行…"
         return HStack(spacing: 7) {
             DatabaseIconButton("plus", "新增一行") { session.beginInsert(document.id) }
                 .disabled(!idle || rulesOpen || page.insertColumns.isEmpty)
+            DatabaseIconButton("doc.on.clipboard", "粘贴多行数据…") { openPasteDialog(selection: range) }
+                .disabled(!canPaste)
             DatabaseIconButton("minus", "删除所选行…") { session.beginDelete(document.id, rows: rows) }
                 .disabled(!canDelete).help(Text(selectionNote))
+            if batchCount >= 2, let range {
+                WorkbenchAction("统一编辑 \(batchCount) 格…", primary: true, compact: true) {
+                    openBatchEditDialog(selection: range)
+                }
+                .disabled(!idle || rulesOpen)
+            }
             Text(count == 0 ? "0 行" : "第 \(table.request.offset + 1)–\(table.request.offset + count) 行")
                 .font(.system(size: 11, design: .monospaced))
             Spacer(minLength: 2)

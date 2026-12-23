@@ -2,10 +2,27 @@ import SwiftUI
 import WorkbenchConnectors
 
 @MainActor final class DatabaseWorkbenchModel: ObservableObject {
+    private struct TunnelKey: Hashable {
+        let sshSession: UInt64
+        let remoteHost: String
+        let remotePort: UInt16
+    }
+
+    private struct SharedTunnel {
+        let sshSession: UInt64
+        let ruleID: Int32
+        let localPort: UInt16
+        var leases: Int
+    }
+
     let drivers = JDBCDriverStore()
     private let store = JDBCProfiles()
+    private weak var sshWorkspace: WorkspaceModel?
+    private var activeTunnels: [TunnelKey: SharedTunnel] = [:]
+
     @Published private(set) var profiles: [JDBCProfile] = []
-    @Published private(set) var runtime: JDBCDriverStore.Status?
+    @Published private(set) var sshHosts: [ConnectionProfile] = []
+    @Published private(set) var sqlPlugin: JDBCDriverStore.Status?
     @Published private(set) var statuses: [JDBCEngine: JDBCDriverStore.Status] = [:]
     @Published private(set) var kafkaDriver: JDBCDriverStore.Status?
     @Published private(set) var loadingFailure: String?
@@ -16,11 +33,29 @@ import WorkbenchConnectors
     @Published private var testing = 0
     private var loaded = false
 
-    var kafkaReady: Bool { kafkaDriver == .ready && runtime == .ready }
-    var kafkaBusy: Bool { installing == KafkaDriverStore.title || installing == JDBCDriverStore.runtimeName }
+    func bindSSHWorkspace(_ workspace: WorkspaceModel) {
+        self.sshWorkspace = workspace
+        Task { await refreshSSHHosts() }
+    }
 
-    func canRemoveDriver(_ engine: JDBCEngine?) -> Bool {
-        inUse.isEmpty && testing == 0 && installing == nil && (engine != nil || kafkaInUse.isEmpty)
+    func refreshSSHHosts() async {
+        guard let sshWorkspace else { return }
+        if let list = try? await sshWorkspace.store.profiles() {
+            sshHosts = list
+        }
+    }
+
+    func sshHostName(for id: UUID?) -> String? {
+        guard let id else { return nil }
+        return sshHosts.first(where: { $0.id == id })?.name
+    }
+
+    var kafkaReady: Bool { kafkaDriver?.isAvailable == true }
+    var kafkaBusy: Bool { installing == NativePluginID.kafka.title }
+    var sqlBusy: Bool { installing == NativePluginID.sql.title }
+    var sqlInUseNow: Bool { !inUse.isEmpty || testing > 0 }
+    var canUninstallSQLPlugin: Bool {
+        (sqlPlugin == .ready || sqlPlugin == .invalid) && installing == nil && !sqlInUseNow
     }
 
     func beginKafkaUse(_ id: UUID) -> Bool {
@@ -35,19 +70,35 @@ import WorkbenchConnectors
     var canUninstallKafka: Bool { (kafkaDriver == .ready || kafkaDriver == .invalid) && installing == nil && !kafkaInUseNow }
 
     func uninstallKafkaDriver() async {
-        guard installing == nil else { driverFailure = WorkbenchLocalization.string("请等待正在处理的驱动操作完成。"); return }
-        guard !kafkaInUseNow else { driverFailure = WorkbenchLocalization.string("请断开 Kafka 连接并等待连接测试完成，再卸载驱动。"); return }
-        installing = KafkaDriverStore.title
+        guard installing == nil else { driverFailure = WorkbenchLocalization.string("请等待正在处理的插件操作完成。"); return }
+        guard !kafkaInUseNow else { driverFailure = WorkbenchLocalization.string("请断开 Kafka 连接并等待连接测试完成，再卸载插件。"); return }
+        installing = NativePluginID.kafka.title
         driverFailure = nil
         defer { installing = nil }
         do { try await KafkaDriverStore.shared.uninstall() }
         catch {
-            driverFailure = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("未能卸载 Kafka 驱动。请检查本机驱动目录和权限后重试。")
+            driverFailure = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("未能卸载 Kafka 插件。请检查本机插件目录和权限后重试。")
         }
         await refreshKafkaDriver()
     }
 
-    func ready(_ engine: JDBCEngine) -> Bool { runtime == .ready && statuses[engine] == .ready && installing == nil }
+    func uninstallSQLPlugin() async {
+        guard installing == nil else { driverFailure = WorkbenchLocalization.string("请等待正在处理的插件操作完成。"); return }
+        guard !sqlInUseNow else { driverFailure = WorkbenchLocalization.string("请先断开活跃的数据库连接，再卸载插件。"); return }
+        installing = NativePluginID.sql.title
+        driverFailure = nil
+        defer { installing = nil }
+        do { try await drivers.removeSQLPlugin() }
+        catch let error as JDBCError { driverFailure = error.workbenchDescription() }
+        catch { driverFailure = WorkbenchLocalization.string("未能卸载关系型数据库插件。请检查本机插件目录和权限后重试。") }
+        await refreshDrivers()
+    }
+
+    func ready(_ engine: JDBCEngine) -> Bool {
+        if engine.isBuiltInNative { return true }
+        return statuses[engine]?.isAvailable == true && !sqlBusy
+    }
+
     func setInUse(_ id: UUID, _ active: Bool) {
         if active { inUse.insert(id) } else { inUse.remove(id) }
     }
@@ -58,11 +109,12 @@ import WorkbenchConnectors
         do { profiles = try await store.load() }
         catch { loadingFailure = WorkbenchLocalization.string("无法读取已保存的数据库连接，未覆盖本地目录。") }
         await refreshDrivers()
+        await refreshSSHHosts()
     }
 
     func refreshDrivers() async {
-        do { (runtime, statuses) = try await drivers.statuses() }
-        catch { driverFailure = WorkbenchLocalization.string("无法检查本地驱动目录。") }
+        do { (sqlPlugin, statuses) = try await drivers.statuses() }
+        catch { driverFailure = WorkbenchLocalization.string("无法检查本地插件目录。") }
     }
 
     private func refreshKafkaDriver() async {
@@ -70,7 +122,6 @@ import WorkbenchConnectors
     }
 
     func refreshKafkaComponents() async {
-        runtime = (try? await drivers.status(nil)) ?? .invalid
         await refreshKafkaDriver()
     }
 
@@ -79,27 +130,80 @@ import WorkbenchConnectors
         await refreshKafkaDriver()
     }
 
-    func installKafkaDriver() async {
-        guard installing == nil else { return }
-        installing = KafkaDriverStore.title
-        driverFailure = nil
-        defer { installing = nil }
-        do { try await KafkaDriverStore.shared.install() }
-        catch { driverFailure = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("未能安装 Kafka 驱动。请检查网络、本机权限或空间。") }
-        await refreshManagedDrivers()
-    }
-
-    func changeDriver(_ engine: JDBCEngine?, remove: Bool = false) async {
-        guard installing == nil, !remove || canRemoveDriver(engine) else { return }
-        installing = engine?.title ?? JDBCDriverStore.runtimeName
+    @discardableResult
+    func installKafkaDriver() async -> Bool {
+        guard installing == nil else { return false }
+        installing = NativePluginID.kafka.title
         driverFailure = nil
         defer { installing = nil }
         do {
-            if remove { try await drivers.remove(engine) }
-            else { try await drivers.install(engine) }
-        } catch let error as JDBCError { driverFailure = error.workbenchDescription() }
-        catch { driverFailure = WorkbenchLocalization.string("未能完成操作。请检查网络、本机权限或空间。") }
-        await refreshDrivers()
+            try await KafkaDriverStore.shared.install()
+            await refreshManagedDrivers()
+            return kafkaReady
+        } catch {
+            driverFailure = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("未能安装 Kafka 插件。请检查网络、本机权限或空间。")
+            await refreshManagedDrivers()
+            return false
+        }
+    }
+
+    @discardableResult
+    func installSQLPlugin() async -> Bool {
+        guard installing == nil else { return false }
+        installing = NativePluginID.sql.title
+        driverFailure = nil
+        defer { installing = nil }
+        do {
+            try await drivers.installSQLPlugin()
+            await refreshDrivers()
+            return sqlPlugin?.isAvailable == true
+        } catch let error as JDBCError {
+            driverFailure = error.workbenchDescription()
+            await refreshDrivers()
+            return false
+        } catch {
+            driverFailure = WorkbenchLocalization.string("未能安装关系型数据库插件。请检查网络、本机权限或空间。")
+            await refreshDrivers()
+            return false
+        }
+    }
+
+    @discardableResult
+    func importSQLPluginArchive(from url: URL) async -> Bool {
+        guard installing == nil else { return false }
+        installing = NativePluginID.sql.title
+        driverFailure = nil
+        defer { installing = nil }
+        do {
+            try await drivers.importPluginArchive(.sql, from: url)
+            await refreshDrivers()
+            return sqlPlugin?.isAvailable == true
+        } catch let error as JDBCError {
+            driverFailure = error.workbenchDescription()
+            await refreshDrivers()
+            return false
+        } catch {
+            driverFailure = WorkbenchLocalization.string("未能导入关系型数据库插件包。")
+            await refreshDrivers()
+            return false
+        }
+    }
+
+    @discardableResult
+    func importKafkaPluginArchive(from url: URL) async -> Bool {
+        guard installing == nil else { return false }
+        installing = NativePluginID.kafka.title
+        driverFailure = nil
+        defer { installing = nil }
+        do {
+            try await KafkaDriverStore.shared.importArchive(from: url)
+            await refreshManagedDrivers()
+            return kafkaReady
+        } catch {
+            driverFailure = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("未能导入 Kafka 插件包。")
+            await refreshManagedDrivers()
+            return false
+        }
     }
 
     func test(_ profile: JDBCProfile, enteredPassword: String, savedProfile: JDBCProfile? = nil,
@@ -163,10 +267,75 @@ import WorkbenchConnectors
         return try await savedPassword(for: profile) ?? ""
     }
 
-    func openWorker(for profile: JDBCProfile, password: String) async throws -> JDBCSession {
+    func openWorker(for profile: JDBCProfile, password: String, sqliteWritableOverride: Bool? = nil) async throws -> JDBCSession {
         let launch = try await drivers.executable(for: profile.engine)
         let connector = try WorkbenchConnectorCatalog.require(JDBCConnector.self)
-        return try await connector.connect(profile.connectorConfiguration(using: launch), credential: password)
+
+        if let sshID = profile.sshProfileID, profile.engine != .sqlite {
+            let (localPort, release) = try acquireSSHTunnel(sshProfileID: sshID, remoteHost: profile.host,
+                                                            remotePort: profile.port, label: profile.name)
+            let config = profile.connectorConfiguration(
+                using: launch,
+                hostOverride: "127.0.0.1",
+                portOverride: localPort,
+                tlsServerName: profile.host,
+                readWriteOverride: sqliteWritableOverride,
+                onClose: release
+            )
+            return try await connector.connect(config, credential: password)
+        }
+
+        let config = profile.connectorConfiguration(using: launch, readWriteOverride: sqliteWritableOverride)
+        return try await connector.connect(config, credential: password)
+    }
+
+    private func acquireSSHTunnel(sshProfileID: UUID, remoteHost: String, remotePort: UInt16,
+                                  label: String) throws -> (UInt16, @Sendable () -> Void) {
+        guard let workspace = sshWorkspace else {
+            throw JDBCError(localizing: "SSH 工作区不可用，无法建立数据库隧道。")
+        }
+        if let activeTab = workspace.tabs.first(where: {
+            $0.phase == .active && $0.profile?.id == sshProfileID && workspace.hasRemoteSession($0.id)
+        }) {
+            let key = TunnelKey(sshSession: activeTab.id, remoteHost: remoteHost, remotePort: remotePort)
+            if var existing = activeTunnels[key] {
+                existing.leases += 1
+                activeTunnels[key] = existing
+                return (existing.localPort, makeTunnelRelease(for: key))
+            }
+        }
+
+        let hostTitle = sshHostName(for: sshProfileID)
+        let opened = try workspace.startDatabaseTunnelForward(
+            sshProfileID: sshProfileID,
+            sshName: hostTitle,
+            remoteHost: remoteHost,
+            remotePort: remotePort,
+            label: label
+        )
+        let key = TunnelKey(sshSession: opened.session, remoteHost: remoteHost, remotePort: remotePort)
+        activeTunnels[key] = SharedTunnel(sshSession: opened.session, ruleID: opened.ruleID,
+                                          localPort: opened.localPort, leases: 1)
+        return (opened.localPort, makeTunnelRelease(for: key))
+    }
+
+    private func makeTunnelRelease(for key: TunnelKey) -> @Sendable () -> Void {
+        { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.releaseSSHTunnel(key)
+            }
+        }
+    }
+
+    private func releaseSSHTunnel(_ key: TunnelKey) {
+        guard var entry = activeTunnels[key] else { return }
+        entry.leases -= 1
+        if entry.leases <= 0 {
+            activeTunnels.removeValue(forKey: key)
+            try? sshWorkspace?.stopForward(entry.sshSession, entry.ruleID)
+        } else {
+            activeTunnels[key] = entry
+        }
     }
 }
 

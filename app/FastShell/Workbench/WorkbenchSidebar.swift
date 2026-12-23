@@ -140,7 +140,7 @@ extension WorkbenchView {
             WorkbenchPopupItem(type.title, icon: type.symbol, checked: connectionFilter.contains(type), separator: type == .ssh) {
                 if connectionFilter.remove(type) == nil { connectionFilter.insert(type) }
             }
-        } + [WorkbenchPopupItem(localized("驱动管理"), icon: "shippingbox", separator: true, action: showDrivers)]
+        } + [WorkbenchPopupItem(localized("插件管理"), icon: "shippingbox", separator: true, action: showDrivers)]
     }
 
     private func matchesFilter(_ item: SavedConnection) -> Bool {

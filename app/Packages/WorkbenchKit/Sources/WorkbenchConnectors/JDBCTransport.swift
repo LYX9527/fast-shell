@@ -1,6 +1,6 @@
 import Foundation
 
-/// Owns one protocol lane on a pooled worker. Access is confined to the JDBC session actor.
+/// Owns one protocol lane on a pooled native plugin worker. Access is confined to the session actor.
 struct JDBCTransport {
     private let launch: JDBCLaunch
     private var lease: JDBCWorkerPool.Lease?
@@ -12,17 +12,22 @@ struct JDBCTransport {
     mutating func start() throws { lease = try JDBCWorkerPool.shared.acquire(launch) }
     mutating func close() { lease = nil }
 
-    mutating func exchange(_ op: UInt8, _ body: JDBCWire = JDBCWire(), seconds: Double = 25) throws -> JDBCWire {
+    mutating func exchange(_ op: UInt8, _ body: JDBCWire = JDBCWire(), seconds: Double? = nil) throws -> JDBCWire {
         guard let lease else { throw JDBCError(localizing: "数据库连接已关闭。请重新打开。") }
         var reply: JDBCWire
         let status: UInt8
+        let nonDestructive = op == 5
+        let effectiveSeconds = seconds ?? (op == 5 ? 65 : op == 9 ? 40 : 30)
         do {
             let limit = [4, 5, 9].contains(op) ? JDBCGridLimits.replyBytes : 1024 * 1024
             reply = try lease.worker.exchange(session: lease.id, operation: op, payload: body.data,
-                                              seconds: seconds, replyLimit: limit)
+                                              seconds: effectiveSeconds, replyLimit: limit,
+                                              nonDestructiveCancel: nonDestructive)
             status = try reply.integer()
         } catch JDBCWorkerProcess.Admission.busy {
-            throw JDBCError(localizing: "数据库工作进程繁忙。请稍后重试。")
+            throw JDBCError(localizing: "数据库插件进程繁忙。请稍后重试。")
+        } catch is CancellationError where nonDestructive {
+            throw CancellationError()
         } catch {
             close()
             if error is CancellationError { throw JDBCError(localizing: "已取消。为避免重放请求，数据库连接已关闭。") }
@@ -30,15 +35,21 @@ struct JDBCTransport {
         }
         guard status != 0 else { return reply }
         if status == 23 {
+            if nonDestructive && Task.isCancelled { throw CancellationError() }
             close()
             throw JDBCError(localizing: "数据库连接已关闭。请重新打开。")
         }
         let state = (try? reply.text()) ?? ""
         let vendorCode: Int32? = try? reply.integer()
+        let detail = (try? reply.text(atMost: 512)) ?? ""
         let sqlState = state.isEmpty ? "" : " (SQLSTATE \(state))"
+        if status == 4, !detail.isEmpty {
+            let rejectedEdit = op == 11 || op == 24
+            throw JDBCError("\(detail)\(sqlState)", requiresEditRefresh: rejectedEdit)
+        }
         let message: LocalizedStringResource = switch status {
         case 1: "数据库请求无效。"
-        case 2: "JDBC 驱动无法加载。请检查驱动安装。"
+        case 2: "数据库插件无法加载，请检查插件安装状态。"
         case 3 where launch.engine == .mysql && vendorCode == 3159:
             "服务器要求加密连接。请检查服务器是否提供 TLS。"
         case 3 where launch.engine == .mysql && vendorCode == 1130:
@@ -49,7 +60,7 @@ struct JDBCTransport {
         case 4: "数据库未执行该操作\(sqlState)。请检查 SQL 和账户权限。"
         case 5: "结果超过大小上限。请缩小查询范围。"
         case 6: "数据库操作超时。"
-        case 7: "SQLite 连接仅支持 SELECT 或只读 WITH 查询。"
+        case 7: "当前只读模式仅支持 SELECT 或只读 WITH 查询。可在顶部切换为读写模式后重试。"
         case 8: "此数据库对象不能显示建表或建视图语句。"
         case 9: "自定义 CA 无效或不可用。请选择未过期的签发 CA 证书，而非服务器证书或私钥。"
         case 10: "TLS 证书验证失败。请检查签发 CA、证书有效期，以及证书是否与连接的主机名或 IP 匹配。"
@@ -68,8 +79,8 @@ struct JDBCTransport {
         case 19: "单行数据超过读取上限。请查询较少的列再试。"
         case 20: "原值匹配到多行，未保存。"
         case 21: "新值与另一行冲突，未保存。"
-        case 22: "数据库工作进程繁忙。请稍后重试。"
-        default: "数据库工作进程返回未知状态。"
+        case 22: "数据库插件进程繁忙。请稍后重试。"
+        default: "数据库插件返回未知状态。"
         }
         let rejectedEdit = op == 11 && (status == 4 || status == 6)
         throw JDBCError(localizing: message, requiresEditRefresh: status == 14 || status == 16 || rejectedEdit)
@@ -77,7 +88,7 @@ struct JDBCTransport {
 }
 
 struct JDBCWire: Sendable {
-    static let invalid = JDBCError(localizing: "数据库工作进程返回了无效数据。")
+    static let invalid = JDBCError(localizing: "数据库插件返回了无效数据。")
     var data = Data()
     private var start = 0
 

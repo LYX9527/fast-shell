@@ -35,8 +35,12 @@ import WorkbenchCore
     @Published private(set) var rowDraft: DatabaseRowDraft?
     @Published private(set) var operation: LocalizedStringResource?
     @Published private(set) var canCancelQuery = false
+    @Published private(set) var sqliteReadWrite = false
     @Published private(set) var failure: String?
-    @Published private(set) var notice: String?
+    @Published var notice: String?
+    @Published var activeCatalogModal: DatabaseCatalogModal?
+    @Published var activeTableModal: DatabaseTableModal?
+    @Published var requestedInspectorDDL = false
 
     private weak var catalog: DatabaseWorkbenchModel?
     private var catalogWorker: JDBCSession?
@@ -64,7 +68,13 @@ import WorkbenchCore
 
     var hasWriteDraft: Bool { editDraft != nil || rowDraft != nil }
     var activeDocument: DatabaseDocument? { documents.first { $0.id == activeDocumentID } }
-    var databaseTitle: String? { (activeDocument?.database ?? activeDatabase).map(databaseLabel) }
+    var databaseTitle: String? {
+        if let doc = activeDocument {
+            if case .users = doc.content { return activeDatabase.map(databaseLabel) }
+            return databaseLabel(doc.database)
+        }
+        return activeDatabase.map(databaseLabel)
+    }
     var canCreateQuery: Bool { connected && job == nil && activeDatabase != nil }
 
     func databaseLabel(_ name: String) -> String {
@@ -75,6 +85,7 @@ import WorkbenchCore
         guard !connected, operation == nil else { return }
         self.catalog = catalog
         self.profile = profile
+        self.sqliteReadWrite = profile.sqliteWritable
         if profile.isServer, let name { requestedCatalog = name }
         if catalog.ready(profile.engine) { open() }
     }
@@ -93,7 +104,8 @@ import WorkbenchCore
             let password = try await catalog.resolvePassword(profile, entered: enteredPassword)
             try Task.checkCancellation()
             let sqliteSource = profile.engine == .sqlite ? try? DatabaseAISQLite.Source(path: profile.database) : nil
-            let next = try await catalog.openWorker(for: profile, password: password)
+            let next = try await catalog.openWorker(for: profile, password: password,
+                                                    sqliteWritableOverride: profile.engine == .sqlite ? self.sqliteReadWrite : nil)
             do {
                 if profile.isServer {
                     let page = try await next.databases()
@@ -233,6 +245,22 @@ import WorkbenchCore
         }
     }
 
+    func inspectDDL(_ item: JDBCObject, in name: String) {
+        guard let worker = browseWorkers[name], job == nil, !hasWriteDraft,
+              branches[name]?.items.contains(item) == true else { return }
+        requestedInspectorDDL = true
+        if object == item, inspectedDatabase == name, definition != nil { return }
+        work("正在读取定义", inspection: true) {
+            if self.object != item || self.inspectedDatabase != name || self.columns == nil {
+                try await self.inspect(item, in: name, using: worker)
+            }
+            self.requestedInspectorDDL = true
+            let ddl = try await worker.definition(of: item.id)
+            try Task.checkCancellation()
+            self.definition = ddl
+        }
+    }
+
     func completionRevision(in database: String) -> UUID? { metadataEpochs[database] }
 
     func sqlColumns(for object: JDBCObject, in database: String) async -> [String] {
@@ -330,15 +358,38 @@ import WorkbenchCore
         activateDocument(document.id)
     }
 
+    func openUsersManager() {
+        guard connected, job == nil, !hasWriteDraft,
+              let engine = profile?.engine, DatabaseUserSQL.supportsUserManagement(engine) else { return }
+        if let existing = documents.first(where: { if case .users = $0.content { return true } else { return false } }) {
+            activateDocument(existing.id)
+            return
+        }
+        guard documents.count < documentLimit else {
+            failure = WorkbenchLocalization.string("请先关闭一个标签（最多 \(documentLimit) 个）。")
+            return
+        }
+        let db = activeDatabase ?? databases.first ?? profile?.database ?? ""
+        let document = DatabaseDocument(database: db, content: .users)
+        documents.append(document)
+        activateDocument(document.id)
+    }
+
     func activateDocument(_ id: UUID) {
         guard job == nil, !hasWriteDraft, let document = documents.first(where: { $0.id == id }) else { return }
         activeDocumentID = id
+        if case .users = document.content {
+            failure = nil
+            notice = nil
+            clearInspection()
+            return
+        }
         activeDatabase = document.database
         expandedDatabases.insert(document.database)
         failure = nil
         notice = nil
         switch document.content {
-        case .query: clearInspection()
+        case .query, .users: clearInspection()
         case let .table(table):
             guard let item = liveObject(table.object, in: document.database), let worker = browseWorkers[document.database] else {
                 failure = WorkbenchLocalization.string("该对象不再可用。请在左侧刷新后重新打开。")
@@ -442,7 +493,9 @@ import WorkbenchCore
                 result = try await worker.executeQuery(sql)
                 try Task.checkCancellation()
             } catch {
-                if Task.isCancelled { await worker.close() }
+                // Built-in engines and native plugins support non-destructive query cancellation;
+                // only evict the query worker if its underlying session actually closed.
+                if await worker.closed { self.queryWorkers.removeValue(forKey: name) }
                 throw error
             }
             self.update(id) { content in
@@ -619,6 +672,9 @@ import WorkbenchCore
         notice = nil
         editDraft = nil
         rowDraft = nil
+        activeCatalogModal = nil
+        activeTableModal = nil
+        requestedInspectorDDL = false
         completionFields = [:]
         metadataEpochs = [:]
         clearInspection()
@@ -647,10 +703,105 @@ import WorkbenchCore
 
     func close() { disconnect(); profile = nil }
 
+    func toggleSQLiteReadWrite() {
+        guard connected, job == nil, !hasWriteDraft, let profile, profile.engine == .sqlite, let catalog else { return }
+        let targetMode = !sqliteReadWrite
+        let dbName = profile.database
+        work(targetMode ? "正在切换为读写模式" : "正在切换为只读保护") {
+            let replacement = try await catalog.openWorker(for: profile, password: "", sqliteWritableOverride: targetMode)
+            let page = try await replacement.objects()
+            try Task.checkCancellation()
+            let oldBrowse = self.browseWorkers[dbName]
+            let oldQuery = self.queryWorkers.removeValue(forKey: dbName)
+            self.browseWorkers[dbName] = replacement
+            self.branches[dbName] = DatabaseTreeBranch(page)
+            self.sqliteReadWrite = targetMode
+            let updatedProfile = profile.using(sqliteWritable: targetMode)
+            self.profile = updatedProfile
+            try? await catalog.save(updatedProfile, password: nil)
+            self.invalidatePages(in: dbName, resetRules: false)
+            if let document = self.activeDocument, document.database == dbName, case let .table(table) = document.content {
+                try await self.readPage(document.id, database: dbName, table: table)
+            }
+            if let oldBrowse { await oldBrowse.close() }
+            if let oldQuery { await oldQuery.close() }
+            self.notice = WorkbenchLocalization.string(targetMode ? "已解锁 SQLite 读写模式，可直接修改主键表数据或执行写入 SQL。" : "已切回 SQLite 只读保护模式。")
+        }
+    }
+
     private func connect(to database: String) async throws -> JDBCSession {
         guard let profile, let catalog, let password = sessionPassword else { throw JDBCError(WorkbenchLocalization.string("数据库连接已关闭。")) }
         let target = profile.isServer ? profile.using(database: database) : profile
-        return try await catalog.openWorker(for: target, password: password)
+        return try await catalog.openWorker(for: target, password: password,
+                                            sqliteWritableOverride: profile.engine == .sqlite ? sqliteReadWrite : nil)
+    }
+
+    // MARK: - Admin & Batch Extension Hooks
+
+    var canRunAdminOperations: Bool { connected && job == nil && !hasWriteDraft }
+
+    func workerForBrowse(in database: String) -> JDBCSession? {
+        browseWorkers[database]
+    }
+
+    func openDedicatedWorker(for database: String? = nil) async throws -> JDBCSession {
+        guard let profile, let catalog, let password = sessionPassword else {
+            throw JDBCError(localizing: "数据库连接已关闭。")
+        }
+        let target: JDBCProfile
+        if let database, profile.isServer {
+            target = profile.using(database: database)
+        } else {
+            target = profile
+        }
+        return try await catalog.openWorker(
+            for: target,
+            password: password,
+            sqliteWritableOverride: profile.engine == .sqlite ? sqliteReadWrite : nil
+        )
+    }
+
+    func reloadDocumentAfterBatchWrite(documentID: UUID, database: String, message: String) async {
+        notice = message
+        failure = nil
+        invalidatePages(in: database, except: documentID)
+        if let doc = documents.first(where: { $0.id == documentID }), case let .table(table) = doc.content {
+            try? await readPage(documentID, database: database, table: table)
+        }
+    }
+
+    func applyRefreshedCatalogs(names: [String], next: JDBCTreeCursor?, limited: Bool) {
+        let listed = Set(names)
+        let openButUnlisted = databases.filter { branches[$0] != nil && !listed.contains($0) }
+        databases = names + openButUnlisted
+        databaseCursor = next
+        databasesLimited = limited
+    }
+
+    func reloadDatabaseBranchSynchronously(in name: String) async throws {
+        guard let worker = browseWorkers[name] else { return }
+        let retained = branches[name]?.items.count ?? 0
+        invalidateCompletion(in: name)
+        branches[name] = try await refreshBranch(on: worker, retaining: retained)
+        invalidatePages(in: name, resetRules: false)
+        if inspectedDatabase == name { clearInspection() }
+    }
+
+    func closeDocumentsForRelation(_ key: JDBCRelationIdentity, in database: String) {
+        let matchingIDs = Set(documents.compactMap { doc -> UUID? in
+            guard doc.database == database, case let .table(table) = doc.content, table.object == key else { return nil }
+            return doc.id
+        })
+        guard !matchingIDs.isEmpty || (inspectedDatabase == database && object?.identity == key) else { return }
+        if let draft = editDraft, matchingIDs.contains(draft.document) { editDraft = nil }
+        if let draft = rowDraft, matchingIDs.contains(draft.document) { rowDraft = nil }
+        documents.removeAll { matchingIDs.contains($0.id) }
+        if let current = activeDocumentID, matchingIDs.contains(current) {
+            activeDocumentID = documents.last?.id
+        }
+        if inspectedDatabase == database, object?.identity == key {
+            clearInspection()
+        }
     }
 
     private func liveObject(_ key: JDBCRelationIdentity, in database: String) -> JDBCObject? {
@@ -719,11 +870,19 @@ import WorkbenchCore
         branches.removeValue(forKey: name)
         expandedDatabases.remove(name)
         invalidateCompletion(in: name)
-        let removed = Set(documents.filter { $0.database == name }.map(\.id))
+        let removed = Set(documents.filter {
+            if case .users = $0.content { return false }
+            return $0.database == name
+        }.map(\.id))
         if let draft = rowDraft, removed.contains(draft.document) { rowDraft = nil }
         if let draft = editDraft, removed.contains(draft.document) { editDraft = nil }
-        documents.removeAll { $0.database == name }
-        if activeDatabase == name { activeDatabase = nil; activeDocumentID = nil }
+        documents.removeAll { removed.contains($0.id) }
+        if activeDatabase == name {
+            activeDatabase = nil
+            if let current = activeDocumentID, removed.contains(current) {
+                activeDocumentID = documents.last?.id
+            }
+        }
         if inspectedDatabase == name { clearInspection() }
         if let grid { Task { await grid.close() } }
         if let query { Task { await query.close() } }

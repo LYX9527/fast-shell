@@ -7,12 +7,16 @@ import {
   FolderSearch,
   Play,
   RefreshCw,
+  RotateCw,
   Square,
   SquareTerminal,
 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
-import type { DockerContainerItem } from "../../types";
+import type {
+  DockerContainerItem,
+  DockerContainerStatItem,
+} from "../../types";
 import { WorkbenchConfirmAlert } from "../WorkbenchChrome";
 import {
   DockerLogsModal,
@@ -46,10 +50,13 @@ export const DockerInspectorSection: React.FC<DockerInspectorSectionProps> = ({
   const [inspectById, setInspectById] = useState<
     Record<string, ParsedDockerInspect>
   >({});
+  const [statsById, setStatsById] = useState<
+    Record<string, DockerContainerStatItem>
+  >({});
   const [issue, setIssue] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<{
     container: DockerContainerItem;
-    action: "start" | "stop";
+    action: "start" | "stop" | "restart";
   } | null>(null);
   const [logsTarget, setLogsTarget] = useState<DockerContainerItem | null>(null);
 
@@ -62,10 +69,14 @@ export const DockerInspectorSection: React.FC<DockerInspectorSectionProps> = ({
       setSocket(detected);
       setProbed(true);
       if (detected) {
-        const page = await Backend.dockerList(sshSessionId, detected, 0);
+        const [page, stats] = await Promise.all([
+          Backend.dockerList(sshSessionId, detected, 0),
+          Backend.dockerStats(sshSessionId, detected).catch(() => ({})),
+        ]);
         setContainers(page.containers);
         setHasMore(page.hasMore);
         setNextOffset(page.nextOffset);
+        setStatsById(stats || {});
       } else {
         setContainers([]);
         setHasMore(false);
@@ -83,11 +94,22 @@ export const DockerInspectorSection: React.FC<DockerInspectorSectionProps> = ({
     setContainers([]);
     setSelectedId(null);
     setInspectById({});
+    setStatsById({});
     setIssue(null);
     if (isConnectedSsh && sshSessionId) {
       void probeAndLoad();
     }
   }, [isConnectedSsh, sshSessionId]);
+
+  useEffect(() => {
+    if (!isConnectedSsh || !sshSessionId || !socket) return;
+    const timer = window.setInterval(() => {
+      void Backend.dockerStats(sshSessionId, socket)
+        .then((st) => setStatsById(st || {}))
+        .catch(() => {});
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [isConnectedSsh, sshSessionId, socket]);
 
   const handleLoadMore = async () => {
     if (!sshSessionId || !socket || busy || !hasMore) return;
@@ -128,20 +150,28 @@ export const DockerInspectorSection: React.FC<DockerInspectorSectionProps> = ({
 
   const executeContainerAction = async (
     c: DockerContainerItem,
-    action: "start" | "stop"
+    action: "start" | "stop" | "restart"
   ) => {
     if (!sshSessionId || !socket) return;
     setBusy(true);
     try {
       await Backend.dockerAction(sshSessionId, socket, c.id, action);
-      onToast(action === "start" ? t("已启动容器。") : t("已停止容器。"));
-      const [page, rawInspect] = await Promise.all([
+      onToast(
+        action === "start"
+          ? t("已启动容器。")
+          : action === "restart"
+          ? t("docker.restartedToast")
+          : t("已停止容器。")
+      );
+      const [page, rawInspect, stats] = await Promise.all([
         Backend.dockerList(sshSessionId, socket, 0),
         Backend.dockerInspect(sshSessionId, socket, c.id).catch(() => null),
+        Backend.dockerStats(sshSessionId, socket).catch(() => ({})),
       ]);
       setContainers(page.containers);
       setHasMore(page.hasMore);
       setNextOffset(page.nextOffset);
+      setStatsById(stats || {});
       if (rawInspect) {
         setInspectById((prev) => ({
           ...prev,
@@ -232,6 +262,7 @@ export const DockerInspectorSection: React.FC<DockerInspectorSectionProps> = ({
           {containers.map((c) => {
             const expanded = selectedId === c.id;
             const detail = inspectById[c.id];
+            const stat = statsById[c.id] || statsById[c.id.slice(0, 12)] || statsById[c.name];
             const effectiveState = (detail?.state || c.state).toLowerCase();
             const isRunning = effectiveState === "running";
             const canStart =
@@ -295,7 +326,7 @@ export const DockerInspectorSection: React.FC<DockerInspectorSectionProps> = ({
                       >
                         {c.name}
                       </div>
-                      <div style={{ fontSize: 10, marginTop: 2 }}>
+                      <div style={{ fontSize: 10, marginTop: 2, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                         <span
                           style={{
                             color: isRunning
@@ -305,6 +336,11 @@ export const DockerInspectorSection: React.FC<DockerInspectorSectionProps> = ({
                         >
                           ● {c.status || effectiveState}
                         </span>
+                        {isRunning && stat && (
+                          <span className="fs-mono" style={{ color: "var(--fs-accent)" }}>
+                            {`CPU ${stat.cpuPercent} · ${stat.memUsage}`}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </button>
@@ -386,17 +422,30 @@ export const DockerInspectorSection: React.FC<DockerInspectorSectionProps> = ({
                         </button>
                       )}
                       {canStop && (
-                        <button
-                          type="button"
-                          className="fs-btn fs-btn-danger compact"
-                          disabled={busy}
-                          onClick={() =>
-                            setPendingAction({ container: c, action: "stop" })
-                          }
-                        >
-                          <Square size={10} />
-                          <span>{t("停止…")}</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="fs-btn compact"
+                            disabled={busy}
+                            onClick={() =>
+                              setPendingAction({ container: c, action: "restart" })
+                            }
+                          >
+                            <RotateCw size={10} />
+                            <span>{t("docker.restart")}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="fs-btn fs-btn-danger compact"
+                            disabled={busy}
+                            onClick={() =>
+                              setPendingAction({ container: c, action: "stop" })
+                            }
+                          >
+                            <Square size={10} />
+                            <span>{t("停止…")}</span>
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -529,12 +578,18 @@ export const DockerInspectorSection: React.FC<DockerInspectorSectionProps> = ({
               ? `${t("在")}「${hostName}」${t("上启动容器")}「${
                   pendingAction.container.name
                 }」（${pendingAction.container.id.slice(0, 12)}）？`
+              : pendingAction.action === "restart"
+              ? `${hostName} / ${pendingAction.container.name} (${pendingAction.container.id.slice(0, 12)})`
               : `${t("在")}「${hostName}」${t("上停止容器")}「${
                   pendingAction.container.name
                 }」（${pendingAction.container.id.slice(0, 12)}）？`
           }
           confirmLabel={
-            pendingAction.action === "start" ? t("启动") : t("停止")
+            pendingAction.action === "start"
+              ? t("启动")
+              : pendingAction.action === "restart"
+              ? t("docker.restartBtn")
+              : t("停止")
           }
           danger={pendingAction.action === "stop"}
           onCancel={() => setPendingAction(null)}

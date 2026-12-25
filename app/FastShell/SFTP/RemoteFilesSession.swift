@@ -19,6 +19,7 @@ final class RemoteFilesSession {
     var needsRefresh = false
     var needsTransferRefresh = false
     var attemptedHome = false
+    var remoteHomeDirectory: String?
     var lastListPath = ""
     var followsTerminal = false {
         didSet { if !followsTerminal { followedReport = nil } }
@@ -110,20 +111,21 @@ struct RemoteFileBatch {
         let name: String
         let path: String
         let destination: String?
+        var isDirectory = false
     }
     let items: [Item]
     let isCopy: Bool
 }
 
 enum FileWork {
-    case list(String), nextPage, mkdir(String), rename(String, String), remote(RemoteFileBatch)
+    case list(String), nextPage, mkdir(String), rename(String, String), chmod(String, String), remote(RemoteFileBatch)
     case editText(name: String, path: String)
     case locateCompose(DockerComposePath)
 
     var isListing: Bool { switch self { case .list, .nextPage, .locateCompose: true; default: false } }
     var isTextEdit: Bool { if case .editText = self { return true }; return false }
     var changesRemote: Bool {
-        switch self { case .mkdir, .rename: true; default: false }
+        switch self { case .mkdir, .rename, .chmod: true; default: false }
     }
     var transferDisplay: (LocalizedStringResource, Int)? {
         switch self {
@@ -138,9 +140,10 @@ enum FileWork {
         case .nextPage: "正在加载更多条目…"
         case .locateCompose: "正在定位 Compose 配置文件…"
         case .mkdir: "正在新建文件夹…"
-        case .rename: "正在重命名文件…"
+        case .rename: "正在重命名…"
+        case .chmod: "正在修改远端权限…"
         case .editText: "正在读取文件开头，识别文本编码…"
-        case let .remote(batch): batch.isCopy ? "正在复制文件…" : "正在删除文件…"
+        case let .remote(batch): batch.isCopy ? "正在复制文件…" : "正在删除远端条目…"
         }
     }
     var success: LocalizedStringResource? {
@@ -148,7 +151,8 @@ enum FileWork {
         case .list, .nextPage, .remote, .editText: nil
         case .locateCompose: "已在 SFTP 定位 Compose 配置文件。"
         case .mkdir: "文件夹已新建。"
-        case .rename: "文件已重命名。"
+        case .rename: "已重命名。"
+        case .chmod: "权限已更新。"
         }
     }
 }
@@ -237,7 +241,10 @@ enum NameEdit: Identifiable {
     case mkdir, rename(RemoteEntry)
     var id: Int { entry == nil ? 0 : 1 }
     var entry: RemoteEntry? { if case let .rename(entry) = self { entry } else { nil } }
-    var title: LocalizedStringResource { entry == nil ? "新建文件夹" : "重命名文件" }
+    var title: LocalizedStringResource {
+        guard let entry else { return "新建文件夹" }
+        return entry.kind == .folder ? "重命名文件夹" : "重命名文件"
+    }
 }
 
 struct FileFeedback {

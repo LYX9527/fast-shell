@@ -45,6 +45,7 @@ actor KafkaDriverStore {
         installing = true
         defer { installing = false }
         try Task.checkCancellation()
+        await KafkaDaemonPool.shared.shutdown()
         do {
             try await store.installPlugin(.kafka)
         } catch let error as JDBCError {
@@ -58,6 +59,7 @@ actor KafkaDriverStore {
         installing = true
         defer { installing = false }
         try Task.checkCancellation()
+        await KafkaDaemonPool.shared.shutdown()
         do {
             try await store.importPluginArchive(.kafka, from: sourceURL)
         } catch let error as JDBCError {
@@ -68,6 +70,7 @@ actor KafkaDriverStore {
     func uninstall() async throws {
         guard !installing else { throw KafkaClientError("请等待 Kafka 插件安装完成。") }
         guard activeRequests == 0 else { throw KafkaClientError("Kafka 仍有操作正在运行，请等待完成后再卸载。") }
+        await KafkaDaemonPool.shared.shutdown()
         do {
             try await store.removePlugin(.kafka)
         } catch let error as JDBCError {
@@ -75,7 +78,7 @@ actor KafkaDriverStore {
         }
     }
 
-    func withLaunch(_ run: @Sendable (KafkaLaunch) async throws -> [KafkaRow]) async throws -> [KafkaRow] {
+    func withLaunch<T: Sendable>(_ run: @Sendable (KafkaLaunch) async throws -> T) async throws -> T {
         try Task.checkCancellation()
         guard !installing else { throw KafkaClientError("Kafka 插件正在安装。") }
         let launch = try executable()
@@ -109,24 +112,47 @@ struct KafkaClient: Sendable {
         self.drivers = drivers
     }
 
+    func requestDaemonJSON(_ operation: String, paramsData: Data) async throws -> Data {
+        try await drivers.withLaunch { launch in
+            try Task.checkCancellation()
+            return try await KafkaDaemonPool.shared.executeDaemonJSON(
+                executable: launch.executable,
+                operation: operation,
+                connection: connection,
+                password: password,
+                paramsData: paramsData
+            )
+        }
+    }
+
     func request(_ operation: String, _ arguments: [Data] = []) async throws -> [KafkaRow] {
         try await drivers.withLaunch { launch in
             try Task.checkCancellation()
-            let canceled = OSAllocatedUnfairLock(initialState: false)
-            return try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    DispatchQueue.global(qos: .utility).async {
-                        do {
-                            let rows = try KafkaChild.run(launch, operation: operation, connection: connection,
-                                                          password: password, arguments: arguments, canceled: canceled)
-                            continuation.resume(returning: rows)
-                        } catch {
-                            continuation.resume(throwing: error)
+            do {
+                return try await KafkaDaemonPool.shared.execute(
+                    executable: launch.executable,
+                    operation: operation,
+                    connection: connection,
+                    password: password,
+                    arguments: arguments
+                )
+            } catch let err as KafkaClientError where err.isTransportFallbackEligible {
+                let canceled = OSAllocatedUnfairLock(initialState: false)
+                return try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { continuation in
+                        DispatchQueue.global(qos: .utility).async {
+                            do {
+                                let rows = try KafkaChild.run(launch, operation: operation, connection: connection,
+                                                              password: password, arguments: arguments, canceled: canceled)
+                                continuation.resume(returning: rows)
+                            } catch {
+                                continuation.resume(throwing: error)
+                            }
                         }
                     }
+                } onCancel: {
+                    canceled.withLock { $0 = true }
                 }
-            } onCancel: {
-                canceled.withLock { $0 = true }
             }
         }
     }
@@ -136,14 +162,18 @@ struct KafkaLaunch: Sendable {
     let executable: URL
 }
 
-private struct KafkaClientError: LocalizedError {
+struct KafkaClientError: LocalizedError {
     private let message: LocalizedStringResource
+    let isTransportFallbackEligible: Bool
     var errorDescription: String? { WorkbenchLocalization.string(message) }
-    init(_ message: LocalizedStringResource) { self.message = message }
+    init(_ message: LocalizedStringResource, fallbackEligible: Bool = false) {
+        self.message = message
+        self.isTransportFallbackEligible = fallbackEligible
+    }
 
     static let requestLimit = Self("Kafka 请求无效或超过大小上限。")
     static let responseLimit = Self("Kafka 结果超过大小上限。请缩小查询范围；如果这是写入操作，请先刷新确认结果。")
-    static let transport = Self("Kafka 插件进程未正常完成；如果这是写入操作，请先刷新确认结果，不要直接重试。")
+    static let transport = Self("Kafka 插件进程未正常完成；如果这是写入操作，请先刷新确认结果，不要直接重试。", fallbackEligible: true)
     static let timeout = Self("Kafka 操作超时；如果这是写入操作，请先刷新确认结果，不要直接重试。")
 
     static func remote(_ code: Data) -> Self {

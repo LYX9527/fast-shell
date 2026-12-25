@@ -1,7 +1,7 @@
 import React from "react";
 import { createPortal } from "react-dom";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { AlertTriangle, Check, Circle, Search, X } from "lucide-react";
+import { AlertTriangle, Check, Circle, Edit3, RotateCw, Search, X } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type {
   ConnectionProfile,
@@ -285,6 +285,8 @@ export interface TerminalSshChallengeOverlayProps {
   onChangeRememberSecret: (next: boolean) => void;
   onCancelChallenge: () => void;
   onSubmitChallenge: (rememberHost?: boolean) => Promise<void>;
+  onRetryConnect?: () => void;
+  onEditProfile?: () => void;
 }
 
 export const TerminalSshChallengeOverlay: React.FC<
@@ -307,12 +309,47 @@ export const TerminalSshChallengeOverlay: React.FC<
   onChangeRememberSecret,
   onCancelChallenge,
   onSubmitChallenge,
+  onRetryConnect,
+  onEditProfile,
 }) => {
   const { t } = useI18n();
 
-  if (tab.kind !== "ssh" || (shellOpened && challenge === null)) return null;
+  const isRemoteOrDeviceKind =
+    tab.kind === "ssh" ||
+    tab.kind === "mosh" ||
+    tab.kind === "telnet" ||
+    tab.kind === "serial";
+
+  if (!isRemoteOrDeviceKind || (shellOpened && challenge === null)) {
+    return null;
+  }
 
   const currentStep = !challenge ? 0 : challenge.prompt === "hostKey" ? 1 : 2;
+  const protocolBadge =
+    tab.kind === "mosh"
+      ? "MOSH"
+      : tab.kind === "telnet"
+      ? "TELNET"
+      : tab.kind === "serial"
+      ? "SERIAL"
+      : challenge && challenge.hop > 0
+      ? `SSH · Hop ${challenge.hop + 1}`
+      : "SSH";
+  const connectingHeadline =
+    tab.kind === "mosh"
+      ? t("term.connectingMosh")
+      : tab.kind === "telnet"
+      ? t("term.connectingTelnet")
+      : tab.kind === "serial"
+      ? t("term.connectingSerial")
+      : t("正在建立 SSH 连接…");
+  const endpointSummary = profile
+    ? tab.kind === "serial"
+      ? `${profile.filePath} · ${profile.options?.baud || "115200"}`
+      : `${profile.user ? `${profile.user}@` : ""}${profile.host}:${
+          profile.port || (tab.kind === "telnet" ? 23 : 22)
+        }`
+    : null;
 
   return (
     <div
@@ -367,16 +404,12 @@ export const TerminalSshChallengeOverlay: React.FC<
           }}
         >
           <ServerIconBadge
-            preset={profile?.icon || defaultIconForProfile("ssh")}
+            preset={profile?.icon || defaultIconForProfile(tab.kind)}
           />
           <span style={{ fontSize: 12, fontWeight: 500, flex: 1 }}>
             {profile?.name || tab.title}
           </span>
-          <span className="fs-mono">
-            {challenge && challenge.hop > 0
-              ? `SSH · Hop ${challenge.hop + 1}`
-              : "SSH"}
-          </span>
+          <span className="fs-mono">{protocolBadge}</span>
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -387,7 +420,7 @@ export const TerminalSshChallengeOverlay: React.FC<
               ? t("登录 SSH")
               : statusError
               ? t("连接未完成")
-              : t("正在建立 SSH 连接…")}
+              : connectingHeadline}
           </div>
           {challenge?.hostLabel ? (
             <div
@@ -397,12 +430,12 @@ export const TerminalSshChallengeOverlay: React.FC<
               {challenge.hostLabel}
             </div>
           ) : (
-            profile && (
+            endpointSummary && (
               <div
                 className="fs-mono"
                 style={{ fontSize: 11, color: "var(--fs-muted)" }}
               >
-                {profile.user}@{profile.host}:{profile.port || 22}
+                {endpointSummary}
               </div>
             )
           )}
@@ -410,37 +443,73 @@ export const TerminalSshChallengeOverlay: React.FC<
 
         {!challenge && !statusError && <div className="fs-activity-line" />}
 
-        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          {[t("建立通道"), t("核对主机"), t("登录终端")].map(
-            (stepLabel, idx) => {
-              const done = idx < currentStep;
-              const active = idx === currentStep;
-              return (
-                <span
-                  key={stepLabel}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    fontSize: 10.5,
-                    fontWeight: active ? 600 : 400,
-                    color: done
-                      ? "var(--fs-good)"
-                      : active
-                      ? "var(--fs-ink)"
-                      : "var(--fs-dim)",
-                  }}
-                >
-                  {done ? <Check size={11} /> : <Circle size={9} />}
-                  <span>{stepLabel}</span>
-                </span>
-              );
-            }
-          )}
-        </div>
+        {tab.kind === "ssh" && (
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            {[t("建立通道"), t("核对主机"), t("登录终端")].map(
+              (stepLabel, idx) => {
+                const done = idx < currentStep;
+                const active = idx === currentStep;
+                return (
+                  <span
+                    key={stepLabel}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      fontSize: 10.5,
+                      fontWeight: active ? 600 : 400,
+                      color: done
+                        ? "var(--fs-good)"
+                        : active
+                        ? "var(--fs-ink)"
+                        : "var(--fs-dim)",
+                    }}
+                  >
+                    {done ? <Check size={11} /> : <Circle size={9} />}
+                    <span>{stepLabel}</span>
+                  </span>
+                );
+              }
+            )}
+          </div>
+        )}
 
         {statusError && (
-          <div style={{ color: "var(--fs-warning)" }}>{statusError}</div>
+          <div
+            style={{
+              padding: "8px 10px",
+              borderRadius: 6,
+              background: "var(--fs-field)",
+              border: "1px solid var(--fs-track)",
+              color: "var(--fs-warning)",
+              lineHeight: 1.45,
+              wordBreak: "break-word",
+              userSelect: "text",
+            }}
+          >
+            {statusError.replace(/^Error:\s*/i, "")}
+          </div>
+        )}
+
+        {statusError && !challenge && (onRetryConnect || onEditProfile) && (
+          <ChallengeActionRow>
+            {onEditProfile && (
+              <button type="button" className="fs-btn" onClick={onEditProfile}>
+                <Edit3 size={12} />
+                <span>{t("wb.editConnection")}</span>
+              </button>
+            )}
+            {onRetryConnect && (
+              <button
+                type="button"
+                className="fs-btn fs-btn-primary"
+                onClick={onRetryConnect}
+              >
+                <RotateCw size={12} />
+                <span>{t("term.retryConnect")}</span>
+              </button>
+            )}
+          </ChallengeActionRow>
         )}
 
         {challenge?.prompt === "hostKey" && (

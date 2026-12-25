@@ -16,6 +16,7 @@ export interface RdpEmbeddedCanvasHandle {
   paintFrame: (patch: DesktopFramePatch) => void;
   clear: () => void;
   focus: () => void;
+  capturePngDataUrl: () => string | null;
 }
 
 export interface RdpEmbeddedCanvasProps {
@@ -247,6 +248,15 @@ export const RdpEmbeddedCanvas = forwardRef<
       if (!canvas) return;
       const ctx = canvas.getContext("2d");
       ctx?.clearRect(0, 0, canvas.width, canvas.height);
+    },
+    capturePngDataUrl: () => {
+      const canvas = canvasRef.current;
+      if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+      try {
+        return canvas.toDataURL("image/png");
+      } catch {
+        return null;
+      }
     },
     focus: () => {
       canvasRef.current?.focus();

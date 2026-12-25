@@ -16,6 +16,7 @@ import type {
   TransferJobItem,
   WorkspaceTab,
 } from "../../types";
+import { WorkbenchConfirmAlert } from "../WorkbenchChrome";
 import {
   createRemoteEditorTabDoc,
   type RemoteEditorTabDoc,
@@ -121,6 +122,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
   );
   const [fwdIpv6, setFwdIpv6] = useState<"127.0.0.1" | "::1">("127.0.0.1");
   const [fwdLocalPort, setFwdLocalPort] = useState("");
+  const [fwdTargetHost, setFwdTargetHost] = useState("127.0.0.1");
   const [fwdRemotePort, setFwdRemotePort] = useState("");
   const [fwdTemplateName, setFwdTemplateName] = useState("");
   const [fwdErr, setFwdErr] = useState<string | null>(null);
@@ -143,6 +145,17 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
     null
   );
   const [expandedSftp, setExpandedSftp] = useState(false);
+  const [pendingOverwrite, setPendingOverwrite] = useState<{
+    conflicts: string[];
+    proceed: () => void;
+  } | null>(null);
+
+  const isSshScope = Boolean(
+    previewedProfile
+      ? previewedProfile.kind === "ssh"
+      : !activeTab || activeTab.kind === "ssh"
+  );
+  const effectiveShowSftp = showSftp && isSshScope;
 
   useEffect(() => {
     setRevealedSecret(null);
@@ -230,7 +243,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
     : hostName;
   const profileId = activeProfile?.id || "";
 
-  const enqueueUploadEntries = (entries: SftpEntry[]) => {
+  const enqueueUploadEntriesNow = (entries: SftpEntry[], overwrite = false) => {
     if (!sshSessionId || !remoteDir) return;
     const targetRemoteDir = remoteDir.canonicalPath;
     let enqueued = 0;
@@ -250,6 +263,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
         isDirectory: entry.kind === "dir",
         direction: "upload",
         sizeBytes: entry.size ?? undefined,
+        overwrite,
         onComplete: () => {
           void loadRemotePath(targetRemoteDir);
         },
@@ -260,6 +274,25 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
     } else if (enqueued > 0) {
       onToast(`${t("已加入上传队列")} (${enqueued})`);
     }
+  };
+
+  const enqueueUploadEntries = (entries: SftpEntry[]) => {
+    if (!sshSessionId || !remoteDir) return;
+    const valid = entries.filter(
+      (e) => e.kind === "file" || e.kind === "dir"
+    );
+    const existingNames = new Set(remoteDir.entries.map((e) => e.name));
+    const conflicts = valid
+      .filter((e) => existingNames.has(e.name))
+      .map((e) => e.name);
+    if (conflicts.length > 0) {
+      setPendingOverwrite({
+        conflicts,
+        proceed: () => enqueueUploadEntriesNow(entries, true),
+      });
+      return;
+    }
+    enqueueUploadEntriesNow(entries);
   };
 
   const handleUploadPicker = async () => {
@@ -295,7 +328,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
     });
   };
 
-  const enqueueDownloadEntriesToLocalDir = (
+  const enqueueDownloadEntriesToLocalDirNow = (
     entries: SftpEntry[],
     targetLocalDir: string
   ) => {
@@ -330,6 +363,31 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
     if (count > 0) {
       onToast(`${t("已加入下载队列")} (${count})`);
     }
+  };
+
+  const enqueueDownloadEntriesToLocalDir = (
+    entries: SftpEntry[],
+    targetLocalDir: string
+  ) => {
+    if (!sshSessionId || !targetLocalDir) return;
+    if (localDir && localDir.canonicalPath === targetLocalDir) {
+      const existingNames = new Set(localDir.entries.map((e) => e.name));
+      const conflicts = entries
+        .filter(
+          (e) =>
+            (e.kind === "file" || e.kind === "dir") && existingNames.has(e.name)
+        )
+        .map((e) => e.name);
+      if (conflicts.length > 0) {
+        setPendingOverwrite({
+          conflicts,
+          proceed: () =>
+            enqueueDownloadEntriesToLocalDirNow(entries, targetLocalDir),
+        });
+        return;
+      }
+    }
+    enqueueDownloadEntriesToLocalDirNow(entries, targetLocalDir);
   };
 
   const handleBatchDownloadPicker = async (entries: SftpEntry[]) => {
@@ -433,7 +491,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
           activeProfile={activeProfile}
           previewedProfile={previewedProfile}
           groups={groups}
-          showSftp={showSftp}
+          showSftp={effectiveShowSftp}
           toolsRatio={toolsRatio}
           topTab={topTab}
           onChangeTopTab={setTopTab}
@@ -459,12 +517,14 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
           }
           onOpenNewForwardModal={() => {
             setFwdErr(null);
+            setFwdTargetHost("127.0.0.1");
             setShowForwardModal(true);
           }}
           onFillForwardTemplate={(tpl) => {
             setFwdKind("local");
             setFwdIpv6(tpl.ipv6 ? "::1" : "127.0.0.1");
             setFwdLocalPort(tpl.localPort);
+            setFwdTargetHost(tpl.targetHost || (tpl.ipv6 ? "::1" : "127.0.0.1"));
             setFwdRemotePort(tpl.remotePort);
             setFwdTemplateName(tpl.name);
             setShowForwardModal(true);
@@ -481,7 +541,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
         />
       )}
 
-      {showTools && showSftp && (
+      {showTools && effectiveShowSftp && (
         <div
           className="fs-row-divider"
           onDoubleClick={() => setToolsRatio(isConnectedSsh ? 0.64 : 0.5)}
@@ -505,7 +565,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
         />
       )}
 
-      {showSftp && (
+      {effectiveShowSftp && (
         <TerminalSftpBrowserPanel
           isConnectedSsh={isConnectedSsh}
           sshSessionId={sshSessionId}
@@ -547,6 +607,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
           nameEditModal ||
             goToPathModal ||
             confirmDeleteEntries ||
+            pendingOverwrite ||
             editorDocs.length > 0
         )}
         sshSessionId={sshSessionId}
@@ -607,6 +668,8 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
         onChangeFwdIpv6={setFwdIpv6}
         fwdLocalPort={fwdLocalPort}
         onChangeFwdLocalPort={setFwdLocalPort}
+        fwdTargetHost={fwdTargetHost}
+        onChangeFwdTargetHost={setFwdTargetHost}
         fwdRemotePort={fwdRemotePort}
         onChangeFwdRemotePort={setFwdRemotePort}
         fwdTemplateName={fwdTemplateName}
@@ -632,6 +695,28 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
         onLoadRemotePath={(p) => loadRemotePath(p)}
         onToast={onToast}
       />
+      {pendingOverwrite && (
+        <WorkbenchConfirmAlert
+          title={t("sftp.overwriteConfirmTitle")}
+          message={
+            pendingOverwrite.conflicts.length === 1
+              ? t("sftp.overwriteConfirmSingle", pendingOverwrite.conflicts[0])
+              : t(
+                  "sftp.overwriteConfirmMulti",
+                  pendingOverwrite.conflicts[0],
+                  pendingOverwrite.conflicts.length
+                )
+          }
+          confirmLabel={t("sftp.overwriteConfirmBtn")}
+          danger
+          onCancel={() => setPendingOverwrite(null)}
+          onConfirm={() => {
+            const fn = pendingOverwrite.proceed;
+            setPendingOverwrite(null);
+            fn();
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -15,10 +15,20 @@ public struct HTTPOperation: ConnectorOperation {
     // May include resolved authentication headers. Never persist or log this request.
     let urlRequest: URLRequest
     let followsRedirects: Bool
+    let tunnelLocalPort: UInt16?
+    let insecureSkipTLSVerify: Bool
+    let customCAPEM: String?
     public var effect: ConnectorOperationEffect { .unknown }
 
-    public init(urlRequest: URLRequest, followsRedirects: Bool) {
-        (self.urlRequest, self.followsRedirects) = (urlRequest, followsRedirects)
+    public init(urlRequest: URLRequest, followsRedirects: Bool,
+                tunnelLocalPort: UInt16? = nil,
+                insecureSkipTLSVerify: Bool = false,
+                customCAPEM: String? = nil) {
+        self.urlRequest = urlRequest
+        self.followsRedirects = followsRedirects
+        self.tunnelLocalPort = tunnelLocalPort
+        self.insecureSkipTLSVerify = insecureSkipTLSVerify
+        self.customCAPEM = customCAPEM
     }
 }
 

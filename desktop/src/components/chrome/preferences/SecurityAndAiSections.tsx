@@ -32,6 +32,32 @@ import {
 
 export { ConfigurationSettingsSection };
 
+function isLocalAiEndpoint(provider: string, endpoint: string): boolean {
+  if (provider === "ollama") return true;
+  const trimmed = endpoint.trim().toLowerCase();
+  if (!trimmed) return false;
+  try {
+    const u = new URL(trimmed);
+    const h = u.hostname.replace(/^\[|\]$/g, "");
+    return (
+      h === "localhost" ||
+      h === "127.0.0.1" ||
+      h === "::1" ||
+      h === "0.0.0.0" ||
+      h.endsWith(".local") ||
+      /^192\.168\.\d+\.\d+$/.test(h) ||
+      /^10\.\d+\.\d+\.\d+$/.test(h) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(h)
+    );
+  } catch {
+    return (
+      trimmed.includes("localhost") ||
+      trimmed.includes("127.0.0.1") ||
+      trimmed.includes("[::1]")
+    );
+  }
+}
+
 export const AiSettingsSection: React.FC<{
   draft: WorkbenchSettings;
   setDraft: React.Dispatch<React.SetStateAction<WorkbenchSettings>>;
@@ -113,6 +139,7 @@ export const AiSettingsSection: React.FC<{
     const nextSettings: WorkbenchSettings = {
       ...draft,
       aiProfilesJson: serializeAiProfilesStore(nextStore),
+      aiProvider: pref?.provider || draft.aiProvider,
       aiEndpoint: pref?.endpoint || draft.aiEndpoint,
       aiModel: pref?.model || draft.aiModel,
     };
@@ -156,7 +183,6 @@ export const AiSettingsSection: React.FC<{
       );
       if (fromVault) return fromVault;
     }
-    if (prof.provider === "ollama") return "ollama";
     return "";
   };
 
@@ -187,8 +213,14 @@ export const AiSettingsSection: React.FC<{
         : [...store.profiles, finalized];
       const nextPreferred = store.preferredId ?? finalized.id;
       const isPreferred = nextPreferred === finalized.id;
+      const isLocal = isLocalAiEndpoint(
+        editDraft.provider,
+        editDraft.endpoint
+      );
       const keyForGlobal = isPreferred
-        ? trimmedKey || savedKeyByProfile[finalized.id] || undefined
+        ? trimmedKey ||
+          savedKeyByProfile[finalized.id] ||
+          (isLocal ? "" : undefined)
         : undefined;
 
       await persistStore(
@@ -209,9 +241,10 @@ export const AiSettingsSection: React.FC<{
 
   const handleSetDefault = async (prof: AiServiceProfile) => {
     const key = await resolveEffectiveKey(prof);
+    const isLocal = isLocalAiEndpoint(prof.provider, prof.endpoint);
     await persistStore(
       { ...store, preferredId: prof.id },
-      key && key !== "ollama" ? key : undefined
+      key ? key : isLocal ? "" : undefined
     );
     setFeedback({
       ok: true,
@@ -251,10 +284,14 @@ export const AiSettingsSection: React.FC<{
     setFeedback(null);
     try {
       const key = await resolveEffectiveKey(editDraft);
+      const isLocal = isLocalAiEndpoint(
+        editDraft.provider,
+        editDraft.endpoint
+      );
       const list = await Backend.aiFetchModels(
         editDraft.provider,
         editDraft.endpoint,
-        key || undefined
+        key ? key : isLocal ? "" : undefined
       );
       const nextModel =
         editDraft.model && list.includes(editDraft.model)
@@ -288,10 +325,14 @@ export const AiSettingsSection: React.FC<{
     setFeedback(null);
     try {
       const key = await resolveEffectiveKey(editDraft);
+      const isLocal = isLocalAiEndpoint(
+        editDraft.provider,
+        editDraft.endpoint
+      );
       const latencyMs = await Backend.aiProbeService(
         editDraft.provider,
         editDraft.endpoint,
-        key || undefined
+        key ? key : isLocal ? "" : undefined
       );
       setFeedback({ ok: true, text: `${t("连接成功")} · ${latencyMs} ms` });
     } catch (e) {
@@ -612,8 +653,11 @@ export const AiSettingsSection: React.FC<{
                   placeholder={
                     savedKeyByProfile[editDraft.id]
                       ? t("已存入系统凭据库；留空继续使用")
-                      : editDraft.provider === "ollama"
-                      ? t("本地 Ollama 可留空")
+                      : isLocalAiEndpoint(
+                          editDraft.provider,
+                          editDraft.endpoint
+                        )
+                      ? t("ai.localKeyOptional")
                       : t("输入 API 密钥")
                   }
                   value={apiKeyInput}

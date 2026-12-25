@@ -1,16 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   AlertCircle,
+  Camera,
   ExternalLink,
+  FolderOpen,
   Lock,
   LockOpen,
   Monitor,
   ShieldAlert,
+  Upload,
 } from "lucide-react";
 import { Backend, callBackend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile, RemoteDesktopEventPayload } from "../../types";
+import { WorkbenchDropdown } from "../common/WorkbenchControls";
+import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
 import { WorkbenchCheckbox } from "../WorkbenchChrome";
 import {
   type CertChallengeInfo,
@@ -55,6 +61,7 @@ export const RemoteDesktopPane: React.FC<{
   const isVnc = profile.kind === "vnc";
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const canvasHandleRef = useRef<RdpEmbeddedCanvasHandle | null>(null);
   const activeSessionRef = useRef<number | null>(null);
   const connectingFlagRef = useRef<boolean>(false);
@@ -77,7 +84,23 @@ export const RemoteDesktopPane: React.FC<{
   );
   const [liveStats, setLiveStats] = useState<LiveStatsDisplay | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fitWindow, setFitWindow] = useState(true);
+  const [presetRes, setPresetRes] = useState<string>("fit");
+  const [receivedFilesDir, setReceivedFilesDir] = useState<string | null>(null);
   const [showClipboardPopover, setShowClipboardPopover] = useState(false);
+
+  useEffect(() => {
+    let unlistenFiles: (() => void) | null = null;
+    void Backend.onRdpFilesReceived((ev) => {
+      if (ev.dirPath) {
+        setReceivedFilesDir(ev.dirPath);
+        onStatusMessage(t("rdp.filesReceivedToast"));
+      }
+    }).then((u) => {
+      unlistenFiles = u;
+    });
+    return () => unlistenFiles?.();
+  }, [onStatusMessage, t]);
 
   useEffect(() => {
     void Backend.getProfileSecret(profile.id, "password")
@@ -272,6 +295,18 @@ export const RemoteDesktopPane: React.FC<{
         );
         activeSessionRef.current = sid;
         setSessionId(sid);
+        if (presetRes !== "fit") {
+          const [wStr, hStr] = presetRes.split("x");
+          setFitWindow(false);
+          void Backend.rdpResize(
+            sid,
+            Number(wStr) || 1920,
+            Number(hStr) || 1080,
+            100
+          ).catch(() => {});
+        } else {
+          setFitWindow(true);
+        }
       }
     } catch (err) {
       activeSessionRef.current = null;
@@ -358,6 +393,39 @@ export const RemoteDesktopPane: React.FC<{
   }, [phase, isVnc, t]);
 
   const isConnectedActive = sessionId !== null && phase === "connected";
+
+  useEffect(() => {
+    if (isVnc || !fitWindow || !isConnectedActive || sessionId === null) return;
+    const el = stageBoxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let timer: number | null = null;
+    let lastW = 0;
+    let lastH = 0;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width < 320 || rect.height < 240) return;
+      const evenW = Math.max(
+        640,
+        Math.min(4096, Math.floor(rect.width / 2) * 2)
+      );
+      const evenH = Math.max(
+        480,
+        Math.min(2560, Math.floor(rect.height / 2) * 2)
+      );
+      if (Math.abs(evenW - lastW) < 8 && Math.abs(evenH - lastH) < 8) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        lastW = evenW;
+        lastH = evenH;
+        void Backend.rdpResize(sessionId, evenW, evenH, 100).catch(() => {});
+      }, 350);
+    });
+    ro.observe(el);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, [isVnc, fitWindow, isConnectedActive, sessionId]);
   const isConnectingInProgress =
     phase === "connecting" ||
     phase === "negotiating" ||
@@ -389,6 +457,14 @@ export const RemoteDesktopPane: React.FC<{
         isConnectingInProgress={isConnectingInProgress}
         liveStats={liveStats}
         isFullscreen={isFullscreen}
+        fitWindow={fitWindow}
+        onToggleFitWindow={() => setFitWindow((v) => !v)}
+        onSelectPresetResolution={(w, h) => {
+          setFitWindow(false);
+          if (sessionId !== null && !isVnc) {
+            void Backend.rdpResize(sessionId, w, h, 100).catch(() => {});
+          }
+        }}
         showClipboardPopover={showClipboardPopover}
         onToggleClipboardPopover={() => setShowClipboardPopover((v) => !v)}
         onCloseClipboardPopover={() => setShowClipboardPopover(false)}
@@ -422,14 +498,102 @@ export const RemoteDesktopPane: React.FC<{
         </div>
       )}
 
+      {isConnectedActive && !isVnc && sessionId !== null && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "4px 10px",
+            background: "var(--fs-listing)",
+            borderBottom: "1px solid var(--fs-track)",
+            fontSize: 11,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <button
+              type="button"
+              className="fs-btn compact"
+              onClick={async () => {
+                const picked = await openFileDialog({ multiple: true });
+                const paths = Array.isArray(picked)
+                  ? picked
+                  : typeof picked === "string"
+                  ? [picked]
+                  : [];
+                if (paths.length === 0) return;
+                try {
+                  await Backend.rdpClipboardSendFiles(sessionId, paths, true);
+                  onStatusMessage(`${t("rdp.sendFilesBtn")} (${paths.length})`);
+                } catch (e) {
+                  onStatusMessage(String(e));
+                }
+              }}
+            >
+              <Upload size={11} />
+              <span>{t("rdp.sendFilesBtn")}</span>
+            </button>
+            <button
+              type="button"
+              className="fs-btn compact"
+              onClick={() => {
+                const png = canvasHandleRef.current?.capturePngDataUrl();
+                if (!png) return;
+                pinIncidentEvidence({
+                  kind: "rdpScreenshot",
+                  title: `RDP Screenshot · ${profile.name}`,
+                  sourceLabel: `${profile.host}:${profile.port || 3389}`,
+                  content: `Remote Desktop frame captured from ${profile.name}`,
+                  imageDataUrl: png,
+                });
+                onStatusMessage(t("inc.pinnedToast", profile.name));
+              }}
+            >
+              <Camera size={11} color="var(--fs-copper, #F39C75)" />
+              <span>{t("rdp.pinScreenshot")}</span>
+            </button>
+          </div>
+
+          {receivedFilesDir && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span style={{ color: "var(--fs-good)" }}>
+                {t("rdp.filesReceivedToast")}
+              </span>
+              <button
+                type="button"
+                className="fs-btn fs-btn-primary compact"
+                onClick={() =>
+                  void Backend.revealPathInExplorer(receivedFilesDir)
+                }
+              >
+                <FolderOpen size={11} />
+                <span>{t("rdp.openFolderBtn")}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {isConnectedActive && sessionId !== null ? (
-        <RdpEmbeddedCanvas
-          ref={canvasHandleRef}
-          protocol={isVnc ? "vnc" : "rdp"}
-          sessionId={sessionId}
-          hasFrame={hasFrame}
-          waitingLabel={t("等待远程画面…")}
-        />
+        <div
+          ref={stageBoxRef}
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            flex: 1,
+            minHeight: 0,
+            minWidth: 0,
+          }}
+        >
+          <RdpEmbeddedCanvas
+            ref={canvasHandleRef}
+            protocol={isVnc ? "vnc" : "rdp"}
+            sessionId={sessionId}
+            hasFrame={hasFrame}
+            waitingLabel={t("等待远程画面…")}
+          />
+        </div>
       ) : (
         <div
           style={{
@@ -498,6 +662,21 @@ export const RemoteDesktopPane: React.FC<{
               </div>
             ) : (
               <>
+                {!isVnc && (
+                  <WorkbenchDropdown
+                    width={220}
+                    value={presetRes}
+                    onChange={setPresetRes}
+                    choices={[
+                      { value: "fit", label: "Auto Fit Window (DisplayControl)" },
+                      { value: "1920x1080", label: "1920 × 1080 (Full HD)" },
+                      { value: "2560x1440", label: "2560 × 1440 (2K QHD)" },
+                      { value: "1600x900", label: "1600 × 900" },
+                      { value: "1366x768", label: "1366 × 768" },
+                    ]}
+                  />
+                )}
+
                 <input
                   type="password"
                   className="fs-input"

@@ -3,12 +3,13 @@ import SwiftUI
 
 final class SFTPTextWindow: NSWindow {
     private var onSave: (() -> Void)?
+    private var onFind: (() -> Void)?
     private var onPage: ((Int) -> Void)?
     weak var textInput: NSTextView?
     private var setInitialFocus = false
 
     init(editor: SFTPTextEditor) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 740, height: 520),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 780, height: 540),
                    styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         configureEditorWindowChrome(self)
         contentMinSize = NSSize(width: 540, height: 320)
@@ -16,6 +17,7 @@ final class SFTPTextWindow: NSWindow {
         tabbingMode = .disallowed
         delegate = editor
         onSave = { [weak editor] in editor?.save() }
+        onFind = { [weak editor] in editor?.toggleFindBar() }
         onPage = { [weak editor] offset in
             guard let editor else { return }
             editor.goToPage(editor.pageIndex + offset)
@@ -59,6 +61,11 @@ final class SFTPTextWindow: NSWindow {
             if !event.isARepeat { onSave?() }
             return true
         }
+        if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "f" {
+            if !event.isARepeat { onFind?() }
+            return true
+        }
         if event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.command, .option],
            event.keyCode == 126 || event.keyCode == 125 {
             if !event.isARepeat { onPage?(event.keyCode == 126 ? -1 : 1) }
@@ -93,10 +100,19 @@ private struct SFTPTextEditorView: View {
                     .padding(.horizontal, 7).padding(.vertical, 4)
                     .background(PanelPalette.selected, in: RoundedRectangle(cornerRadius: 4))
                     .fixedSize().accessibilityLabel("文件类型：\(editor.syntax.label)")
+                WorkbenchAction("查找替换", compact: true) { editor.toggleFindBar() }
+                    .help("⌘F · 查找与替换")
+                WorkbenchAction("对比变更", compact: true) { editor.showingDiffPreview = true }
+                    .disabled(editor.busy)
+                    .help("保存前查看与远端基线的 Unified Diff 差异")
                 WorkbenchAction(saveTitle, primary: true) { editor.save() }
                     .disabled(editor.busy).help("⌘S · 保存到原远端路径")
             }.padding(.horizontal, 16).padding(.vertical, 11)
             Rectangle().fill(PanelPalette.track).frame(height: 1).accessibilityHidden(true)
+            if editor.showingFindBar {
+                SFTPEditorFindReplaceBar(editor: editor)
+                Rectangle().fill(PanelPalette.track).frame(height: 1).accessibilityHidden(true)
+            }
             SFTPPlainTextInput(editor: editor)
             Rectangle().fill(PanelPalette.track).frame(height: 1).accessibilityHidden(true)
             if editor.pageCount > 1 {
@@ -131,6 +147,14 @@ private struct SFTPTextEditorView: View {
             .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
             .padding(.horizontal, 14).padding(.vertical, 8)
         }.background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+        .sheet(isPresented: $editor.showingDiffPreview) {
+            SFTPPreSaveDiffSheet(
+                path: editor.path,
+                originalText: editor.originalPageBaselineText,
+                currentText: editor.currentBufferText,
+                onConfirmSave: { editor.save() }
+            )
+        }
     }
 
     private var pageControls: some View {
@@ -260,7 +284,7 @@ final class SFTPCodeTextView: NSTextView {
 @MainActor
 private final class SFTPTextDecoration: NSObject, NSTextViewDelegate {
     // The limit applies only to one editing buffer, not the file or its saved result.
-    private static let maximumSegmentUTF16 = 256 * 1024
+    private static let maximumSegmentUTF16 = 4 * 1024 * 1024
 
     private weak var editor: SFTPTextEditor?
     private weak var text: NSTextView?

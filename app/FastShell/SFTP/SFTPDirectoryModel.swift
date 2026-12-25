@@ -32,7 +32,7 @@ struct RemoteDirectory {
         var names = Set<[UInt8]>()
         for row in lines {
             let fields = row.split(separator: 9, omittingEmptySubsequences: false)
-            guard (3...5).contains(fields.count),
+            guard (3...6).contains(fields.count),
                   let kind = RemoteEntry.Kind(rawValue: String(decoding: fields[0], as: UTF8.self)),
                   let nameBytes = fields.last, let name = String(bytes: nameBytes, encoding: .utf8), RemoteEntry.isSafeName(name),
                   names.insert(Array(nameBytes)).inserted else {
@@ -42,12 +42,20 @@ struct RemoteDirectory {
             let size = UInt64(rawSize)
             guard rawSize == "-" || size != nil else { throw PanelProblem(WorkbenchLocalization.string("目录条目的文件大小无效。")) }
             let rawModified = fields.count >= 4 ? String(decoding: fields[2], as: UTF8.self) : "-"
-            let rawOwner = fields.count == 5 ? String(decoding: fields[3], as: UTF8.self) : "-"
+            let rawOwner = fields.count >= 5 ? String(decoding: fields[3], as: UTF8.self) : "-"
+            let rawMode = fields.count == 6 ? String(decoding: fields[4], as: UTF8.self) : "-"
             let seconds = UInt32(rawModified), uid = UInt32(rawOwner)
             guard rawModified == "-" || seconds != nil else { throw PanelProblem(WorkbenchLocalization.string("目录条目的修改时间无效。")) }
             guard rawOwner == "-" || uid != nil else { throw PanelProblem(WorkbenchLocalization.string("目录条目的属主 UID 无效。")) }
+            let modeOctal: String? = if rawMode == "-" {
+                nil
+            } else if let norm = SFTPPermissions.normalizedOctal(rawMode) {
+                norm
+            } else {
+                throw PanelProblem(WorkbenchLocalization.string("目录条目的权限模式无效。"))
+            }
             let modified = seconds.map { Date(timeIntervalSince1970: TimeInterval($0)) }
-            entries.append(RemoteEntry(name: name, kind: kind, size: size, modified: modified, ownerUID: uid))
+            entries.append(RemoteEntry(name: name, kind: kind, size: size, modified: modified, ownerUID: uid, modeOctal: modeOctal))
         }
         self.init(path: path, entries: entries, cursor: cursor, encodedBytes: bytes.count)
     }
@@ -103,15 +111,22 @@ struct RemoteEntry: Identifiable {
     let size: UInt64?
     let modified: Date?
     let ownerUID: UInt32?
+    var modeOctal: String? = nil
 
     var isHidden: Bool { name.utf8.first == 46 }
     var ownerText: String? { ownerUID.map { "UID \($0)" } }
+    var permissionsText: String? { modeOctal.flatMap(SFTPPermissions.display(fromOctal:)) }
+    var shortPermissionsText: String? { modeOctal.flatMap(SFTPPermissions.symbolic(fromOctal:)) }
 
     var metadataDescription: String {
         let time = modified?.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits)
             .hour().minute().second().timeZone(.specificName(.short)))
         let unavailable = WorkbenchLocalization.string("未提供")
-        return WorkbenchLocalization.string("修改时间：\(time ?? unavailable)\n属主：\(ownerText ?? unavailable)")
+        let base = WorkbenchLocalization.string("修改时间：\(time ?? unavailable)\n属主：\(ownerText ?? unavailable)")
+        if let perm = permissionsText {
+            return base + "\n" + WorkbenchLocalization.string("权限：\(perm)")
+        }
+        return base
     }
 
     var fileAttributes: String {

@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ChevronDown, Pencil, Plus, Trash2 } from "lucide-react";
+import { base64ToUint8Array } from "../../api";
 import { useI18n } from "../../i18n";
 import {
   WorkbenchConfirmAlert,
   WorkbenchDropdown,
   WorkbenchMenuButton,
 } from "../WorkbenchChrome";
+import { RedisKeyTreeBrowser } from "./RedisKeyTreeBrowser";
 import { RedisValueDetailViewer } from "./RedisValueDetailViewer";
 import type {
   RedisEditActionKind,
@@ -14,6 +16,7 @@ import type {
 } from "./ServicePageHeader";
 
 export interface RedisKeyBrowserAndInspectorProps {
+  tabId?: string;
   sessionId: number;
   dbIndex: string;
   showDbInput: boolean;
@@ -29,7 +32,12 @@ export interface RedisKeyBrowserAndInspectorProps {
   nextCursor: string;
   keys: RedisKeySummary[];
   selectedKey: RedisKeyDetail | null;
-  scanKeys: (sid: number, matchPattern: string, cursor?: string) => Promise<void>;
+  scanKeys: (
+    sid: number,
+    matchPattern: string,
+    cursor?: string,
+    append?: boolean
+  ) => Promise<void>;
   inspectKey: (
     sid: number,
     key: string,
@@ -52,6 +60,7 @@ export interface RedisKeyBrowserAndInspectorProps {
 export const RedisKeyBrowserAndInspector: React.FC<
   RedisKeyBrowserAndInspectorProps
 > = ({
+  tabId,
   sessionId,
   dbIndex,
   showDbInput,
@@ -227,72 +236,25 @@ export const RedisKeyBrowserAndInspector: React.FC<
             {nextCursor !== "0" && (
               <button
                 className="fs-btn compact"
-                onClick={() => void scanKeys(sessionId, pattern, nextCursor)}
+                onClick={() => void scanKeys(sessionId, pattern, nextCursor, false)}
               >
                 {t("下一批")}
               </button>
             )}
           </div>
 
-          <div
-            className="fs-mono"
-            style={{ fontSize: 11, color: "var(--fs-muted)" }}
-          >
-            {nextCursor === "0"
-              ? `${keys.length} ${t("个键")} · ${t("游标归零")}`
-              : `${keys.length} ${t("个键")} · ${t("游标")} ${nextCursor}`}
-          </div>
-
-          <div
-            style={{
-              maxHeight: 320,
-              overflowY: "auto",
-              padding: 4,
-              borderRadius: 5,
-              background: "var(--fs-listing)",
-            }}
-          >
-            {keys.length === 0 ? (
-              <div
-                style={{ padding: 6, fontSize: 11, color: "var(--fs-muted)" }}
-              >
-                {t("本批没有匹配键。")}
-              </div>
-            ) : (
-              keys.map((k) => (
-                <div
-                  key={k.key}
-                  className={`fs-tree-row ${
-                    selectedKey?.key === k.key ? "selected" : ""
-                  }`}
-                  onClick={() => void inspectKey(sessionId, k.key)}
-                >
-                  <span
-                    className="fs-mono"
-                    style={{
-                      fontSize: 9.5,
-                      color: "var(--fs-accent)",
-                      textTransform: "uppercase",
-                      width: 48,
-                    }}
-                  >
-                    {k.keyType}
-                  </span>
-                  <span
-                    className="fs-mono"
-                    style={{
-                      flex: 1,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {k.key}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
+          <RedisKeyTreeBrowser
+            sessionId={sessionId}
+            keys={keys}
+            selectedKeyName={selectedKey?.key}
+            nextCursor={nextCursor}
+            onSelectKey={(key) => void inspectKey(sessionId, key)}
+            onLoadMoreAppend={() =>
+              void scanKeys(sessionId, pattern, nextCursor, true)
+            }
+            onRescan={() => void scanKeys(sessionId, pattern, "0")}
+            onStatusMessage={onStatusMessage}
+          />
 
           <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
             {t("扫描不是快照；不同批次可能重复或漏掉正在变化的键。")}
@@ -365,8 +327,20 @@ export const RedisKeyBrowserAndInspector: React.FC<
                 <span>
                   {kType === "string"
                     ? `${
-                        new TextEncoder().encode(selectedKey.stringValue || "")
-                          .length
+                        selectedKey.rawBase64
+                          ? (() => {
+                              try {
+                                return base64ToUint8Array(selectedKey.rawBase64)
+                                  .length;
+                              } catch {
+                                return new TextEncoder().encode(
+                                  selectedKey.stringValue || ""
+                                ).length;
+                              }
+                            })()
+                          : new TextEncoder().encode(
+                              selectedKey.stringValue || ""
+                            ).length
                       } ${t("字节")}`
                     : `${selectedKey.entries.length} ${t("项")}`}
                 </span>
@@ -633,7 +607,27 @@ export const RedisKeyBrowserAndInspector: React.FC<
                         })`
                   }
                   rawValue={inspectedRawValue}
+                  rawBase64={
+                    kType === "string" ? selectedKey.rawBase64 : undefined
+                  }
+                  decompressedText={
+                    kType === "string"
+                      ? selectedKey.decompressedText
+                      : undefined
+                  }
+                  compressionFormat={
+                    kType === "string"
+                      ? selectedKey.compressionFormat
+                      : undefined
+                  }
                   keyType={kType}
+                  fieldHint={
+                    kType === "hash"
+                      ? selectedKey.entries[selectedEntryIdx]?.[0] ||
+                        selectedKey.key
+                      : selectedKey.key
+                  }
+                  sourceTabId={tabId}
                   onStatusMessage={onStatusMessage}
                 />
               )}

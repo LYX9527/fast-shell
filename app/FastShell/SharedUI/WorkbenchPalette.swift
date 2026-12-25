@@ -51,6 +51,7 @@ enum PanelPalette {
     static let hover = adaptive(light: 0xe7e3ee, dark: 0x35343a)
     static let dim = adaptive(light: 0x655f70, dark: 0xa8a4af)
     static let edge = adaptive(light: 0xb4acbf, dark: 0x514b58)
+    static var border: Color { edge }
     static let copper = adaptive(light: 0x903e24, dark: 0xf39c75)
     static let copperInk = adaptive(light: 0x773822, dark: 0xedc6b4)
     static let copperFill = adaptive(light: 0xf5e4da, dark: 0x3d322e)

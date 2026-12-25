@@ -2,22 +2,37 @@ import Foundation
 import WorkbenchConnectors
 
 enum DatabaseSQLDialect: String, Sendable {
-    case sqlite = "SQLite", postgres = "PostgreSQL", mysql = "MySQL", mariadb = "MariaDB"
+    case sqlite = "SQLite"
+    case postgres = "PostgreSQL"
+    case mysql = "MySQL"
+    case mariadb = "MariaDB"
+    case sqlServer = "SQL Server"
+    case oracle = "Oracle"
+    case clickHouse = "ClickHouse"
+    case dm = "DM"
+    case kingbase = "KingbaseES"
 
-    /// Generation must not inherit the highlighter's fallback for unknown JDBC engines.
     static func forAI(_ engine: JDBCEngine?) -> Self? {
         switch engine {
         case .sqlite: .sqlite
         case .postgres: .postgres
         case .mysql: .mysql
         case .mariadb: .mariadb
-        default: nil
+        case .sqlServer: .sqlServer
+        case .oracle: .oracle
+        case .clickHouse: .clickHouse
+        case .dm: .dm
+        case .kingbase: .kingbase
+        case nil: nil
         }
     }
 
-    var usesMySQLSyntax: Bool { self == .mysql || self == .mariadb }
+    var usesMySQLSyntax: Bool { self == .mysql || self == .mariadb || self == .clickHouse }
 
     func quote(_ identifier: String) -> String {
+        if self == .sqlServer {
+            return "[" + identifier.replacingOccurrences(of: "]", with: "]]") + "]"
+        }
         let delimiter = usesMySQLSyntax ? "`" : "\""
         return delimiter + identifier.replacingOccurrences(of: delimiter, with: delimiter + delimiter) + delimiter
     }
@@ -178,6 +193,7 @@ struct SQLLexedText {
     private static let sqlitePattern = pattern(for: .sqlite)
     private static let postgresPattern = pattern(for: .postgres)
     private static let mysqlPattern = pattern(for: .mysql)
+    private static let sqlServerPattern = pattern(for: .sqlServer)
 
     // MySQL normally treats double quotes as strings, not identifiers (ANSI_QUOTES is not known here).
     private static func pattern(for dialect: DatabaseSQLDialect) -> NSRegularExpression {
@@ -197,9 +213,9 @@ struct SQLLexedText {
             |(?<word>[\p{L}\p{Nl}_][\p{L}\p{N}\p{M}\p{Join_Control}_$]*)
             |[^\s]
             """#.split(separator: "\n").filter { line in
-                if dialect != .postgres, line.contains("?<escapeString>") || line.contains("?<dollarString>") { return false }
-                if dialect != .sqlite, line.contains("?<bracket>") { return false }
-                if dialect == .postgres, line.contains("?<backtick>") { return false }
+                if dialect != .postgres && dialect != .kingbase, line.contains("?<escapeString>") || line.contains("?<dollarString>") { return false }
+                if dialect != .sqlite && dialect != .sqlServer, line.contains("?<bracket>") { return false }
+                if dialect == .postgres || dialect == .kingbase || dialect == .oracle || dialect == .dm, line.contains("?<backtick>") { return false }
                 return true
             }.joined(separator: "\n"), options: [.allowCommentsAndWhitespace])
     }
@@ -223,8 +239,9 @@ struct SQLLexedText {
         self.text = text
         let pattern = switch dialect {
         case .sqlite: Self.sqlitePattern
-        case .postgres: Self.postgresPattern
-        case .mysql, .mariadb: Self.mysqlPattern
+        case .postgres, .kingbase, .oracle, .dm: Self.postgresPattern
+        case .mysql, .mariadb, .clickHouse: Self.mysqlPattern
+        case .sqlServer: Self.sqlServerPattern
         }
         var lexed: [Token] = []
         var start = 0

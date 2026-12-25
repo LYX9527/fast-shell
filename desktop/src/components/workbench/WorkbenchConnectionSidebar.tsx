@@ -1,14 +1,18 @@
 import React, { useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  Activity,
   ChevronDown,
   ChevronRight,
   Download,
+  FileSpreadsheet,
   FolderPlus,
   ListFilter,
   Package,
   Plus,
+  Search,
   Server,
+  X,
   Zap,
 } from "lucide-react";
 import { Backend } from "../../api";
@@ -19,6 +23,7 @@ import type {
   ConnectionGroup,
   ConnectionProfile,
   DbObjectEntry,
+  EnvTierKind,
   PaneSlot,
   WorkspaceTab,
 } from "../../types";
@@ -27,7 +32,15 @@ import {
   ServerIconBadge,
   WorkbenchMenuButton,
 } from "../WorkbenchChrome";
+import { ENV_TIER_META, resolveProfileEnvTier } from "./envContextHelpers";
 import { SidebarProfileRow } from "./SidebarProfileRow";
+import {
+  isProfilePinned,
+  parseProfileTags,
+  SidebarMultiSelectBatchBar,
+  SidebarPinnedAndRecentsSections,
+  useSidebarTcpLatencyProbe,
+} from "./SidebarTopSectionsAndBatchBar";
 import {
   buildSidebarFilterChoices,
   useSidebarPointerDrag,
@@ -46,6 +59,9 @@ export interface WorkbenchConnectionSidebarProps {
   showSidebar: boolean;
   sidebarWidth: number;
   onChangeSidebarWidth: (width: number) => void;
+  globalEnvFilter?: EnvTierKind;
+  recentProfileIds?: string[];
+  isWindowFocused?: boolean;
   profiles: ConnectionProfile[];
   onSetProfiles: React.Dispatch<React.SetStateAction<ConnectionProfile[]>>;
   groups: ConnectionGroup[];
@@ -69,6 +85,7 @@ export interface WorkbenchConnectionSidebarProps {
   >;
   inspectedDbObject: DbObjectEntry | null;
   onSelectDbObjectForInspector: (
+    tabId: string,
     sessionId: number | null,
     obj: DbObjectEntry | null
   ) => Promise<void>;
@@ -83,6 +100,7 @@ export interface WorkbenchConnectionSidebarProps {
     shellOverride?: string
   ) => void;
   onOpenApiRequestTab: (req?: ApiRequestModel) => void;
+  onOpenFileSqlTab?: () => void;
   onOpenPluginManagerTab: (category?: "database" | "messaging") => void;
   onOpenConnModal: (state: {
     initial?: ConnectionProfile | null;
@@ -107,6 +125,9 @@ export const WorkbenchConnectionSidebar: React.FC<
   showSidebar,
   sidebarWidth,
   onChangeSidebarWidth,
+  globalEnvFilter = "",
+  recentProfileIds = [],
+  isWindowFocused = true,
   profiles,
   onSetProfiles,
   groups,
@@ -128,6 +149,7 @@ export const WorkbenchConnectionSidebar: React.FC<
   onOpenProfileTab,
   onOpenLocalTerminalTab,
   onOpenApiRequestTab,
+  onOpenFileSqlTab,
   onOpenPluginManagerTab,
   onOpenConnModal,
   onOpenGroupModal,
@@ -143,6 +165,7 @@ export const WorkbenchConnectionSidebar: React.FC<
   const [connectionFilters, setConnectionFilters] = useState<
     ConnectionFilterValue[]
   >([]);
+  const [searchQuery, setSearchQuery] = useState("");
   const [localGroupExpanded, setLocalGroupExpanded] = useState(false);
   const [ungroupedCollapsed, setUngroupedCollapsed] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<
@@ -153,6 +176,13 @@ export const WorkbenchConnectionSidebar: React.FC<
   >({});
   const [dbObjectFilter, setDbObjectFilter] = useState<Record<string, string>>(
     {}
+  );
+  const [latencyEnabled, setLatencyEnabled] = useState(false);
+  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
+
+  const { latencyById, probing, runProbe } = useSidebarTcpLatencyProbe(
+    profiles,
+    latencyEnabled && showSidebar && isWindowFocused
   );
 
   const { dragState, suppressClickRef, startPointerDrag } =
@@ -166,10 +196,135 @@ export const WorkbenchConnectionSidebar: React.FC<
       onToast,
     });
 
-  const filteredProfiles = useMemo(
+  const typeFilteredProfiles = useMemo(
     () => filterConnectionProfiles(profiles, connectionFilters),
     [profiles, connectionFilters]
   );
+
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+
+  const groupAncestrySearchText = useMemo(() => {
+    const byId = new Map(groups.map((g) => [g.id, g]));
+    const map = new Map<string, string>();
+    for (const g of groups) {
+      const parts: string[] = [];
+      let cur: ConnectionGroup | undefined = g;
+      const visited = new Set<string>();
+      while (cur && !visited.has(cur.id)) {
+        visited.add(cur.id);
+        parts.push(cur.name);
+        cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+      }
+      map.set(g.id, parts.join(" ").toLowerCase());
+    }
+    return map;
+  }, [groups]);
+
+  const filteredProfiles = useMemo(() => {
+    const envFiltered = globalEnvFilter
+      ? typeFilteredProfiles.filter(
+          (p) => resolveProfileEnvTier(p, groups) === globalEnvFilter
+        )
+      : typeFilteredProfiles;
+
+    if (!normalizedSearch) return envFiltered;
+
+    if (normalizedSearch.startsWith("#")) {
+      const tagNeedle = normalizedSearch.replace(/^#+/, "");
+      return envFiltered.filter((p) =>
+        parseProfileTags(p).some((tg) => tg.toLowerCase().includes(tagNeedle))
+      );
+    }
+
+    return envFiltered.filter((p) => {
+      const grpText = p.groupId
+        ? groupAncestrySearchText.get(p.groupId) || ""
+        : (p.group || "").toLowerCase();
+      const tagText = parseProfileTags(p).join(" ").toLowerCase();
+      return (
+        p.name.toLowerCase().includes(normalizedSearch) ||
+        p.host.toLowerCase().includes(normalizedSearch) ||
+        p.filePath.toLowerCase().includes(normalizedSearch) ||
+        p.database.toLowerCase().includes(normalizedSearch) ||
+        tagText.includes(normalizedSearch) ||
+        grpText.includes(normalizedSearch)
+      );
+    });
+  }, [
+    typeFilteredProfiles,
+    globalEnvFilter,
+    groups,
+    normalizedSearch,
+    groupAncestrySearchText,
+  ]);
+
+  const pinnedProfiles = useMemo(
+    () => filteredProfiles.filter((p) => isProfilePinned(p)),
+    [filteredProfiles]
+  );
+
+  const recentTop5Profiles = useMemo(() => {
+    const byId = new Map(filteredProfiles.map((p) => [p.id, p]));
+    const out: ConnectionProfile[] = [];
+    for (const id of recentProfileIds) {
+      const p = byId.get(id);
+      if (p) out.push(p);
+      if (out.length >= 5) break;
+    }
+    return out;
+  }, [filteredProfiles, recentProfileIds]);
+
+  const togglePinProfile = async (prof: ConnectionProfile) => {
+    const nextPinned = isProfilePinned(prof) ? "" : "1";
+    const updatedProf: ConnectionProfile = {
+      ...prof,
+      options: { ...(prof.options || {}), pinned: nextPinned },
+    };
+    onSetProfiles((prev) =>
+      prev.map((x) => (x.id === prof.id ? updatedProf : x))
+    );
+    try {
+      const saved = await Backend.saveProfile(updatedProf);
+      onSetProfiles(saved);
+    } catch {
+      // keep optimistic state
+    }
+  };
+
+  const handleMultiSelectClick = (
+    prof: ConnectionProfile,
+    e: React.MouseEvent
+  ): boolean => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      setMultiSelectedIds((prev) => {
+        const base =
+          prev.length === 0 && selectedSidebarId
+            ? [selectedSidebarId]
+            : prev;
+        return base.includes(prof.id)
+          ? base.filter((x) => x !== prof.id)
+          : [...base, prof.id];
+      });
+      onSelectSidebarId(prof.id);
+      return true;
+    }
+    if (e.shiftKey && selectedSidebarId) {
+      e.preventDefault();
+      const ids = filteredProfiles.map((x) => x.id);
+      const a = ids.indexOf(selectedSidebarId);
+      const b = ids.indexOf(prof.id);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a <= b ? [a, b] : [b, a];
+        setMultiSelectedIds(ids.slice(lo, hi + 1));
+        return true;
+      }
+    }
+    if (multiSelectedIds.length > 0) {
+      setMultiSelectedIds([]);
+    }
+    return false;
+  };
   const localTerminalTabs = useMemo(
     () => tabs.filter((x) => x.kind === "localTerminal"),
     [tabs]
@@ -212,10 +367,13 @@ export const WorkbenchConnectionSidebar: React.FC<
     <SidebarProfileRow
       key={prof.id}
       prof={prof}
+      groups={groups}
       depth={depth}
       tabs={tabs}
       focusedTab={focusedTab}
       selectedSidebarId={selectedSidebarId}
+      isMultiSelected={multiSelectedIds.includes(prof.id)}
+      latencyProbe={latencyEnabled ? latencyById[prof.id] : undefined}
       dragState={dragState}
       suppressClickRef={suppressClickRef}
       expandedConnections={expandedConnections}
@@ -231,6 +389,8 @@ export const WorkbenchConnectionSidebar: React.FC<
       inspectedDbObject={inspectedDbObject}
       onSelectDbObjectForInspector={onSelectDbObjectForInspector}
       onSelectSidebarId={onSelectSidebarId}
+      onMultiSelectClick={handleMultiSelectClick}
+      onTogglePinProfile={(p) => void togglePinProfile(p)}
       onSetPreviewedProfileId={onSetPreviewedProfileId}
       onActivateTab={onActivateTab}
       onOpenProfileTab={onOpenProfileTab}
@@ -248,7 +408,9 @@ export const WorkbenchConnectionSidebar: React.FC<
     group: ConnectionGroup,
     depth: number
   ): React.ReactNode => {
-    const collapsed = Boolean(collapsedGroups[group.id]);
+    const collapsed = normalizedSearch
+      ? false
+      : Boolean(collapsedGroups[group.id]);
     const childGroups = groupChildrenMap.get(group.id) || [];
     const directProfiles = filteredProfiles.filter(
       (p) => p.groupId === group.id
@@ -259,7 +421,12 @@ export const WorkbenchConnectionSidebar: React.FC<
       groupChildrenMap
     );
 
-    if (connectionFilters.length > 0 && totalCount === 0) return null;
+    if (
+      (connectionFilters.length > 0 || normalizedSearch.length > 0) &&
+      totalCount === 0
+    ) {
+      return null;
+    }
 
     const isDropOver =
       dragState?.dropTarget?.kind === "group" &&
@@ -334,6 +501,10 @@ export const WorkbenchConnectionSidebar: React.FC<
                       confirmLabel: t("common.delete"),
                       danger: true,
                       run: async () => {
+                        void Backend.recordSyncTombstone({
+                          id: group.id,
+                          kind: "group",
+                        }).catch(() => {});
                         const nextGroups = groups
                           .filter((g) => g.id !== group.id)
                           .map((g) =>
@@ -364,6 +535,13 @@ export const WorkbenchConnectionSidebar: React.FC<
           >
             {group.name}
           </span>
+          {group.envTier && (
+            <span
+              className={`fs-env-badge ${ENV_TIER_META[group.envTier].badgeClass}`}
+            >
+              {ENV_TIER_META[group.envTier].shortLabel}
+            </span>
+          )}
           <span className="fs-tree-count">{totalCount}</span>
         </div>
 
@@ -414,10 +592,34 @@ export const WorkbenchConnectionSidebar: React.FC<
                   icon: <Zap size={12} />,
                   onClick: () => onOpenApiRequestTab(),
                 },
+                ...(onOpenFileSqlTab
+                  ? [
+                      {
+                        label: t("filesql.title"),
+                        icon: <FileSpreadsheet size={12} />,
+                        onClick: onOpenFileSqlTab,
+                      },
+                    ]
+                  : []),
               ]}
             >
               <Plus size={14} />
             </WorkbenchMenuButton>
+
+            <button
+              className={`fs-btn-icon sm ${latencyEnabled ? "active" : ""}`}
+              title={t("sb.probeLatency")}
+              disabled={probing}
+              onClick={() => {
+                setLatencyEnabled((v) => {
+                  const next = !v;
+                  if (next) void runProbe();
+                  return next;
+                });
+              }}
+            >
+              <Activity size={12} />
+            </button>
 
             <button
               className="fs-btn-icon sm"
@@ -474,6 +676,56 @@ export const WorkbenchConnectionSidebar: React.FC<
           </div>
         </div>
 
+        <div
+          style={{
+            padding: "5px 7px",
+            borderBottom: "1px solid var(--fs-track)",
+            background: "var(--fs-surface)",
+          }}
+        >
+          <div
+            className="fs-field-box"
+            style={{
+              height: 25,
+              padding: "0 6px",
+              gap: 5,
+            }}
+          >
+            <Search
+              size={11}
+              color="var(--fs-muted)"
+              style={{ flexShrink: 0 }}
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && searchQuery) {
+                  e.preventDefault();
+                  setSearchQuery("");
+                }
+              }}
+              placeholder={t("sb.searchHintTag")}
+              style={{
+                fontSize: 11,
+                height: "100%",
+              }}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                className="fs-btn-icon sm"
+                style={{ width: 16, height: 16 }}
+                title={t("wb.clearSearch")}
+                onClick={() => setSearchQuery("")}
+              >
+                <X size={10} />
+              </button>
+            )}
+          </div>
+        </div>
+
         <div ref={sidebarTreeRef} className="fs-tree">
           <div
             className="fs-tree-group"
@@ -504,7 +756,7 @@ export const WorkbenchConnectionSidebar: React.FC<
             <span className="fs-tree-count">{localTerminalTabs.length}</span>
           </div>
 
-          {localGroupExpanded &&
+            {localGroupExpanded &&
             localTerminalTabs.map((lt) => (
               <div
                 key={lt.id}
@@ -528,6 +780,14 @@ export const WorkbenchConnectionSidebar: React.FC<
                 <span className="fs-online-dot" />
               </div>
             ))}
+
+          {!normalizedSearch && !globalEnvFilter && (
+            <SidebarPinnedAndRecentsSections
+              pinnedProfiles={pinnedProfiles}
+              recentProfiles={recentTop5Profiles}
+              renderRow={(p, d) => renderProfileRow(p, d)}
+            />
+          )}
 
           {(groupChildrenMap.get("") || []).map((g) => renderGroupBranch(g, 0))}
 
@@ -553,12 +813,13 @@ export const WorkbenchConnectionSidebar: React.FC<
                   {ungroupedProfiles.length}
                 </span>
               </div>
-              {!ungroupedCollapsed &&
+              {(!ungroupedCollapsed || normalizedSearch.length > 0) &&
                 ungroupedProfiles.map((p) => renderProfileRow(p, 1))}
             </>
           )}
 
-          {connectionFilters.length > 0 && filteredProfiles.length === 0 && (
+          {(connectionFilters.length > 0 || normalizedSearch.length > 0) &&
+            filteredProfiles.length === 0 && (
             <div
               style={{
                 padding: "6px 5px",
@@ -570,6 +831,64 @@ export const WorkbenchConnectionSidebar: React.FC<
             </div>
           )}
         </div>
+
+        <SidebarMultiSelectBatchBar
+          selectedIds={multiSelectedIds}
+          groups={groups}
+          onClearSelection={() => setMultiSelectedIds([])}
+          onMoveToGroup={async (gid) => {
+            const grpName = gid
+              ? groups.find((g) => g.id === gid)?.name || ""
+              : "";
+            let latest = profiles;
+            for (const pid of multiSelectedIds) {
+              const cur = latest.find((p) => p.id === pid);
+              if (cur) {
+                latest = await Backend.saveProfile({
+                  ...cur,
+                  groupId: gid,
+                  group: grpName,
+                });
+              }
+            }
+            onSetProfiles(latest);
+            setMultiSelectedIds([]);
+          }}
+          onSetEnvTier={async (tier) => {
+            let latest = profiles;
+            for (const pid of multiSelectedIds) {
+              const cur = latest.find((p) => p.id === pid);
+              if (cur) {
+                latest = await Backend.saveProfile({
+                  ...cur,
+                  options: { ...(cur.options || {}), envTier: tier },
+                });
+              }
+            }
+            onSetProfiles(latest);
+            setMultiSelectedIds([]);
+          }}
+          onDeleteSelected={() => {
+            onSetConfirmAlert({
+              title: t("sb.batchConfirmDeleteTitle", multiSelectedIds.length),
+              message: t("将移除此连接配置及其保存在本机的凭据。"),
+              confirmLabel: t("common.delete"),
+              danger: true,
+              run: async () => {
+                let latest = profiles;
+                for (const pid of multiSelectedIds) {
+                  void Backend.recordSyncTombstone({
+                    id: pid,
+                    kind: "profile",
+                  }).catch(() => {});
+                  latest = await Backend.deleteProfile(pid);
+                }
+                onSetProfiles(latest);
+                setMultiSelectedIds([]);
+              },
+            });
+          }}
+        />
 
         <div
           data-sidebar-drop-kind="top"

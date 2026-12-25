@@ -63,6 +63,7 @@ private struct JDBCConnectionEditor: View {
     @State private var trustedCA: Data?
     @State private var sshProfileID: UUID?
     @State private var sqliteWritable: Bool
+    @State private var environmentTier: EnvironmentTier?
     @State private var password = ""
     @State private var remember = true
     @State private var savedPassword = false
@@ -98,6 +99,7 @@ private struct JDBCConnectionEditor: View {
         _trustedCA = State(initialValue: initial?.trustedCA)
         _sshProfileID = State(initialValue: initial?.sshProfileID)
         _sqliteWritable = State(initialValue: initial?.sqliteWritable ?? false)
+        _environmentTier = State(initialValue: initial.flatMap { EnvironmentContextStore.shared.directTier(forConnection: $0.id) })
     }
 
     var body: some View {
@@ -172,6 +174,12 @@ private struct JDBCConnectionEditor: View {
             }
             field("名称") { WorkbenchField(label: WorkbenchLocalization.string("名称", locale: locale), text: $name, placeholder: WorkbenchLocalization.string("选填，默认使用地址或文件名", locale: locale), autofocus: true) }
             field("分组") { WorkbenchDropdown(WorkbenchLocalization.string("分组", locale: locale), selection: $group, choices: ConnectionGroupTree(groups).choices) }
+            field("环境等级") {
+                EnvironmentTierDropdown(
+                    selection: $environmentTier,
+                    inherited: EnvironmentContextStore.shared.inheritedTier(groupID: group, groups: groups)
+                )
+            }
             field("图标") { ServerIconPicker(selection: $icon) }
             if !model.ready(engine) {
                 field("插件") {
@@ -214,7 +222,7 @@ private struct JDBCConnectionEditor: View {
             }
             field("写入权限") {
                 VStack(alignment: .leading, spacing: 4) {
-                    Toggle("允许修改表格数据与执行写入 SQL", isOn: $sqliteWritable).toggleStyle(.checkbox)
+                    WorkbenchCheckbox("允许修改表格数据与执行写入 SQL", isOn: $sqliteWritable)
                     Text(sqliteWritable ? "已开启读写模式，连接后也可在工作台顶部随时切回只读保护。" : "默认以只读保护模式打开，连接后可在工作台顶部一键解锁读写。")
                         .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
                 }
@@ -264,7 +272,7 @@ private struct JDBCConnectionEditor: View {
                 }
             }
             if !password.isEmpty || !usesSavedPassword {
-                field(nil) { Toggle("加密保存密码", isOn: $remember).toggleStyle(.checkbox) }
+                field(nil) { WorkbenchCheckbox("加密保存密码", isOn: $remember) }
             }
             if let initial, initial.tls != .automatic, tls != .automatic, engine.connectionTLSModes.contains(.automatic), !advanced {
                 field(nil) {
@@ -295,7 +303,7 @@ private struct JDBCConnectionEditor: View {
                 }
             }
             if usesSavedPassword && password.isEmpty {
-                field(nil) { Toggle("保存时移除已保存的密码", isOn: $removePassword).toggleStyle(.checkbox) }
+                field(nil) { WorkbenchCheckbox("保存时移除已保存的密码", isOn: $removePassword) }
             }
         }
     }
@@ -438,6 +446,7 @@ private struct JDBCConnectionEditor: View {
             try await model.save(profile, password: remember && !password.isEmpty ? password : nil,
                                  removePassword: password.isEmpty && usesSavedPassword && removePassword,
                                  resettingToDefault: resettingToDefault)
+            EnvironmentContextStore.shared.setConnectionTier(environmentTier, for: profile.id)
             password = ""
             didSave(profile)
         }

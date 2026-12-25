@@ -23,6 +23,7 @@ import {
   WorkbenchCheckbox,
   WorkbenchSwitch,
 } from "../WorkbenchChrome";
+import { workbenchSplitContextStore } from "../workbench/envContextHelpers";
 import {
   containsWriteDmlOrDdl,
   DatabaseAiScopePicker,
@@ -33,6 +34,7 @@ import {
 
 export interface DatabaseAiSqlModalProps {
   open: boolean;
+  tabId?: string;
   onClose: () => void;
   profileName: string;
   session: DbSessionSummary;
@@ -53,6 +55,7 @@ type AiStageStatus = "idle" | "running" | "succeeded" | "failed";
  */
 export const DatabaseAiSqlModal: React.FC<DatabaseAiSqlModalProps> = ({
   open,
+  tabId,
   onClose,
   profileName,
   session,
@@ -80,10 +83,13 @@ export const DatabaseAiSqlModal: React.FC<DatabaseAiSqlModalProps> = ({
     null
   );
 
-  // Safety & Privacy controls
+  // Safety, Universal FK Schema, Zero-Trust Stats & Cross-Pane Split Context controls
   const [readOnlyOnly, setReadOnlyOnly] = useState(true);
   const [schemaOnlyPrivacy, setSchemaOnlyPrivacy] = useState(true);
   const [includeComments, setIncludeComments] = useState(false);
+  const [useUniversalFkSchema, setUseUniversalFkSchema] = useState(true);
+  const [useZeroTrustStats, setUseZeroTrustStats] = useState(false);
+  const [includeSplitContext, setIncludeSplitContext] = useState(false);
 
   // Live stage & generation state
   const [running, setRunning] = useState(false);
@@ -210,6 +216,91 @@ export const DatabaseAiSqlModal: React.FC<DatabaseAiSqlModalProps> = ({
         selectedColsByHandle,
         includeComments
       );
+
+      if (useUniversalFkSchema) {
+        const univ = await Backend.dbAiSchemaUniversal(session.sessionId).catch(
+          () => null
+        );
+        if (univ) {
+          const chosenNames = new Set(
+            chosenObjects.map((o) => o.name.toLowerCase())
+          );
+          const fkSummaries: string[] = [];
+          const parsedObj =
+            typeof univ === "string"
+              ? (() => {
+                  try {
+                    return JSON.parse(univ);
+                  } catch {
+                    return null;
+                  }
+                })()
+              : univ;
+          const rawFks = Array.isArray(parsedObj)
+            ? parsedObj
+            : Array.isArray((parsedObj as Record<string, unknown> | null)?.foreignKeys)
+            ? ((parsedObj as Record<string, unknown>).foreignKeys as unknown[])
+            : null;
+          if (rawFks) {
+            for (const item of rawFks) {
+              const r = item as Record<string, unknown>;
+              const tbl = String(r.table || r.sourceTable || "");
+              const refTbl = String(r.refTable || r.referencedTable || "");
+              if (
+                chosenNames.size === 0 ||
+                chosenNames.has(tbl.toLowerCase()) ||
+                chosenNames.has(refTbl.toLowerCase())
+              ) {
+                const col = Array.isArray(r.columns)
+                  ? r.columns.join(",")
+                  : String(r.column || "");
+                const refCol = Array.isArray(r.refColumns)
+                  ? r.refColumns.join(",")
+                  : String(r.refColumn || "");
+                fkSummaries.push(`${tbl}(${col}) -> ${refTbl}(${refCol})`);
+              }
+              if (fkSummaries.length >= 60) break;
+            }
+          }
+          if (fkSummaries.length > 0) {
+            schemaLines.push(
+              `Foreign Key Relationships:\n${fkSummaries.join("\n")}`
+            );
+          } else if (typeof univ === "string" && univ.trim()) {
+            const cleanLines = univ
+              .split(/\r?\n/)
+              .slice(0, 80)
+              .join("\n");
+            schemaLines.push(`Foreign Key Relationships:\n${cleanLines}`);
+          }
+        }
+      }
+
+      if (useZeroTrustStats && !schemaOnlyPrivacy) {
+        for (const obj of chosenObjects.slice(0, 4)) {
+          if (runTokenRef.current !== token) return;
+          const cols = (localColsMap[obj.handle] || []).map((c) => c.name);
+          const sample = await Backend.dbAiSampleUniversal({
+            sessionId: session.sessionId,
+            schema: obj.schema || "",
+            table: obj.name,
+            columns: cols.slice(0, 12),
+            sampleLimit: 10,
+          }).catch(() => null);
+          if (sample) {
+            schemaLines.push(
+              `Table ${obj.name} Statistical Summary:\n${JSON.stringify(sample)}`
+            );
+          }
+        }
+      }
+
+      const splitDigest = includeSplitContext
+        ? workbenchSplitContextStore.buildRedactedCrossStackDigest(tabId)
+        : "";
+      if (splitDigest) {
+        schemaLines.push(`Split-Pane Debugging Context (Redacted):\n${splitDigest}`);
+      }
 
       setStageStatuses({
         schema: "succeeded",
@@ -462,6 +553,38 @@ export const DatabaseAiSqlModal: React.FC<DatabaseAiSqlModalProps> = ({
             <div
               style={{
                 display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                paddingTop: 4,
+                borderTop: "1px solid var(--fs-track)",
+              }}
+            >
+              <WorkbenchCheckbox
+                disabled={running}
+                checked={useUniversalFkSchema}
+                onChange={setUseUniversalFkSchema}
+                label={t("db.aiUseUniversalSchema")}
+              />
+              <WorkbenchCheckbox
+                disabled={running}
+                checked={useZeroTrustStats}
+                onChange={(next) => {
+                  setUseZeroTrustStats(next);
+                  setSchemaOnlyPrivacy(!next);
+                }}
+                label={t("db.aiUseZeroTrustSample")}
+              />
+              <WorkbenchCheckbox
+                disabled={running}
+                checked={includeSplitContext}
+                onChange={setIncludeSplitContext}
+                label={t("ai.includeSplitContext")}
+              />
+            </div>
+
+            <div
+              style={{
+                display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 8,
@@ -482,9 +605,12 @@ export const DatabaseAiSqlModal: React.FC<DatabaseAiSqlModalProps> = ({
                 <span>{t("仅发送表结构，不发送任何表内样本数据")}</span>
               </div>
               <WorkbenchSwitch
-                disabled
+                disabled={running}
                 checked={schemaOnlyPrivacy}
-                onChange={setSchemaOnlyPrivacy}
+                onChange={(only) => {
+                  setSchemaOnlyPrivacy(only);
+                  if (only) setUseZeroTrustStats(false);
+                }}
               />
             </div>
           </div>

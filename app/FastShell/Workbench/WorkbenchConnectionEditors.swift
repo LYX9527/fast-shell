@@ -25,6 +25,8 @@ struct ConnectionGroupEditor: View {
     @State private var name: String
     @State private var parentID: UUID?
     @State private var icon: ConnectionGroup.Icon
+    @State private var environmentTier: EnvironmentTier?
+    @State private var linkedAPIEnvID: UUID?
     @State private var saving = false
     @State private var failure: String?
     private var validName: Bool { (try? ConnectionGroup.validatedName(name)) != nil }
@@ -36,6 +38,8 @@ struct ConnectionGroupEditor: View {
         _name = State(initialValue: edit.group?.name ?? "")
         _parentID = State(initialValue: edit.parent)
         _icon = State(initialValue: edit.group?.icon ?? .folder)
+        _environmentTier = State(initialValue: edit.group.flatMap { EnvironmentContextStore.shared.directTier(forGroup: $0.id) })
+        _linkedAPIEnvID = State(initialValue: edit.group.flatMap { EnvironmentContextStore.shared.linkedAPIEnvironment(forGroup: $0.id) })
     }
 
     var body: some View {
@@ -56,6 +60,23 @@ struct ConnectionGroupEditor: View {
                         Image(systemName: icon.symbol).foregroundStyle(PanelPalette.accent).accessibilityHidden(true)
                     }
                 }
+                GridRow {
+                    Text("环境等级")
+                    EnvironmentTierDropdown(
+                        selection: $environmentTier,
+                        inherited: parentID.flatMap { tree.lineage($0)?.compactMap { EnvironmentContextStore.shared.directTier(forGroup: $0.id) }.first },
+                        allowInheritLabel: parentID != nil
+                    )
+                }
+                GridRow {
+                    Text("API 环境")
+                    WorkbenchDropdown(
+                        WorkbenchLocalization.string("关联 API 环境", locale: locale),
+                        selection: $linkedAPIEnvID,
+                        choices: [(nil as UUID?, WorkbenchLocalization.string("不关联", locale: locale))]
+                            + APILibrary.shared.environments.map { (Optional($0.id), $0.name) }
+                    )
+                }
             }.font(.system(size: 12)).disabled(saving)
             if let failure { Text(failure).font(.system(size: 11)).foregroundStyle(PanelPalette.error) }
             WorkbenchFormActions {
@@ -65,7 +86,7 @@ struct ConnectionGroupEditor: View {
                     .disabled(saving || !validName)
             }
         }
-        .padding(16).frame(width: 340).background(PanelPalette.popup)
+        .padding(16).frame(width: 372).background(PanelPalette.popup)
         .interactiveDismissDisabled(saving)
     }
 
@@ -74,9 +95,22 @@ struct ConnectionGroupEditor: View {
         saving = true
         failure = nil
         let input = name, parent = parentID, chosenIcon = icon
+        let tier = environmentTier, apiEnv = linkedAPIEnvID
+        let existingGroupID = edit.group?.id
         Task {
             defer { saving = false }
-            do { try await save(input, parent, chosenIcon); dismiss() }
+            do {
+                try await save(input, parent, chosenIcon)
+                if let existingGroupID {
+                    EnvironmentContextStore.shared.setGroupTier(tier, for: existingGroupID)
+                    EnvironmentContextStore.shared.setGroupAPIEnvironment(apiEnv, for: existingGroupID)
+                } else if (tier != nil || apiEnv != nil),
+                          let catalog = try? await SSHTunnelBroker.shared.findCreatedGroupID(named: input, parentID: parent) {
+                    EnvironmentContextStore.shared.setGroupTier(tier, for: catalog)
+                    EnvironmentContextStore.shared.setGroupAPIEnvironment(apiEnv, for: catalog)
+                }
+                dismiss()
+            }
             catch { failure = error.localizedDescription }
         }
     }
@@ -203,6 +237,9 @@ struct RDPProfileEditor: View {
     @State private var domain: String
     @State private var groupID: UUID?
     @State private var icon: ServerIconPreset
+    @State private var sshProfileID: UUID?
+    @State private var environmentTier: EnvironmentTier?
+    @ObservedObject private var tunnelBroker = SSHTunnelBroker.shared
     @State private var caPEM: String?
     @State private var strictCA: Bool
     @State private var advanced: Bool
@@ -232,6 +269,8 @@ struct RDPProfileEditor: View {
         _domain = State(initialValue: initial?.domain ?? "")
         _groupID = State(initialValue: groupID.flatMap { id in groups.contains { $0.id == id } ? id : nil })
         _icon = State(initialValue: initial?.icon ?? .desktop)
+        _sshProfileID = State(initialValue: initial?.sshProfileID)
+        _environmentTier = State(initialValue: initial.flatMap { EnvironmentContextStore.shared.directTier(forConnection: $0.id) })
         _caPEM = State(initialValue: initial?.caPEM)
         let strictCA = initial?.trustMode == .strictCA
         _strictCA = State(initialValue: strictCA)
@@ -258,8 +297,27 @@ struct RDPProfileEditor: View {
                     WorkbenchDropdown(WorkbenchLocalization.string("分组", locale: locale), selection: $groupID, choices: ConnectionGroupTree(groups).choices)
                 }
                 GridRow {
+                    Text("环境等级")
+                    EnvironmentTierDropdown(
+                        selection: $environmentTier,
+                        inherited: EnvironmentContextStore.shared.inheritedTier(groupID: groupID, groups: groups)
+                    )
+                }
+                GridRow {
                     Text("图标")
                     ServerIconPicker(selection: $icon)
+                }
+                GridRow {
+                    Text("SSH 隧道")
+                    WorkbenchDropdown(
+                        WorkbenchLocalization.string("SSH 隧道", locale: locale),
+                        selection: $sshProfileID,
+                        choices: tunnelBroker.sshChoices(
+                            noneLabel: WorkbenchLocalization.string("不使用（直连）", locale: locale),
+                            currentID: sshProfileID,
+                            missingLabel: WorkbenchLocalization.string("绑定的 SSH 主机不存在", locale: locale)
+                        )
+                    )
                 }
                 GridRow {
                     Text("主机")
@@ -284,9 +342,12 @@ struct RDPProfileEditor: View {
                     WorkbenchAction("移除密码…", compact: true) { confirmPasswordRemoval = true }
                 }.disabled(working)
             }
-            DisclosureGroup(isExpanded: $advanced) {
+            WorkbenchExpandableSection(isExpanded: $advanced) {
+                Label("服务器证书设置", systemImage: "checkmark.shield")
+                    .font(.system(size: 12, weight: .medium))
+            } content: {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("严格 CA 验证", isOn: $strictCA).font(.system(size: 12))
+                    WorkbenchCheckbox("严格 CA 验证", isOn: $strictCA)
                     Text(strictCA
                          ? "验证证书链、有效期和主机名/IP。仅在使用私有 CA 时需要导入 CA 证书。"
                          : "首次连接或证书变化时，手动核对 SHA-256 指纹。已确认的证书无需安装 CA。")
@@ -304,9 +365,6 @@ struct RDPProfileEditor: View {
                         }
                     }
                 }.padding(.top, 7).disabled(working)
-            } label: {
-                Label("服务器证书设置", systemImage: "checkmark.shield")
-                    .font(.system(size: 12, weight: .medium))
             }
             if let failure {
                 Text(failure).font(.system(size: 11)).foregroundStyle(PanelPalette.error)
@@ -321,14 +379,18 @@ struct RDPProfileEditor: View {
         .interactiveDismissDisabled(working)
         .fileImporter(isPresented: $choosingCA, allowedContentTypes: [.item], onCompletion: loadCA)
         .task {
+            await tunnelBroker.refreshSSHProfiles()
             if let initial, let store { hasSavedPassword = (try? await store.hasRDPPassword(for: initial)) == true }
         }
-        .alert("移除已保存的远程桌面密码？", isPresented: $confirmPasswordRemoval) {
-            Button("移除密码", role: .destructive, action: removePassword)
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("下次连接时需要重新输入密码。")
-        }
+        .workbenchConfirm(
+            title: WorkbenchLocalization.string("移除已保存的远程桌面密码？", locale: locale),
+            isPresented: $confirmPasswordRemoval,
+            message: WorkbenchLocalization.string("下次连接时需要重新输入密码。", locale: locale),
+            confirmTitle: WorkbenchLocalization.string("移除密码", locale: locale),
+            cancelTitle: WorkbenchLocalization.string("取消", locale: locale),
+            destructive: true,
+            onConfirm: removePassword
+        )
         .onChange(of: groups.map(\.id)) { _, ids in
             if let groupID, !ids.contains(groupID) { self.groupID = nil }
         }
@@ -387,12 +449,17 @@ struct RDPProfileEditor: View {
         }
         let profile = RDPProfile(id: initial?.id ?? UUID(), name: name, host: host, port: number, user: user,
                                  domain: domain, groupID: groupID, caPEM: strictCA ? caPEM : nil,
-                                 trustMode: strictCA ? .strictCA : .fingerprint, icon: icon)
+                                 trustMode: strictCA ? .strictCA : .fingerprint, icon: icon,
+                                 sshProfileID: sshProfileID)
         saving = true
         failure = nil
         Task {
             defer { saving = false }
-            do { try await save(profile); dismiss() }
+            do {
+                try await save(profile)
+                EnvironmentContextStore.shared.setConnectionTier(environmentTier, for: profile.id)
+                dismiss()
+            }
             catch { failure = error.localizedDescription }
         }
     }
@@ -411,7 +478,34 @@ struct ProfileEditor: View {
     @State private var password = ""
     @State private var passphrase = ""
     @State private var keyFile: URL?
+    @State private var vaultKeyID: UUID?
+    @State private var savedVaultKeyLabel: String?
+    @State private var showingKeyVault = false
+    @ObservedObject private var keyVault = SSHKeyVault.shared
     @State private var choosingKey = false
+    @State private var environmentTier: EnvironmentTier?
+    @State private var preHopProxyURL: String
+    @State private var agentForwarding: Bool
+    @State private var showingAdvancedNetwork: Bool
+
+    init(draft: ProfileDraft, profiles: [ConnectionProfile], groups: [ConnectionGroup],
+         save: @escaping (ConnectionProfile, ConnectionCredential?) async throws -> Void,
+         chooseKind: (() -> Void)? = nil) {
+        _draft = State(initialValue: draft)
+        self.profiles = profiles
+        self.groups = groups
+        self.save = save
+        self.chooseKind = chooseKind
+        _environmentTier = State(initialValue: draft.editing ? EnvironmentContextStore.shared.directTier(forConnection: draft.id) : nil)
+        let preHop = draft.editing ? ConnectionMetadataStore.shared.sshPreHopOptions(for: draft.id) : SSHPreHopOptions()
+        _preHopProxyURL = State(initialValue: preHop.proxyURL)
+        _agentForwarding = State(initialValue: preHop.agentForwarding)
+        _showingAdvancedNetwork = State(initialValue: !preHop.proxyURL.isEmpty || preHop.agentForwarding)
+        let boundVaultUUID = preHop.vaultKeyID.flatMap(UUID.init(uuidString:))
+        let liveEntry = boundVaultUUID.flatMap { id in SSHKeyVault.shared.entries.first(where: { $0.id == id }) }
+        _vaultKeyID = State(initialValue: liveEntry?.id)
+        _savedVaultKeyLabel = State(initialValue: liveEntry.map { "\($0.name) · \($0.algorithm)" } ?? preHop.vaultKeyName)
+    }
 
     private var jumpChoices: [(UUID?, String)] {
         [(nil, WorkbenchLocalization.string("无 · 直连", locale: locale))] + profiles.filter { $0.id != draft.id }
@@ -435,6 +529,13 @@ struct ProfileEditor: View {
                 GridRow {
                     Text("分组")
                     WorkbenchDropdown(WorkbenchLocalization.string("分组", locale: locale), selection: $draft.groupID, choices: ConnectionGroupTree(groups).choices)
+                }
+                GridRow {
+                    Text("环境等级")
+                    EnvironmentTierDropdown(
+                        selection: $environmentTier,
+                        inherited: EnvironmentContextStore.shared.inheritedTier(groupID: draft.groupID, groups: groups)
+                    )
                 }
                 GridRow {
                     Text("图标")
@@ -470,33 +571,78 @@ struct ProfileEditor: View {
                                        placeholder: WorkbenchLocalization.string(draft.editing ? "留空则不更改密码" : "可留空，连接时再输入", locale: locale), secure: true)
                     }
                 } else if draft.authentication == .key {
-                    GridRow {
-                        Text("私钥文件")
-                        HStack(spacing: 8) {
-                            WorkbenchAction(keyFile == nil ? "选择文件…" : "更换文件…", compact: true) { choosingKey = true }
-                            Text(verbatim: keyFile?.lastPathComponent ?? WorkbenchLocalization.string(draft.editing ? "未选择替换文件" : "未选择", locale: locale))
-                                .foregroundStyle(keyFile == nil ? PanelPalette.muted : PanelPalette.ink)
-                                .lineLimit(1).truncationMode(.middle).help(keyFile?.lastPathComponent ?? WorkbenchLocalization.string("OpenSSH 私钥文件", locale: locale))
-                            Spacer(minLength: 0)
-                        }.frame(minHeight: 28)
-                    }
-                    if keyFile != nil {
+                    if !keyVault.entries.isEmpty {
                         GridRow {
-                            Text("私钥口令")
-                            WorkbenchField(label: WorkbenchLocalization.string("私钥口令", locale: locale), text: $passphrase,
-                                           placeholder: WorkbenchLocalization.string("仅在私钥有口令时填写", locale: locale), secure: true)
+                            Text("保险库密钥")
+                            HStack(spacing: 6) {
+                                WorkbenchDropdown(
+                                    WorkbenchLocalization.string("保险库密钥", locale: locale),
+                                    selection: $vaultKeyID,
+                                    choices: [(nil as UUID?, WorkbenchLocalization.string("不使用保险库（从文件选择）", locale: locale))]
+                                        + keyVault.entries.map { (Optional($0.id), "\($0.name) · \($0.algorithm)") }
+                                )
+                                WorkbenchAction("密钥库…", compact: true) { showingKeyVault = true }
+                            }
                         }
                     }
-                    Text("支持 OpenSSH 格式的 Ed25519、ECDSA 和 RSA 私钥（RSA 仅使用 SHA-2 签名）。")
+                    if vaultKeyID == nil {
+                        GridRow {
+                            Text("私钥文件")
+                            HStack(spacing: 8) {
+                                WorkbenchAction(keyFile == nil ? "选择文件…" : "更换文件…", compact: true) { choosingKey = true }
+                                if keyVault.entries.isEmpty {
+                                    WorkbenchAction("密钥保险库…", compact: true) { showingKeyVault = true }
+                                }
+                                Text(verbatim: keyFile?.lastPathComponent
+                                     ?? savedVaultKeyLabel.map { "🔑 \($0)" }
+                                     ?? WorkbenchLocalization.string(draft.editing ? "已配置加密私钥（未选择替换文件）" : "未选择", locale: locale))
+                                    .foregroundStyle((keyFile == nil && savedVaultKeyLabel == nil) ? PanelPalette.muted : PanelPalette.ink)
+                                    .lineLimit(1).truncationMode(.middle)
+                                    .help(keyFile?.lastPathComponent ?? savedVaultKeyLabel ?? WorkbenchLocalization.string("OpenSSH / PEM / PuTTY .ppk 私钥文件", locale: locale))
+                                Spacer(minLength: 0)
+                            }.frame(minHeight: 28)
+                        }
+                        if keyFile != nil {
+                            GridRow {
+                                Text("私钥口令")
+                                WorkbenchField(label: WorkbenchLocalization.string("私钥口令", locale: locale), text: $passphrase,
+                                               placeholder: WorkbenchLocalization.string("仅在私钥有口令时填写", locale: locale), secure: true)
+                            }
+                        }
+                    }
+                    Text("支持 OpenSSH、PEM 与 PuTTY (.ppk) 格式的 Ed25519、ECDSA 和 RSA 私钥，也可在密钥保险库中直接生成密钥对。")
                         .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                 } else if draft.authentication == .interactive {
                     Text("核对主机后按提示输入密码或一次性验证码。不会读取已保存的密码，也不会保存本次回答。")
                         .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                 } else if draft.authentication == .agent {
-                    Text("连接时可选择 SSH_AUTH_SOCK 或指定受信任的本机套接字（如 1Password、Secretive）。不会转发 Agent 或导出私钥。")
+                    Text("连接时可选择 SSH_AUTH_SOCK 或指定受信任的本机套接字（如 1Password、Secretive）。")
                         .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                 }
             }.font(.system(size: 12)).disabled(saving)
+            WorkbenchExpandableSection(isExpanded: $showingAdvancedNetwork) {
+                Label("前置网络代理与 Agent 转发", systemImage: "network.badge.shield.half.filled")
+                    .font(.system(size: 12, weight: .medium))
+            } content: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                        GridRow {
+                            Text("前置代理")
+                            WorkbenchField(
+                                label: WorkbenchLocalization.string("前置代理 URL", locale: locale),
+                                text: $preHopProxyURL,
+                                placeholder: "socks5://127.0.0.1:1080 或 http://proxy:8080"
+                            )
+                        }
+                    }.font(.system(size: 12))
+                    WorkbenchSwitch("启用 SSH Agent 转发 (Agent Forwarding)", isOn: $agentForwarding, compact: true)
+                    Text("前置代理用于连接首跳 SSH 主机（支持 socks5:// 与 http:// CONNECT）；仅在受信任的目标主机上开启 Agent 转发。")
+                        .font(.system(size: 10.5)).foregroundStyle(PanelPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 6)
+                .disabled(saving)
+            }
             if let failure { Text(failure).font(.system(size: 11)).foregroundStyle(PanelPalette.error) }
             WorkbenchFormActions {
                 WorkbenchAction("取消", shortcut: .cancelAction) { dismiss() }.disabled(saving)
@@ -515,9 +661,18 @@ struct ProfileEditor: View {
                 failure = WorkbenchLocalization.string("无法打开所选私钥文件。", locale: locale)
             }
         }
+        .sheet(isPresented: $showingKeyVault) {
+            SSHKeyVaultPanel(onSelectEntry: { entry in
+                vaultKeyID = entry.id
+                keyFile = nil
+                passphrase = ""
+                failure = nil
+            })
+        }
         .onChange(of: draft.authentication) {
             password = ""
             keyFile = nil
+            vaultKeyID = nil
             passphrase = ""
             failure = nil
         }
@@ -530,6 +685,7 @@ struct ProfileEditor: View {
             let password = password
             let passphrase = passphrase
             let keyFile = keyFile
+            let chosenVaultKeyID = vaultKeyID
             guard profile.authentication != .password || password.utf8.count <= 4096 else {
                 throw ProfileValidation(message: WorkbenchLocalization.string("密码不能超过 4096 字节。", locale: locale))
             }
@@ -541,6 +697,10 @@ struct ProfileEditor: View {
                     let credential: ConnectionCredential?
                     if profile.authentication == .password {
                         credential = password.isEmpty ? nil : .password(password)
+                    } else if profile.authentication == .key, let chosenVaultKeyID {
+                        let vaultCred = try SSHKeyVault.shared.readCredential(id: chosenVaultKeyID)
+                        try CoreBridge.validatePrivateKey(vaultCred.key, passphrase: vaultCred.passphrase)
+                        credential = .privateKey(vaultCred)
                     } else if profile.authentication == .key, let keyFile {
                         credential = try await Task.detached(priority: .userInitiated) {
                             let key = try PrivateKeyCredential.readFile(keyFile, passphrase: passphrase)
@@ -551,6 +711,27 @@ struct ProfileEditor: View {
                         credential = nil // The model accepts this only if the same endpoint already has a key.
                     }
                     try await save(profile, credential)
+                    EnvironmentContextStore.shared.setConnectionTier(environmentTier, for: profile.id)
+                    let selectedVaultEntry = chosenVaultKeyID.flatMap { id in SSHKeyVault.shared.entries.first(where: { $0.id == id }) }
+                    let resolvedVaultID: String? = if profile.authentication == .key {
+                        if let selectedVaultEntry { selectedVaultEntry.id.uuidString }
+                        else if keyFile != nil { nil }
+                        else { ConnectionMetadataStore.shared.sshPreHopOptions(for: profile.id).vaultKeyID }
+                    } else { nil }
+                    let resolvedVaultName: String? = if profile.authentication == .key {
+                        if let selectedVaultEntry { "\(selectedVaultEntry.name) · \(selectedVaultEntry.algorithm)" }
+                        else if let keyFile { keyFile.lastPathComponent }
+                        else { ConnectionMetadataStore.shared.sshPreHopOptions(for: profile.id).vaultKeyName }
+                    } else { nil }
+                    ConnectionMetadataStore.shared.setSSHPreHopOptions(
+                        SSHPreHopOptions(
+                            proxyURL: preHopProxyURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                            agentForwarding: agentForwarding,
+                            vaultKeyID: resolvedVaultID,
+                            vaultKeyName: resolvedVaultName
+                        ),
+                        for: profile.id
+                    )
                     self.password = ""
                     self.passphrase = ""
                     dismiss()

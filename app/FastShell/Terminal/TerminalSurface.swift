@@ -23,9 +23,11 @@ final class TerminalSurface: TerminalViewDelegate {
         }
     }
     var onDirectory: (() -> Void)?
-    var currentRemoteDirectory: String? { filter.remoteDirectory }
+    var currentRemoteDirectory: String? { probedRemoteDirectory ?? filter.remoteDirectory }
     var currentSize: TerminalSize? { lastSize }
+    var isAlternateBuffer: Bool { view.terminalInputStateSnapshot()?.isAlternateBuffer == true }
     private(set) var directoryReport: TerminalDirectoryReport?
+    private var probedRemoteDirectory: String?
     private var filter = TerminalOutputFilter()
     private var lastSize: TerminalSize?
     private var capture: TerminalRecording?
@@ -65,6 +67,26 @@ final class TerminalSurface: TerminalViewDelegate {
         onDirectory?()
     }
 
+    /// Updates remote directory from an out-of-band `FS_SSH_CWD_PROBE` (`op = 23`) response.
+    func reportProbedDirectory(_ rawPath: String) {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), trimmed.utf8.count <= 4096,
+              !trimmed.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return }
+        probedRemoteDirectory = trimmed
+        recordDirectory(trimmed)
+    }
+
+    private static func mapCursorStyle(_ preset: TerminalCursorPreset) -> CursorStyle {
+        switch preset {
+        case .steadyBar: .steadyBar
+        case .blinkBar: .blinkBar
+        case .steadyBlock: .steadyBlock
+        case .blinkBlock: .blinkBlock
+        case .steadyUnderline: .steadyUnderline
+        case .blinkUnderline: .blinkUnderline
+        }
+    }
+
     /// A best-effort SFTP path hint, never a command or proof of the remote cwd.
     func directoryHint(for user: String) -> String? {
         guard view.acceptsShellInput else { return nil }
@@ -99,21 +121,24 @@ final class TerminalSurface: TerminalViewDelegate {
         var options = TerminalOptions.default
         // The startup limit is intentional: lowering it must not trim existing terminal history.
         options.scrollback = settings.scrollback
-        options.cursorStyle = .steadyBar
+        options.cursorStyle = Self.mapCursorStyle(settings.cursorStyle)
         options.ansi256PaletteStrategy = .xterm
         options.enableSixelReported = false
         options.kittyGraphics = KittyGraphicsConfiguration(storageLimitBytesPerScreen: 0)
         options.enableOsc8Hyperlinks = false
         options.enableRectangularAreaChecksum = false
         options.maximumOscBytes = 4 * 1024
+        filter.allowOsc52Write = settings.allowOsc52Clipboard
         view = ShellTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 400),
                                  font: settings.resolvedFont, options: options)
         view.terminalDelegate = self
         view.onGeometrySync = { [weak self] in self?.syncSize() }
-        view.linkReporting = .none
+        view.linkReporting = .implicit
+        view.linkHighlightMode = .hoverWithModifier
         view.semanticPromptClickBehavior = .disabled
         view.bellStyle = .none
-        view.copyOnSelect = .off
+        view.copyOnSelect = settings.copyOnSelect ? .clipboard : .off
+        view.rightClickPasteEnabled = settings.rightClickPaste
         view.configureFind()
         view.collapseBrightColorsToBase = false
         view.setPalette(settings.palette)
@@ -134,16 +159,36 @@ final class TerminalSurface: TerminalViewDelegate {
         if settings.palette != appliedSettings.palette {
             view.setPalette(settings.palette)
         }
+        if settings.cursorStyle != appliedSettings.cursorStyle {
+            view.setCursorStyle(Self.mapCursorStyle(settings.cursorStyle))
+        }
+        view.copyOnSelect = settings.copyOnSelect ? .clipboard : .off
+        view.rightClickPasteEnabled = settings.rightClickPaste
+        filter.allowOsc52Write = settings.allowOsc52Clipboard
         appliedSettings = settings
     }
 
     func feed(_ bytes: [UInt8]) {
-        let printable = filter.process(bytes)
+        let previousOsc7 = filter.remoteDirectory
+        var printable = filter.process(bytes)
+        if filter.remoteDirectory != nil, filter.remoteDirectory != previousOsc7 {
+            probedRemoteDirectory = nil
+        }
+        if let osc52Text = filter.takePendingOsc52Clipboard() {
+            let pb = view.workbenchClipboard
+            pb.clearContents()
+            if pb.setString(osc52Text, forType: .string) {
+                view.onClipboard?(.copied())
+            }
+        }
         if !printable.isEmpty, capture != nil, capture?.truncated == false {
             let elapsed = (ProcessInfo.processInfo.systemUptime - captureStart) * 1000
             capture?.append(printable, at: UInt32(max(0, min(Double(UInt32.max), elapsed))))
         }
         if !printable.isEmpty {
+            if appliedSettings.keywordHighlighting && !isAlternateBuffer {
+                printable = TerminalKeywordHighlighter.highlightIfPlain(printable)
+            }
             feedingTerminal = true
             view.feed(byteArray: printable[...])
             feedingTerminal = false
@@ -187,12 +232,26 @@ final class TerminalSurface: TerminalViewDelegate {
     }
 
     func commandBytes(_ text: String, submit: Bool) -> [UInt8]? {
-        guard view.acceptsShellInput, !view.hasMarkedText(), TerminalCommandText.accepts(text),
+        guard view.acceptsShellInput, !view.hasMarkedText(), TerminalCommandText.acceptsMultiline(text),
               let state = view.terminalInputStateSnapshot(),
               !state.isAlternateBuffer, !state.applicationCursor, !state.applicationKeypad,
               state.mouseMode == .off, state.keyboardEnhancementFlags.isEmpty else { return nil }
-        let payload = state.bracketedPasteMode ? "\u{1b}[200~\(text)\u{1b}[201~" : text
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        let payload = state.bracketedPasteMode
+            ? "\u{1b}[200~\(normalized)\u{1b}[201~"
+            : normalized.replacingOccurrences(of: "\n", with: "\r")
         return Array((payload + (submit ? "\r" : "")).utf8)
+    }
+
+    /// Injects a purely local visual bookmark line into the terminal renderer without touching the remote PTY.
+    func injectLocalVisualBookmark(_ label: String) {
+        let safe = String(label.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(180))
+        guard !safe.isEmpty else { return }
+        let stamp = Date().formatted(.dateTime.hour().minute().second())
+        let line = "\r\n\u{1b}[38;5;75m── [\(stamp)] \(safe) ──\u{1b}[0m\r\n"
+        feedingTerminal = true
+        view.feed(byteArray: Array(line.utf8)[...])
+        feedingTerminal = false
     }
 
     func openShellAI() {
@@ -252,8 +311,26 @@ final class TerminalSurface: TerminalViewDelegate {
     }
 
     func setTerminalTitle(source: TerminalView, title: String) {}
-    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+        guard let directory, !directory.isEmpty else { return }
+        if directory.hasPrefix("/"), !directory.contains("..") {
+            probedRemoteDirectory = directory
+            recordDirectory(directory)
+        } else if let url = URL(string: directory), url.scheme == "file", url.path.hasPrefix("/") {
+            probedRemoteDirectory = url.path
+            recordDirectory(url.path)
+        }
+    }
     func scrolled(source: TerminalView, position: Double) {}
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
-    func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {}
+    func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+        let candidate = request.link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: candidate),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host, !host.isEmpty else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
 }

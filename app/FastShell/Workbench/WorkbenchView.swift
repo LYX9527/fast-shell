@@ -11,7 +11,7 @@ struct WorkbenchView: View {
     @EnvironmentObject var databases: DatabaseWorkbenchModel
     @EnvironmentObject var vectorDBs: VectorDBWorkbenchModel
     @Environment(\.openWindow) var openWindow
-    @Environment(\.locale) private var interfaceLocale
+    @Environment(\.locale) var interfaceLocale
 
     func localized(_ resource: LocalizedStringResource) -> String {
         WorkbenchLocalization.string(resource, locale: interfaceLocale)
@@ -51,7 +51,7 @@ struct WorkbenchView: View {
     @State var externalCatalogFailure: String?
     @State var nativeDesktops: [UUID: NativeDesktopSession] = [:]
     @State var nativeConnecting: Set<UUID> = []
-    var serviceTabs: [UUID: ServiceWorkbenchTab] { content.services.tabs }
+    var serviceTabs: [UUID: ServiceWorkbenchTab] { connections.allServiceTabs(combining: content.services) }
     @State var serviceEdit: ServiceProfile?
     @State var serviceRemoval: ServiceProfile?
     @State var serviceCatalogFailure: String?
@@ -64,6 +64,7 @@ struct WorkbenchView: View {
     @State var groupEdit: GroupEdit?
     @State var groupDelete: ConnectionGroup?
     @State var profileReady = false
+    @State var allCatalogsLoaded = false
     @State var busy = false
     @State var catalogRefreshPending = false
     @State var storageFailure: String?
@@ -71,9 +72,27 @@ struct WorkbenchView: View {
     @State var migrationOpen = false
     @State var workspacesOpen = false
     @State var transfersOpen = false
+    @State var showingKeyVault = false
+    @State var keyVaultDeploySessionID: UInt64?
+    @State var layoutGalleryOpen = false
+    @State var selectedConnectionIDs: Set<String> = []
+    @State var activeTagFilter: String?
+    @State var editingTagsTarget: UUID?
+    @State var editingTagsDraft = ""
+    @State var envSwitchCandidates: [ProjectEnvironmentSwitchCandidate] = []
+    @State var envSwitchTargetTier: EnvironmentTier?
+    @State var netDiagOpen = false
+    @State var incidentTimelineOpen = false
+    @State var cachedSavedWorkspaces: [SavedWorkspace] = []
+    @ObservedObject var environmentStore = EnvironmentContextStore.shared
+    @ObservedObject var metadataStore = ConnectionMetadataStore.shared
+    @ObservedObject var latencyProber = ConnectionLatencyProber.shared
+    @ObservedObject var cloudSync = CloudSyncCoordinator.shared
     @State var transferSheetSize = CGSize(width: 930, height: 610)
     @State var previousOutput: SessionTab?
     @State var query = ""
+    @State var paletteSelection = 0
+    @State var sidebarQuery = ""
     @State var draft: ProfileDraft?
     @State var pendingDraft: ProfileDraft?
     @State var pendingConnection: SavedConnection?
@@ -118,44 +137,72 @@ struct WorkbenchView: View {
 
     var body: some View {
         windowContent
-            .alert("删除数据库连接？", isPresented: databaseRemovalPresented, presenting: databaseRemoval) { profile in
-                Button("删除", role: .destructive) { Task { await databases.remove(profile) } }
-                Button("取消", role: .cancel) {}
-            } message: { profile in
-                Text("删除「\(profile.name)」的本地配置和加密保存的密码，不会删除数据库或文件。")
+            .workbenchConfirm(
+                item: $databaseRemoval,
+                title: { _ in localized("删除数据库连接？") },
+                message: { profile in localized("删除「\(profile.name)」的本地配置和加密保存的密码，不会删除数据库或文件。") },
+                confirmTitle: { _ in localized("删除") },
+                cancelTitle: localized("取消"),
+                destructive: true
+            ) { profile in
+                metadataStore.recordTombstone(kind: "profile", id: profile.id.uuidString)
+                Task { await databases.remove(profile) }
             }
-            .alert("删除向量数据库连接？", isPresented: Binding(get: { vectorDBRemoval != nil }, set: { if !$0 { vectorDBRemoval = nil } }),
-                   presenting: vectorDBRemoval) { profile in
-                Button("删除", role: .destructive) { Task { await vectorDBs.remove(profile) } }
-                Button("取消", role: .cancel) {}
-            } message: { profile in
-                Text("删除「\(profile.name)」的本地配置和加密保存的凭据，不会影响远程向量库数据。")
+            .workbenchConfirm(
+                item: $vectorDBRemoval,
+                title: { _ in localized("删除向量数据库连接？") },
+                message: { profile in localized("删除「\(profile.name)」的本地配置和加密保存的凭据，不会影响远程向量库数据。") },
+                confirmTitle: { _ in localized("删除") },
+                cancelTitle: localized("取消"),
+                destructive: true
+            ) { profile in
+                metadataStore.recordTombstone(kind: "profile", id: profile.id.uuidString)
+                Task { await vectorDBs.remove(profile) }
             }
-            .alert("结束当前数据库会话？", isPresented: Binding(get: { databaseReset != nil }, set: { if !$0 { databaseReset = nil } }),
-                   presenting: databaseReset) { request in
-                Button(request.reconnect ? localized("重新连接") : localized("断开连接"), role: .destructive) { resetDatabase(request) }
-                Button("取消", role: .cancel) { }
-            } message: { _ in
-                Text("会关闭此连接的表格和 SQL 标签页。未保存的 SQL 和未提交的事务不会保留。")
+            .workbenchConfirm(
+                item: $databaseReset,
+                title: { _ in localized("结束当前数据库会话？") },
+                message: { _ in localized("会关闭此连接的表格和 SQL 标签页。未保存的 SQL 和未提交的事务不会保留。") },
+                confirmTitle: { request in request.reconnect ? localized("重新连接") : localized("断开连接") },
+                cancelTitle: localized("取消"),
+                destructive: true
+            ) { request in
+                resetDatabase(request)
             }
-            .alert("删除远程桌面连接？", isPresented: Binding(get: { rdpRemoval != nil }, set: { if !$0 { rdpRemoval = nil } }),
-                   presenting: rdpRemoval) { profile in
-                Button("删除", role: .destructive) { Task { await removeRDP(profile) } }
-                Button("取消", role: .cancel) {}
-            } message: { profile in
-                Text("删除「\(profile.name)」的本地配置，不会断开已打开的远程桌面。")
+            .workbenchConfirm(
+                item: $rdpRemoval,
+                title: { _ in localized("删除远程桌面连接？") },
+                message: { profile in localized("删除「\(profile.name)」的本地配置，不会断开已打开的远程桌面。") },
+                confirmTitle: { _ in localized("删除") },
+                cancelTitle: localized("取消"),
+                destructive: true
+            ) { profile in
+                Task { await removeRDP(profile) }
             }
-            .alert("删除已保存的连接？", isPresented: Binding(get: { serviceRemoval != nil }, set: { if !$0 { serviceRemoval = nil } }),
-                   presenting: serviceRemoval) { profile in
-                Button("删除", role: .destructive) { Task { await removeService(profile) } }
-                Button("取消", role: .cancel) {}
-            } message: { profile in
-                Text("删除「\(profile.name)」的本地配置和加密密码，不会删除远程数据或关闭已打开的会话。")
+            .workbenchConfirm(
+                item: $serviceRemoval,
+                title: { _ in localized("删除已保存的连接？") },
+                message: { profile in localized("删除「\(profile.name)」的本地配置和加密密码，不会删除远程数据或关闭已打开的会话。") },
+                confirmTitle: { _ in localized("删除") },
+                cancelTitle: localized("取消"),
+                destructive: true
+            ) { profile in
+                Task { await removeService(profile) }
             }
-    }
-
-    private var databaseRemovalPresented: Binding<Bool> {
-        Binding(get: { databaseRemoval != nil }, set: { if !$0 { databaseRemoval = nil } })
+            .sheet(isPresented: $showingKeyVault) {
+                SSHKeyVaultPanel(workspace: model, defaultDeploySessionID: keyVaultDeploySessionID)
+            }
+            .sheet(isPresented: $netDiagOpen) {
+                NetworkDiagnosticsWorkbench(
+                    model: model,
+                    databases: databases,
+                    rdpProfiles: rdpProfiles,
+                    saveRDP: saveRDP
+                )
+            }
+            .sheet(isPresented: $incidentTimelineOpen) {
+                IncidentTimelineExporterSheet()
+            }
     }
 
     private var shellLayout: some View {
@@ -167,10 +214,10 @@ struct WorkbenchView: View {
             let database = activePage.isDatabase
             let canResizeRight = database || activePage == .terminal
             let rightPreference = (database ? databaseInspectorWidth : (canResizeRight ? shellInspectorWidth : nil)) ?? defaultRight
-            let leftLimits = ShellInspectorGeometry(availableWidth: width, isSplit: layout.isSplit)
+            let leftLimits = ShellInspectorGeometry(availableWidth: width, isSplit: layout.isHorizontalSplit || layout.isGrid)
             let restingLeft = leftLimits.clampSidebar(sidebarWidth ?? defaultLeft, stacked: stacked)
             let left = leftLimits.clampSidebar(restingLeft + sidebarResizeDrag, stacked: stacked)
-            let rightLimits = ShellInspectorGeometry(availableWidth: width - (sidebarOpen ? left : 0), isSplit: layout.isSplit)
+            let rightLimits = ShellInspectorGeometry(availableWidth: width - (sidebarOpen ? left : 0), isSplit: layout.isHorizontalSplit || layout.isGrid)
             let restingRight = rightLimits.clamp(rightPreference)
             let drawerWidth = canResizeRight ? rightLimits.width(from: restingRight, draggingBy: inspectorDrag) : restingRight
             VStack(spacing: 0) {
@@ -240,6 +287,28 @@ struct WorkbenchView: View {
         GeometryReader { geometry in
             let drawerOpen = showsTerminalToolsDrawer
             VStack(spacing: 0) {
+                if !envSwitchCandidates.isEmpty, let targetTier = envSwitchTargetTier {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.triangle.swap")
+                            .foregroundStyle(targetTier.color)
+                        EnvironmentBadge(tier: targetTier, compact: true)
+                        Text(localized("已切换全局环境：项目矩阵「\(envSwitchCandidates.first?.projectGroupName ?? "")」中有 \(envSwitchCandidates.count) 个已打开连接可同步切换到 \(targetTier.rawValue) 对端实例"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
+                        Spacer(minLength: 6)
+                        WorkbenchAction("一键切换窗格实例", primary: true, compact: true) {
+                            applyProjectEnvironmentSwitchCandidates()
+                        }
+                        WorkbenchAction("保持当前连接", compact: true) {
+                            envSwitchCandidates = []
+                            envSwitchTargetTier = nil
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(targetTier.color.opacity(0.12))
+                    rule
+                }
                 workArea.frame(maxWidth: .infinity, maxHeight: .infinity)
                 // The drawer has its own viewport; the terminal above remains visible and usable.
                 TerminalOperations(model: model, windowID: windowID,
@@ -275,9 +344,39 @@ struct WorkbenchView: View {
 
     private var shellLifecycle: some View {
         shellLayout
+        .onAppear {
+            model.registerContentRouter(content, for: windowID)
+            APICrossStackContextRegistry.workspace = model
+            APICrossStackContextRegistry.databases = databases
+            APICrossStackContextRegistry.serviceTabsProvider = { [weak model] in
+                guard let model else { return [] }
+                return model.windows.keys.flatMap { winID -> [ServiceWorkbenchTab] in
+                    let primary = model.windowRouters[winID]?.value?.services.tabs.values.map { $0 } ?? []
+                    let secondary = model.windowConnections[winID]?.secondaryServices.values.map { $0 } ?? []
+                    return primary + secondary
+                }
+            }
+            APISession.onHTTPExchangeCompleted = { [weak model] exchange in
+                model?.injectSplitPaneTimelineBookmark(for: exchange)
+            }
+            if let restored = model.consumeRestoredSplitRatios(for: windowID) {
+                splitFraction = CGFloat(restored.column)
+                rowSplitFraction = CGFloat(restored.row)
+            }
+            model.updateSplitRatios(column: splitFraction, row: rowSplitFraction, in: windowID)
+            materializePendingWorkspaceRestoreIfReady()
+        }
         .task { await reload() }
         .task { await databases.load() }
         .task { await vectorDBs.load() }
+        .onChange(of: allCatalogsLoaded) { _, _ in materializePendingWorkspaceRestoreIfReady() }
+        .onChange(of: databases.isLoaded) { _, _ in materializePendingWorkspaceRestoreIfReady() }
+        .onChange(of: vectorDBs.isLoaded) { _, _ in materializePendingWorkspaceRestoreIfReady() }
+        .onChange(of: model.pendingAuxiliaryRestores[windowID] != nil) { _, _ in materializePendingWorkspaceRestoreIfReady() }
+        .onChange(of: model.pendingTransferredAuxiliaries[windowID] != nil) { _, _ in materializeTransferredAuxiliaryIfReady() }
+        .onChange(of: environmentStore.lastSwitchSignal) { _, signal in
+            if let signal { evaluateProjectEnvironmentSwitch(signal) }
+        }
         .onChange(of: model.catalogChange) { _, _ in Task { await reload(force: true) } }
         .onChange(of: tabs.filter { $0.profile != nil && $0.phase == .active }.map(\.id)) { _, ids in panels.retain(ids) }
         .onDisappear(perform: cleanupWindowSessions)
@@ -303,8 +402,30 @@ struct WorkbenchView: View {
                 terminalToolSession = nil
             }
         }
-        .onChange(of: layout.isSplit) { _, _ in splitFraction = 0.5 }
-        .onChange(of: layout.isGrid) { _, _ in rowSplitFraction = 0.5 }
+        .onChange(of: layout.isSplit) { _, _ in
+            if let restored = model.consumeRestoredSplitRatios(for: windowID) {
+                splitFraction = CGFloat(restored.column)
+                rowSplitFraction = CGFloat(restored.row)
+            } else {
+                splitFraction = 0.5
+            }
+            model.updateSplitRatios(column: splitFraction, row: rowSplitFraction, in: windowID)
+        }
+        .onChange(of: layout.isGrid) { _, _ in
+            if let restored = model.consumeRestoredSplitRatios(for: windowID) {
+                splitFraction = CGFloat(restored.column)
+                rowSplitFraction = CGFloat(restored.row)
+            } else {
+                rowSplitFraction = 0.5
+            }
+            model.updateSplitRatios(column: splitFraction, row: rowSplitFraction, in: windowID)
+        }
+        .onChange(of: splitFraction) { _, col in
+            model.updateSplitRatios(column: col, row: rowSplitFraction, in: windowID)
+        }
+        .onChange(of: rowSplitFraction) { _, row in
+            model.updateSplitRatios(column: splitFraction, row: row, in: windowID)
+        }
         .onChange(of: showingConnectedSSH) { _, connected in
             if connected { previewedProfileID = nil }
         }
@@ -321,6 +442,8 @@ struct WorkbenchView: View {
             case .tools: toggleTerminalTools()
             case .newConnection:
                 if profileReady && !busy && draft == nil && externalEdit == nil { draft = ProfileDraft() }
+            case .commandPalette:
+                openPalette()
             }
         })
         .sheet(item: $externalEdit, onDismiss: refreshTerminalFocus) { profile in
@@ -386,54 +509,72 @@ struct WorkbenchView: View {
 
     private var windowContent: some View {
         windowSheets
-        .alert("删除分组？", isPresented: Binding(get: { groupDelete != nil }, set: { if !$0 { groupDelete = nil } }),
-               presenting: groupDelete) { group in
-            Button("删除分组", role: .destructive) { Task { await removeGroup(group) } }
-            Button("取消", role: .cancel) {}
-        } message: { group in
-            Text("删除「\(group.name)」，其中的连接移到「未分组」。不会移除连接配置或断开会话。")
-        }
-        .alert("删除已保存的连接？", isPresented: Binding(get: { externalRemoval != nil }, set: { if !$0 { externalRemoval = nil } }),
-               presenting: externalRemoval) { profile in
-            Button("删除", role: .destructive) { Task { await removeExternal(profile) } }
-            Button("取消", role: .cancel) {}
-        } message: { profile in
-            Text("删除「\(profile.name)」的本地配置和加密密码，不会删除远程数据或关闭已打开的会话。")
-        }
-        .alert("删除连接？", isPresented: Binding(get: { removeCandidate != nil }, set: { if !$0 { removeCandidate = nil } }),
-               presenting: removeCandidate) { profile in
-            Button("删除", role: .destructive) { Task { await remove(profile) } }
-            Button("取消", role: .cancel) {}
-        } message: { profile in
-            Text("删除「\(profile.name)」的本地配置和加密凭据。不会断开已打开的会话、删除原始私钥文件或移除主机信任记录。")
-        }
-        .alert("移除已保存的密码？", isPresented: Binding(get: { forgetCandidate != nil }, set: { if !$0 { forgetCandidate = nil } }),
-               presenting: forgetCandidate) { profile in
-            Button("移除密码", role: .destructive) { Task { await forgetPassword(profile) } }
-            Button("取消", role: .cancel) {}
-        } message: { profile in
-            Text("下次连接「\(profile.name)」时需要重新输入密码。")
-        }
-        .alert("密码操作失败", isPresented: Binding(get: { credentialFailure != nil }, set: { if !$0 { credentialFailure = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: { Text(credentialFailure ?? "") }
-        .alert("重新连接？", isPresented: Binding(get: { reconnectCandidate != nil }, set: { if !$0 { reconnectCandidate = nil } }),
-               presenting: reconnectCandidate) { id in
-            Button("重新连接", role: .destructive) { model.reconnect(id) }
-            Button("取消", role: .cancel) {}
-        } message: { _ in
-            Text("会结束当前 Shell、文件传输和端口转发。新连接会重新验钥，不会重放输入或恢复转发。")
-        }
-        .alert("关闭多个标签？", isPresented: Binding(get: { tabCloseRequest != nil }, set: { if !$0 { tabCloseRequest = nil } }),
-               presenting: tabCloseRequest) { request in
-            Button("关闭 \(request.ids.count) 个标签", role: .destructive) {
+            .workbenchConfirm(
+                item: $groupDelete,
+                title: { _ in localized("删除分组？") },
+                message: { group in localized("删除「\(group.name)」，其中的连接移到「未分组」。不会移除连接配置或断开会话。") },
+                confirmTitle: { _ in localized("删除分组") },
+                cancelTitle: localized("取消"),
+                destructive: true
+            ) { group in
+                Task { await removeGroup(group) }
+            }
+            .workbenchConfirm(
+                item: $externalRemoval,
+                title: { _ in localized("删除已保存的连接？") },
+                message: { profile in localized("删除「\(profile.name)」的本地配置和加密密码，不会删除远程数据或关闭已打开的会话。") },
+                confirmTitle: { _ in localized("删除") },
+                cancelTitle: localized("取消"),
+                destructive: true
+            ) { profile in
+                Task { await removeExternal(profile) }
+            }
+            .workbenchConfirm(
+                item: $removeCandidate,
+                title: { _ in localized("删除连接？") },
+                message: { profile in localized("删除「\(profile.name)」的本地配置和加密凭据。不会断开已打开的会话、删除原始私钥文件或移除主机信任记录。") },
+                confirmTitle: { _ in localized("删除") },
+                cancelTitle: localized("取消"),
+                destructive: true
+            ) { profile in
+                Task { await remove(profile) }
+            }
+            .workbenchConfirm(
+                item: $forgetCandidate,
+                title: { _ in localized("移除已保存的密码？") },
+                message: { profile in localized("下次连接「\(profile.name)」时需要重新输入密码。") },
+                confirmTitle: { _ in localized("移除密码") },
+                cancelTitle: localized("取消"),
+                destructive: true
+            ) { profile in
+                Task { await forgetPassword(profile) }
+            }
+            .workbenchNotice(
+                title: localized("密码操作失败"),
+                message: $credentialFailure,
+                dismissTitle: localized("好")
+            )
+            .workbenchConfirm(
+                item: $reconnectCandidate,
+                title: { _ in localized("重新连接？") },
+                message: { _ in localized("会结束当前 Shell、文件传输和端口转发。新连接会重新验钥，不会重放输入或恢复转发。") },
+                confirmTitle: { _ in localized("重新连接") },
+                cancelTitle: localized("取消"),
+                destructive: true
+            ) { id in
+                model.reconnect(id)
+            }
+            .workbenchConfirm(
+                item: $tabCloseRequest,
+                title: { _ in localized("关闭多个标签？") },
+                message: { request in localized("\(request.title)（\(request.ids.count) 个）。所选会话中的 Shell、文件传输和端口转发会结束；不会删除已保存的连接。") },
+                confirmTitle: { request in localized("关闭 \(request.ids.count) 个标签") },
+                cancelTitle: localized("取消"),
+                destructive: true
+            ) { request in
                 model.closeTabs(request.ids, in: windowID)
                 refreshTerminalFocus()
             }
-            Button("取消", role: .cancel) {}
-        } message: { request in
-            Text("\(request.title)（\(request.ids.count) 个）。所选会话中的 Shell、文件传输和端口转发会结束；不会删除已保存的连接。")
-        }
     }
 
     var rule: some View { Rectangle().fill(hair).frame(height: 1).accessibilityHidden(true) }
@@ -495,11 +636,48 @@ struct WorkbenchView: View {
                     Label("终端录制", systemImage: "record.circle").lineLimit(1)
                 }.buttonStyle(.plain).foregroundStyle(PanelPalette.warning)
             }
+            cloudSyncStatusCapsule
             separator.frame(height: 12)
             Text("FastShell").font(.system(size: 10)).foregroundStyle(accent)
         }
         .font(.system(size: 11)).foregroundStyle(muted).padding(.horizontal, 9).frame(height: 28)
         .background(PanelPalette.toolbar).accessibilityLabel("会话状态")
+    }
+
+    @ViewBuilder private var cloudSyncStatusCapsule: some View {
+        let configured = cloudSync.isConfiguredForBackgroundSync || !cloudSync.lastSyncSummary.isEmpty
+        if configured || cloudSync.phase != .idle {
+            Button {
+                TerminalSettingsWindow.show(.shared, section: .cloudSync)
+            } label: {
+                HStack(spacing: 4) {
+                    switch cloudSync.phase {
+                    case .syncing:
+                        Image(systemName: "arrow.triangle.2.circlepath.icloud.fill")
+                            .foregroundStyle(accent)
+                        Text("同步中…")
+                    case .succeeded:
+                        Image(systemName: "checkmark.icloud.fill")
+                            .foregroundStyle(good)
+                        Text("已同步")
+                    case .failed:
+                        Image(systemName: "exclamationmark.icloud.fill")
+                            .foregroundStyle(PanelPalette.warning)
+                        Text("同步异常")
+                    case .idle:
+                        Image(systemName: "lock.icloud")
+                            .foregroundStyle(muted)
+                        Text("E2EE 同步")
+                    }
+                }
+                .font(.system(size: 10, weight: .medium))
+                .padding(.horizontal, 7)
+                .frame(height: 19)
+                .background(PanelPalette.action, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(cloudSync.lastSyncSummary.isEmpty ? localized("打开 E2EE 云同步设置") : cloudSync.lastSyncSummary)
+        }
     }
 
     @ViewBuilder private var terminalStatus: some View {

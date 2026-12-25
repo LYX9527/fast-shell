@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
   Builds the complete FastShell Windows release deliverables:
-  1. Go native plugins (`sql.fsplugin` protocol v4 + `kafka.fsplugin` protocol v1) as `.exe` bundles & `.tar.gz` release assets
+  1. Go native plugins (`sql.fsplugin` protocol v4 + `kafka.fsplugin` protocol v1 + `mongo.fsplugin` protocol v1) as `.exe` bundles & `.tar.gz` release assets
   2. Bilingual i18n catalog (`desktop/src/i18n/catalog.json`) & Windows `.ico` icons
   3. Audited `russh-0.65.4` rekey security patch (`build/russh-patched/russh-0.65.4`)
   4. IronRDP bridge library (`fastshell_rdp.dll`)
@@ -80,6 +80,30 @@ try {
     sha256        = $KafkaSha
   } | ConvertTo-Json -Depth 4
   [System.IO.File]::WriteAllText((Join-Path $KafkaBundle "manifest.json"), $KafkaManifest)
+
+  $MongoBundle = Join-Path $PluginRoot "mongo.fsplugin"
+  $MongoBinDir = Join-Path $MongoBundle "bin"
+  if (Test-Path $MongoBundle) { Remove-Item -Recurse -Force $MongoBundle }
+  New-Item -ItemType Directory -Force -Path $MongoBinDir | Out-Null
+
+  $MongoExe = Join-Path $MongoBinDir "fastshell-plugin-mongo.exe"
+  go build -trimpath -ldflags="-s -w" -o $MongoExe ./cmd/fastshell-plugin-mongo
+  if ($LASTEXITCODE -ne 0) { throw "go build fastshell-plugin-mongo.exe failed" }
+
+  $MongoSize = (Get-Item $MongoExe).Length
+  $MongoSha = (Get-FileHash -Algorithm SHA256 $MongoExe).Hash.ToLowerInvariant()
+  $MongoManifest = [ordered]@{
+    version       = 1
+    id            = "mongo"
+    pluginVersion = $Version
+    protocol      = 1
+    platform      = "windows-$Arch"
+    executable    = "bin/fastshell-plugin-mongo.exe"
+    engines       = @("mongodb")
+    size          = $MongoSize
+    sha256        = $MongoSha
+  } | ConvertTo-Json -Depth 4
+  [System.IO.File]::WriteAllText((Join-Path $MongoBundle "manifest.json"), $MongoManifest)
 } finally {
   Pop-Location
   Remove-Item Env:\GOOS -ErrorAction SilentlyContinue
@@ -90,10 +114,13 @@ $SysTar = Join-Path $env:SystemRoot "System32\tar.exe"
 if (-not (Test-Path $SysTar)) { $SysTar = "tar" }
 $SqlArchive = Join-Path $DistDir "FastShell-Plugin-sql-$Version-windows-$Arch.tar.gz"
 $KafkaArchive = Join-Path $DistDir "FastShell-Plugin-kafka-$Version-windows-$Arch.tar.gz"
+$MongoArchive = Join-Path $DistDir "FastShell-Plugin-mongo-$Version-windows-$Arch.tar.gz"
 & $SysTar -czf $SqlArchive -C $PluginRoot "sql.fsplugin"
 if ($LASTEXITCODE -ne 0) { throw "tar sql.fsplugin failed" }
 & $SysTar -czf $KafkaArchive -C $PluginRoot "kafka.fsplugin"
 if ($LASTEXITCODE -ne 0) { throw "tar kafka.fsplugin failed" }
+& $SysTar -czf $MongoArchive -C $PluginRoot "mongo.fsplugin"
+if ($LASTEXITCODE -ne 0) { throw "tar mongo.fsplugin failed" }
 
 Write-Host "==> [2/5] Exporting bilingual i18n catalog & Windows icons..." -ForegroundColor Cyan
 python scripts/export-web-i18n.py
@@ -118,6 +145,7 @@ if (-not $SkipInstaller) {
   New-Item -ItemType Directory -Force -Path $TauriPluginsDir | Out-Null
   Copy-Item -Recurse -Force (Join-Path $PluginRoot "sql.fsplugin") $TauriPluginsDir
   Copy-Item -Recurse -Force (Join-Path $PluginRoot "kafka.fsplugin") $TauriPluginsDir
+  Copy-Item -Recurse -Force (Join-Path $PluginRoot "mongo.fsplugin") $TauriPluginsDir
   $RdpDll = Join-Path $Root "desktop\rdp-cdylib\target\$RustTarget\release\fastshell_rdp.dll"
   if (Test-Path $RdpDll) {
     Copy-Item -Force $RdpDll (Join-Path $TauriPluginsDir "fastshell_rdp.dll")
@@ -129,8 +157,9 @@ if (-not $SkipInstaller) {
   $ResJson = @{
     bundle = @{
       resources = @{
-        "Plugins/sql.fsplugin"     = "Plugins/sql.fsplugin"
-        "Plugins/kafka.fsplugin"   = "Plugins/kafka.fsplugin"
+        "Plugins/sql.fsplugin"      = "Plugins/sql.fsplugin"
+        "Plugins/kafka.fsplugin"    = "Plugins/kafka.fsplugin"
+        "Plugins/mongo.fsplugin"    = "Plugins/mongo.fsplugin"
         "Plugins/fastshell_rdp.dll" = "Plugins/fastshell_rdp.dll"
       }
     }

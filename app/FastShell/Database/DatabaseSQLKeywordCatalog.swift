@@ -36,8 +36,8 @@ struct SQLKeywordCatalog: Sendable {
     static func forDialect(_ dialect: DatabaseSQLDialect) -> Self {
         switch dialect {
         case .sqlite: sqlite
-        case .postgres: postgres
-        case .mysql: mysql
+        case .postgres, .kingbase, .sqlServer, .oracle, .dm: postgres
+        case .mysql, .clickHouse: mysql
         case .mariadb: mariadb
         }
     }

@@ -15,10 +15,10 @@ use tokio::{
     time::{sleep, sleep_until, timeout, Instant},
 };
 
-const MAX_RULES: usize = 4;
-const MAX_RULE_CLIENTS: usize = 8;
-const MAX_CLIENTS: usize = 64;
-const IDLE_LIMIT: Duration = Duration::from_secs(120);
+const MAX_RULES: usize = 32;
+const MAX_RULE_CLIENTS: usize = 256;
+const MAX_TOTAL_CLIENTS: usize = 512;
+const IDLE_LIMIT: Duration = Duration::from_secs(3600);
 const ACCEPT_RETRY: Duration = Duration::from_millis(250);
 const OPEN_DENIED: i32 = 1;
 const OPEN_TIMEOUT: i32 = 2;
@@ -53,7 +53,7 @@ pub(crate) struct Budget(Arc<Semaphore>);
 
 impl Default for Budget {
     fn default() -> Self {
-        Self(Arc::new(Semaphore::new(MAX_CLIENTS)))
+        Self(Arc::new(Semaphore::new(MAX_TOTAL_CLIENTS)))
     }
 }
 

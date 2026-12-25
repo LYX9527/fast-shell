@@ -3,6 +3,8 @@ import Observation
 import WorkbenchCore
 
 struct MQTTHistoryItem: Identifiable {
+    static let maxRetainedPayloadBytes = 65_536
+
     let id = UUID()
     let time = Date()
     let incoming: Bool
@@ -11,21 +13,35 @@ struct MQTTHistoryItem: Identifiable {
     let byteCount: Int
     let qos: UInt8
     let retain: Bool
+    let userProperties: [MQTTUserProperty]
 
     init(_ message: MQTTMessage, incoming: Bool) {
         self.incoming = incoming
         let topic = message.topic.utf8.prefix(1024)
         self.topic = String(decoding: topic, as: UTF8.self) + (topic.count < message.topic.utf8.count ? "…" : "")
-        payload = Data(Array(message.payload.prefix(1024))) // Do not retain an entire packet for its preview.
+        payload = Data(Array(message.payload.prefix(Self.maxRetainedPayloadBytes)))
         byteCount = message.payload.count
         qos = message.qos
         retain = message.retain
+        userProperties = message.userProperties
+    }
+
+    var utf8Text: String? {
+        guard !payload.isEmpty,
+              !payload.contains(where: { ($0 < 0x20 && ![9, 10, 13].contains($0)) || $0 == 0x7F }) else {
+            return nil
+        }
+        return mqttUTF8(payload)
+    }
+
+    var formattedJSON: String? {
+        guard payload.count == byteCount, let text = utf8Text else { return nil }
+        return try? APIJSONFormatting.pretty(text)
     }
 
     var preview: String {
         if payload.isEmpty { return WorkbenchLocalization.string("空负载") }
-        if !payload.contains(where: { ($0 < 0x20 && ![9, 10, 13].contains($0)) || $0 == 0x7F }),
-           let text = mqttUTF8(payload) { return text }
+        if let text = utf8Text { return text }
         return payload.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 }
@@ -133,9 +149,6 @@ final class MQTTLiveConnection: OperationSession {
                         throw MQTTClientError.malformed(WorkbenchLocalization.string("请求清理会话后收到 Session Present"))
                     }
                     authenticated = true
-                    if info.sessionPresent {
-                        throw MQTTClientError.unsupported(WorkbenchLocalization.string("检测到已有会话。本工作台不恢复旧会话的 QoS 状态；请启用清理会话后重连"))
-                    }
                     if profile.mqttClientID.isEmpty, version == .v5, info.assignedClientID == nil {
                         throw MQTTClientError.malformed(WorkbenchLocalization.string("服务器未返回分配的客户端 ID"))
                     }
@@ -233,6 +246,8 @@ final class MQTTWorkbenchSession {
     private(set) var busy = false
     private(set) var maxPublishQoS: UInt8 = 2
     private(set) var canRetain = true
+    private(set) var sessionPresent = false
+    private(set) var activeVersion: MQTTVersion = .v5
     private(set) var subscriptions: [MQTTSubscription] = [] // Granted on this socket only.
     private(set) var savedSubscriptions: [MQTTSubscription] = []
     private var pendingSubscription: (filter: String, operation: MQTTSubscriptionRow.Operation)?
@@ -243,9 +258,14 @@ final class MQTTWorkbenchSession {
     var publishQoS: UInt8 = 0
     var retain = false
     var encoding = MQTTPayloadEncoding.utf8
+    var publishUserProperties: [MQTTUserProperty] = []
+    var periodicIntervalSeconds: Double = 2.0
+    private(set) var periodicPublishing = false
+    private(set) var periodicSentCount = 0
     var subscribeFilter = ""
     var subscribeQoS: UInt8 = 0
 
+    @ObservationIgnored private var periodicTask: Task<Void, Never>?
     @ObservationIgnored private var live: MQTTLiveConnection?
     @ObservationIgnored private var connection: Task<MQTTLiveConnection, Error>?
     @ObservationIgnored private var reader: Task<Void, Never>?
@@ -354,17 +374,20 @@ final class MQTTWorkbenchSession {
                 if let c { self?.armWatchdog(c) }
             }
             let info = c.info
+            activeVersion = c.version
+            sessionPresent = info.sessionPresent
             maxPublishQoS = info.maxQoS
             publishQoS = min(publishQoS, info.maxQoS)
             canRetain = info.retain
             if !canRetain { retain = false }
-            let versionName = c.version == .v31 ? "3.1" : c.version == .v311 ? "3.1.1" : "5"
+            let versionName = c.version == .v31 ? "3.1" : c.version == .v311 ? "3.1.1" : "5.0"
             let clientID = info.assignedClientID ?? profile.mqttClientID
             let transport = profile.transport.rawValue.uppercased()
+            let sessionNote = info.sessionPresent ? " · Session Present" : ""
             if c.keepAlive == 0 {
-                connectionDetails = LocalizedStringResource("MQTT \(versionName) / \(transport) / 保活关闭")
+                connectionDetails = LocalizedStringResource("MQTT \(versionName) / \(transport) / 保活关闭\(sessionNote)")
             } else {
-                connectionDetails = LocalizedStringResource("MQTT \(versionName) / \(transport) / 保活 \(Int(c.keepAlive)) 秒")
+                connectionDetails = LocalizedStringResource("MQTT \(versionName) / \(transport) / 保活 \(Int(c.keepAlive)) 秒\(sessionNote)")
             }
             connectedClientID = clientID
             c.restoreQueue = Array(desired.reversed())
@@ -400,13 +423,53 @@ final class MQTTWorkbenchSession {
         do {
             guard publishQoS <= c.info.maxQoS else { throw MQTTClientError.input(WorkbenchLocalization.string("服务器不支持所选发布 QoS")) }
             guard !retain || c.info.retain else { throw MQTTClientError.input(WorkbenchLocalization.string("服务器不支持保留消息")) }
-            let message = try MQTTMessage(topic: publishTopic, payload: encoding.decode(publishPayload), qos: publishQoS, retain: retain)
+            let activeProps = c.version == .v5
+                ? publishUserProperties.filter { !$0.key.trimmingCharacters(in: .whitespaces).isEmpty }
+                : []
+            let message = try MQTTMessage(
+                topic: publishTopic,
+                payload: encoding.decode(publishPayload),
+                qos: publishQoS,
+                retain: retain,
+                userProperties: activeProps
+            )
             let id = message.qos == 0 ? nil : c.allocateID()
             let operation = try c.preparePublish(message, id: id)
             begin(.publish(message), id: id, awaiting: message.qos == 0 ? 0 : message.qos == 1 ? 4 : 5, on: c)
             try await c.performOperation(operation)
             if message.qos == 0, live === c { await finish(0, on: c) }
         } catch { actionError(error, on: c) }
+    }
+
+    func togglePeriodicPublish() {
+        if periodicPublishing {
+            stopPeriodicPublish()
+            return
+        }
+        guard phase == .connected, !publishTopic.isEmpty else { return }
+        periodicPublishing = true
+        periodicSentCount = 0
+        let interval = max(0.5, min(3600, periodicIntervalSeconds))
+        periodicTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.phase == .connected, self.periodicPublishing else { break }
+                if !self.busy {
+                    await self.publish()
+                    self.periodicSentCount += 1
+                }
+                try? await Task.sleep(for: .milliseconds(Int(interval * 1000)))
+            }
+            await MainActor.run { [weak self] in
+                self?.periodicPublishing = false
+                self?.periodicTask = nil
+            }
+        }
+    }
+
+    func stopPeriodicPublish() {
+        periodicTask?.cancel()
+        periodicTask = nil
+        periodicPublishing = false
     }
 
     func subscribe() async {
@@ -698,9 +761,11 @@ final class MQTTWorkbenchSession {
 
     @discardableResult
     private func stop(gracefully: Bool) -> Task<Void, Never>? {
+        stopPeriodicPublish()
         let old = live
         live = nil
         phase = .disconnected
+        sessionPresent = false
         busy = false
         connectionDetails = nil
         connectedClientID = ""

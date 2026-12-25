@@ -1,11 +1,28 @@
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
+  AlertTriangle,
+  ArrowRightLeft,
+  Check,
+  ChevronDown,
+  Clock,
   Database,
+  Download,
+  FileCode2,
   Lock,
+  Package,
   Plus,
+  Power,
+  RotateCcw,
+  ShieldAlert,
+  SlidersHorizontal,
+  Square,
   Table as TableIcon,
   Unlock,
+  Upload,
   Users,
+  Wrench,
+  Zap,
 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
@@ -15,7 +32,13 @@ import type {
   DbSessionSummary,
   PluginStatusItem,
 } from "../../types";
-import { type DropdownChoice, WorkbenchDropdown } from "../WorkbenchChrome";
+import {
+  type DropdownChoice,
+  type PopupMenuItemSpec,
+  WorkbenchConfirmAlert,
+  WorkbenchDropdown,
+  WorkbenchMenuButton,
+} from "../common/WorkbenchControls";
 import type { DatabaseSubDoc, DbAdminModalState } from "./dbUtils";
 
 export interface DatabaseDisconnectedViewProps {
@@ -132,9 +155,40 @@ export const DatabaseDisconnectedView: React.FC<DatabaseDisconnectedViewProps> =
             </>
           ) : (
             <>
-              <div style={{ fontWeight: 500 }}>
-                {connError ? t("连接未就绪") : t("common.disconnected")}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 7,
+                  fontWeight: 600,
+                  fontSize: 14,
+                  color: connError ? "var(--fs-error)" : "var(--fs-ink)",
+                }}
+              >
+                {connError && <AlertTriangle size={15} color="var(--fs-error)" />}
+                <span>
+                  {connError
+                    ? t("db.connLostOrFailed")
+                    : t("common.disconnected")}
+                </span>
               </div>
+              {connError && (
+                <div
+                  style={{
+                    width: "100%",
+                    padding: "9px 11px",
+                    borderRadius: 6,
+                    background: "rgba(235, 87, 87, 0.12)",
+                    border: "1px solid rgba(235, 87, 87, 0.42)",
+                    fontSize: 12,
+                    color: "var(--fs-ink)",
+                    lineHeight: 1.45,
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {connError}
+                </div>
+              )}
               {profile.engine !== "sqlite" && (
                 <input
                   type="password"
@@ -147,22 +201,20 @@ export const DatabaseDisconnectedView: React.FC<DatabaseDisconnectedViewProps> =
                   value={enteredPassword}
                   onChange={(e) => setEnteredPassword(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter")
-                      void connectSession(enteredPassword);
+                    if (e.key === "Enter") void connectSession(enteredPassword);
                   }}
                 />
-              )}
-              {connError && (
-                <div style={{ fontSize: 12, color: "var(--fs-error)" }}>
-                  {connError}
-                </div>
               )}
               <button
                 className="fs-btn fs-btn-primary"
                 disabled={connecting}
                 onClick={() => void connectSession(enteredPassword)}
               >
-                {connecting ? t("正在连接…") : t("打开连接")}
+                {connecting
+                  ? t("正在连接…")
+                  : connError
+                  ? t("db.reconnect")
+                  : t("打开连接")}
               </button>
             </>
           )}
@@ -187,6 +239,18 @@ export interface DatabaseHeaderAndTabsProps {
   setDbAdminModal: (next: DbAdminModalState | null) => void;
   reloadCatalog: (sid: number, currentSummary?: DbSessionSummary) => Promise<void>;
   loadActiveTablePage: () => Promise<void>;
+  sqlBusy?: boolean;
+  clientReadOnly?: boolean;
+  onToggleClientReadOnly?: () => void;
+  onOpenSavedQueries?: () => void;
+  onOpenQueryHistory?: () => void;
+  onOpenProcessMonitor?: () => void;
+  onOpenRunSqlFile?: () => void;
+  onOpenImportWizard?: () => void;
+  onOpenDumpDatabase?: () => void;
+  onOpenSchemaDiff?: () => void;
+  onOpenNetDiag?: () => void;
+  onCancelQuery?: () => Promise<void>;
   openNewQueryDoc: () => void;
   openCreateTableSheet: () => void;
   openUsersDoc: () => void;
@@ -197,11 +261,13 @@ export interface DatabaseHeaderAndTabsProps {
     activeDb?: string
   ) => void;
   onOpenPluginCenter: () => void;
+  onDbError: (err: unknown) => void;
   onStatusMessage: (msg: string) => void;
 }
 
+const CREATE_DB_SENTINEL = "__fs_create_new_database__";
+
 export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
-  profile,
   session,
   engine,
   dbChoices,
@@ -214,93 +280,234 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
   setObjects,
   setDbAdminModal,
   reloadCatalog,
-  loadActiveTablePage,
+  sqlBusy = false,
+  clientReadOnly = false,
+  onToggleClientReadOnly,
+  onOpenQueryHistory,
+  onOpenProcessMonitor,
+  onOpenRunSqlFile,
+  onOpenImportWizard,
+  onOpenDumpDatabase,
+  onOpenSchemaDiff,
+  onOpenNetDiag,
+  onCancelQuery,
   openNewQueryDoc,
   openCreateTableSheet,
   openUsersDoc,
   onSessionChanged,
   onOpenPluginCenter,
+  onDbError,
   onStatusMessage,
 }) => {
   const { t } = useI18n();
+  const [inTransaction, setInTransaction] = useState(false);
+  const [txBusy, setTxBusy] = useState(false);
+  const [pendingSwitchDb, setPendingSwitchDb] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (engine === "clickhouse") return;
+    void Backend.dbTxControl(session.sessionId, "status")
+      .then((st) => setInTransaction(st.inTransaction))
+      .catch(() => {});
+  }, [session.sessionId, session.database, engine]);
+
+  const performSwitchDb = async (targetDb: string) => {
+    try {
+      if (inTransaction) {
+        await Backend.dbTxControl(session.sessionId, "rollback").catch(() => {});
+        setInTransaction(false);
+      }
+      const updated = await Backend.dbSwitchDatabase(
+        session.sessionId,
+        targetDb
+      );
+      setSession(updated);
+      await reloadCatalog(updated.sessionId, updated);
+    } catch (err) {
+      onDbError(err);
+    }
+  };
+
+  const toggleManualTx = async () => {
+    if (txBusy) return;
+    if (!inTransaction) {
+      if (clientReadOnly) {
+        onStatusMessage(t("db.readOnlyInterceptMsg"));
+        return;
+      }
+      setTxBusy(true);
+      try {
+        const res = await Backend.dbTxControl(session.sessionId, "begin");
+        setInTransaction(res.inTransaction);
+        onStatusMessage(t("db.txStartedToast"));
+      } catch (err) {
+        onDbError(err);
+      } finally {
+        setTxBusy(false);
+      }
+    } else {
+      await runTxAction("rollback");
+    }
+  };
+
+  const runTxAction = async (action: "commit" | "rollback") => {
+    if (txBusy) return;
+    setTxBusy(true);
+    try {
+      const res = await Backend.dbTxControl(session.sessionId, action);
+      setInTransaction(res.inTransaction);
+      onStatusMessage(
+        action === "commit"
+          ? t("db.txCommittedToast")
+          : t("db.txRolledBackToast")
+      );
+    } catch (err) {
+      onDbError(err);
+    } finally {
+      setTxBusy(false);
+    }
+  };
+
+  const enhancedDbChoices = useMemo<DropdownChoice<string>[]>(() => {
+    if (session.engine === "sqlite") return dbChoices;
+    return [
+      ...dbChoices,
+      {
+        value: CREATE_DB_SENTINEL,
+        label: `+ ${t("db.newDatabase")}…`,
+        disabled: clientReadOnly,
+        separatorBefore: dbChoices.length > 0,
+      },
+    ];
+  }, [dbChoices, session.engine, clientReadOnly, t]);
+
+  const toolsMenuItems: PopupMenuItemSpec[] = [
+    ...(session.engine !== "sqlite" && onOpenProcessMonitor
+      ? [
+          {
+            label: t("db.sessionMonitor"),
+            icon: <Activity size={12} />,
+            onClick: onOpenProcessMonitor,
+          },
+        ]
+      : []),
+    ...(session.engine !== "sqlite"
+      ? [
+          {
+            label: t("db.userManagement"),
+            icon: <Users size={12} />,
+            onClick: openUsersDoc,
+          },
+        ]
+      : []),
+    ...(onOpenQueryHistory
+      ? [
+          {
+            label: t("db.queryHistoryBtn"),
+            icon: <Clock size={12} />,
+            onClick: onOpenQueryHistory,
+          },
+        ]
+      : []),
+    ...(onOpenRunSqlFile
+      ? [
+          {
+            label: t("db.runSqlFileBtn"),
+            icon: <FileCode2 size={12} />,
+            disabled: clientReadOnly,
+            separatorBefore: true,
+            onClick: onOpenRunSqlFile,
+          },
+        ]
+      : []),
+    ...(onOpenImportWizard
+      ? [
+          {
+            label: t("导入向导…"),
+            icon: <Upload size={12} />,
+            disabled: clientReadOnly || activeDoc?.kind !== "table",
+            onClick: onOpenImportWizard,
+          },
+        ]
+      : []),
+    ...(onOpenDumpDatabase
+      ? [
+          {
+            label: t("db.dumpDatabaseMenu"),
+            icon: <Download size={12} />,
+            onClick: onOpenDumpDatabase,
+          },
+        ]
+      : []),
+    ...(onOpenSchemaDiff
+      ? [
+          {
+            label: t("db.schemaDiffMenu"),
+            icon: <ArrowRightLeft size={12} />,
+            onClick: onOpenSchemaDiff,
+          },
+        ]
+      : []),
+    ...(onOpenNetDiag
+      ? [
+          {
+            label: t("netdiag.title"),
+            icon: <ShieldAlert size={12} />,
+            separatorBefore: true,
+            onClick: onOpenNetDiag,
+          },
+        ]
+      : []),
+    {
+      label: t("wb.pluginManager"),
+      icon: <Package size={12} />,
+      onClick: onOpenPluginCenter,
+    },
+    {
+      label: t("db.disconnect"),
+      icon: <Power size={12} />,
+      danger: true,
+      separatorBefore: true,
+      onClick: async () => {
+        await Backend.dbDisconnect(session.sessionId);
+        setSession(null);
+        setObjects([]);
+        onSessionChanged(null, [], []);
+      },
+    },
+  ];
 
   return (
     <>
-      {/* ====================================================================
-          1. TOP DATABASE CONNECTION HEADER (DatabaseWorkspaceViews.swift:41-85)
-          ==================================================================== */}
-      <div className="fs-pane-bar">
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Database size={14} color="var(--fs-accent)" />
-          <strong>{profile.name}</strong>
+      {/* 550px GOLDEN DECLUTTERED TOOLBAR: ONLY [Engine + DB Selector], [ReadOnly], [Manual TX], [Tools ▾] */}
+      <div
+        className="fs-pane-bar"
+        style={{ flexWrap: "nowrap", gap: 6, overflowX: "auto" }}
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            minWidth: 0,
+            flex: 1,
+          }}
+        >
+          <span
+            className="fs-badge fs-badge-selected"
+            style={{ flexShrink: 0 }}
+          >
+            {engine.toUpperCase()}
+          </span>
 
-          {session.engine !== "sqlite" && dbChoices.length > 0 && (
-            <>
-              <span style={{ color: "var(--fs-dim)" }}>›</span>
-              <WorkbenchDropdown
-                compact
-                value={session.database}
-                choices={dbChoices}
-                style={{ width: 170 }}
-                onChange={async (targetDb) => {
-                  try {
-                    const updated = await Backend.dbSwitchDatabase(
-                      session.sessionId,
-                      targetDb
-                    );
-                    setSession(updated);
-                    await reloadCatalog(updated.sessionId, updated);
-                  } catch (err) {
-                    onStatusMessage(String(err));
-                  }
-                }}
-              />
-            </>
-          )}
-
-          {session.tunneled && (
-            <span className="fs-badge fs-badge-info">{t("SSH 隧道")}</span>
-          )}
-
-          {session.engine === "sqlite" && (
-            <button
-              type="button"
-              className="fs-btn compact"
-              onClick={async () => {
-                try {
-                  const updated = await Backend.dbToggleSqliteWritable(
-                    session.sessionId,
-                    session.readOnly
-                  );
-                  setSession(updated);
-                  await loadActiveTablePage();
-                } catch (err) {
-                  onStatusMessage(String(err));
-                }
-              }}
-            >
-              {session.readOnly ? (
-                <>
-                  <Lock size={11} color="var(--fs-warning)" />{" "}
-                  {t("db.readOnlyLocked")}
-                </>
-              ) : (
-                <>
-                  <Unlock size={11} color="var(--fs-good)" />{" "}
-                  {t("db.readWriteUnlocked")}
-                </>
-              )}
-            </button>
-          )}
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          {session.engine !== "sqlite" && (
-            <>
-              <button
-                type="button"
-                className="fs-btn compact"
-                onClick={() =>
+          {session.engine !== "sqlite" && enhancedDbChoices.length > 0 ? (
+            <WorkbenchDropdown
+              compact
+              value={session.database}
+              choices={enhancedDbChoices}
+              style={{ width: 168, maxWidth: "48%" }}
+              onChange={(targetDb) => {
+                if (targetDb === CREATE_DB_SENTINEL) {
                   setDbAdminModal({
                     action: "create",
                     dbName: "",
@@ -315,45 +522,152 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
                         : "utf8mb4_0900_ai_ci",
                     owner: "",
                     confirmInput: "",
-                  })
+                  });
+                  return;
                 }
-              >
-                <Plus size={11} /> {t("db.newDatabase")}
-              </button>
-              <button
-                type="button"
-                className="fs-btn compact"
-                onClick={openUsersDoc}
-              >
-                <Users size={11} /> {t("db.userManagement")}
-              </button>
-            </>
+                if (inTransaction) {
+                  setPendingSwitchDb(targetDb);
+                  return;
+                }
+                void performSwitchDb(targetDb);
+              }}
+            />
+          ) : (
+            <span
+              className="fs-mono"
+              style={{
+                fontSize: 11.5,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {session.database || "main"}
+            </span>
           )}
-          <button
-            type="button"
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+          {sqlBusy && onCancelQuery && (
+            <button
+              type="button"
+              className="fs-btn fs-btn-danger compact"
+              onClick={() => void onCancelQuery()}
+            >
+              <Square size={10} />
+              <span>{t("db.cancelQuery")}</span>
+            </button>
+          )}
+
+          {onToggleClientReadOnly && (
+            <button
+              type="button"
+              className="fs-btn compact"
+              onClick={onToggleClientReadOnly}
+              style={
+                clientReadOnly
+                  ? {
+                      borderColor: "rgba(251, 191, 36, 0.48)",
+                      color: "var(--fs-warning)",
+                    }
+                  : undefined
+              }
+            >
+              {clientReadOnly ? (
+                <>
+                  <Lock size={11} color="var(--fs-warning)" />
+                  <span>{t("db.clientReadOnlyOn")}</span>
+                </>
+              ) : (
+                <>
+                  <Unlock size={11} color="var(--fs-good)" />
+                  <span>{t("db.clientReadOnlyOff")}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {engine !== "clickhouse" && (
+            <button
+              type="button"
+              className={`fs-btn compact ${
+                inTransaction ? "fs-btn-primary" : ""
+              }`}
+              disabled={txBusy}
+              onClick={() => void toggleManualTx()}
+            >
+              <Zap size={11} />
+              <span>{t("db.manualTxBtn")}</span>
+            </button>
+          )}
+
+          <WorkbenchMenuButton
+            ariaLabel={t("db.toolsMenu")}
+            align="right"
             className="fs-btn compact"
-            onClick={async () => {
-              await Backend.dbDisconnect(session.sessionId);
-              setSession(null);
-              setObjects([]);
-              onSessionChanged(null, [], []);
-            }}
+            items={toolsMenuItems}
           >
-            {t("db.disconnect")}
-          </button>
-          <button
-            type="button"
-            className="fs-btn compact"
-            onClick={onOpenPluginCenter}
-          >
-            {t("wb.pluginManager")}
-          </button>
+            <Wrench size={11} />
+            <span>{t("db.toolsMenu")}</span>
+            <ChevronDown size={10} />
+          </WorkbenchMenuButton>
         </div>
       </div>
 
-      {/* ====================================================================
-          2. SUB-DOCUMENT BAR (`+ 新建查询`, `⊞ 新建表`, opened tables / SQL / users)
-          ==================================================================== */}
+      {/* Conditional Amber Uncommitted Transaction Banner */}
+      {inTransaction && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "5px 10px",
+            background: "rgba(251, 191, 36, 0.14)",
+            borderBottom: "1px solid rgba(251, 191, 36, 0.45)",
+            fontSize: 11.5,
+            color: "var(--fs-ink)",
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+            <AlertTriangle size={13} color="var(--fs-warning)" style={{ flexShrink: 0 }} />
+            <span
+              style={{
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {t("db.txActiveBanner")}
+            </span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="fs-btn compact"
+              style={{ color: "var(--fs-good)" }}
+              disabled={txBusy}
+              onClick={() => void runTxAction("commit")}
+            >
+              <Check size={11} />
+              <span>{t("db.txCommit")}</span>
+            </button>
+            <button
+              type="button"
+              className="fs-btn compact"
+              style={{ color: "var(--fs-warning)" }}
+              disabled={txBusy}
+              onClick={() => void runTxAction("rollback")}
+            >
+              <RotateCcw size={11} />
+              <span>{t("db.txRollback")}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Sub-Document Bar */}
       <div className="fs-doc-tabs">
         <button
           type="button"
@@ -378,7 +692,9 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
         </button>
         <button
           type="button"
-          disabled={session.engine === "sqlite" && session.readOnly}
+          disabled={
+            clientReadOnly || (session.engine === "sqlite" && session.readOnly)
+          }
           onClick={openCreateTableSheet}
           style={{
             height: 25,
@@ -406,6 +722,8 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
           >
             {d.kind === "users" ? (
               <Users size={12} color="var(--fs-accent)" />
+            ) : d.kind === "design" ? (
+              <SlidersHorizontal size={12} color="var(--fs-accent)" />
             ) : (
               <TableIcon size={12} />
             )}
@@ -425,9 +743,6 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
         ))}
       </div>
 
-      {/* ====================================================================
-          3A. EMPTY WORKBENCH VIEW (DatabaseWorkspaceViews.swift:205-226)
-          ==================================================================== */}
       {!activeDoc && (
         <div
           style={{
@@ -467,6 +782,21 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {pendingSwitchDb && (
+        <WorkbenchConfirmAlert
+          title={t("db.txSwitchDbConfirmTitle")}
+          message={t("db.txSwitchDbConfirmDesc")}
+          confirmLabel={t("common.execute")}
+          danger
+          onCancel={() => setPendingSwitchDb(null)}
+          onConfirm={() => {
+            const db = pendingSwitchDb;
+            setPendingSwitchDb(null);
+            void performSwitchDb(db);
+          }}
+        />
       )}
     </>
   );

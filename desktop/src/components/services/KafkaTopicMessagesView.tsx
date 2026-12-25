@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import { Pause, Play, Radio, Search } from "lucide-react";
+import { base64ToUint8Array } from "../../api";
 import { useI18n } from "../../i18n";
 import {
   WorkbenchCheckbox,
@@ -7,6 +8,7 @@ import {
   WorkbenchSwitch,
 } from "../WorkbenchChrome";
 import { KafkaRecordDetailPane } from "./KafkaRecordDetailPane";
+import { KafkaDlqReplayModal } from "./KafkaSearchAndReplayBar";
 import type {
   KafkaMsgFilterState,
   KafkaPartitionInfo,
@@ -15,6 +17,10 @@ import type {
 } from "./ServicePageHeader";
 
 export interface KafkaTopicMessagesViewProps {
+  tabId?: string;
+  profileId?: string;
+  topic?: string;
+  allTopics?: string[];
   partitions: KafkaPartitionInfo[];
   fetchPartition: string;
   setFetchPartition: (val: string) => void;
@@ -46,6 +52,10 @@ export interface KafkaTopicMessagesViewProps {
 }
 
 export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
+  tabId,
+  profileId = "",
+  topic = "",
+  allTopics = [],
   partitions,
   fetchPartition,
   setFetchPartition,
@@ -77,6 +87,7 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
 }) => {
   const { t } = useI18n();
   const [splitFraction, setSplitFraction] = useState(0.46);
+  const [replayRecord, setReplayRecord] = useState<KafkaRecordItem | null>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
 
   return (
@@ -384,10 +395,19 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
               filteredRecords.map((rec) => {
                 const rk = `P${rec.partition}/${rec.offset}`;
                 const sel = selectedRecordKey === rk;
-                const valBytes =
-                  rec.value != null
-                    ? new TextEncoder().encode(rec.value).length
-                    : 0;
+                const valBytes = rec.valueBase64
+                  ? (() => {
+                      try {
+                        return base64ToUint8Array(rec.valueBase64).length;
+                      } catch {
+                        return rec.value != null
+                          ? new TextEncoder().encode(rec.value).length
+                          : 0;
+                      }
+                    })()
+                  : rec.value != null
+                  ? new TextEncoder().encode(rec.value).length
+                  : 0;
                 return (
                   <button
                     key={rk}
@@ -456,11 +476,25 @@ export const KafkaTopicMessagesView: React.FC<KafkaTopicMessagesViewProps> = ({
         />
 
         <KafkaRecordDetailPane
+          tabId={tabId}
           inspectedRecord={inspectedRecord}
+          onRequestReplay={
+            profileId && topic ? (rec) => setReplayRecord(rec) : undefined
+          }
           onClose={() => setSelectedRecordKey(null)}
           onStatusMessage={onStatusMessage}
         />
       </div>
+
+      <KafkaDlqReplayModal
+        open={Boolean(replayRecord)}
+        profileId={profileId}
+        sourceTopic={topic}
+        allTopics={allTopics}
+        record={replayRecord}
+        onClose={() => setReplayRecord(null)}
+        onStatusMessage={onStatusMessage}
+      />
     </>
   );
 };

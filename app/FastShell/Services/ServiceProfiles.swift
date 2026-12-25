@@ -3,30 +3,64 @@ import Foundation
 import SQLite3
 
 enum ServiceKind: String, CaseIterable, Codable, Sendable {
-    case redis, mqtt, kafka
+    case redis, mqtt, kafka, mongodb, kubernetes, objectStorage
 
-    var title: String { switch self { case .redis: WorkbenchLocalization.string("Redis"); case .mqtt: WorkbenchLocalization.string("MQTT"); case .kafka: WorkbenchLocalization.string("Kafka") } }
-    var symbol: String {
-        switch self { case .redis: "memorychip"; case .mqtt: "antenna.radiowaves.left.and.right"; case .kafka: "point.3.connected.trianglepath.dotted" }
+    var title: String {
+        switch self {
+        case .redis: WorkbenchLocalization.string("Redis")
+        case .mqtt: WorkbenchLocalization.string("MQTT")
+        case .kafka: WorkbenchLocalization.string("Kafka")
+        case .mongodb: WorkbenchLocalization.string("MongoDB")
+        case .kubernetes: WorkbenchLocalization.string("Kubernetes")
+        case .objectStorage: WorkbenchLocalization.string("对象存储 (S3/OSS)")
+        }
     }
-    var icon: ServerIconPreset { switch self { case .redis: .layers; case .mqtt: .satelliteDish; case .kafka: .workflow } }
+    var symbol: String {
+        switch self {
+        case .redis: "memorychip"
+        case .mqtt: "antenna.radiowaves.left.and.right"
+        case .kafka: "point.3.connected.trianglepath.dotted"
+        case .mongodb: "cylinder.split.1x2.fill"
+        case .kubernetes: "cube.box.fill"
+        case .objectStorage: "externaldrive.fill.badge.icloud"
+        }
+    }
+    var icon: ServerIconPreset {
+        switch self {
+        case .redis: .layers
+        case .mqtt: .satelliteDish
+        case .kafka: .workflow
+        case .mongodb: .database
+        case .kubernetes: .container
+        case .objectStorage: .cloud
+        }
+    }
     var caption: String {
         switch self {
         case .redis: WorkbenchLocalization.string("浏览键、编辑数据和查看服务器信息")
         case .mqtt: WorkbenchLocalization.string("连接 Broker，发布、订阅和检查消息")
         case .kafka: WorkbenchLocalization.string("查看 Broker、主题、分区消息和消费组")
+        case .mongodb: WorkbenchLocalization.string("浏览集合文档、EJSON 查询、聚合管道与索引管理")
+        case .kubernetes: WorkbenchLocalization.string("管理 K8s Pod、日志流、容器终端与 ClusterIP 端口转发")
+        case .objectStorage: WorkbenchLocalization.string("浏览 S3 / OSS / COS / MinIO / R2 桶、上传下载与预签名 URL")
         }
     }
     var transports: [ServiceTransport] { self == .mqtt ? ServiceTransport.allCases : [.tcp, .tls] }
 
     func defaultPort(_ transport: ServiceTransport) -> UInt16 {
-        if self == .redis { return transport == .tls ? 6380 : 6379 }
-        if self == .kafka { return 9092 }
-        switch transport {
-        case .tcp: return 1883
-        case .tls: return 8883
-        case .ws: return 8083
-        case .wss: return 8084
+        switch self {
+        case .redis: return transport == .tls ? 6380 : 6379
+        case .kafka: return 9092
+        case .mongodb: return 27017
+        case .kubernetes: return 6443
+        case .objectStorage: return transport == .tls ? 443 : 9000
+        case .mqtt:
+            switch transport {
+            case .tcp: return 1883
+            case .tls: return 8883
+            case .ws: return 8083
+            case .wss: return 8084
+            }
         }
     }
 }
@@ -89,12 +123,81 @@ enum KafkaMechanism: String, CaseIterable, Codable, Sendable {
     case plain = "PLAIN", scram256 = "SCRAM-SHA-256", scram512 = "SCRAM-SHA-512"
 }
 
+enum RedisTopologyMode: String, CaseIterable, Codable, Sendable {
+    case standalone
+    case cluster
+    case sentinel
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .standalone: "单机 / 主从直连"
+        case .cluster: "Redis Cluster（自动槽位路由）"
+        case .sentinel: "Redis Sentinel（自动发现主节点）"
+        }
+    }
+}
+
+struct RedisOptions: Codable, Equatable, Sendable {
+    var topology: RedisTopologyMode = .standalone
+    var sentinelMasterName: String = "mymaster"
+
+    init(topology: RedisTopologyMode = .standalone, sentinelMasterName: String = "mymaster") {
+        self.topology = topology
+        self.sentinelMasterName = sentinelMasterName
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        topology = try c.decodeIfPresent(RedisTopologyMode.self, forKey: .topology) ?? .standalone
+        sentinelMasterName = try c.decodeIfPresent(String.self, forKey: .sentinelMasterName) ?? "mymaster"
+    }
+}
+
+enum KafkaSchemaRegistryAuthKind: String, CaseIterable, Codable, Sendable {
+    case none, basic, bearer
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .none: "无认证"
+        case .basic: "Basic 用户名/密码"
+        case .bearer: "Bearer Token"
+        }
+    }
+}
+
 struct KafkaOptions: Codable, Equatable, Sendable {
     var security = KafkaSecurity.plaintext
     var mechanism = KafkaMechanism.scram256
     var additionalBootstrap: [String] = []
     var clientPKCS12: String?
     var schemaRegistry: String?
+    var schemaRegistryAuth: KafkaSchemaRegistryAuthKind?
+    var schemaRegistryUsername: String?
+    var schemaRegistryPassword: String?
+    var schemaRegistryBearerToken: String?
+
+    var wireSchemaRegistry: String? {
+        guard let url = schemaRegistry, !url.isEmpty else { return nil }
+        switch schemaRegistryAuth ?? .none {
+        case .none:
+            return url
+        case .basic:
+            let payload: [String: String] = [
+                "url": url,
+                "username": schemaRegistryUsername ?? "",
+                "password": schemaRegistryPassword ?? ""
+            ]
+            guard let bytes = try? JSONEncoder().encode(payload) else { return url }
+            return String(decoding: bytes, as: UTF8.self)
+        case .bearer:
+            let payload: [String: String] = [
+                "url": url,
+                "bearerToken": schemaRegistryBearerToken ?? ""
+            ]
+            guard let bytes = try? JSONEncoder().encode(payload) else { return url }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+    }
 
     static func normalizedBootstrap(_ endpoint: String) -> String? {
         let source = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -109,10 +212,10 @@ struct KafkaOptions: Codable, Equatable, Sendable {
 
     static func registryURL(_ source: String) -> String? {
         guard source.utf8.count <= 2048, !source.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              let parts = URLComponents(string: source), let host = parts.host?.lowercased(),
+              let parts = URLComponents(string: source), let host = parts.host?.lowercased(), !host.isEmpty,
               let scheme = parts.scheme?.lowercased(), parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil, parts.port.map({ (1...65_535).contains($0) }) != false,
-              scheme == "https" || (scheme == "http" && ["127.0.0.1", "[::1]", "::1"].contains(host)),
+              scheme == "https" || scheme == "http",
               let url = parts.url else { return nil }
         return url.absoluteString
     }
@@ -126,6 +229,8 @@ struct KafkaConnection: Sendable {
     let caPEM: String?
     let clientPKCS12: String?
     let schemaRegistry: String?
+    var socks5Proxy: String? = nil
+    var tlsServerName: String? = nil
 }
 
 struct ServiceProfile: Identifiable, Equatable, Codable, Sendable {
@@ -147,25 +252,124 @@ struct ServiceProfile: Identifiable, Equatable, Codable, Sendable {
     var mqttSessionExpiry: UInt32 = 0
     var mqttWill: MQTTWill?
     var kafka: KafkaOptions?
+    var redis: RedisOptions?
+    var mongo: MongoConnectionOptions?
+    var kubernetes: KubernetesOptions?
+    var objectStorage: ObjectStorageOptions?
+    var sshProfileID: UUID?
+    var k8sTunnel: K8sTunnelTarget?
+
+    struct RuntimeTunnelOverride: Equatable, Sendable {
+        let connectHost: String
+        let connectPort: UInt16
+        let tlsServerName: String
+        var mappedKafkaBootstrap: [String]? = nil
+        var socks5Proxy: String? = nil
+    }
+    var runtimeTunnel: RuntimeTunnelOverride? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, name, host, port, user, transport, webSocketPath, caPEM, groupID, icon
+        case mqttVersion, mqttClientID, mqttCleanStart, mqttKeepAlive, mqttSessionExpiry, mqttWill
+        case kafka, redis, mongo, kubernetes, objectStorage, sshProfileID, k8sTunnel
+    }
 
     init(kind: ServiceKind, groupID: UUID? = nil) {
         self.kind = kind
-        self.port = kind.defaultPort(.tcp)
+        let initialTransport: ServiceTransport = (kind == .kubernetes || kind == .objectStorage) ? .tls : .tcp
+        self.transport = initialTransport
+        self.port = kind.defaultPort(initialTransport)
         self.icon = kind.icon
         self.groupID = groupID
+        if kind == .mongodb { self.mongo = MongoConnectionOptions() }
+        if kind == .kubernetes { self.kubernetes = KubernetesOptions(); self.host = "127.0.0.1" }
+        if kind == .objectStorage { self.objectStorage = ObjectStorageOptions(); self.host = "s3.us-east-1.amazonaws.com" }
     }
 
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        let decodedKind = try c.decode(ServiceKind.self, forKey: .kind)
+        kind = decodedKind
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        let decodedTransport = try c.decodeIfPresent(ServiceTransport.self, forKey: .transport) ?? .tcp
+        transport = decodedTransport
+        port = try c.decodeIfPresent(UInt16.self, forKey: .port) ?? decodedKind.defaultPort(decodedTransport)
+        user = try c.decodeIfPresent(String.self, forKey: .user) ?? ""
+        webSocketPath = try c.decodeIfPresent(String.self, forKey: .webSocketPath) ?? "/mqtt"
+        caPEM = try c.decodeIfPresent(String.self, forKey: .caPEM)
+        groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
+        icon = try c.decodeIfPresent(ServerIconPreset.self, forKey: .icon) ?? decodedKind.icon
+        mqttVersion = try c.decodeIfPresent(MQTTVersion.self, forKey: .mqttVersion) ?? .v5
+        mqttClientID = try c.decodeIfPresent(String.self, forKey: .mqttClientID)
+            ?? ("fs" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(16))
+        mqttCleanStart = try c.decodeIfPresent(Bool.self, forKey: .mqttCleanStart) ?? true
+        mqttKeepAlive = try c.decodeIfPresent(UInt16.self, forKey: .mqttKeepAlive) ?? 30
+        mqttSessionExpiry = try c.decodeIfPresent(UInt32.self, forKey: .mqttSessionExpiry) ?? 0
+        mqttWill = try c.decodeIfPresent(MQTTWill.self, forKey: .mqttWill)
+        kafka = try c.decodeIfPresent(KafkaOptions.self, forKey: .kafka)
+        redis = try c.decodeIfPresent(RedisOptions.self, forKey: .redis)
+        mongo = try c.decodeIfPresent(MongoConnectionOptions.self, forKey: .mongo)
+        kubernetes = try c.decodeIfPresent(KubernetesOptions.self, forKey: .kubernetes)
+        objectStorage = try c.decodeIfPresent(ObjectStorageOptions.self, forKey: .objectStorage)
+        sshProfileID = try c.decodeIfPresent(UUID.self, forKey: .sshProfileID)
+        k8sTunnel = try c.decodeIfPresent(K8sTunnelTarget.self, forKey: .k8sTunnel)
+        runtimeTunnel = nil
+    }
+
+    var effectiveConnectHost: String { runtimeTunnel?.connectHost ?? host }
+    var effectiveConnectPort: UInt16 { runtimeTunnel?.connectPort ?? port }
+    var effectiveTLSServerName: String? { runtimeTunnel?.tlsServerName }
+
     var endpoint: String { "\(host.contains(":") ? "[\(host)]" : host):\(port)" }
-    var address: String { "\(transport.rawValue)://\(endpoint)\(transport.webSocket ? webSocketPath : "")" }
+    var address: String {
+        switch kind {
+        case .mongodb:
+            if let uri = mongo?.uri?.trimmingCharacters(in: .whitespacesAndNewlines), !uri.isEmpty {
+                return Self.redactedMongoURI(uri)
+            }
+            return "mongodb\(transport == .tls ? "+tls" : "")://\(endpoint)/\(mongo?.database ?? "admin")"
+        case .kubernetes:
+            if let ctx = kubernetes?.contextName, !ctx.isEmpty {
+                return "k8s://\(ctx) (\(kubernetes?.defaultNamespace ?? "default"))"
+            }
+            return "https://\(endpoint)"
+        case .objectStorage:
+            let opts = objectStorage ?? ObjectStorageOptions()
+            let bucketPart = opts.defaultBucket.isEmpty ? "" : "/\(opts.defaultBucket)"
+            return "\(opts.endpointURL)\(bucketPart)"
+        default:
+            return "\(transport.rawValue)://\(endpoint)\(transport.webSocket ? webSocketPath : "")"
+        }
+    }
+
+    private static func redactedMongoURI(_ raw: String) -> String {
+        guard var comps = URLComponents(string: raw) else { return "mongodb://***" }
+        if comps.password != nil { comps.password = "***" }
+        return comps.string ?? raw
+    }
 
     var kafkaConnection: KafkaConnection {
         let options = kafka ?? KafkaOptions()
-        return KafkaConnection(bootstrap: ([endpoint] + options.additionalBootstrap).joined(separator: ","),
-                               protocolName: options.security.rawValue,
-                               mechanismName: options.security.sasl ? options.mechanism.rawValue : "",
-                               username: options.security.sasl ? user : "", caPEM: options.security.encrypted ? caPEM : nil,
-                               clientPKCS12: options.security == .tls ? options.clientPKCS12 : nil,
-                               schemaRegistry: options.schemaRegistry)
+        let bootstrapList: [String]
+        if runtimeTunnel?.socks5Proxy != nil {
+            // Keep original broker addresses so internal advertised.listeners resolve over SOCKS5!
+            bootstrapList = [endpoint] + options.additionalBootstrap
+        } else {
+            bootstrapList = runtimeTunnel?.mappedKafkaBootstrap ?? ([endpoint] + options.additionalBootstrap)
+        }
+        return KafkaConnection(
+            bootstrap: bootstrapList.joined(separator: ","),
+            protocolName: options.security.rawValue,
+            mechanismName: options.security.sasl ? options.mechanism.rawValue : "",
+            username: options.security.sasl ? user : "",
+            caPEM: options.security.encrypted ? caPEM : nil,
+            clientPKCS12: options.security == .tls ? options.clientPKCS12 : nil,
+            schemaRegistry: options.wireSchemaRegistry,
+            socks5Proxy: runtimeTunnel?.socks5Proxy,
+            tlsServerName: runtimeTunnel?.socks5Proxy != nil ? nil : runtimeTunnel?.tlsServerName
+        )
     }
 
     func validated() throws -> Self {
@@ -174,11 +378,51 @@ struct ServiceProfile: Identifiable, Equatable, Codable, Sendable {
         guard !result.name.isEmpty, Self.text(result.name, max: 160) else {
             throw ProfileValidation(message: WorkbenchLocalization.string("请输入有效的连接名称（最多 160 字节）。"))
         }
-        guard let hostname = ProfileDraft.normalizedHost(host.trimmingCharacters(in: .whitespaces)), port > 0 else {
+        // Auto-derive host/port for URI-based profiles (Kubernetes kubeconfig, ObjectStorage endpointURL, MongoDB URI)
+        if kind == .objectStorage {
+            var opts = result.objectStorage ?? ObjectStorageOptions()
+            opts.endpointURL = opts.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            opts.region = opts.region.trimmingCharacters(in: .whitespacesAndNewlines)
+            opts.defaultBucket = opts.defaultBucket.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let parsed = URLComponents(string: opts.endpointURL),
+                  let scheme = parsed.scheme?.lowercased(), (scheme == "http" || scheme == "https"),
+                  let parsedHost = parsed.host, !parsedHost.isEmpty else {
+                throw ProfileValidation(message: WorkbenchLocalization.string("请输入有效的对象存储 HTTP/HTTPS Endpoint 地址。"))
+            }
+            result.host = parsedHost
+            result.transport = scheme == "https" ? .tls : .tcp
+            result.port = UInt16(exactly: parsed.port ?? (scheme == "https" ? 443 : 80)) ?? 443
+            result.objectStorage = opts
+        } else if kind == .kubernetes {
+            let opts = result.kubernetes ?? KubernetesOptions()
+            if result.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result.host = "127.0.0.1"
+            }
+            if result.port == 0 { result.port = 6443 }
+            result.transport = .tls
+            result.kubernetes = opts
+        } else if kind == .mongodb {
+            var opts = result.mongo ?? MongoConnectionOptions()
+            if let uri = opts.uri?.trimmingCharacters(in: .whitespacesAndNewlines), !uri.isEmpty {
+                guard uri.hasPrefix("mongodb://") || uri.hasPrefix("mongodb+srv://") else {
+                    throw ProfileValidation(message: WorkbenchLocalization.string("MongoDB URI 必须以 mongodb:// 或 mongodb+srv:// 开头。"))
+                }
+                opts.uri = uri
+                if result.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    result.host = URLComponents(string: uri)?.host ?? "127.0.0.1"
+                }
+                if result.port == 0 { result.port = 27017 }
+            } else {
+                opts.uri = nil
+            }
+            result.mongo = opts
+        }
+
+        guard let hostname = ProfileDraft.normalizedHost(result.host.trimmingCharacters(in: .whitespaces)), result.port > 0 else {
             throw ProfileValidation(message: WorkbenchLocalization.string("请输入 DNS 名称或 IP 地址，端口为 1 到 65535。"))
         }
         result.host = hostname
-        guard Self.text(user, max: 1024), kind.transports.contains(transport) else {
+        guard Self.text(result.user, max: 1024), kind.transports.contains(result.transport) else {
             throw ProfileValidation(message: WorkbenchLocalization.string("用户名或传输配置无效。"))
         }
         if transport.webSocket {
@@ -219,12 +463,46 @@ struct ServiceProfile: Identifiable, Equatable, Codable, Sendable {
             }
             if let registry = options.schemaRegistry {
                 guard let safe = KafkaOptions.registryURL(registry) else {
-                    throw ProfileValidation(message: WorkbenchLocalization.string("Schema Registry 必须使用 HTTPS（本机回环可用 HTTP），不含账号、密码、查询或片段。"))
+                    throw ProfileValidation(message: WorkbenchLocalization.string("Schema Registry 必须使用 HTTP 或 HTTPS 地址，不含账号、密码、查询或片段。"))
                 }
                 options.schemaRegistry = safe
+            } else {
+                options.schemaRegistryAuth = nil
+                options.schemaRegistryUsername = nil
+                options.schemaRegistryPassword = nil
+                options.schemaRegistryBearerToken = nil
             }
             result.kafka = options
-        } else { result.kafka = nil }
+            result.redis = nil
+            result.mongo = nil
+            result.kubernetes = nil
+            result.objectStorage = nil
+        } else if kind == .redis {
+            result.kafka = nil
+            result.mongo = nil
+            result.kubernetes = nil
+            result.objectStorage = nil
+            if var redisOpts = result.redis {
+                redisOpts.sentinelMasterName = redisOpts.sentinelMasterName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if redisOpts.topology == .sentinel && redisOpts.sentinelMasterName.isEmpty {
+                    throw ProfileValidation(message: WorkbenchLocalization.string("请输入 Redis Sentinel 主节点名称（如 mymaster）。"))
+                }
+                result.redis = redisOpts.topology == .standalone ? nil : redisOpts
+            }
+        } else if kind == .mongodb {
+            result.kafka = nil; result.redis = nil; result.kubernetes = nil; result.objectStorage = nil
+        } else if kind == .kubernetes {
+            result.kafka = nil; result.redis = nil; result.mongo = nil; result.objectStorage = nil
+        } else if kind == .objectStorage {
+            result.kafka = nil; result.redis = nil; result.mongo = nil; result.kubernetes = nil
+        } else {
+            result.kafka = nil
+            result.redis = nil
+            result.mongo = nil
+            result.kubernetes = nil
+            result.objectStorage = nil
+        }
+        result.runtimeTunnel = nil
         if result.transport.encrypted { result.caPEM = try caPEM.map(RDPPrivateCA.validatePEM) }
         else { result.caPEM = nil }
         if kind == .mqtt {
@@ -266,12 +544,19 @@ struct ServiceProfile: Identifiable, Equatable, Codable, Sendable {
     }
 
     /// Changing protocol, destination, identity or trust invalidates the stored secret.
+    /// IMPORTANT: Keep byte-exact AAD for `.redis`, `.mqtt`, `.kafka` so existing encrypted passwords remain valid.
     fileprivate var passwordBinding: Data {
         var fields = ["FastShell service password v1", kind.rawValue, id.uuidString, transport.rawValue,
                       host, String(port), user, webSocketPath, caPEM ?? ""]
         if kind == .kafka {
             let connection = kafkaConnection
             fields += [connection.bootstrap, connection.protocolName, connection.mechanismName, connection.clientPKCS12 ?? ""]
+        } else if kind == .mongodb {
+            fields += [mongo?.uri ?? "", mongo?.database ?? "admin", mongo?.authSource ?? "admin"]
+        } else if kind == .kubernetes {
+            fields += [kubernetes?.contextName ?? "", kubernetes?.kubeconfigPath ?? ""]
+        } else if kind == .objectStorage {
+            fields += [objectStorage?.endpointURL ?? "", objectStorage?.region ?? ""]
         }
         return fields.reduce(into: Data()) { bytes, field in
             bytes.append(Data("\(field.utf8.count):".utf8))
@@ -287,6 +572,30 @@ extension ProfileStore {
         try withDatabase { database, _ in
             guard try hasServiceTable(on: database) else { return [] }
             return try readServices(on: database)
+        }
+    }
+
+    func readAllServiceProfiles(on database: OpaquePointer) throws -> [ServiceProfile] {
+        guard try hasServiceTable(on: database) else { return [] }
+        return try readServices(on: database)
+    }
+
+    func insertImportedServiceProfile(_ input: ServiceProfile, on database: OpaquePointer) throws {
+        let profile = try input.validated()
+        try ensureServiceTable(on: database)
+        var metadata = profile
+        metadata.groupID = nil
+        let encoded = try JSONEncoder().encode(metadata)
+        guard encoded.count <= 131_072 else { throw StoreError.invalidRecord }
+        let data = String(decoding: encoded, as: UTF8.self)
+        try statement("""
+            INSERT INTO service_profiles(id, group_id, metadata, sealed)
+            VALUES (?1, (SELECT id FROM connection_groups WHERE id = ?2), ?3, NULL)
+            """, on: database) { row in
+            try bind(profile.id.uuidString, at: 1, on: row)
+            try bind(profile.groupID?.uuidString, at: 2, on: row)
+            try bind(data, at: 3, on: row)
+            guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
         }
     }
 

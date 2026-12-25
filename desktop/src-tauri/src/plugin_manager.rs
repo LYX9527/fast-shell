@@ -11,6 +11,7 @@ use std::process::Command;
 pub const APP_VERSION: &str = "1.0.0";
 pub const SQL_REQUIRED_PROTOCOL: u32 = 4;
 pub const KAFKA_REQUIRED_PROTOCOL: u32 = 1;
+pub const MONGO_REQUIRED_PROTOCOL: u32 = 1;
 const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,6 +79,7 @@ pub fn required_protocol_for(id: &str) -> Result<u32, String> {
     match id {
         "sql" => Ok(SQL_REQUIRED_PROTOCOL),
         "kafka" => Ok(KAFKA_REQUIRED_PROTOCOL),
+        "mongo" => Ok(MONGO_REQUIRED_PROTOCOL),
         _ => Err(format!("Unsupported plugin id: {id}")),
     }
 }
@@ -282,7 +284,7 @@ pub fn resolve_plugin_binary(id: &str) -> Result<(PluginManifest, PathBuf, bool)
 }
 
 pub fn list_plugin_statuses() -> Vec<PluginStatusItem> {
-    ["sql", "kafka"]
+    ["sql", "kafka", "mongo"]
         .into_iter()
         .map(|id| {
             let req = required_protocol_for(id).unwrap_or(1);
@@ -369,8 +371,8 @@ pub fn import_plugin_from_path(source_path: &Path, expected_id: Option<&str>) ->
 }
 
 fn default_engines_for(id: &str) -> Vec<String> {
-    if id == "sql" {
-        vec![
+    match id {
+        "sql" => vec![
             "postgres".into(),
             "mysql".into(),
             "mariadb".into(),
@@ -378,9 +380,9 @@ fn default_engines_for(id: &str) -> Vec<String> {
             "oracle".into(),
             "dm".into(),
             "kingbase".into(),
-        ]
-    } else {
-        vec!["kafka".into()]
+        ],
+        "mongo" => vec!["mongodb".into()],
+        _ => vec!["kafka".into()],
     }
 }
 

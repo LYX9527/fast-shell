@@ -17,6 +17,8 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
     case weaviate = "WEAVIATE"
     case pgvector = "PGVECTOR"
     case elasticsearch = "ELASTICSEARCH"
+    case chroma = "CHROMA"
+    case pinecone = "PINECONE"
 
     var id: Self { self }
 
@@ -27,6 +29,8 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         case .weaviate: "Weaviate"
         case .pgvector: "pgvector (PostgreSQL)"
         case .elasticsearch: "Elasticsearch"
+        case .chroma: "Chroma"
+        case .pinecone: "Pinecone"
         }
     }
 
@@ -37,6 +41,8 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         case .weaviate: "point.3.connected.trianglepath.dotted"
         case .pgvector: "cylinder.split.1x2"
         case .elasticsearch: "magnifyingglass.circle"
+        case .chroma: "paintpalette"
+        case .pinecone: "sparkles.rectangle.stack"
         }
     }
 
@@ -47,6 +53,8 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         case .weaviate: 8080
         case .pgvector: 5432
         case .elasticsearch: 9200
+        case .chroma: 8000
+        case .pinecone: 443
         }
     }
 
@@ -57,40 +65,43 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         case .weaviate: 443
         case .pgvector: 5432
         case .elasticsearch: 9200
+        case .chroma: 443
+        case .pinecone: 443
         }
     }
 
     var defaultDatabase: String {
         switch self {
-        case .milvus, .qdrant, .weaviate, .elasticsearch: "default"
+        case .milvus, .qdrant, .weaviate, .elasticsearch, .pinecone: "default"
+        case .chroma: "default_database"
         case .pgvector: "postgres"
         }
     }
 
     var supportsDatabases: Bool {
         switch self {
-        case .milvus, .pgvector: true
-        case .qdrant, .weaviate, .elasticsearch: false
+        case .milvus, .pgvector, .chroma: true
+        case .qdrant, .weaviate, .elasticsearch, .pinecone: false
         }
     }
 
     var supportsUsername: Bool {
         switch self {
-        case .milvus, .pgvector, .elasticsearch: true
-        case .qdrant, .weaviate: false
+        case .milvus, .pgvector, .elasticsearch, .chroma: true
+        case .qdrant, .weaviate, .pinecone: false
         }
     }
 
     var supportsLoadRelease: Bool {
         switch self {
         case .milvus: true
-        case .qdrant, .weaviate, .pgvector, .elasticsearch: false
+        case .qdrant, .weaviate, .pgvector, .elasticsearch, .chroma, .pinecone: false
         }
     }
 
     var isHTTP: Bool {
         switch self {
-        case .milvus, .qdrant, .weaviate, .elasticsearch: true
+        case .milvus, .qdrant, .weaviate, .elasticsearch, .chroma, .pinecone: true
         case .pgvector: false
         }
     }
@@ -102,6 +113,8 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         case .weaviate: "通过 Weaviate REST / GraphQL API 直连（支持自建与 Weaviate Cloud），无需额外驱动；保存仅更新本机配置。"
         case .pgvector: "通过 PostgreSQL 协议直连 pgvector，支持 SCRAM-SHA-256 / MD5 认证与 SSL/TLS。"
         case .elasticsearch: "通过 Elasticsearch 8+ REST / kNN API 直连（支持 Basic 账号密码或 Elastic Cloud API Key），无需额外驱动。"
+        case .chroma: "通过 Chroma REST v2 / v1 API 直连（支持本地 Chroma 与 Chroma Cloud），支持 SSH 隧道转发。"
+        case .pinecone: "通过 Pinecone Data Plane HTTPS REST API 直连（主机填写 Index Host，如 xxx.svc.pinecone.io）。"
         }
     }
 
@@ -109,6 +122,7 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         switch self {
         case .pgvector: "PostgreSQL 用户名（默认 postgres）"
         case .elasticsearch: "选填（Basic 认证填如 elastic；使用 API Key 或免密可留空）"
+        case .chroma: "选填（Chroma Tenant，留空使用 default_tenant）"
         default: "选填（如 root；Zilliz API Key 或免密可留空）"
         }
     }
@@ -116,7 +130,8 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
     var secretLabel: LocalizedStringResource {
         switch self {
         case .milvus: "密码 / Token"
-        case .qdrant, .weaviate: "API Key"
+        case .qdrant, .weaviate, .pinecone: "API Key"
+        case .chroma: "Token / API Key"
         case .pgvector: "密码"
         case .elasticsearch: "密码 / API Key"
         }
@@ -129,6 +144,8 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         case .weaviate: "选填（Weaviate Bearer API Key，本地匿名实例可留空）"
         case .pgvector: "输入 PostgreSQL 密码（本地 trust 认证可留空）"
         case .elasticsearch: "选填（Basic 密码，或用户名留空直接填 Base64 API Key）"
+        case .chroma: "选填（Chroma Token，本地免密实例可留空）"
+        case .pinecone: "必填（Pinecone Api-Key，如 pcsk_...）"
         }
     }
 
@@ -139,6 +156,8 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         case .weaviate: "Weaviate Where JSON，例如 {\"path\":[\"city\"],\"operator\":\"Equal\",\"valueText\":\"London\"}（留空查询全部）"
         case .pgvector: "SQL WHERE 条件，例如 id > 0 AND metadata->>'category' = 'news'（留空查询全部）"
         case .elasticsearch: "ES Query DSL JSON（如 {\"term\":{\"city\":\"London\"}}）或查询语法（如 city:London）"
+        case .chroma: "Chroma Metadata Where JSON，例如 {\"category\": \"news\"}（留空查询全部）"
+        case .pinecone: "Pinecone Metadata Filter JSON，例如 {\"genre\": {\"$eq\": \"drama\"}}（留空查询全部）"
         }
     }
 
@@ -159,6 +178,10 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         case .elasticsearch:
             [("cosine", "cosine（余弦相似度）"), ("dot_product", "dot_product（点积）"),
              ("l2_norm", "l2_norm（欧氏距离）"), ("max_inner_product", "max_inner_product（最大内积）")]
+        case .chroma:
+            [("cosine", "cosine（余弦距离）"), ("l2", "l2（欧氏距离）"), ("ip", "ip（内积）")]
+        case .pinecone:
+            [("cosine", "cosine（余弦相似度）"), ("dotproduct", "dotproduct（点积）"), ("euclidean", "euclidean（欧氏距离）")]
         }
     }
 }
@@ -203,10 +226,12 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
     let groupID: UUID?
     /// Optional DER-encoded X.509 CA certificate scoped to this connection when `scheme == .https`.
     let trustedCA: Data?
+    let sshProfileID: UUID?
     private let customIcon: ServerIconPreset?
+    var runtimeTunnelLocalPort: UInt16? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, engine, scheme, host, port, database, username, groupID, trustedCA
+        case id, name, engine, scheme, host, port, database, username, groupID, trustedCA, sshProfileID
         case customIcon = "icon"
     }
 
@@ -214,7 +239,8 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
 
     init(id: UUID = UUID(), name: String, engine: VectorDBEngine = .milvus, scheme: Scheme = .http,
          host: String, port: UInt16, database: String = "", username: String = "",
-         groupID: UUID? = nil, trustedCA: Data? = nil, icon: ServerIconPreset = .layers) {
+         groupID: UUID? = nil, trustedCA: Data? = nil, icon: ServerIconPreset = .layers,
+         sshProfileID: UUID? = nil, runtimeTunnelLocalPort: UInt16? = nil) {
         self.id = id
         self.name = name
         self.engine = engine
@@ -226,6 +252,8 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
         self.groupID = groupID
         self.trustedCA = trustedCA
         self.customIcon = icon == .layers ? nil : icon
+        self.sshProfileID = sshProfileID
+        self.runtimeTunnelLocalPort = runtimeTunnelLocalPort
     }
 
     var isServer: Bool { engine.supportsDatabases && database.isEmpty }
@@ -248,12 +276,20 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
 
     func using(database: String) -> Self {
         .init(id: id, name: name, engine: engine, scheme: scheme, host: host, port: port,
-              database: database, username: username, groupID: groupID, trustedCA: trustedCA, icon: icon)
+              database: database, username: username, groupID: groupID, trustedCA: trustedCA,
+              icon: icon, sshProfileID: sshProfileID, runtimeTunnelLocalPort: runtimeTunnelLocalPort)
     }
 
     func grouped(in groupID: UUID?) -> Self {
         .init(id: id, name: name, engine: engine, scheme: scheme, host: host, port: port,
-              database: database, username: username, groupID: groupID, trustedCA: trustedCA, icon: icon)
+              database: database, username: username, groupID: groupID, trustedCA: trustedCA,
+              icon: icon, sshProfileID: sshProfileID)
+    }
+
+    func reimported(id: UUID, groupID: UUID?, sshProfileID: UUID? = nil) -> Self {
+        .init(id: id, name: name, engine: engine, scheme: scheme, host: host, port: port,
+              database: database, username: username, groupID: groupID, trustedCA: trustedCA,
+              icon: icon, sshProfileID: sshProfileID ?? self.sshProfileID)
     }
 
     /// Parses a pasted endpoint URL (e.g. `https://in03-xxx.zillizcloud.com:443/default`
@@ -293,7 +329,8 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
     static func validate(id: UUID, name: String, engine: VectorDBEngine, scheme: Scheme,
                          host: String, port: String, database: String, username: String,
                          groupID: UUID? = nil, trustedCA: Data? = nil,
-                         icon: ServerIconPreset = .layers) throws -> Self {
+                         icon: ServerIconPreset = .layers,
+                         sshProfileID: UUID? = nil) throws -> Self {
         func field(_ value: String, limit: Int, allowEmpty: Bool = false, message: LocalizedStringResource) throws -> String {
             let text = value.trimmingCharacters(in: .whitespaces)
             guard (allowEmpty || !text.isEmpty), text.utf8.count <= limit,
@@ -340,7 +377,8 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
         }
 
         return Self(id: id, name: title, engine: engine, scheme: scheme, host: normalized, port: number,
-                    database: dbName, username: user, groupID: groupID, trustedCA: validatedCA, icon: icon)
+                    database: dbName, username: user, groupID: groupID, trustedCA: validatedCA,
+                    icon: icon, sshProfileID: sshProfileID)
     }
 
     private var endpointScope: Data {
@@ -363,7 +401,8 @@ struct VectorDBProfile: Codable, Identifiable, Equatable, Sendable {
     fileprivate func validated() throws -> Self {
         try Self.validate(id: id, name: name, engine: engine, scheme: scheme, host: host,
                           port: String(port), database: database, username: username,
-                          groupID: groupID, trustedCA: trustedCA, icon: icon)
+                          groupID: groupID, trustedCA: trustedCA, icon: icon,
+                          sshProfileID: sshProfileID)
     }
 }
 
@@ -470,6 +509,24 @@ actor VectorDBProfiles {
             }
             records.removeAll { $0.profile.id == profile.id }
             records.append(Record(profile: profile, sealed: sealed))
+            return try persist(records, to: location)
+        }
+    }
+
+    func append(_ additions: [VectorDBProfile]) throws -> [VectorDBProfile] {
+        try locked { location in
+            var records = try records(at: location)
+            guard additions.count <= maxConnections - records.count else {
+                throw VectorDBError(WorkbenchLocalization.string("向量数据库连接目录已满。"))
+            }
+            var seen = Set(records.map { $0.profile.id })
+            for addition in additions {
+                let profile = try addition.validated()
+                guard seen.insert(profile.id).inserted else {
+                    throw VectorDBError(WorkbenchLocalization.string("导入项与现有连接冲突，未修改任何连接。"))
+                }
+                records.append(Record(profile: profile, sealed: nil))
+            }
             return try persist(records, to: location)
         }
     }

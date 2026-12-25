@@ -1,7 +1,12 @@
 import React from "react";
-import { Columns2, LayoutGrid, PlugZap } from "lucide-react";
+import { Columns2, LayoutGrid, PlugZap, Rows2 } from "lucide-react";
 import { useI18n } from "../../i18n";
-import type { ConnectionProfile, PaneSlot, WorkspaceTab } from "../../types";
+import type {
+  ConnectionProfile,
+  PaneSlot,
+  WorkbenchLayoutMode,
+  WorkspaceTab,
+} from "../../types";
 import { defaultIconForProfile, ServerIconBadge } from "../WorkbenchChrome";
 import type { DraggingTabState } from "./useWorkbenchTabsAndSplits";
 
@@ -116,7 +121,7 @@ export const UnconfirmedWorkspaceRestoreCard: React.FC<{
 };
 
 export const StageDropZoneOverlay: React.FC<{
-  layoutMode: "single" | "split" | "grid";
+  layoutMode: WorkbenchLayoutMode;
   draggingTab: DraggingTabState | null;
 }> = ({ layoutMode, draggingTab }) => {
   const { t } = useI18n();
@@ -124,6 +129,7 @@ export const StageDropZoneOverlay: React.FC<{
   if (!drop) return null;
 
   const isGridPreview = layoutMode === "grid" || drop.upgradeToGrid;
+  const isVerticalPreview = !isGridPreview && layoutMode === "splitVertical";
   const zones: { pane: PaneSlot; label: string; style: React.CSSProperties }[] =
     isGridPreview
       ? [
@@ -164,6 +170,29 @@ export const StageDropZoneOverlay: React.FC<{
               bottom: 8,
               right: 8,
               width: "calc(50% - 12px)",
+              height: "calc(50% - 12px)",
+            },
+          },
+        ]
+      : isVerticalPreview
+      ? [
+          {
+            pane: "left",
+            label: t("wb.pane.top"),
+            style: {
+              top: 8,
+              left: 8,
+              right: 8,
+              height: "calc(50% - 12px)",
+            },
+          },
+          {
+            pane: "right",
+            label: t("wb.pane.bottom"),
+            style: {
+              bottom: 8,
+              left: 8,
+              right: 8,
               height: "calc(50% - 12px)",
             },
           },
@@ -226,6 +255,8 @@ export const StageDropZoneOverlay: React.FC<{
             >
               {isGridPreview ? (
                 <LayoutGrid size={12} color="var(--fs-accent)" />
+              ) : isVerticalPreview ? (
+                <Rows2 size={12} color="var(--fs-accent)" />
               ) : (
                 <Columns2 size={12} color="var(--fs-accent)" />
               )}

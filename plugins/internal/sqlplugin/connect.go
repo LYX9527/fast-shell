@@ -5,16 +5,23 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"database/sql/driver"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
 
-	_ "gitee.com/chunanyong/dm"
+	"fastshell/plugins/internal/socks5dial"
+
+	dm "gitee.com/chunanyong/dm"
 	mysql "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -25,7 +32,64 @@ import (
 	ora_net "github.com/sijms/go-ora/v2/network"
 )
 
-var mysqlTLSSeq atomic.Uint64
+var (
+	mysqlTLSSeq       atomic.Uint64
+	mysqlSocksDialSeq atomic.Uint64
+	mysqlSocksDialers sync.Map // proxySpec -> registered mysql net name
+	dmSocksDialSeq    atomic.Uint64
+	dmSocksDialers    sync.Map // proxySpec -> registered dm dialName
+)
+
+func registerMySQLSocks5Network(proxySpec string) string {
+	if existing, ok := mysqlSocksDialers.Load(proxySpec); ok {
+		return existing.(string)
+	}
+	netName := fmt.Sprintf("fastshell-socks5-%d", mysqlSocksDialSeq.Add(1))
+	actual, loaded := mysqlSocksDialers.LoadOrStore(proxySpec, netName)
+	if !loaded {
+		mysql.RegisterDialContext(netName, func(ctx context.Context, addr string) (net.Conn, error) {
+			dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			return socks5dial.DialContext(dctx, proxySpec, "tcp", addr)
+		})
+	}
+	return actual.(string)
+}
+
+func registerDMSocks5DialName(proxySpec string) string {
+	if existing, ok := dmSocksDialers.Load(proxySpec); ok {
+		return existing.(string)
+	}
+	dialName := fmt.Sprintf("fastshell-dm-socks5-%d", dmSocksDialSeq.Add(1))
+	actual, loaded := dmSocksDialers.LoadOrStore(proxySpec, dialName)
+	if !loaded {
+		dm.RegisterDialContext(dialName, func(ctx context.Context, addr string) (net.Conn, error) {
+			dctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			return socks5dial.DialContext(dctx, proxySpec, "tcp", addr)
+		})
+	}
+	return actual.(string)
+}
+
+func parsePEMCACert(caPEM string) (*x509.Certificate, error) {
+	rest := []byte(strings.TrimSpace(caPEM))
+	for len(rest) > 0 {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		if blk.Type == "CERTIFICATE" {
+			cert, err := x509.ParseCertificate(blk.Bytes)
+			if err != nil {
+				return nil, Reject(ErrCustomCA)
+			}
+			return cert, nil
+		}
+	}
+	return nil, Reject(ErrCustomCA)
+}
 
 func sqlValueString(v any) string {
 	return fmt.Sprintf("%v", v)
@@ -41,9 +105,23 @@ type ConnParams struct {
 	TLSMode       uint8
 	CustomCA      *x509.Certificate
 	TLSServerName string
+	Socks5Proxy   string
 }
 
 func OpenDatabase(ctx context.Context, p ConnParams) (*sql.DB, string, error) {
+	p.Socks5Proxy = strings.TrimSpace(p.Socks5Proxy)
+	if p.Socks5Proxy == "" {
+		p.Socks5Proxy = strings.TrimSpace(os.Getenv("FASTSHELL_SQL_SOCKS5"))
+	}
+	if p.Socks5Proxy != "" {
+		if len(p.Socks5Proxy) > 1024 || hasControlChars(p.Socks5Proxy) {
+			return nil, "", Reject(ErrInvalid)
+		}
+		if _, err := socks5dial.ParseProxySpec(p.Socks5Proxy); err != nil {
+			return nil, "", Reject(ErrInvalid)
+		}
+	}
+
 	if p.TLSMode == TLSMySQLEncryptOnly && p.Engine != EngineMySQL {
 		return nil, "", Reject(ErrInvalid)
 	}
@@ -53,7 +131,7 @@ func OpenDatabase(ctx context.Context, p ConnParams) (*sql.DB, string, error) {
 	if p.TLSMode != TLSVerify && p.TLSMode != TLSLoopbackPlain && p.TLSMode != TLSMySQLEncryptOnly && p.TLSMode != TLSAutomatic {
 		return nil, "", Reject(ErrInvalid)
 	}
-	if p.TLSMode == TLSLoopbackPlain && p.Host != "127.0.0.1" && p.Host != "::1" {
+	if p.TLSMode == TLSLoopbackPlain && p.Socks5Proxy == "" && p.Host != "127.0.0.1" && p.Host != "::1" {
 		return nil, "", Reject(ErrInvalid)
 	}
 	if hasControlChars(p.User) || hasControlChars(p.Database) || len(p.Database) > 512 {
@@ -92,8 +170,8 @@ func OpenDatabase(ctx context.Context, p ConnParams) (*sql.DB, string, error) {
 	if err != nil {
 		return nil, "", ClassifySQLError(p.Engine, err, true, p.CustomCA != nil)
 	}
-	db.SetMaxOpenConns(2)
-	db.SetMaxIdleConns(1)
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(2)
 	db.SetConnMaxLifetime(15 * time.Minute)
 	return db, resolvedCat, nil
 }
@@ -182,6 +260,18 @@ func tryOpenPGX(ctx context.Context, p ConnParams, dbName string, tlsCfg *tls.Co
 	}
 	cfg.RuntimeParams["application_name"] = "FastShell"
 	cfg.RuntimeParams["client_encoding"] = "UTF8"
+	if p.Socks5Proxy != "" {
+		proxySpec := p.Socks5Proxy
+		// Skip local DNS lookup so private VPC hostnames resolve remotely via SOCKS5 ATYP=0x03.
+		cfg.LookupFunc = func(_ context.Context, host string) ([]string, error) {
+			return []string{host}, nil
+		}
+		cfg.DialFunc = func(dctx context.Context, network, addr string) (net.Conn, error) {
+			tctx, cancel := context.WithTimeout(dctx, 8*time.Second)
+			defer cancel()
+			return socks5dial.DialContext(tctx, proxySpec, network, addr)
+		}
+	}
 	db := stdlib.OpenDB(*cfg)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
@@ -204,6 +294,9 @@ func openMySQLFamily(ctx context.Context, p ConnParams, serverName string) (*sql
 	cfg.User = p.User
 	cfg.Passwd = p.Password
 	cfg.Net = "tcp"
+	if p.Socks5Proxy != "" {
+		cfg.Net = registerMySQLSocks5Network(p.Socks5Proxy)
+	}
 	cfg.Addr = FormatEndpoint(p.Host, p.Port)
 	cfg.DBName = p.Database
 	cfg.Timeout = 10 * time.Second
@@ -247,6 +340,23 @@ func openMySQLFamily(ctx context.Context, p ConnParams, serverName string) (*sql
 	return db, p.Database, nil
 }
 
+type mssqlSocks5Dialer struct {
+	proxySpec string
+	host      string
+	timeout   time.Duration
+}
+
+func (d *mssqlSocks5Dialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return socks5dial.DialContext(dctx, d.proxySpec, network, addr)
+}
+
+// HostName implements mssql.HostDialer so go-mssqldb skips local net.LookupIP and passes private hostnames to SOCKS5.
+func (d *mssqlSocks5Dialer) HostName() string {
+	return d.host
+}
+
 func openSQLServer(ctx context.Context, p ConnParams, serverName string) (*sql.DB, string, error) {
 	cfg := msdsn.Config{
 		Host:        p.Host,
@@ -275,6 +385,13 @@ func openSQLServer(ctx context.Context, p ConnParams, serverName string) (*sql.D
 		return nil, "", Reject(ErrInvalid)
 	}
 	connector := mssql.NewConnectorConfig(cfg)
+	if p.Socks5Proxy != "" {
+		connector.Dialer = &mssqlSocks5Dialer{
+			proxySpec: p.Socks5Proxy,
+			host:      p.Host,
+			timeout:   8 * time.Second,
+		}
+	}
 	db := sql.OpenDB(connector)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
@@ -283,26 +400,41 @@ func openSQLServer(ctx context.Context, p ConnParams, serverName string) (*sql.D
 	return db, p.Database, nil
 }
 
-type oracleTLSDialer struct {
-	tlsCfg  *tls.Config
-	timeout time.Duration
+type oracleNetDialer struct {
+	proxySpec string
+	tlsCfg    *tls.Config
+	timeout   time.Duration
 }
 
-func (d *oracleTLSDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	nd := &net.Dialer{Timeout: d.timeout}
-	raw, err := nd.DialContext(ctx, network, address)
+func (d *oracleNetDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+
+	var (
+		raw net.Conn
+		err error
+	)
+	if d.proxySpec != "" {
+		raw, err = socks5dial.DialContext(dctx, d.proxySpec, network, address)
+	} else {
+		nd := &net.Dialer{Timeout: d.timeout}
+		raw, err = nd.DialContext(dctx, network, address)
+	}
 	if err != nil {
 		return nil, err
 	}
+	if d.tlsCfg == nil {
+		return raw, nil
+	}
 	tlsConn := tls.Client(raw, d.tlsCfg.Clone())
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
+	if err := tlsConn.HandshakeContext(dctx); err != nil {
 		_ = raw.Close()
 		return nil, err
 	}
 	return tlsConn, nil
 }
 
-func (d *oracleTLSDialer) Dial(network, address string) (net.Conn, error) {
+func (d *oracleNetDialer) Dial(network, address string) (net.Conn, error) {
 	return d.DialContext(context.Background(), network, address)
 }
 
@@ -320,12 +452,20 @@ func openOracle(ctx context.Context, p ConnParams, serverName string) (*sql.DB, 
 	}
 	connStr := go_ora.BuildUrl(p.Host, int(p.Port), p.Database, p.User, p.Password, opts)
 	connector := go_ora.NewConnector(connStr)
-	if oraConn, ok := connector.(*go_ora.OracleConnector); ok && p.TLSMode == TLSVerify {
-		tlsCfg, err := buildTLSConfig(TLSVerify, serverName, p.CustomCA)
-		if err != nil {
-			return nil, "", err
+	if oraConn, ok := connector.(*go_ora.OracleConnector); ok && (p.TLSMode == TLSVerify || p.Socks5Proxy != "") {
+		var tlsCfg *tls.Config
+		if p.TLSMode == TLSVerify {
+			var err error
+			tlsCfg, err = buildTLSConfig(TLSVerify, serverName, p.CustomCA)
+			if err != nil {
+				return nil, "", err
+			}
 		}
-		oraConn.Dialer(&oracleTLSDialer{tlsCfg: tlsCfg, timeout: 8 * time.Second})
+		oraConn.Dialer(&oracleNetDialer{
+			proxySpec: p.Socks5Proxy,
+			tlsCfg:    tlsCfg,
+			timeout:   8 * time.Second,
+		})
 	}
 	db := sql.OpenDB(connector)
 	if err := db.PingContext(ctx); err != nil {
@@ -346,6 +486,9 @@ func openDM(ctx context.Context, p ConnParams) (*sql.DB, string, error) {
 	query.Set("socketTimeout", "20000")
 	if p.Database != "" {
 		query.Set("schema", p.Database)
+	}
+	if p.Socks5Proxy != "" {
+		query.Set("dialName", registerDMSocks5DialName(p.Socks5Proxy))
 	}
 	u := &url.URL{
 		Scheme:   "dm",
@@ -434,19 +577,13 @@ func ClassifySQLError(engine Engine, err error, isConnect bool, hasCustomCA bool
 		if myErr.Number == 1045 && (state == "" || state == "\x00\x00\x00\x00\x00") {
 			state = "28000"
 		}
-		detail := ""
-		if !isConnect {
-			detail = sanitizeSQLDetail(myErr.Message)
-		}
+		detail := sanitizeSQLDetail(myErr.Message)
 		return RejectSQL(code, cleanSQLState(state), int32(myErr.Number), detail)
 	}
 
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		detail := ""
-		if !isConnect {
-			detail = sanitizeSQLDetail(pgErr.Message)
-		}
+		detail := sanitizeSQLDetail(pgErr.Message)
 		return RejectSQL(code, cleanSQLState(pgErr.Code), 0, detail)
 	}
 
@@ -456,10 +593,7 @@ func ClassifySQLError(engine Engine, err error, isConnect bool, hasCustomCA bool
 		if msErr.Number == 18456 {
 			state = "28000"
 		}
-		detail := ""
-		if !isConnect {
-			detail = sanitizeSQLDetail(msErr.Message)
-		}
+		detail := sanitizeSQLDetail(msErr.Message)
 		return RejectSQL(code, state, msErr.Number, detail)
 	}
 
@@ -469,22 +603,77 @@ func ClassifySQLError(engine Engine, err error, isConnect bool, hasCustomCA bool
 		if oraErr.ErrCode == 1017 {
 			state = "28000"
 		}
-		detail := ""
-		if !isConnect {
-			detail = sanitizeSQLDetail(oraErr.ErrMsg)
-		}
+		detail := sanitizeSQLDetail(oraErr.ErrMsg)
 		return RejectSQL(code, state, int32(oraErr.ErrCode), detail)
 	}
 
 	if isConnect && (strings.Contains(lower, "authentication") || strings.Contains(lower, "password") || strings.Contains(lower, "login failed") || strings.Contains(lower, "ora-01017")) {
-		return RejectSQL(ErrConnect, "28000", 0, "")
+		return RejectSQL(ErrConnect, "28000", 0, sanitizeSQLDetail(msg))
 	}
 
-	detail := ""
-	if !isConnect {
-		detail = sanitizeSQLDetail(msg)
-	}
+	detail := sanitizeSQLDetail(msg)
 	return RejectSQL(code, "", 0, detail)
+}
+
+// IsConnectionLostError reports whether an error on an established session indicates a broken
+// network socket or terminated database server connection.
+func IsConnectionLostError(engine Engine, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	var myErr *mysql.MySQLError
+	if errors.As(err, &myErr) {
+		switch myErr.Number {
+		case 1053, 2002, 2003, 2006, 2013:
+			return true
+		}
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		if strings.HasPrefix(pgErr.Code, "08") || pgErr.Code == "57P01" || pgErr.Code == "57P02" || pgErr.Code == "57P03" {
+			return true
+		}
+	}
+	var oraErr *ora_net.OracleError
+	if errors.As(err, &oraErr) {
+		switch oraErr.ErrCode {
+		case 3113, 3114, 3135, 12541, 12545:
+			return true
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"invalid connection",
+		"bad connection",
+		"connection reset",
+		"broken pipe",
+		"connection refused",
+		"no route to host",
+		"network is unreachable",
+		"host is down",
+		"server has gone away",
+		"server closed the connection",
+		"terminating connection",
+		"closed network connection",
+		"connection closed",
+		"communication link failure",
+		"unexpected eof",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	if lower == "eof" || strings.HasSuffix(lower, ": eof") {
+		return true
+	}
+	return false
 }
 
 func cleanSQLState(s string) string {

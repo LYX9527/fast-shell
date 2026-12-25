@@ -34,7 +34,9 @@ enum VectorDBResultViews {
     }
 
     static func search(result: VectorQueryResult?, resizedWidths: Binding<[Int: CGFloat]>,
-                       onSelectionChange: @escaping ([Int]) -> Void) -> some View {
+                       onSelectionChange: @escaping ([Int]) -> Void,
+                       selectedEntity: VectorEntityRow? = nil,
+                       onFindSimilar: ((VectorEntityRow) -> Void)? = nil) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 Text("检索结果").fontWeight(.semibold)
@@ -43,8 +45,14 @@ enum VectorDBResultViews {
                         .foregroundStyle(PanelPalette.muted)
                 }
                 Spacer(minLength: 0)
-                Text("点击行可在右侧查看完整 JSON").foregroundStyle(PanelPalette.muted)
-            }.font(.system(size: 11)).padding(.horizontal, 9).frame(height: 29).background(PanelPalette.surface)
+                if let selectedEntity, let onFindSimilar {
+                    WorkbenchAction("以此向量搜相似 (Find Similar)", primary: true, compact: true) {
+                        onFindSimilar(selectedEntity)
+                    }
+                } else {
+                    Text("点击行可复用其向量搜相似或在右侧查看完整 JSON").foregroundStyle(PanelPalette.muted)
+                }
+            }.font(.system(size: 11)).padding(.horizontal, 9).frame(height: 31).background(PanelPalette.surface)
             DatabaseRule()
             if let result, !result.columns.isEmpty {
                 DatabaseDataGrid(

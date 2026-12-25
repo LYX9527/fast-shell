@@ -1,8 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Pause, Play, RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowUp, Maximize2, Pause, Play, RefreshCw } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ServerMetricsSnapshot } from "../../types";
+import { WorkbenchSegmented } from "../WorkbenchChrome";
+import {
+  ServerListeningPortsPanel,
+  ServerProcessesPanel,
+} from "./ServerProcessesAndPortsPanel";
 import { formatBytesHuman, formatRateHuman } from "./sftpTransferQueue";
 
 /* ============================================================================
@@ -16,6 +21,15 @@ interface ComputedMetricsFrame {
   memTotalBytes: number | null;
   diskUsedBytes: number | null;
   diskTotalBytes: number | null;
+  loadAvg: [number, number, number] | null;
+  swapUsedBytes: number | null;
+  swapTotalBytes: number | null;
+  mounts: {
+    mountpoint: string;
+    usedBytes: number;
+    totalBytes: number;
+    fstype: string;
+  }[];
   activeNic: string | null;
   rxPerSec: number;
   txPerSec: number;
@@ -68,6 +82,9 @@ export const ServerMonitorSection: React.FC<ServerMonitorSectionProps> = ({
   onToast,
 }) => {
   const { t } = useI18n();
+  const [monTab, setMonTab] = useState<"overview" | "processes" | "ports">(
+    "overview"
+  );
   const [frame, setFrame] = useState<ComputedMetricsFrame | null>(null);
   const [localFacts, setLocalFacts] = useState<Record<string, string>>({});
   const [refreshing, setRefreshing] = useState(false);
@@ -206,6 +223,13 @@ export const ServerMonitorSection: React.FC<ServerMonitorSectionProps> = ({
       memTotalBytes: snap.memTotalBytes ?? old?.memTotalBytes ?? null,
       diskUsedBytes: snap.diskUsedBytes ?? old?.diskUsedBytes ?? null,
       diskTotalBytes: snap.diskTotalBytes ?? old?.diskTotalBytes ?? null,
+      loadAvg: snap.loadAvg ?? old?.loadAvg ?? null,
+      swapUsedBytes: snap.swapUsedBytes ?? old?.swapUsedBytes ?? null,
+      swapTotalBytes: snap.swapTotalBytes ?? old?.swapTotalBytes ?? null,
+      mounts:
+        snap.mounts && snap.mounts.length > 0
+          ? snap.mounts
+          : old?.mounts ?? [],
       activeNic: chosenNic ?? old?.activeNic ?? null,
       rxPerSec: activeRate ? rxPerSec : old?.rxPerSec ?? 0,
       txPerSec: activeRate ? txPerSec : old?.txPerSec ?? 0,
@@ -358,291 +382,447 @@ export const ServerMonitorSection: React.FC<ServerMonitorSectionProps> = ({
         </>
       )}
 
-      {/* Server Resource Header + Refresh + Pause/Resume */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 6,
-        }}
-      >
-        <span style={{ fontSize: 12, fontWeight: 600 }}>{t("服务器资源")}</span>
-        {paused && (
-          <span
-            className="fs-badge"
-            style={{
-              background: "var(--fs-hover)",
-              color: "var(--fs-warning)",
-              fontSize: 10,
-            }}
-          >
-            {t("已暂停")}
-          </span>
-        )}
-        <div style={{ flex: 1 }} />
-        <button
-          type="button"
-          className="fs-btn-icon sm"
-          title={t("刷新资源")}
-          disabled={!sshSessionId || refreshing}
-          onClick={() => void handleManualRefresh()}
-        >
-          <RefreshCw size={11} />
-        </button>
-        <button
-          type="button"
-          className="fs-btn-icon sm"
-          title={paused ? t("继续采集") : t("暂停采集")}
-          onClick={onTogglePaused}
-        >
-          {paused ? <Play size={11} /> : <Pause size={11} />}
-        </button>
-      </div>
-
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          fontSize: 10,
-          color: "var(--fs-muted)",
-        }}
-      >
-        <span
-          style={{
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {hostName}
-        </span>
-        {frame?.updatedTimeLabel && (
-          <span className="fs-mono" style={{ flexShrink: 0 }}>
-            {`${t("最后更新")} ${frame.updatedTimeLabel}`}
-          </span>
-        )}
-      </div>
-
-      {/* CPU Meter */}
-      <div>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            marginBottom: 3,
-            fontSize: 11,
-          }}
-        >
-          <span>CPU</span>
-          <span className="fs-mono" style={{ color: "var(--fs-muted)" }}>
-            {cpuPct != null ? `${cpuPct}%` : "…"}
-          </span>
-        </div>
-        <div className="fs-transfer-meter">
-          <div
-            className="fs-transfer-meter-fill"
-            style={{ width: `${cpuPct ?? 0}%` }}
-          />
-        </div>
-      </div>
-
-      {/* Memory Meter */}
-      <div>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            marginBottom: 3,
-            fontSize: 11,
-          }}
-        >
-          <span>{t("内存")}</span>
-          <span className="fs-mono" style={{ color: "var(--fs-muted)" }}>
-            {frame?.memTotalBytes
-              ? `${formatGiB(frame.memUsedBytes)} / ${formatGiB(
-                  frame.memTotalBytes
-                )} GiB · ${memPct}%`
-              : "—"}
-          </span>
-        </div>
-        <div className="fs-transfer-meter">
-          <div
-            className="fs-transfer-meter-fill"
-            style={{ width: `${memPct}%` }}
-          />
-        </div>
-      </div>
-
-      {/* Disk Meter */}
+      {/* Server Resource Header + Sub-tabs + Refresh + Pause/Resume */}
       {!compact && (
-        <div>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              marginBottom: 3,
-              fontSize: 11,
-            }}
-          >
-            <span>{t("磁盘 /")}</span>
-            <span className="fs-mono" style={{ color: "var(--fs-muted)" }}>
-              {frame?.diskTotalBytes
-                ? `${formatGiB(frame.diskUsedBytes)} / ${formatGiB(
-                    frame.diskTotalBytes
-                  )} GiB · ${diskPct}%`
-                : "—"}
-            </span>
-          </div>
-          <div className="fs-transfer-meter">
-            <div
-              className="fs-transfer-meter-fill"
-              style={{ width: `${diskPct}%` }}
-            />
-          </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <WorkbenchSegmented
+            value={monTab}
+            onChange={setMonTab}
+            options={[
+              { value: "overview", label: t("mon.tabOverview") },
+              { value: "processes", label: t("mon.tabProcesses") },
+              { value: "ports", label: t("mon.tabPorts") },
+            ]}
+          />
+          {sshSessionId && (
+            <button
+              type="button"
+              className="fs-btn compact"
+              style={{ justifyContent: "center", width: "100%" }}
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent("fastshell:open-host-deep-ops", {
+                    detail: { sshSessionId, hostName },
+                  })
+                )
+              }
+            >
+              <Maximize2 size={11} color="var(--fs-copper, #F39C75)" />
+              <span>⤢ {t("ops.expandBtn")}</span>
+            </button>
+          )}
         </div>
       )}
 
-      <div className="fs-rule" style={{ margin: "2px 0" }} />
+      {!compact && monTab === "processes" ? (
+        <ServerProcessesPanel sshSessionId={sshSessionId} onToast={onToast} />
+      ) : !compact && monTab === "ports" ? (
+        <ServerListeningPortsPanel
+          sshSessionId={sshSessionId}
+          onToast={onToast}
+        />
+      ) : (
+        <>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <span style={{ fontSize: 12, fontWeight: 600 }}>
+              {t("服务器资源")}
+            </span>
+            {paused && (
+              <span
+                className="fs-badge"
+                style={{
+                  background: "var(--fs-hover)",
+                  color: "var(--fs-warning)",
+                  fontSize: 10,
+                }}
+              >
+                {t("已暂停")}
+              </span>
+            )}
+            <div style={{ flex: 1 }} />
+            <button
+              type="button"
+              className="fs-btn-icon sm"
+              title={t("刷新资源")}
+              disabled={!sshSessionId || refreshing}
+              onClick={() => void handleManualRefresh()}
+            >
+              <RefreshCw size={11} />
+            </button>
+            <button
+              type="button"
+              className="fs-btn-icon sm"
+              title={paused ? t("继续采集") : t("暂停采集")}
+              onClick={onTogglePaused}
+            >
+              {paused ? <Play size={11} /> : <Pause size={11} />}
+            </button>
+          </div>
 
-      {/* Live Network Bandwidth Section */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            fontSize: 11,
-          }}
-        >
-          <span style={{ fontWeight: 600 }}>{t("网络")}</span>
-          {frame?.activeNic && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              fontSize: 10,
+              color: "var(--fs-muted)",
+            }}
+          >
             <span
+              style={{
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {hostName}
+            </span>
+            {frame?.updatedTimeLabel && (
+              <span className="fs-mono" style={{ flexShrink: 0 }}>
+                {`${t("最后更新")} ${frame.updatedTimeLabel}`}
+              </span>
+            )}
+          </div>
+
+          {!compact && frame?.loadAvg && (
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                fontSize: 10.5,
+              }}
+            >
+              <span style={{ color: "var(--fs-muted)" }}>
+                {t("mon.loadAvg")}
+              </span>
+              <span className="fs-mono">
+                {frame.loadAvg.map((v) => Number(v).toFixed(2)).join(" / ")}
+              </span>
+            </div>
+          )}
+
+          {/* CPU Meter */}
+          <div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                marginBottom: 3,
+                fontSize: 11,
+              }}
+            >
+              <span>CPU</span>
+              <span className="fs-mono" style={{ color: "var(--fs-muted)" }}>
+                {cpuPct != null ? `${cpuPct}%` : "…"}
+              </span>
+            </div>
+            <div className="fs-transfer-meter">
+              <div
+                className="fs-transfer-meter-fill"
+                style={{ width: `${cpuPct ?? 0}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Memory Meter */}
+          <div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                marginBottom: 3,
+                fontSize: 11,
+              }}
+            >
+              <span>{t("内存")}</span>
+              <span className="fs-mono" style={{ color: "var(--fs-muted)" }}>
+                {frame?.memTotalBytes
+                  ? `${formatGiB(frame.memUsedBytes)} / ${formatGiB(
+                      frame.memTotalBytes
+                    )} GiB · ${memPct}%`
+                  : "—"}
+              </span>
+            </div>
+            <div className="fs-transfer-meter">
+              <div
+                className="fs-transfer-meter-fill"
+                style={{ width: `${memPct}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Swap Meter */}
+          {!compact && frame?.swapTotalBytes && frame.swapTotalBytes > 0 ? (
+            <div>
+              {(() => {
+                const swapPct = Math.min(
+                  100,
+                  Math.round(
+                    ((frame.swapUsedBytes || 0) / frame.swapTotalBytes) * 100
+                  )
+                );
+                return (
+                  <>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        marginBottom: 3,
+                        fontSize: 11,
+                      }}
+                    >
+                      <span>{t("mon.swap")}</span>
+                      <span
+                        className="fs-mono"
+                        style={{ color: "var(--fs-muted)" }}
+                      >
+                        {`${formatGiB(frame.swapUsedBytes)} / ${formatGiB(
+                          frame.swapTotalBytes
+                        )} GiB · ${swapPct}%`}
+                      </span>
+                    </div>
+                    <div className="fs-transfer-meter">
+                      <div
+                        className="fs-transfer-meter-fill"
+                        style={{ width: `${swapPct}%` }}
+                      />
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          ) : null}
+
+          {/* Disk Mounts Meter */}
+          {!compact &&
+            (frame?.mounts && frame.mounts.length > 0 ? (
+              frame.mounts.slice(0, 5).map((m) => {
+                const mPct =
+                  m.totalBytes > 0
+                    ? Math.min(
+                        100,
+                        Math.round((m.usedBytes / m.totalBytes) * 100)
+                      )
+                    : 0;
+                return (
+                  <div key={m.mountpoint}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        marginBottom: 3,
+                        fontSize: 11,
+                      }}
+                    >
+                      <span
+                        className="fs-mono"
+                        style={{
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          maxWidth: 120,
+                        }}
+                        title={`${m.mountpoint} (${m.fstype})`}
+                      >
+                        {m.mountpoint}
+                      </span>
+                      <span
+                        className="fs-mono"
+                        style={{ color: "var(--fs-muted)" }}
+                      >
+                        {`${formatGiB(m.usedBytes)} / ${formatGiB(
+                          m.totalBytes
+                        )} GiB · ${mPct}%`}
+                      </span>
+                    </div>
+                    <div className="fs-transfer-meter">
+                      <div
+                        className="fs-transfer-meter-fill"
+                        style={{ width: `${mPct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              <div>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    marginBottom: 3,
+                    fontSize: 11,
+                  }}
+                >
+                  <span>{t("磁盘 /")}</span>
+                  <span
+                    className="fs-mono"
+                    style={{ color: "var(--fs-muted)" }}
+                  >
+                    {frame?.diskTotalBytes
+                      ? `${formatGiB(frame.diskUsedBytes)} / ${formatGiB(
+                          frame.diskTotalBytes
+                        )} GiB · ${diskPct}%`
+                      : "—"}
+                  </span>
+                </div>
+                <div className="fs-transfer-meter">
+                  <div
+                    className="fs-transfer-meter-fill"
+                    style={{ width: `${diskPct}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+
+          <div className="fs-rule" style={{ margin: "2px 0" }} />
+
+          {/* Live Network Bandwidth Section */}
+          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                fontSize: 11,
+              }}
+            >
+              <span style={{ fontWeight: 600 }}>{t("网络")}</span>
+              {frame?.activeNic && (
+                <span
+                  className="fs-mono"
+                  style={{
+                    fontSize: 10,
+                    padding: "1px 6px",
+                    borderRadius: 4,
+                    background: "var(--fs-selected)",
+                    color: "var(--fs-accent)",
+                  }}
+                >
+                  {frame.activeNic}
+                </span>
+              )}
+            </div>
+
+            {/* Rx (下行 --fs-good) */}
+            <div>
+              <div
+                className="fs-mono"
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: 10.5,
+                  marginBottom: 2,
+                }}
+              >
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 3,
+                    color: "var(--fs-good)",
+                  }}
+                >
+                  <ArrowDown size={11} />
+                  <span>{t("下行")}</span>
+                </span>
+                <span>{formatRateHuman(frame?.rxPerSec ?? 0)}</span>
+              </div>
+              <div className="fs-transfer-meter" style={{ height: 4 }}>
+                <div
+                  className="fs-transfer-meter-fill"
+                  style={{
+                    width: `${rxBarPct}%`,
+                    background: "var(--fs-good)",
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Tx (上行 --fs-accent) */}
+            <div>
+              <div
+                className="fs-mono"
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: 10.5,
+                  marginBottom: 2,
+                }}
+              >
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 3,
+                    color: "var(--fs-accent)",
+                  }}
+                >
+                  <ArrowUp size={11} />
+                  <span>{t("上行")}</span>
+                </span>
+                <span>{formatRateHuman(frame?.txPerSec ?? 0)}</span>
+              </div>
+              <div className="fs-transfer-meter" style={{ height: 4 }}>
+                <div
+                  className="fs-transfer-meter-fill"
+                  style={{
+                    width: `${txBarPct}%`,
+                    background: "var(--fs-accent)",
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Mini Dual Sparkline + Cumulative Totals */}
+            {history.length >= 2 && (
+              <svg
+                viewBox="0 0 220 24"
+                preserveAspectRatio="none"
+                style={{
+                  width: "100%",
+                  height: 24,
+                  borderRadius: 4,
+                  background: "var(--fs-listing)",
+                  border: "1px solid var(--fs-track)",
+                }}
+              >
+                <polyline
+                  fill="none"
+                  stroke="var(--fs-good)"
+                  strokeWidth="1.4"
+                  points={buildSparkPoints("rx")}
+                />
+                <polyline
+                  fill="none"
+                  stroke="var(--fs-accent)"
+                  strokeWidth="1.4"
+                  points={buildSparkPoints("tx")}
+                />
+              </svg>
+            )}
+
+            <div
               className="fs-mono"
               style={{
+                display: "flex",
+                justifyContent: "space-between",
                 fontSize: 10,
-                padding: "1px 6px",
-                borderRadius: 4,
-                background: "var(--fs-selected)",
-                color: "var(--fs-accent)",
+                color: "var(--fs-muted)",
               }}
             >
-              {frame.activeNic}
-            </span>
-          )}
-        </div>
-
-        {/* Rx (下行 --fs-good) */}
-        <div>
-          <div
-            className="fs-mono"
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              fontSize: 10.5,
-              marginBottom: 2,
-            }}
-          >
-            <span
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 3,
-                color: "var(--fs-good)",
-              }}
-            >
-              <ArrowDown size={11} />
-              <span>{t("下行")}</span>
-            </span>
-            <span>{formatRateHuman(frame?.rxPerSec ?? 0)}</span>
+              <span>{`↓ ${formatBytesHuman(frame?.cumRxBytes ?? 0)}`}</span>
+              <span>{`↑ ${formatBytesHuman(frame?.cumTxBytes ?? 0)}`}</span>
+            </div>
           </div>
-          <div className="fs-transfer-meter" style={{ height: 4 }}>
-            <div
-              className="fs-transfer-meter-fill"
-              style={{
-                width: `${rxBarPct}%`,
-                background: "var(--fs-good)",
-              }}
-            />
-          </div>
-        </div>
-
-        {/* Tx (上行 --fs-accent) */}
-        <div>
-          <div
-            className="fs-mono"
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              fontSize: 10.5,
-              marginBottom: 2,
-            }}
-          >
-            <span
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 3,
-                color: "var(--fs-accent)",
-              }}
-            >
-              <ArrowUp size={11} />
-              <span>{t("上行")}</span>
-            </span>
-            <span>{formatRateHuman(frame?.txPerSec ?? 0)}</span>
-          </div>
-          <div className="fs-transfer-meter" style={{ height: 4 }}>
-            <div
-              className="fs-transfer-meter-fill"
-              style={{
-                width: `${txBarPct}%`,
-                background: "var(--fs-accent)",
-              }}
-            />
-          </div>
-        </div>
-
-        {/* Mini Dual Sparkline + Cumulative Totals */}
-        {history.length >= 2 && (
-          <svg
-            viewBox="0 0 220 24"
-            preserveAspectRatio="none"
-            style={{
-              width: "100%",
-              height: 24,
-              borderRadius: 4,
-              background: "var(--fs-listing)",
-              border: "1px solid var(--fs-track)",
-            }}
-          >
-            <polyline
-              fill="none"
-              stroke="var(--fs-good)"
-              strokeWidth="1.4"
-              points={buildSparkPoints("rx")}
-            />
-            <polyline
-              fill="none"
-              stroke="var(--fs-accent)"
-              strokeWidth="1.4"
-              points={buildSparkPoints("tx")}
-            />
-          </svg>
-        )}
-
-        <div
-          className="fs-mono"
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            fontSize: 10,
-            color: "var(--fs-muted)",
-          }}
-        >
-          <span>{`↓ ${formatBytesHuman(frame?.cumRxBytes ?? 0)}`}</span>
-          <span>{`↑ ${formatBytesHuman(frame?.cumTxBytes ?? 0)}`}</span>
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 };

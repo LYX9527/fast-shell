@@ -33,7 +33,7 @@ enum APICurlAdapter {
                 if positionalOnly || !token.hasPrefix("-") { try assignURL(token); continue }
                 let (flag, inline) = curlOption(token)
                 if inline != nil, ["-G", "--get", "-I", "--head", "-L", "--location", "--location-trusted",
-                                   "--compressed", "-s", "--silent", "-S", "--show-error", "-sS", "-Ss"].contains(flag) {
+                                   "-k", "--insecure", "--compressed", "-s", "--silent", "-S", "--show-error", "-sS", "-Ss"].contains(flag) {
                     throw APIProblem(localized: "cURL 开关不接受值。")
                 }
                 try apply(flag) {
@@ -82,7 +82,9 @@ enum APICurlAdapter {
                 notes.add(path, "已丢弃认证、Cookie 或凭据文件参数。")
             case "--basic", "--digest", "--ntlm", "--negotiate", "--anyauth", "-n", "--netrc", "--netrc-optional":
                 notes.add(path, "已忽略认证选项。")
-            case "-k", "--insecure", "--location-trusted": notes.add(path, "已忽略不安全的传输选项。")
+            case "-k", "--insecure":
+                draft.insecureSkipTLSVerify = true
+            case "--location-trusted": notes.add(path, "已忽略不安全的传输选项。")
             case "-K", "--config", "-T", "--upload-file", "-o", "--output", "-x", "--proxy", "--resolve",
                  "--cert", "--key", "--cacert", "--connect-timeout", "--request-target", "--referer-file":
                 _ = try argument()
@@ -195,6 +197,7 @@ enum APICurlAdapter {
         let query = request.query.filter(\.enabled)
         let url = APIInterchangePolicy.joinedURL(request.url, query: query)
         var parts = ["curl", "-q", "--globoff", "--request", shellQuote(request.method), "--url", shellQuote(url)]
+        if request.insecureSkipTLSVerify { parts.append("--insecure") }
         if request.followsRedirects { parts.append("--location") }
         if request.timeout.isFinite, request.timeout > 0 { parts += ["--max-time", String(request.timeout)] }
         for field in request.headers where field.enabled {

@@ -17,6 +17,7 @@ import type {
   SavedWorkspaceEntry,
   SavedWorkspaceLayout,
   ServerMetricsSnapshot,
+  WorkbenchLayoutMode,
   WorkbenchSettings,
   WorkspaceTab,
 } from "../../types";
@@ -46,6 +47,7 @@ export interface DbTabCatalogState {
   action?: {
     kind: DbExternalActionKind | "editColumn";
     payload?: string;
+    fieldHint?: string;
     nonce: number;
   } | null;
 }
@@ -278,6 +280,9 @@ export function canToggleWorkbenchInspector(
   return (
     focusedTab.kind === "localTerminal" ||
     focusedTab.kind === "ssh" ||
+    focusedTab.kind === "mosh" ||
+    focusedTab.kind === "telnet" ||
+    focusedTab.kind === "serial" ||
     focusedTab.kind === "dockerExec" ||
     focusedTab.kind === "database" ||
     focusedTab.kind === "vectordb"
@@ -285,18 +290,23 @@ export function canToggleWorkbenchInspector(
 }
 
 export function getWorkbenchPaneSlots(
-  layoutMode: "single" | "split" | "grid"
+  layoutMode: WorkbenchLayoutMode
 ): PaneSlot[] {
   if (layoutMode === "single") return ["left"];
-  if (layoutMode === "split") return ["left", "right"];
+  if (layoutMode === "split" || layoutMode === "splitVertical") {
+    return ["left", "right"];
+  }
   return ["left", "right", "bottomLeft", "bottomRight"];
 }
 
 export function getWorkbenchPaneTitle(
   pane: PaneSlot,
-  layoutMode: "single" | "split" | "grid",
+  layoutMode: WorkbenchLayoutMode,
   t: (key: string, ...args: Array<string | number>) => string
 ): string {
+  if (layoutMode === "splitVertical") {
+    return pane === "left" ? t("wb.pane.top") : t("wb.pane.bottom");
+  }
   if (layoutMode === "split" || layoutMode === "single") {
     return pane === "left" ? t("wb.pane.left") : t("wb.pane.right");
   }
@@ -309,18 +319,30 @@ export function getWorkbenchPaneTitle(
       return t("wb.pane.bottomLeft");
     case "bottomRight":
       return t("wb.pane.bottomRight");
+    default: {
+      const m = /^pane-(\d+)$/.exec(String(pane));
+      return m ? t("layout.paneIndex", Number(m[1])) : String(pane);
+    }
   }
 }
 
 export function buildSavedWorkspaceLayout(
   name: string,
-  mode: "single" | "split" | "grid",
-  tabs: WorkspaceTab[]
+  mode: WorkbenchLayoutMode,
+  tabs: WorkspaceTab[],
+  extras?: {
+    colSplitRatio?: number;
+    rowSplitRatio?: number;
+    activePane?: PaneSlot;
+    splitTree?: import("../../types").SplitNode;
+  }
 ): SavedWorkspaceLayout {
   const entries: SavedWorkspaceEntry[] = tabs
     .filter(
       (tb): tb is WorkspaceTab & { kind: SavedWorkspaceEntry["kind"] } =>
-        tb.kind !== "dockerExec"
+        tb.kind !== "dockerExec" &&
+        tb.kind !== "logStream" &&
+        tb.kind !== "fileSql"
     )
     .map((tb) => ({
       pane: mode === "single" ? "left" : tb.pane,
@@ -328,11 +350,16 @@ export function buildSavedWorkspaceLayout(
       title: tb.title,
       profileId: tb.profileId,
       remoteDirectory: tb.lastRemoteDirectory,
+      apiRequest: tb.kind === "api" && tb.apiRequest ? { ...tb.apiRequest } : undefined,
     }));
   return {
     id: `ws-${Date.now()}`,
     name,
     mode,
+    splitTree: extras?.splitTree,
+    colSplitRatio: extras?.colSplitRatio,
+    rowSplitRatio: extras?.rowSplitRatio,
+    activePane: mode === "single" ? "left" : extras?.activePane ?? "left",
     entries,
     updatedAt: Date.now(),
   };
@@ -428,6 +455,7 @@ export function useWorkbenchShortcuts(params: {
   onToggleQuickPalette: () => void;
   onOpenLocalTerminal: () => void;
   onNewConnection: () => void;
+  onOpenNewWindow?: () => void;
   onTogglePreferences: () => void;
   onCloseFocusedTab: () => void;
   onSwitchTabIndex: (indexZeroBased: number) => void;
@@ -443,21 +471,49 @@ export function useWorkbenchShortcuts(params: {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const cur = latestRef.current;
-      const mod = cur.platform === "macos" ? "⌘" : "Ctrl+";
-      const defaults: Record<string, string> = {
-        quickConnect: `${mod}Shift+K`,
-        newLocal: `${mod}T`,
-        newConnection: `${mod}Shift+N`,
-        preferences: `${mod},`,
-        closeTab: `${mod}W`,
-        toggleSplit: `${mod}\\`,
-        splitHorizontal: `${mod}D`,
-        splitGrid: `${mod}Shift+D`,
-        focusPrevPane: `${mod}Alt+ArrowLeft`,
-        focusNextPane: `${mod}Alt+ArrowRight`,
-        toggleSidebar: `${mod}B`,
-        toggleInspector: `${mod}I`,
-      };
+      const isMac = cur.platform === "macos";
+      const inXterm = Boolean(document.activeElement?.closest(".xterm"));
+
+      // CRITICAL: Never hijack unshifted Ctrl+<Letter> shell control sequences inside xterm on Windows/Linux!
+      if (inXterm && !e.metaKey && e.ctrlKey && !e.shiftKey && !e.altKey) {
+        const lowerKey = e.key.toLowerCase();
+        if (["d", "w", "b", "t", "f", "k", "n"].includes(lowerKey)) {
+          return;
+        }
+      }
+
+      const mod = isMac ? "⌘" : "Ctrl+";
+      const defaults: Record<string, string> = isMac
+        ? {
+            quickConnect: `${mod}Shift+K`,
+            newLocal: `${mod}T`,
+            newConnection: `${mod}Shift+N`,
+            preferences: `${mod},`,
+            closeTab: `${mod}W`,
+            toggleSplit: `${mod}\\`,
+            splitHorizontal: `${mod}D`,
+            splitGrid: `${mod}Shift+D`,
+            focusPrevPane: `${mod}Alt+ArrowLeft`,
+            focusNextPane: `${mod}Alt+ArrowRight`,
+            toggleSidebar: `${mod}B`,
+            toggleInspector: `${mod}I`,
+            terminalFind: `${mod}F`,
+          }
+        : {
+            quickConnect: "Ctrl+Shift+K",
+            newLocal: "Ctrl+Shift+T",
+            newConnection: "Ctrl+Shift+N",
+            preferences: "Ctrl+,",
+            closeTab: "Ctrl+Shift+W",
+            toggleSplit: "Ctrl+Shift+D",
+            splitHorizontal: "Ctrl+\\",
+            splitGrid: "Ctrl+Alt+D",
+            focusPrevPane: "Ctrl+Alt+ArrowLeft",
+            focusNextPane: "Ctrl+Alt+ArrowRight",
+            toggleSidebar: "Ctrl+Shift+B",
+            toggleInspector: "Ctrl+Shift+I",
+            terminalFind: "Ctrl+Shift+F",
+          };
       let bindings = defaults;
       if (cur.shortcutsJson) {
         try {
@@ -479,24 +535,45 @@ export function useWorkbenchShortcuts(params: {
         }
       }
 
-      if (matchesShortcutCombo(e, bindings.quickConnect)) {
+      if (
+        matchesShortcutCombo(e, bindings.quickConnect) ||
+        matchesShortcutCombo(e, "Ctrl+Shift+K") ||
+        matchesShortcutCombo(e, `${mod}K`)
+      ) {
         e.preventDefault();
         cur.onToggleQuickPalette();
-      } else if (matchesShortcutCombo(e, bindings.newLocal)) {
+      } else if (
+        matchesShortcutCombo(e, bindings.newLocal) ||
+        matchesShortcutCombo(e, "Ctrl+Shift+T")
+      ) {
         e.preventDefault();
         cur.onOpenLocalTerminal();
-      } else if (matchesShortcutCombo(e, bindings.newConnection)) {
+      } else if (
+        matchesShortcutCombo(e, `${mod}N`) &&
+        cur.onOpenNewWindow
+      ) {
+        e.preventDefault();
+        cur.onOpenNewWindow();
+      } else if (
+        matchesShortcutCombo(e, bindings.newConnection) ||
+        matchesShortcutCombo(e, "Ctrl+Shift+N")
+      ) {
         e.preventDefault();
         cur.onNewConnection();
       } else if (matchesShortcutCombo(e, bindings.preferences)) {
         e.preventDefault();
         cur.onTogglePreferences();
-      } else if (matchesShortcutCombo(e, bindings.closeTab)) {
+      } else if (
+        matchesShortcutCombo(e, bindings.closeTab) ||
+        matchesShortcutCombo(e, "Ctrl+Shift+W")
+      ) {
         e.preventDefault();
         cur.onCloseFocusedTab();
       } else if (
         matchesShortcutCombo(e, bindings.toggleSplit) ||
-        matchesShortcutCombo(e, bindings.splitHorizontal)
+        matchesShortcutCombo(e, bindings.splitHorizontal) ||
+        matchesShortcutCombo(e, "Ctrl+Shift+D") ||
+        matchesShortcutCombo(e, "Ctrl+\\")
       ) {
         e.preventDefault();
         cur.onToggleSplit();
@@ -509,12 +586,24 @@ export function useWorkbenchShortcuts(params: {
       } else if (matchesShortcutCombo(e, bindings.focusNextPane)) {
         e.preventDefault();
         cur.onFocusAdjacentPane(1);
-      } else if (matchesShortcutCombo(e, bindings.toggleSidebar)) {
+      } else if (
+        matchesShortcutCombo(e, bindings.toggleSidebar) ||
+        matchesShortcutCombo(e, "Ctrl+Shift+B")
+      ) {
         e.preventDefault();
         cur.onToggleSidebar();
-      } else if (matchesShortcutCombo(e, bindings.toggleInspector)) {
+      } else if (
+        matchesShortcutCombo(e, bindings.toggleInspector) ||
+        matchesShortcutCombo(e, "Ctrl+Shift+I")
+      ) {
         e.preventDefault();
         cur.onToggleInspector();
+      } else if (
+        matchesShortcutCombo(e, bindings.terminalFind) ||
+        matchesShortcutCombo(e, "Ctrl+Shift+F")
+      ) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("fastshell:terminal-find"));
       }
     };
     window.addEventListener("keydown", handler);

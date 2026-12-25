@@ -4,6 +4,8 @@
 <dict>
 	<key>FastShellUpdatePublicKey</key>
 	<string>$(FASTSHELL_UPDATE_PUBLIC_KEY)</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>FastShell 需要访问局域网，以连接您配置的本地网段 SSH 主机、数据库、远程桌面与调试接口。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- The API client accepts user-selected HTTP origins, not a fixed list of domains. -->

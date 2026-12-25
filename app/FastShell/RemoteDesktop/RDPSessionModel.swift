@@ -5,6 +5,30 @@ import WorkbenchCore
 
 @MainActor
 final class RDPSessionModel: ObservableObject {
+    enum PreConnectResolutionPreset: String, CaseIterable, Identifiable, Sendable {
+        case autoFit
+        case fhd1080
+        case qhd1440
+
+        var id: String { rawValue }
+
+        var titleResource: LocalizedStringResource {
+            switch self {
+            case .autoFit: "自适应窗口"
+            case .fhd1080: "1920×1080"
+            case .qhd1440: "2560×1440"
+            }
+        }
+
+        var fixedDimensions: (width: UInt16, height: UInt16)? {
+            switch self {
+            case .autoFit: nil
+            case .fhd1080: (1920, 1080)
+            case .qhd1440: (2560, 1440)
+            }
+        }
+    }
+
     struct Stats: Equatable {
         let width: UInt16
         let height: UInt16
@@ -80,6 +104,19 @@ final class RDPSessionModel: ObservableObject {
     @Published private(set) var isFullScreen = false
     @Published private(set) var hasDesktopImage = false
     @Published private(set) var clipboardStatus: RDPClipboardBridge.Status = .idle
+    @Published var preConnectPreset: PreConnectResolutionPreset = .autoFit
+    @Published var autoFitResolution: Bool = false {
+        didSet {
+            if autoFitResolution, let last = lastViewportSize {
+                notifyViewportResized(last, immediate: true)
+            }
+        }
+    }
+    @Published var remoteScalePercent: UInt16 = 100
+    private var appliedInitialResolution = false
+    private var lastViewportSize: CGSize?
+    private var lastRequestedResolution: (w: UInt16, h: UInt16, scale: UInt16)?
+    private var resizeDebounceTask: Task<Void, Never>?
     private var desktopImage: CGImage?
     private var displayedFrames: UInt64 = 0
     private let store: ProfileStore
@@ -91,6 +128,7 @@ final class RDPSessionModel: ObservableObject {
     private var startup: Task<Void, Never>?
     private var poll: Task<Void, Never>?
     private var trustSave: Task<Void, Never>?
+    private var tunnelLease: SSHTunnelBroker.Lease?
     private var pendingPassword: (profile: RDPProfile, value: String)?
     private var statsSample: (time: TimeInterval, values: FS_RDPStats, displayed: UInt64)?
     private let pasteboard: NSPasteboard
@@ -193,12 +231,33 @@ final class RDPSessionModel: ObservableObject {
                 return
             }
             do {
+                var targetOverride: (host: String, port: UInt16)?
+                if let sshID = latest.sshProfileID {
+                    let lease = try await SSHTunnelBroker.shared.acquire(
+                        sshProfileID: sshID,
+                        remoteHost: latest.host,
+                        remotePort: latest.port,
+                        label: "RDP · \(latest.name)"
+                    )
+                    guard !Task.isCancelled else { lease.release(); return }
+                    self.tunnelLease = lease
+                    targetOverride = ("127.0.0.1", lease.localPort)
+                }
                 let connector = try WorkbenchConnectorCatalog.require(RDPConnector.self)
-                let session = try connector.connect(latest, credential: saved ?? password)
+                let session = try connector.connect(
+                    RDPConnector.Configuration(
+                        profile: latest,
+                        connectHost: targetOverride?.host,
+                        connectPort: targetOverride?.port,
+                        tlsServerName: targetOverride != nil ? latest.host : nil
+                    ),
+                    credential: saved ?? password
+                )
+                self.appliedInitialResolution = false
                 if remember && !password.isEmpty { pendingPassword = (latest, password) }
                 self.session = session
                 startPolling()
-            } catch { failStartup(.invalidStart) }
+            } catch { failStartup(.network) }
         }
         return true
     }
@@ -232,6 +291,7 @@ final class RDPSessionModel: ObservableObject {
         if next != phase { phase = next }
         if next == .active {
             saveSuccessfulPassword()
+            applyPreConnectResolutionIfNeeded()
             if isVisible || isFullScreen { updateStats(handle) }
             clipboardBridge.poll(handle) { canBridgeClipboard }
         } else if !next.inProgress {
@@ -315,18 +375,26 @@ final class RDPSessionModel: ObservableObject {
         isSavingTrust = false
         poll?.cancel()
         poll = nil
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
+        lastRequestedResolution = nil
+        appliedInitialResolution = false
+        let leaseToRelease = tunnelLease
+        tunnelLease = nil
         let slot = slot
         self.slot = nil
         if let session {
             self.session = nil
             isRetiring = true
             session.didRetire = { [weak self, slots] in
+                leaseToRelease?.release()
                 if let slot { slots.release(slot) }
                 self?.isRetiring = false
             }
             session.close()
-        } else if let slot {
-            slots.release(slot)
+        } else {
+            leaseToRelease?.release()
+            if let slot { slots.release(slot) }
         }
         desktopImage = nil
         displayedFrames = 0
@@ -356,16 +424,114 @@ final class RDPSessionModel: ObservableObject {
         guard phase == .active else { return }
         _ = try? session?.performOperation(.shortcut(code))
     }
+
+    private func applyPreConnectResolutionIfNeeded() {
+        guard !appliedInitialResolution, phase == .active else { return }
+        appliedInitialResolution = true
+        if let fixed = preConnectPreset.fixedDimensions {
+            requestPresetResolution(width: fixed.width, height: fixed.height)
+        } else {
+            autoFitResolution = true
+            if let size = lastViewportSize {
+                notifyViewportResized(size, immediate: true)
+            }
+        }
+    }
+
+    func latestSnapshotPNGData() -> Data? {
+        guard let cgImage = currentDesktopFrame() ?? desktopImage else { return nil }
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    @discardableResult
+    func copyScreenshotToClipboard() -> Bool {
+        guard let png = latestSnapshotPNGData(), let image = NSImage(data: png) else { return false }
+        pasteboard.clearContents()
+        return pasteboard.writeObjects([image])
+    }
+
+    @discardableResult
+    func saveScreenshotToDisk(locale: Locale = .current) -> URL? {
+        guard let png = latestSnapshotPNGData() else { return nil }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        let hostSlug = (profile?.name ?? profile?.host ?? "RDP")
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let stamp = Int(Date().timeIntervalSince1970)
+        panel.nameFieldStringValue = "FastShell-RDP-\(hostSlug)-\(stamp).png"
+        panel.title = WorkbenchLocalization.string("保存远程桌面截屏存证", locale: locale)
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        do {
+            try png.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    func requestPresetResolution(width: UInt16, height: UInt16, scale: UInt16? = nil) {
+        let evenW = UInt16(min(4096, max(320, Int(width) & ~1)))
+        let evenH = UInt16(min(4096, max(240, Int(height) & ~1)))
+        let effScale = scale ?? remoteScalePercent
+        remoteScalePercent = effScale
+        autoFitResolution = false
+        guard phase == .active, let handle else { return }
+        if handle.requestResolution(width: evenW, height: evenH, scale: effScale) {
+            lastRequestedResolution = (evenW, evenH, effScale)
+        }
+    }
+
+    func notifyViewportResized(_ size: CGSize, immediate: Bool = false) {
+        guard size.width >= 320, size.height >= 240 else { return }
+        lastViewportSize = size
+        guard autoFitResolution, phase == .active else { return }
+        let targetW = UInt16(min(4096, max(640, Int(size.width.rounded()) & ~1)))
+        let targetH = UInt16(min(4096, max(480, Int(size.height.rounded()) & ~1)))
+        let scale = remoteScalePercent
+        if let prev = lastRequestedResolution,
+           abs(Int(prev.w) - Int(targetW)) < 8,
+           abs(Int(prev.h) - Int(targetH)) < 8,
+           prev.scale == scale {
+            return
+        }
+        resizeDebounceTask?.cancel()
+        if immediate {
+            if handle?.requestResolution(width: targetW, height: targetH, scale: scale) == true {
+                lastRequestedResolution = (targetW, targetH, scale)
+            }
+            return
+        }
+        resizeDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard let self, !Task.isCancelled, self.autoFitResolution, self.phase == .active else { return }
+            if self.handle?.requestResolution(width: targetW, height: targetH, scale: scale) == true {
+                self.lastRequestedResolution = (targetW, targetH, scale)
+            }
+        }
+    }
 }
 
 struct RDPConnector: Connector {
     static let id = ConnectorID(rawValue: "rdp")
     enum StartError: Error { case rejected }
 
+    struct Configuration: Sendable {
+        let profile: RDPProfile
+        var connectHost: String? = nil
+        var connectPort: UInt16? = nil
+        var tlsServerName: String? = nil
+    }
+
     // Admission starts the native negotiation. The host still presents its trust challenge
     // and keeps UI input disabled until the RDP state is active.
-    @MainActor func connect(_ profile: RDPProfile, credential: String) throws -> RDPConnectorSession {
-        guard let handle = RDPHandle(profile: profile, password: credential) else { throw StartError.rejected }
+    @MainActor func connect(_ configuration: Configuration, credential: String) throws -> RDPConnectorSession {
+        guard let handle = RDPHandle(profile: configuration.profile, password: credential,
+                                     connectHost: configuration.connectHost, connectPort: configuration.connectPort,
+                                     tlsServerName: configuration.tlsServerName) else {
+            throw StartError.rejected
+        }
         return RDPConnectorSession(handle)
     }
 }

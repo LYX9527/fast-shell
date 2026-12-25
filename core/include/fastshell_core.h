@@ -130,6 +130,12 @@ int32_t fs_open_mosh(FS_Engine *engine, FS_Size size, const uint8_t *host, size_
    uses password authentication. No authentication fallback or secrets in these
    lines. The order is first jump through final host; no trailing newline. */
 int32_t fs_open_ssh_route(FS_Engine *engine, FS_Size size, const uint8_t *route, size_t length, uint64_t *session);
+/* Extended SSH route open with optional pre-hop proxy URL ('socks5://[user:pass@]host:port'
+   or 'http://[user:pass@]host:port'; pass NULL/0 for direct hop-0 connect) and optional
+   SSH agent forwarding on Unix (agent_forwarding: 0 disabled, 1 enabled). */
+int32_t fs_open_ssh_route_ex(FS_Engine *engine, FS_Size size, const uint8_t *route, size_t length,
+                             const uint8_t *proxy_url, size_t proxy_len, int32_t agent_forwarding,
+                             uint64_t *session);
 /* Same route format and per-hop SSH challenges as fs_open_ssh_route. The final hop
    supports password, agent, or keyboard-interactive authentication. Only SSH uses
    the jump hosts; mosh-client connects directly to the target over UDP. The target
@@ -143,6 +149,17 @@ int32_t fs_open_mosh_route(FS_Engine *engine, FS_Size size, const uint8_t *route
 #define FS_SSH_DOCKER_START 15
 #define FS_SSH_DOCKER_STOP 16
 #define FS_SSH_AGENT_EXEC 17
+#define FS_SSH_SFTP_CHMOD 18
+#define FS_SSH_DEPLOY_KEY 19
+#define FS_SSH_SERVER_OPS 20
+#define FS_SSH_DOCKER_RESTART 21
+#define FS_SSH_DOCKER_STATS 22
+#define FS_SSH_CWD_PROBE 23
+#define FS_SSH_FILE_TAIL_SLICE 24
+#define FS_SSH_SYSTEMD_OPS 25
+#define FS_SSH_CRONTAB_OPS 26
+#define FS_SSH_FIREWALL_MATRIX 27
+#define FS_SSH_NET_DIAG 28
 /* Opens a child channel on the active SSH shell (no new authentication). The
    full lowercase hex container ID and the socket from the probe are copied.
    interactive=0 follows stdout/stderr for the last 100 lines and rejects input;
@@ -268,8 +285,9 @@ int32_t fs_ssh_private_key(FS_Engine *engine, uint64_t session, int32_t challeng
                            const uint8_t *key, size_t length,
                            const uint8_t *passphrase, size_t passphrase_length);
 /* Same input bounds and supported types as authentication. Synchronously checks an
-   OpenSSH private-key file (Ed25519, ECDSA P-256/P-384/P-521, or RSA; encrypted keys
-   with 1–128 bcrypt rounds supported). RSA authentication uses SHA-2 only.
+   OpenSSH or PEM (PKCS#1 RSA, PKCS#8 unencrypted/encrypted, SEC1 EC) private-key file
+   (Ed25519, ECDSA P-256/P-384/P-521, or RSA; encrypted OpenSSH keys with 1–512 bcrypt
+   rounds supported). RSA authentication uses SHA-2 only.
    No network or engine needed; call off the UI thread.
    Returns FS_OK, FS_INVALID for invalid pointer/length arguments, FS_UNAVAILABLE
    without SSH support, or FS_KEY_* for key errors. */
@@ -353,11 +371,16 @@ typedef struct {
 #define FS_RDP_UNICODE 5
 #define FS_RDP_RELEASE_ALL 6
 #define FS_RDP_SHORTCUT 7
+#define FS_RDP_RESIZE 8
 
 /* Copies NUL-terminated UTF-8 before return. Only fingerprint is nullable; domain
    and ca_pem may be empty. A fingerprint is accepted only in mode 1, and ca_pem
    must be empty in that mode. NULL result means invalid input or failure to start. */
 FS_RDPSession *fs_rdp_open(const FS_RDPOptions *options);
+/* Like fs_rdp_open, but overrides the TLS SNI and X.509 Strict-CA SAN verification host
+   when tls_server_name is non-NULL and non-empty (e.g. when options->host is 127.0.0.1
+   over a local SSH or Kubernetes tunnel). */
+FS_RDPSession *fs_rdp_open_with_sni(const FS_RDPOptions *options, const char *tls_server_name);
 int32_t fs_rdp_phase(const FS_RDPSession *session);
 /* Active-session metrics. Bytes count TCP payload including TLS overhead; frames
    count changed desktops published by the renderer. Returns 0 when inactive. */
@@ -372,6 +395,12 @@ int32_t fs_rdp_confirm_fingerprint(const FS_RDPSession *session, const char *fin
    Unicode events carry UTF-16 code units; shortcuts: SAS=1, Win=2, Win+R=3, Alt+Tab=4,
    Ctrl+V=5, Ctrl+C=6. */
 void fs_rdp_input(const FS_RDPSession *session, FS_RDPInput input);
+/* Enqueues a dynamic remote desktop resolution/scale change via DisplayControl DVC
+   (equivalent to FS_RDPInput kind=8: width 320..=4096 even-aligned, height 240..=4096
+   even-aligned, scale 100..=500% or 0 for 100%). Returns 1 when accepted, 0 when
+   arguments are out of range or the session is not active. */
+int32_t fs_rdp_request_resolution(const FS_RDPSession *session, uint16_t width,
+                                  uint16_t height, uint16_t scale);
 
 #define FS_RDP_CLIP_TEXT 1
 #define FS_RDP_CLIP_FILES 2

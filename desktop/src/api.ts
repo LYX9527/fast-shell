@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { createTier3BackendCommands } from "./apiTier3Commands";
 import type {
   WorkbenchBootstrap,
   ConnectionProfile,
@@ -38,6 +39,23 @@ import type {
   InsertColumnAssignment,
   CreateTableDraft,
   DbUserAccount,
+  ConnectionImportKind,
+  DbTxControlResult,
+  DbExportDataResult,
+  DbRunSqlFileResult,
+  DbImportDataResult,
+  DbTableStructure,
+  DbManageIndexOrFkRequest,
+  DbProcessItem,
+  SshVaultKeyItem,
+  RemoteProcessItem,
+  RemoteListeningPortItem,
+  DockerContainerStatItem,
+  RedisSlowlogItem,
+  RedisPubsubEventPayload,
+  E2eeSyncConfig,
+  EncryptedBackupImportResult,
+  E2eeSyncPullResult,
 } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -49,6 +67,25 @@ export async function callBackend<T>(cmd: string, args?: Record<string, unknown>
     throw new Error(`Tauri runtime required for ${cmd}`);
   }
   return invoke<T>(cmd, args);
+}
+
+export async function callBackendWithFallback<T>(
+  primaryCmd: string,
+  fallbackCmd: string,
+  args?: Record<string, unknown>
+): Promise<T> {
+  try {
+    return await callBackend<T>(primaryCmd, args);
+  } catch (err) {
+    const msg = String(err);
+    if (
+      /command\s+.*not\s+found/i.test(msg) ||
+      /unknown\s+command/i.test(msg)
+    ) {
+      return callBackend<T>(fallbackCmd, args);
+    }
+    throw err;
+  }
 }
 
 export async function onBackendEvent<T>(
@@ -129,8 +166,29 @@ export const Backend = {
     callBackend<void>("api_secret_set", { id, value }),
   getApiSecret: (id: string) =>
     callBackend<string | null>("api_secret_get", { id }),
+  kvGet: async (key: string): Promise<string | null> => {
+    if (!isTauriRuntime()) {
+      try {
+        return window.localStorage.getItem(`fastshell_kv:${key}`);
+      } catch {
+        return null;
+      }
+    }
+    return callBackend<string | null>("kv_get", { key });
+  },
+  kvSet: async (key: string, value: string): Promise<void> => {
+    if (!isTauriRuntime()) {
+      try {
+        window.localStorage.setItem(`fastshell_kv:${key}`, value);
+      } catch {
+        // ignore storage quota error
+      }
+      return;
+    }
+    return callBackend<void>("kv_set", { key, value });
+  },
   importConnections: (
-    kind: "openssh" | "navicat" | "fastshell",
+    kind: ConnectionImportKind,
     filePath?: string,
     savePasswords = true
   ) =>
@@ -139,9 +197,9 @@ export const Backend = {
       filePath: filePath ?? null,
       savePasswords,
     }),
-  previewConnections: (kind: "openssh" | "navicat" | "fastshell", filePath?: string) =>
+  previewConnections: (kind: ConnectionImportKind, filePath?: string) =>
     callBackend<{
-      kind: "openssh" | "navicat" | "fastshell";
+      kind: ConnectionImportKind;
       version?: number;
       profiles: ConnectionProfile[];
       groups: ConnectionGroup[];
@@ -151,12 +209,43 @@ export const Backend = {
     }),
   exportConnections: (filePath: string) =>
     callBackend<void>("export_connections_file", { filePath }),
+  exportEncryptedBackup: (params: {
+    filePath: string;
+    masterPassword: string;
+    extraStateJson?: string | null;
+  }) =>
+    callBackend<void>("export_encrypted_backup", {
+      filePath: params.filePath,
+      masterPassword: params.masterPassword,
+      extraStateJson: params.extraStateJson ?? null,
+    }),
+  importEncryptedBackup: (params: {
+    filePath: string;
+    masterPassword: string;
+  }) =>
+    callBackend<EncryptedBackupImportResult>("import_encrypted_backup", params),
+  syncE2eePush: (params: {
+    config: E2eeSyncConfig;
+    masterPassword: string;
+    extraStateJson?: string | null;
+  }) =>
+    callBackend<unknown>("sync_e2ee_push", {
+      config: params.config,
+      masterPassword: params.masterPassword,
+      extraStateJson: params.extraStateJson ?? null,
+    }),
+  syncE2eePull: (params: {
+    config: E2eeSyncConfig;
+    masterPassword: string;
+  }) => callBackend<E2eeSyncPullResult>("sync_e2ee_pull", params),
   readLocalTextFile: (filePath: string) =>
     callBackend<String>("read_local_text_file", { filePath }) as Promise<string>,
   writeLocalTextFile: (filePath: string, content: string) =>
     callBackend<void>("write_local_text_file", { filePath, content }),
   writeLocalBinaryBase64: (filePath: string, dataBase64: string) =>
     callBackend<void>("write_local_binary_base64", { filePath, dataBase64 }),
+  copyConcealedSecret: (text: string) =>
+    callBackend<void>("copy_concealed_secret", { text }),
 
   // System, Diagnostics, Command Audit & Software Updates
   getSystemEnvironmentInfo: () =>
@@ -202,9 +291,9 @@ export const Backend = {
       path,
       expectedId: expectedId ?? null,
     }),
-  downloadPlugin: (id: "sql" | "kafka") =>
+  downloadPlugin: (id: "sql" | "kafka" | "mongo" | string) =>
     callBackend<PluginStatusItem>("plugin_download_install", { id }),
-  removePlugin: (id: "sql" | "kafka") =>
+  removePlugin: (id: "sql" | "kafka" | "mongo" | string) =>
     callBackend<PluginStatusItem[]>("plugin_remove", { id }),
 
   // Terminal / SSH / SFTP
@@ -214,6 +303,29 @@ export const Backend = {
     callBackend<number>("term_open_local", { rows, cols, shell: shell || null }),
   openSshTerminal: (profileId: string, rows: number, cols: number) =>
     callBackend<number>("term_open_ssh", { profileId, rows, cols }),
+  openTelnetTerminal: (profile: ConnectionProfile, rows: number, cols: number) =>
+    callBackend<number>("term_open_telnet", {
+      profile,
+      profileId: profile.id,
+      cols,
+      rows,
+    }),
+  openSerialTerminal: (profile: ConnectionProfile, rows: number, cols: number) =>
+    callBackend<number>("term_open_serial", {
+      profile,
+      profileId: profile.id,
+      cols,
+      rows,
+    }),
+  listSerialPorts: () =>
+    callBackend<string[]>("term_list_serial_ports"),
+  openMoshTerminal: (profile: ConnectionProfile, rows: number, cols: number) =>
+    callBackend<number>("term_open_mosh", {
+      profile,
+      profileId: profile.id,
+      cols,
+      rows,
+    }),
   replySshChallenge: (params: {
     sessionId: number;
     challengeId: number;
@@ -263,6 +375,49 @@ export const Backend = {
     callBackend<ServerMetricsSnapshot>("ssh_probe_metrics", { sessionId }),
   probeFacts: (sessionId: number) =>
     callBackend<{ fields: Record<string, string> }>("ssh_probe_facts", { sessionId }),
+  sshKeyVaultList: () =>
+    callBackend<SshVaultKeyItem[]>("ssh_key_vault_list"),
+  sshKeyVaultGenerate: (params: {
+    name: string;
+    algorithm: "ed25519" | "rsa" | string;
+    passphrase?: string | null;
+  }) =>
+    callBackend<SshVaultKeyItem>("ssh_key_vault_generate", {
+      name: params.name,
+      algorithm: params.algorithm,
+      passphrase: params.passphrase ?? null,
+    }),
+  sshKeyVaultImport: (params: {
+    name: string;
+    contentOrPath: string;
+    passphrase?: string | null;
+  }) =>
+    callBackend<SshVaultKeyItem>("ssh_key_vault_import", {
+      name: params.name,
+      contentOrPath: params.contentOrPath,
+      passphrase: params.passphrase ?? null,
+    }),
+  sshKeyVaultDelete: (id: string) =>
+    callBackend<void>("ssh_key_vault_delete", { id }),
+  sshDeployPublicKey: (params: {
+    sessionId?: number | null;
+    profileId?: string | null;
+    publicKey: string;
+  }) =>
+    callBackend<string>("ssh_deploy_public_key", {
+      sessionId: params.sessionId ?? null,
+      profileId: params.profileId ?? null,
+      publicKey: params.publicKey,
+    }),
+  sshServerProcesses: (sessionId: number, sortBy: "cpu" | "mem" = "cpu") =>
+    callBackend<RemoteProcessItem[]>("ssh_server_processes", {
+      sessionId,
+      sortBy,
+    }),
+  sshServerPorts: (sessionId: number) =>
+    callBackend<RemoteListeningPortItem[]>("ssh_server_ports", { sessionId }),
+  sshServerKill: (sessionId: number, pid: number, signal = "TERM") =>
+    callBackend<void>("ssh_server_kill", { sessionId, pid, signal }),
 
   listLocalDir: (path?: string) =>
     callBackend<SftpDirListing>("local_fs_list_dir", { path: path || null }),
@@ -314,10 +469,22 @@ export const Backend = {
     callBackend<void>("sftp_rename", { sessionId, fromPath, toPath }),
   sftpDelete: (sessionId: number, remotePath: string) =>
     callBackend<void>("sftp_delete", { sessionId, remotePath }),
+  sftpChmod: (sessionId: number, remotePath: string, modeOctal: string) =>
+    callBackend<void>("sftp_chmod", { sessionId, remotePath, modeOctal }),
   sftpDownload: (sessionId: number, remotePath: string, localPath: string) =>
     callBackend<void>("sftp_download", { sessionId, remotePath, localPath }),
-  sftpUpload: (sessionId: number, localPath: string, remotePath: string) =>
-    callBackend<void>("sftp_upload", { sessionId, localPath, remotePath }),
+  sftpUpload: (
+    sessionId: number,
+    localPath: string,
+    remotePath: string,
+    overwrite?: boolean
+  ) =>
+    callBackend<void>("sftp_upload", {
+      sessionId,
+      localPath,
+      remotePath,
+      overwrite: overwrite ?? null,
+    }),
 
   // SSH Docker Inspector, Logs & Exec + Isolated Agent Exec
   dockerProbe: (sessionId: number) =>
@@ -338,13 +505,18 @@ export const Backend = {
     sessionId: number,
     socket: string,
     containerId: string,
-    action: "start" | "stop"
+    action: "start" | "stop" | "restart"
   ) =>
     callBackend<string>("ssh_docker_action", {
       sessionId,
       socket,
       containerId,
       action,
+    }),
+  dockerStats: (sessionId: number, socket: string) =>
+    callBackend<Record<string, DockerContainerStatItem>>("ssh_docker_stats", {
+      sessionId,
+      socket,
     }),
   dockerOpenStream: (
     sessionId: number,
@@ -403,6 +575,90 @@ export const Backend = {
   }) => callBackend<DbTablePage>("db_fetch_table_data", params),
   dbExecuteSql: (sessionId: number, sql: string) =>
     callBackend<DbQueryResult>("db_execute_sql", { sessionId, sql }),
+  dbExecuteSqlEx: (params: {
+    sessionId: number;
+    sql: string;
+    maxRows: number;
+    offset: number;
+  }) =>
+    callBackendWithFallback<DbQueryResult>(
+      "db_execute_sql_ex",
+      "db_execute_sql",
+      params
+    ),
+  dbTxControl: (
+    sessionId: number,
+    action: "begin" | "commit" | "rollback" | "status"
+  ) =>
+    callBackend<DbTxControlResult>("db_tx_control", { sessionId, action }),
+  dbExportData: (params: {
+    sessionId: number;
+    destPath: string;
+    format: "csv" | "json" | "ndjson" | "sql" | "xlsx";
+    tableSchema?: string | null;
+    tableName?: string | null;
+    sql?: string | null;
+    maxRows?: number | null;
+  }) =>
+    callBackend<DbExportDataResult>("db_export_data", {
+      sessionId: params.sessionId,
+      destPath: params.destPath,
+      format: params.format,
+      tableSchema: params.tableSchema ?? null,
+      tableName: params.tableName ?? null,
+      sql: params.sql ?? null,
+      maxRows: params.maxRows ?? null,
+    }),
+  dbRunSqlFile: (params: {
+    sessionId: number;
+    filePath: string;
+    continueOnError: boolean;
+  }) => callBackend<DbRunSqlFileResult>("db_run_sql_file", params),
+  dbImportData: (params: {
+    sessionId: number;
+    filePath: string;
+    format: "csv" | "json";
+    schema: string;
+    table: string;
+    hasHeader: boolean;
+    nullTokens: string[];
+  }) => callBackend<DbImportDataResult>("db_import_data", params),
+  dbGetTableStructure: (params: {
+    sessionId: number;
+    handle?: number | null;
+    schema: string;
+    table: string;
+  }) =>
+    callBackend<DbTableStructure>("db_get_table_structure", {
+      sessionId: params.sessionId,
+      handle: params.handle ?? null,
+      schema: params.schema,
+      table: params.table,
+    }),
+  dbManageIndexOrFk: (sessionId: number, req: DbManageIndexOrFkRequest) =>
+    callBackend<string>("db_manage_index_or_fk", {
+      sessionId,
+      req: { ...req, kind: req.kind ?? req.action },
+    }),
+  dbListProcesses: (sessionId: number) =>
+    callBackend<DbProcessItem[]>("db_list_processes", { sessionId }),
+  dbKillProcess: (sessionId: number, id: string, queryOnly = true) =>
+    callBackend<{ ok: boolean }>("db_kill_process", {
+      sessionId,
+      id,
+      queryOnly,
+    }),
+  dbAiSchemaUniversal: (sessionId: number) =>
+    callBackend<unknown>("db_ai_schema_universal", { sessionId }),
+  dbAiSampleUniversal: (params: {
+    sessionId: number;
+    schema: string;
+    table: string;
+    columns: string[];
+    sampleLimit: number;
+  }) => callBackend<unknown>("db_ai_sample_universal", params),
+  dbCancelQuery: (sessionId: number) =>
+    callBackend<void>("db_cancel_query", { sessionId }),
   dbMutateCell: (params: {
     sessionId: number;
     snapshotId: number;
@@ -442,8 +698,15 @@ export const Backend = {
     dbName: string;
     charset: string;
     collation: string;
+    owner?: string;
+    newName?: string;
     apply: boolean;
-  }) => callBackend<string>("db_admin_database", params),
+  }) =>
+    callBackendWithFallback<string>(
+      "db_catalog_admin",
+      "db_admin_database",
+      params
+    ),
   dbListUsers: (sessionId: number) =>
     callBackend<DbUserAccount[]>("db_list_users", { sessionId }),
   dbAdminUser: (params: {
@@ -454,8 +717,19 @@ export const Backend = {
     password: string;
     privilege: string;
     targetDb: string;
+    superuser?: boolean;
+    createdb?: boolean;
+    createrole?: boolean;
+    withGrantOption?: boolean;
     apply: boolean;
-  }) => callBackend<string>("db_admin_user", params),
+  }) =>
+    params.action === "create"
+      ? callBackendWithFallback<string>(
+          "db_create_user",
+          "db_admin_user",
+          params
+        )
+      : callBackend<string>("db_admin_user", params),
   dbCreateTable: (sessionId: number, draft: CreateTableDraft, apply: boolean) =>
     callBackend<string>("db_create_table", { sessionId, draft, apply }),
   dbAdminTable: (params: {
@@ -498,19 +772,213 @@ export const Backend = {
     systemPrompt: string;
     userPrompt: string;
   }) => callBackend<string>("ai_assistant_chat", params),
+  aiEmbedText: (params: {
+    provider?: string;
+    endpoint?: string;
+    model?: string;
+    apiKey?: string;
+    input: string;
+    dimensions?: number | null;
+  }) =>
+    callBackend<number[]>("ai_embed_text", {
+      provider: params.provider ?? null,
+      endpoint: params.endpoint ?? null,
+      model: params.model ?? null,
+      apiKey: params.apiKey ?? null,
+      input: params.input,
+      dimensions: params.dimensions ?? null,
+    }),
+  ai_embed_text: (params: {
+    provider?: string;
+    endpoint?: string;
+    model?: string;
+    apiKey?: string;
+    input: string;
+    dimensions?: number | null;
+  }) =>
+    callBackend<number[]>("ai_embed_text", {
+      provider: params.provider ?? null,
+      endpoint: params.endpoint ?? null,
+      model: params.model ?? null,
+      apiKey: params.apiKey ?? null,
+      input: params.input,
+      dimensions: params.dimensions ?? null,
+    }),
 
+  apiExecuteRequest: <T>(req: Record<string, unknown>) =>
+    callBackendWithFallback<T>("api_execute_request", "api_send_request", {
+      req,
+    }),
+  apiClearCookieJar: (cookieSessionId: string) =>
+    callBackend<void>("api_clear_cookie_jar", { cookieSessionId }),
+  apiSaveBinaryResponse: (cachedId: string, destPath: string) =>
+    callBackend<void>("api_save_binary_response", { cachedId, destPath }),
   apiCancelRequest: (requestId: string) =>
     callBackend<boolean>("api_cancel_request", { requestId }),
   apiSseConnect: (
     streamId: string,
     url: string,
-    headers: [string, string][]
-  ) => callBackend<void>("api_sse_connect", { streamId, url, headers }),
+    headers: [string, string][],
+    opts?: {
+      insecureSkipVerify?: boolean;
+      sshTunnelProfileId?: string | null;
+      caPem?: string | null;
+    }
+  ) =>
+    callBackend<void>("api_sse_connect", {
+      streamId,
+      url,
+      headers,
+      insecureSkipVerify: Boolean(opts?.insecureSkipVerify),
+      sshTunnelProfileId: opts?.sshTunnelProfileId || null,
+      caPem: opts?.caPem || null,
+    }),
   apiSseDisconnect: (streamId: string) =>
     callBackend<void>("api_sse_disconnect", { streamId }),
+  apiWsConnect: (params: {
+    streamId: string;
+    url: string;
+    headers: [string, string][];
+    subprotocols?: string[];
+    caPem?: string;
+    insecureSkipVerify?: boolean;
+    sshTunnelProfileId?: string | null;
+  }) =>
+    callBackend<void>("api_ws_connect", {
+      streamId: params.streamId,
+      url: params.url,
+      headers: params.headers,
+      subprotocols: params.subprotocols ?? [],
+      caPem: params.caPem ?? "",
+      insecureSkipVerify: Boolean(params.insecureSkipVerify),
+      sshTunnelProfileId: params.sshTunnelProfileId || null,
+    }),
+  apiWsSend: (
+    streamIdOrParams:
+      | string
+      | {
+          streamId: string;
+          payload: string;
+          encoding?: "utf8" | "base64" | "hex";
+        },
+    payload?: string,
+    encoding: "utf8" | "base64" | "hex" = "utf8"
+  ) =>
+    typeof streamIdOrParams === "string"
+      ? callBackend<void>("api_ws_send", {
+          streamId: streamIdOrParams,
+          payload: payload ?? "",
+          encoding,
+        })
+      : callBackend<void>("api_ws_send", {
+          streamId: streamIdOrParams.streamId,
+          payload: streamIdOrParams.payload,
+          encoding: streamIdOrParams.encoding ?? "utf8",
+        }),
+  apiWsDisconnect: (streamId: string) =>
+    callBackend<void>("api_ws_disconnect", { streamId }),
+  apiE2eAssertSql: (profileId: string, sql: string) =>
+    callBackend<string>("api_e2e_assert_sql", { profileId, sql }),
+  apiE2eAssertRedis: (profileId: string, key: string) =>
+    callBackend<{ exists: boolean; value: string | null }>(
+      "api_e2e_assert_redis",
+      { profileId, key }
+    ),
   onApiStreamEvent: (cb: (ev: ApiStreamEventPayload) => void) =>
     onBackendEvent<ApiStreamEventPayload>("api_stream://event", cb),
 
+  redisSlowlog: (sessionId: number, count = 64) =>
+    callBackend<RedisSlowlogItem[]>("redis_slowlog", { sessionId, count }),
+  redisPubsubStart: (
+    subIdOrParams:
+      | string
+      | { subId: string; profileId: string; pattern: string },
+    profileId?: string,
+    pattern?: string
+  ) =>
+    typeof subIdOrParams === "string"
+      ? callBackend<void>("redis_pubsub_start", {
+          subId: subIdOrParams,
+          profileId: profileId ?? "",
+          pattern: pattern ?? "*",
+        })
+      : callBackend<void>("redis_pubsub_start", subIdOrParams),
+  redisPubsubStop: (subId: string) =>
+    callBackend<void>("redis_pubsub_stop", { subId }),
+  onRedisPubsubMessage: (cb: (ev: RedisPubsubEventPayload) => void) =>
+    onBackendEvent<RedisPubsubEventPayload>("redis_pubsub://message", cb),
+  redisPublish: (sessionId: number, channel: string, message: string) =>
+    callBackend<number>("redis_publish", { sessionId, channel, message }),
+
+  kafkaDeleteGroup: (profile: ConnectionProfile, groupId: string) =>
+    callBackend<void>("kafka_delete_group", {
+      profile,
+      profileId: profile.id,
+      groupId,
+    }),
+  kafkaResetGroupOffsets: (params: {
+    profile: ConnectionProfile;
+    groupId: string;
+    topic: string;
+    partitions?: number[] | null;
+    mode: "earliest" | "latest" | "offset" | "timestamp";
+    value?: string | number | null;
+  }) =>
+    callBackend<void>("kafka_reset_group_offsets", {
+      profile: params.profile,
+      profileId: params.profile.id,
+      groupId: params.groupId,
+      topic: params.topic,
+      partitions: params.partitions ?? null,
+      mode: params.mode,
+      value: params.value != null ? String(params.value) : null,
+    }),
+  kafkaAlterTopicConfigs: (
+    profileOrParams:
+      | ConnectionProfile
+      | {
+          profile: ConnectionProfile;
+          topic: string;
+          configs: Record<string, string> | [string, string][];
+        },
+    topicArg?: string,
+    configsArg?: Record<string, string> | [string, string][]
+  ) => {
+    const isParams = "profile" in profileOrParams;
+    const profile = isParams ? profileOrParams.profile : profileOrParams;
+    const topic = isParams ? profileOrParams.topic : topicArg ?? "";
+    const configs = isParams ? profileOrParams.configs : configsArg ?? {};
+    return callBackend<void>("kafka_alter_topic_configs", {
+      profile,
+      profileId: profile.id,
+      topic,
+      configs,
+    });
+  },
+  kafkaCreatePartitions: (
+    profileOrParams:
+      | ConnectionProfile
+      | {
+          profile: ConnectionProfile;
+          topic: string;
+          totalPartitions: number;
+        },
+    topicArg?: string,
+    totalPartitionsArg?: number
+  ) => {
+    const isParams = "profile" in profileOrParams;
+    const profile = isParams ? profileOrParams.profile : profileOrParams;
+    const topic = isParams ? profileOrParams.topic : topicArg ?? "";
+    const totalPartitions = isParams
+      ? profileOrParams.totalPartitions
+      : totalPartitionsArg ?? 1;
+    return callBackend<void>("kafka_create_partitions", {
+      profile,
+      profileId: profile.id,
+      topic,
+      totalPartitions,
+    });
+  },
   vdbDescribeCollection: (profileId: string, collection: string) =>
     callBackend<Record<string, unknown>>("vdb_describe_collection", {
       profileId,
@@ -567,8 +1035,39 @@ export const Backend = {
   }) => callBackend<void>("rdp_input", params),
   rdpClipboardSend: (sessionId: number, text: string, paste = false) =>
     callBackend<void>("rdp_clipboard_send", { sessionId, text, paste }),
+  rdpClipboardSendFiles: (
+    sessionId: number,
+    paths: string[],
+    paste = true
+  ) =>
+    callBackend<void>("rdp_clipboard_send_files", {
+      sessionId,
+      paths,
+      paste,
+    }),
+  rdp_clipboard_send_files: (params: {
+    sessionId: number;
+    paths: string[];
+    paste?: boolean;
+  }) =>
+    callBackend<void>("rdp_clipboard_send_files", {
+      sessionId: params.sessionId,
+      paths: params.paths,
+      paste: params.paste ?? true,
+    }),
+  onRdpFilesReceived: (
+    cb: (ev: { sessionId?: number; dirPath: string; files?: string[] }) => void
+  ) => onBackendEvent("rdp:files-received", cb),
+  onMqttDisconnected: (
+    cb: (ev: { sessionId: number; reason?: string }) => void
+  ) => onBackendEvent("mqtt:disconnected", cb),
+  rdpResize: (sessionId: number, width: number, height: number, scale = 100) =>
+    callBackend<boolean>("rdp_resize", { sessionId, width, height, scale }),
   rdpDisconnect: (sessionId: number) =>
     callBackend<void>("rdp_disconnect", { sessionId }),
   rdpOpenSystemClient: (profileId: string) =>
     callBackend<void>("rdp_open_system_client", { profileId }),
+  vncClipboardSend: (sessionId: number, text: string) =>
+    callBackend<void>("vnc_clipboard_send", { sessionId, text }),
+  ...createTier3BackendCommands(callBackend),
 };

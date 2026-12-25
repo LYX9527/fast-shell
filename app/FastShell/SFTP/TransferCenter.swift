@@ -111,17 +111,26 @@ struct TransferCenter: View {
         }
         .foregroundStyle(PanelPalette.ink).background(PanelPalette.surface)
         .onChange(of: hosts.map(\.0)) { _, ids in if !ids.contains(profile) { profile = nil } }
-        .alert("取消所有未完成的传输？", isPresented: $confirmingCancel) {
-            Button("保留任务", role: .cancel) {}
-            Button("取消全部", role: .destructive) { queue.cancelAll() }
-        } message: {
-            Text("将取消所有连接的进行中和排队任务。已完成的文件不会删除。")
+        .workbenchConfirm(
+            title: WorkbenchLocalization.string("取消所有未完成的传输？"),
+            isPresented: $confirmingCancel,
+            message: WorkbenchLocalization.string("将取消所有连接的进行中和排队任务。已完成的文件不会删除。"),
+            confirmTitle: WorkbenchLocalization.string("取消全部"),
+            cancelTitle: WorkbenchLocalization.string("保留任务"),
+            destructive: true
+        ) {
+            queue.cancelAll()
         }
-        .alert("清除传输历史？", isPresented: $confirmingClear) {
-            Button("保留历史", role: .cancel) {}
-            Button("清除历史", role: .destructive) { queue.clearHistory(); feedback = nil }
-        } message: {
-            Text("将移除已结束的记录及其保留的下载临时数据。已保存的文件和进行中的传输不受影响。")
+        .workbenchConfirm(
+            title: WorkbenchLocalization.string("清除传输历史？"),
+            isPresented: $confirmingClear,
+            message: WorkbenchLocalization.string("将移除已结束的记录及其保留的下载临时数据。已保存的文件和进行中的传输不受影响。"),
+            confirmTitle: WorkbenchLocalization.string("清除历史"),
+            cancelTitle: WorkbenchLocalization.string("保留历史"),
+            destructive: true
+        ) {
+            queue.clearHistory()
+            feedback = nil
         }
     }
 

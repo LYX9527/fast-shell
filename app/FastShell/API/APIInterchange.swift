@@ -14,7 +14,15 @@ enum APIInterchange {
     }
 
     static func importPostman(_ data: Data) throws -> Preview {
-        try APIPostmanAdapter.importCollection(data)
+        if let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           APIOpenAPIAdapter.isOpenAPIDocument(root) {
+            return try APIOpenAPIAdapter.importDocument(data)
+        }
+        return try APIPostmanAdapter.importCollection(data)
+    }
+
+    static func importOpenAPI(_ data: Data) throws -> Preview {
+        try APIOpenAPIAdapter.importDocument(data)
     }
 
     static func importCurl(_ text: String) throws -> Preview {

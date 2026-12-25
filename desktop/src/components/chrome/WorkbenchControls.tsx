@@ -16,6 +16,166 @@ export interface DropdownChoice<T extends string | number> {
   separatorBefore?: boolean;
 }
 
+const VIEWPORT_SAFE_PAD = 8;
+
+export function computeSafePointMenuPos(
+  x: number,
+  y: number,
+  menuWidth: number,
+  menuHeight: number
+): { left: number; top: number } {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  let left = x;
+  if (left + menuWidth + VIEWPORT_SAFE_PAD > vw) {
+    left =
+      x - menuWidth >= VIEWPORT_SAFE_PAD
+        ? x - menuWidth
+        : vw - menuWidth - VIEWPORT_SAFE_PAD;
+  }
+  left = Math.max(
+    VIEWPORT_SAFE_PAD,
+    Math.min(left, Math.max(VIEWPORT_SAFE_PAD, vw - menuWidth - VIEWPORT_SAFE_PAD))
+  );
+
+  let top = y;
+  if (top + menuHeight + VIEWPORT_SAFE_PAD > vh) {
+    top =
+      y - menuHeight >= VIEWPORT_SAFE_PAD
+        ? y - menuHeight
+        : vh - menuHeight - VIEWPORT_SAFE_PAD;
+  }
+  top = Math.max(
+    VIEWPORT_SAFE_PAD,
+    Math.min(top, Math.max(VIEWPORT_SAFE_PAD, vh - menuHeight - VIEWPORT_SAFE_PAD))
+  );
+  return { left, top };
+}
+
+export function computeSafeAnchoredMenuPos(
+  anchor: DOMRect,
+  menuWidth: number,
+  menuHeight: number,
+  align: "left" | "right" = "left",
+  maxCap = 340
+): { left: number; top: number; maxHeight: number } {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const spaceBelow = vh - anchor.bottom - VIEWPORT_SAFE_PAD - 4;
+  const spaceAbove = anchor.top - VIEWPORT_SAFE_PAD - 4;
+  const openBelow = spaceBelow >= menuHeight || spaceBelow >= spaceAbove;
+  const availableV = Math.max(96, openBelow ? spaceBelow : spaceAbove);
+  const maxHeight = Math.min(maxCap, availableV);
+  const effectiveHeight = Math.min(menuHeight, maxHeight);
+  const rawLeft = align === "right" ? anchor.right - menuWidth : anchor.left;
+  const left = Math.max(
+    VIEWPORT_SAFE_PAD,
+    Math.min(rawLeft, Math.max(VIEWPORT_SAFE_PAD, vw - menuWidth - VIEWPORT_SAFE_PAD))
+  );
+  const top = openBelow
+    ? Math.min(anchor.bottom + 4, Math.max(VIEWPORT_SAFE_PAD, vh - effectiveHeight - VIEWPORT_SAFE_PAD))
+    : Math.max(VIEWPORT_SAFE_PAD, anchor.top - effectiveHeight - 4);
+  return { left, top, maxHeight };
+}
+
+export const WorkbenchFloatingContextMenu: React.FC<{
+  x: number;
+  y: number;
+  minWidth?: number;
+  onClose?: () => void;
+  onMouseDown?: React.MouseEventHandler<HTMLDivElement>;
+  onClick?: React.MouseEventHandler<HTMLDivElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  children: React.ReactNode;
+}> = ({
+  x,
+  y,
+  minWidth,
+  onClose,
+  onMouseDown,
+  onClick,
+  className = "fs-ctx-menu",
+  style,
+  children,
+}) => {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>(() =>
+    computeSafePointMenuPos(x, y, minWidth ?? 220, 180)
+  );
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const next = computeSafePointMenuPos(x, y, rect.width, rect.height);
+      setPos((prev) =>
+        prev.left === next.left && prev.top === next.top ? prev : next
+      );
+    };
+    measure();
+    const ro =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [x, y]);
+
+  useEffect(() => {
+    if (!onClose) return;
+    const onDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (target && menuRef.current?.contains(target)) return;
+      onClose();
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [onClose]);
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className={className}
+      style={{
+        left: pos.left,
+        top: pos.top,
+        ...(minWidth ? { minWidth } : undefined),
+        ...style,
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick?.(e);
+      }}
+      onMouseDown={(e) => {
+        e.stopPropagation();
+        onMouseDown?.(e);
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    >
+      {children}
+    </div>,
+    document.body
+  );
+};
+
 export function WorkbenchDropdown<T extends string | number>({
   value,
   choices,
@@ -59,26 +219,36 @@ export function WorkbenchDropdown<T extends string | number>({
     const el = btnRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const idealH = Math.min(327, 12 + choices.length * 27 + choices.filter((c) => c.separatorBefore).length * 7);
-    const spaceBelow = vh - rect.bottom - 8;
-    const spaceAbove = rect.top - 8;
-    const openBelow = spaceBelow >= idealH || spaceBelow >= spaceAbove;
-    const maxHeight = Math.max(96, Math.min(327, openBelow ? spaceBelow : spaceAbove));
-    const width = Math.min(380, Math.max(150, rect.width));
-    const left = Math.max(6, Math.min(rect.left, vw - width - 6));
-    const top = openBelow
-      ? rect.bottom + 4
-      : Math.max(6, rect.top - Math.min(idealH, maxHeight) - 4);
-    setPos({ left, top, width, maxHeight });
+    const menuRect = menuRef.current?.getBoundingClientRect();
+    const idealH =
+      menuRect && menuRect.height > 0
+        ? menuRect.height
+        : Math.min(
+            327,
+            12 +
+              choices.length * 27 +
+              choices.filter((c) => c.separatorBefore).length * 7
+          );
+    const width = Math.min(
+      380,
+      Math.max(150, rect.width, menuRect ? menuRect.width : 0)
+    );
+    const safe = computeSafeAnchoredMenuPos(rect, width, idealH, "left", 327);
+    setPos({
+      left: safe.left,
+      top: safe.top,
+      width: Math.min(380, Math.max(150, rect.width)),
+      maxHeight: safe.maxHeight,
+    });
   };
 
   useLayoutEffect(() => {
     if (!open) return;
     computePosition();
+    const raf = requestAnimationFrame(computePosition);
     const idx = choices.findIndex((c) => c.value === value);
     setCursor(idx >= 0 ? idx : 0);
+    return () => cancelAnimationFrame(raf);
   }, [open, choices.length, value]);
 
   useEffect(() => {
@@ -272,19 +442,28 @@ export const WorkbenchMenuButton: React.FC<{
 
   useLayoutEffect(() => {
     if (!open || !btnRef.current) return;
-    const rect = btnRef.current.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const estWidth = 224;
-    const estHeight = Math.min(340, 14 + items.length * 28);
-    const spaceBelow = vh - rect.bottom - 8;
-    const openBelow = spaceBelow >= estHeight || spaceBelow >= rect.top - 8;
-    const maxHeight = Math.max(120, Math.min(340, openBelow ? spaceBelow : rect.top - 8));
-    const rawLeft = align === "right" ? rect.right - estWidth : rect.left;
-    const left = Math.max(6, Math.min(rawLeft, vw - estWidth - 6));
-    const top = openBelow ? rect.bottom + 4 : Math.max(6, rect.top - estHeight - 4);
-    setPos({ left, top, maxHeight });
-  }, [open, items.length, align]);
+    const measure = () => {
+      if (!btnRef.current) return;
+      const rect = btnRef.current.getBoundingClientRect();
+      const menuRect = menuRef.current?.getBoundingClientRect();
+      const estWidth = menuRect && menuRect.width > 0 ? menuRect.width : 224;
+      const estHeight =
+        menuRect && menuRect.height > 0
+          ? menuRect.height
+          : Math.min(340, 14 + items.length * 28 + (title ? 30 : 0));
+      const safe = computeSafeAnchoredMenuPos(
+        rect,
+        estWidth,
+        estHeight,
+        align,
+        340
+      );
+      setPos(safe);
+    };
+    measure();
+    const raf = requestAnimationFrame(measure);
+    return () => cancelAnimationFrame(raf);
+  }, [open, items.length, align, title]);
 
   useEffect(() => {
     if (!open) return;
@@ -544,6 +723,7 @@ export const WorkbenchDisclosure: React.FC<{
 export const WorkbenchConfirmAlert: React.FC<{
   title: string;
   message?: string;
+  description?: string;
   confirmLabel: string;
   cancelLabel?: string;
   danger?: boolean;
@@ -552,12 +732,14 @@ export const WorkbenchConfirmAlert: React.FC<{
 }> = ({
   title,
   message,
+  description,
   confirmLabel,
   cancelLabel,
   danger = false,
   onConfirm,
   onCancel,
 }) => {
+  const bodyMessage = message ?? description;
   const { t } = useI18n();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -590,7 +772,7 @@ export const WorkbenchConfirmAlert: React.FC<{
           }}
         >
           <div style={{ fontSize: 15, fontWeight: 600 }}>{title}</div>
-          {message && (
+          {bodyMessage && (
             <div
               style={{
                 fontSize: 12,
@@ -599,7 +781,7 @@ export const WorkbenchConfirmAlert: React.FC<{
                 whiteSpace: "pre-wrap",
               }}
             >
-              {message}
+              {bodyMessage}
             </div>
           )}
         </div>

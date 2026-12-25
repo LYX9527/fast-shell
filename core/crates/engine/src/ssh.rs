@@ -8,6 +8,8 @@ mod facts;
 mod forward;
 mod metrics;
 mod mosh;
+mod ops;
+mod ops_deep;
 mod sftp;
 mod terminal;
 mod tools;
@@ -19,7 +21,8 @@ pub(super) use forward::Budget as ForwardBudget;
 
 use super::{
     insert_job, pty, valid_key_input, writable_job, Core, Engine, EventKind, Failure, Problem,
-    SessionId, Size, SshAuth, SshEndpoint, MAX_SESSIONS, MAX_SSH_AGENT_PATH,
+    SessionId, Size, SshAuth, SshEndpoint, SshProxyConfig, SshRouteOptions, MAX_SESSIONS,
+    MAX_SSH_AGENT_PATH,
 };
 use challenge::Answer;
 use connection::{connect_mosh, connect_route, valid_host, valid_route, NETWORK_LIMIT};
@@ -39,6 +42,8 @@ pub(super) struct Wake {
     pub(super) cancel: Notify,
     pub(super) tools: tools::Slots,
     pub(super) forwards: forward::Slots,
+    #[cfg(unix)]
+    agent_forward: trust::AgentForwardSlot,
     docker: docker::Channels,
     mosh_bootstrap: bool,
     docker_child: bool,
@@ -54,7 +59,11 @@ impl super::Wake {
 }
 
 enum Target {
-    Shell(Vec<SshEndpoint>),
+    Shell {
+        route: Vec<SshEndpoint>,
+        proxy: Option<SshProxyConfig>,
+        agent_forwarding: bool,
+    },
     Mosh {
         route: Vec<SshEndpoint>,
         client: String,
@@ -94,10 +103,30 @@ impl Engine {
         route: Vec<SshEndpoint>,
         initial: Size,
     ) -> Result<SessionId, Problem> {
+        self.open_ssh_route_with_options(route, initial, SshRouteOptions::default())
+    }
+
+    pub fn open_ssh_route_with_options(
+        &self,
+        route: Vec<SshEndpoint>,
+        initial: Size,
+        options: SshRouteOptions,
+    ) -> Result<SessionId, Problem> {
         if !initial.is_valid() || !valid_route(&route) {
             return Err(Problem::Invalid);
         }
-        self.open_ssh_target(Target::Shell(route), initial)
+        let proxy = match options.proxy_url.as_deref() {
+            None => None,
+            Some(raw) => Some(SshProxyConfig::parse(raw).ok_or(Problem::Invalid)?),
+        };
+        self.open_ssh_target(
+            Target::Shell {
+                route,
+                proxy,
+                agent_forwarding: options.agent_forwarding,
+            },
+            initial,
+        )
     }
 
     pub fn open_mosh(
@@ -156,11 +185,22 @@ impl Engine {
                 let (changed, mut changes) = watch::channel(false);
                 let connect = async {
                     match target {
-                        Target::Shell(route) => {
-                            connect_route(&connection_core, session, &wake, route, initial, &changed)
-                                .await
-                                .map(Startup::Finished)
-                        }
+                        Target::Shell {
+                            route,
+                            proxy,
+                            agent_forwarding,
+                        } => connect_route(
+                            &connection_core,
+                            session,
+                            &wake,
+                            route,
+                            proxy,
+                            agent_forwarding,
+                            initial,
+                            &changed,
+                        )
+                        .await
+                        .map(Startup::Finished),
                         Target::Mosh { route, client } => {
                             let (peer, bootstrap) =
                                 connect_mosh(&connection_core, session, route, &changed).await?;

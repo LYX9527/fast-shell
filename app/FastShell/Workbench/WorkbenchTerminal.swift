@@ -37,14 +37,17 @@ extension WorkbenchView {
     }
 
     private func welcome(_ pane: SessionPane, showSaved: Bool) -> some View {
-        let orderedProfiles = savedConnections.compactMap { item -> ConnectionProfile? in
-            if case let .ssh(profile) = item { return profile }; return nil
-        }
-        return VStack(alignment: .leading, spacing: 14) {
+        let pinnedItems = pinnedSavedConnections
+        let recentItems = topRecentSavedConnections
+        let fallbackItems = Array(savedConnections.prefix(5))
+        let displayItems = !recentItems.isEmpty ? recentItems : fallbackItems
+        let displayHeader: LocalizedStringResource = !recentItems.isEmpty ? "🕘 最近连接 (全协议 Top 5)" : "已保存的连接"
+
+        return VStack(alignment: .leading, spacing: 13) {
             TerminalWelcomeMark()
             VStack(alignment: .leading, spacing: 6) {
                 Text("打开工作区").font(.system(size: 26, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Text("打开数据库或 SSH 连接，或在此 Mac 上启动 Shell。")
+                Text("打开 SSH、数据库、Redis/Kafka、向量库、远程桌面连接，或在此 Mac 上启动 Shell。")
                     .font(.system(size: 12)).foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
             }
             recentWorkspaceAction(in: pane)
@@ -52,32 +55,47 @@ extension WorkbenchView {
                 HStack(spacing: 8) { emptyPaneActions(pane, compact: false) }
                 VStack(alignment: .leading, spacing: 6) { emptyPaneActions(pane, compact: false) }
             }
-            if showSaved && !orderedProfiles.isEmpty {
+            if showSaved && !pinnedItems.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("已保存的 SSH 连接").font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
-                        .accessibilityAddTraits(.isHeader).padding(.bottom, 3)
-                    ForEach(Array(orderedProfiles.prefix(3))) { profile in
-                        Button {
-                            focusPane(pane)
-                            connect(profile)
-                        } label: {
-                            HStack(spacing: 8) {
-                                ServerIconBadge(preset: profile.icon)
-                                Text(verbatim: profile.name).lineLimit(1)
-                                Spacer(minLength: 6)
-                                Text(verbatim: groupName(for: .ssh(profile))).font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
-                                Image(systemName: "arrow.right").font(.system(size: 9)).foregroundStyle(accent)
-                            }.padding(.horizontal, 9).frame(height: 28)
-                        }.buttonStyle(WorkbenchButton(ink: ink, fill: surface))
-                            .disabled(!model.controlsEnabled || !model.sshAvailable || busy)
-                            .accessibilityHint("连接此服务器")
+                    Text("★ 置顶连接").font(.system(size: 10, weight: .semibold)).foregroundStyle(copper)
+                        .accessibilityAddTraits(.isHeader).padding(.bottom, 2)
+                    ForEach(Array(pinnedItems.prefix(4))) { item in
+                        welcomeConnectionButton(item, in: pane)
                     }
-                }.padding(.top, 4)
+                }.padding(.top, 2)
+            }
+            if showSaved && !displayItems.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(displayHeader).font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
+                        .accessibilityAddTraits(.isHeader).padding(.bottom, 2)
+                    ForEach(Array(displayItems.prefix(5))) { item in
+                        welcomeConnectionButton(item, in: pane)
+                    }
+                }.padding(.top, 2)
             } else {
-                Text("⌘⇧K  快速连接     ⌘T  本地终端")
+                Text("⌘K  全局命令面板 / URI 直连     ⌘T  本地终端")
                     .font(.system(size: 10)).foregroundStyle(dim)
             }
-        }.frame(maxWidth: 378, alignment: .leading)
+        }.frame(maxWidth: 400, alignment: .leading)
+    }
+
+    private func welcomeConnectionButton(_ item: SavedConnection, in pane: SessionPane) -> some View {
+        let tier = environmentStore.effectiveTier(connectionID: item.connectionUUID, groupID: item.groupID, groups: groups)
+        return Button {
+            focusPane(pane)
+            openSavedConnection(item)
+        } label: {
+            HStack(spacing: 8) {
+                ServerIconBadge(preset: item.icon)
+                Text(verbatim: item.name).lineLimit(1)
+                Spacer(minLength: 6)
+                if let tier { EnvironmentBadge(tier: tier, compact: true) }
+                Text(verbatim: item.filter.title).font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
+                Image(systemName: "arrow.right").font(.system(size: 9)).foregroundStyle(accent)
+            }.padding(.horizontal, 9).frame(height: 28)
+        }
+        .buttonStyle(WorkbenchButton(ink: ink, fill: surface))
+        .disabled(!model.controlsEnabled || busy)
     }
 
     @ViewBuilder private func recentWorkspaceAction(in pane: SessionPane) -> some View {
@@ -440,11 +458,13 @@ private struct SSHKeyboardEntry: View {
                 let label = prompt.text.isEmpty ? WorkbenchLocalization.string("回答 \(index + 1)", locale: locale) : prompt.text
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: label)
-                    Group {
-                        if prompt.echo { TextField("", text: $answers[index]) }
-                        else { SecureField("", text: $answers[index]) }
-                    }
-                    .textFieldStyle(.roundedBorder)
+                    WorkbenchField(
+                        label: label,
+                        text: $answers[index],
+                        secure: !prompt.echo,
+                        autofocus: autoFocus && index == 0,
+                        onFocus: onFocus
+                    )
                     .focused($focusedField, equals: index)
                     .accessibilityLabel(Text(verbatim: label))
                 }
@@ -523,8 +543,7 @@ private struct PasswordEntry: View {
                 .accessibilityIdentifier("ssh-password")
 
             if canRemember {
-                Toggle("登录后在本机加密保存密码", isOn: $remember)
-                    .toggleStyle(.checkbox).tint(accent).font(.system(size: 11)).foregroundStyle(muted)
+                WorkbenchCheckbox("登录后在本机加密保存密码", isOn: $remember, compact: true)
             }
             if password.utf8.count > 4096 {
                 Text("密码过长，不能发送。").foregroundStyle(PanelPalette.error)

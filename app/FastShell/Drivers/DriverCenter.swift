@@ -25,7 +25,7 @@ struct DriverCenter: View {
     @EnvironmentObject private var model: DatabaseWorkbenchModel
     @Binding var category: DriverCategory
     let back: @MainActor () -> Void
-    private enum Removal { case sql, kafka }
+    private enum Removal { case sql, kafka, mongo }
     @State private var removal: Removal?
 
     var body: some View {
@@ -34,23 +34,29 @@ struct DriverCenter: View {
         }
         .background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
         .task { await model.refreshManagedDrivers() }
-        .alert("卸载已安装插件？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
-               presenting: removal) { component in
-            Button("卸载", role: .destructive) {
-                Task {
-                    switch component {
-                    case .sql: await model.uninstallSQLPlugin()
-                    case .kafka: await model.uninstallKafkaDriver()
-                    }
+        .workbenchConfirm(
+            item: $removal,
+            title: { _ in localized("卸载已安装插件？") },
+            message: { component in
+                switch component {
+                case .sql:
+                    localized("卸载关系型数据库插件后，已保存的数据库连接配置和凭据均会保留，之后可随时重新安装。")
+                case .kafka:
+                    localized("卸载 Kafka 消息插件后，已保存的连接配置会保留，之后可随时重新安装。")
+                case .mongo:
+                    localized("卸载 MongoDB 插件后，已保存的连接配置和凭据均会保留，之后可随时重新安装。")
                 }
-            }
-            Button("取消", role: .cancel) {}
-        } message: { component in
-            switch component {
-            case .sql:
-                Text("卸载关系型数据库插件后，已保存的数据库连接配置和凭据均会保留，之后可随时重新安装。")
-            case .kafka:
-                Text("卸载 Kafka 消息插件后，已保存的连接配置会保留，之后可随时重新安装。")
+            },
+            confirmTitle: { _ in localized("卸载") },
+            cancelTitle: localized("取消"),
+            destructive: true
+        ) { component in
+            Task {
+                switch component {
+                case .sql: await model.uninstallSQLPlugin()
+                case .kafka: await model.uninstallKafkaDriver()
+                case .mongo: await model.uninstallMongoPlugin()
+                }
             }
         }
     }
@@ -101,6 +107,8 @@ struct DriverCenter: View {
             case .database:
                 sqlPackRow
                 DatabaseRule()
+                mongoPackRow
+                DatabaseRule()
                 builtInEngineRow(.sqlite, detail: "支持本地 SQLite 数据库文件浏览、DDL 查看，默认只读保护并可按需切换读写编辑。")
                 DatabaseRule()
                 builtInEngineRow(.clickHouse, detail: "通过 HTTP(S) 接口连接 ClickHouse，支持表浏览、SQL 查询、自定义 CA 与 DDL 查看。")
@@ -135,6 +143,32 @@ struct DriverCenter: View {
                             .disabled(!model.canUninstallSQLPlugin)
                     }
                     if model.sqlInUseNow { statusLabel("数据库正在使用", color: PanelPalette.muted) }
+                }
+            }
+        }
+    }
+
+    private var mongoPackRow: some View {
+        let status = model.mongoPlugin
+        return driverRow(title: NativePluginID.mongo.title(locale: locale), detail: NativePluginID.mongo.summaryDetail, symbol: "leaf.circle") {
+            VStack(alignment: .trailing, spacing: 7) {
+                pluginStatusLabel(status)
+                if status == .missing || status == .invalid {
+                    HStack(spacing: 6) {
+                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.mongo) }
+                            .disabled(model.installing != nil || status == nil || model.mongoInUseNow)
+                        WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: true, compact: true) {
+                            Task { await model.installMongoPlugin() }
+                        }.disabled(model.installing != nil || status == nil || model.mongoInUseNow)
+                    }
+                } else if status == .ready {
+                    HStack(spacing: 6) {
+                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.mongo) }
+                            .disabled(!model.canUninstallMongo)
+                        WorkbenchAction("卸载…", compact: true) { removal = .mongo }
+                            .disabled(!model.canUninstallMongo)
+                    }
+                    if model.mongoInUseNow { statusLabel("MongoDB 正在使用", color: PanelPalette.muted) }
                 }
             }
         }
@@ -178,6 +212,7 @@ struct DriverCenter: View {
             switch target {
             case .sql: await model.importSQLPluginArchive(from: url)
             case .kafka: await model.importKafkaPluginArchive(from: url)
+            case .mongo: await model.importMongoPluginArchive(from: url)
             }
         }
     }

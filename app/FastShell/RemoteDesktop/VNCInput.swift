@@ -8,6 +8,7 @@ final class VNCInput {
     private enum Packet {
         case key(UInt32, Bool)
         case pointer(VNCPixel, UInt8, motion: Bool)
+        case cutText(Data)
     }
 
     private let connection: NWConnection
@@ -61,6 +62,13 @@ final class VNCInput {
         lastPointer = point
         enqueue(.pointer(point, buttons | mask, motion: false))
         enqueue(.pointer(point, buttons, motion: false))
+    }
+
+    func sendCutText(_ text: String) {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let bytes = Data(normalized.utf8.prefix(256 * 1024))
+        guard !bytes.isEmpty else { return }
+        enqueue(.cutText(bytes))
     }
 
     func releaseAll() {
@@ -120,6 +128,10 @@ final class VNCInput {
                 data.append(contentsOf: [5, mask])
                 data.rfbAppend(min(point.x, maxCoordinate.x))
                 data.rfbAppend(min(point.y, maxCoordinate.y))
+            case .cutText(let textBytes):
+                data.append(contentsOf: [6, 0, 0, 0])
+                data.rfbAppend(UInt32(textBytes.count))
+                data.append(textBytes)
             }
         }
         pending.removeAll(keepingCapacity: true)

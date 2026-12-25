@@ -16,6 +16,7 @@ export interface EnqueueTransferRequest {
   isDirectory: boolean;
   direction: "upload" | "download";
   sizeBytes?: number;
+  overwrite?: boolean;
   onComplete?: () => void;
 }
 
@@ -125,6 +126,7 @@ export function formatRateHuman(bytesPerSec?: number | null): string {
 
 interface InternalTask {
   job: TransferJobItem;
+  overwrite?: boolean;
   onComplete?: () => void;
   lastSampleMs: number;
   lastSampleBytes: number;
@@ -245,6 +247,7 @@ class SftpTransferQueueController {
     };
     this.tasks.set(id, {
       job,
+      overwrite: req.overwrite,
       onComplete: req.onComplete,
       lastSampleMs: performance.now(),
       lastSampleBytes: 0,
@@ -322,6 +325,7 @@ class SftpTransferQueueController {
       isDirectory: Boolean(job.isDirectory),
       direction: job.direction,
       sizeBytes: job.sizeBytes,
+      overwrite: existing?.overwrite,
       onComplete: onComplete ?? existing?.onComplete,
     });
   }
@@ -390,12 +394,34 @@ class SftpTransferQueueController {
       if (task.job.direction === "upload") {
         if (task.job.isDirectory) {
           const parentDir = parentOfRemotePath(task.job.remotePath) || "/";
-          await Backend.sftpUploadDir(sessionId, task.job.localPath, parentDir);
+          try {
+            await Backend.sftpUploadDir(sessionId, task.job.localPath, parentDir);
+          } catch (dirErr) {
+            if (!task.overwrite) throw dirErr;
+            // Folder merge fallback when target remote directory already exists
+            const mergeDirRecursive = async (localDir: string, remoteTarget: string) => {
+              await Backend.sftpMkdir(sessionId, remoteTarget).catch(() => {});
+              const listing = await Backend.listLocalDir(localDir);
+              for (const child of listing.entries) {
+                const childRemote =
+                  remoteTarget === "/"
+                    ? `/${child.name}`
+                    : `${remoteTarget}/${child.name}`;
+                if (child.kind === "dir") {
+                  await mergeDirRecursive(child.path, childRemote);
+                } else if (child.kind === "file") {
+                  await Backend.sftpUpload(sessionId, child.path, childRemote, true);
+                }
+              }
+            };
+            await mergeDirRecursive(task.job.localPath, task.job.remotePath);
+          }
         } else {
           await Backend.sftpUpload(
             sessionId,
             task.job.localPath,
-            task.job.remotePath
+            task.job.remotePath,
+            task.overwrite
           );
         }
       } else {

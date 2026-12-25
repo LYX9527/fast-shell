@@ -11,10 +11,16 @@ struct ServerResourcesPanel: View {
     let sampler: ResourceSampler
     @Environment(\.locale) private var locale
     @State private var windowActive = false
+    @State private var activeTab: ServerOpsTab = .overview
+    @State private var showingDeepOpsDrawer = false
     @State var presentation = UUID()
 
     var connected: Bool { model.hasRemoteSession(session) }
     var enabled: Bool { model.metricsEnabled(for: session) }
+    private var isProd: Bool {
+        guard let profile = model.tabs.first(where: { $0.id == session })?.profile else { return false }
+        return EnvironmentContextStore.shared.effectiveTier(connectionID: profile.id, groupID: profile.groupID) == .prod
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -23,9 +29,13 @@ struct ServerResourcesPanel: View {
                 PanelRule().padding(.vertical, 3)
             }
             HStack(spacing: 4) {
-                Text("服务器资源").font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text("主机运维与监控").font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if connected {
+                    WorkbenchAction("⤢ 展开运维中心", compact: true) { showingDeepOpsDrawer = true }
+                        .help("打开 Systemd 服务、Journalctl、Crontab 与防火墙端口暴露面矩阵")
+                }
+                if connected && activeTab == .overview {
                     if sampler.started {
                         PanelIconButton("arrow.clockwise", "刷新资源") { sampler.refresh(model, session) }
                             .disabled(!sampler.canRequest || sampler.refreshQueued || sampler.sampling)
@@ -38,24 +48,55 @@ struct ServerResourcesPanel: View {
                     }
                 }
             }
+            if connected {
+                WorkbenchSegmentedTabs(
+                    selection: $activeTab,
+                    items: ServerOpsTab.allCases.map { ($0, WorkbenchLocalization.string($0.title, locale: locale)) }
+                )
+            }
             HStack(spacing: 6) {
                 Text(verbatim: hostName).lineLimit(1).truncationMode(.middle).help(hostName)
                 Spacer(minLength: 0)
-                if connected && !enabled { Text("已暂停").fixedSize() }
+                if connected && activeTab == .overview && !enabled { Text("已暂停").fixedSize() }
             }.font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
 
             if connected {
-                let current = sampler.current
-                meter("CPU", fraction: current?.cpuLoad ?? 0,
-                      detail: Text(current?.cpuLoad ?? 0, format: .percent.precision(.fractionLength(0))))
-                capacityMeter("内存", current?.memory)
-                capacityMeter("磁盘 /", current?.disk)
-                PanelRule()
-                network(current)
-                if let updated = sampler.updated {
-                    Text("最后更新 \(updated, format: Date.FormatStyle(date: .abbreviated, time: .standard))")
-                        .font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
-                        .monospacedDigit()
+                switch activeTab {
+                case .overview:
+                    let current = sampler.current
+                    meter("CPU", fraction: current?.cpuLoad ?? 0,
+                          detail: Text(current?.cpuLoad ?? 0, format: .percent.precision(.fractionLength(0))))
+                    if let load = current?.loadAverage {
+                        HStack {
+                            Text("负载 (1m / 5m / 15m)").font(.system(size: 11))
+                            Spacer(minLength: 4)
+                            Text(verbatim: String(format: "%.2f / %.2f / %.2f", load.one, load.five, load.fifteen))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(PanelPalette.muted)
+                        }
+                    }
+                    capacityMeter("内存", current?.memory)
+                    if let swap = current?.swap {
+                        capacityMeter("Swap", swap)
+                    }
+                    if let mounts = current?.mounts, !mounts.isEmpty {
+                        ForEach(mounts.prefix(6)) { mount in
+                            capacityMeter(LocalizedStringKey("磁盘 \(mount.mountpoint)"), mount.capacity)
+                        }
+                    } else {
+                        capacityMeter("磁盘 /", current?.disk)
+                    }
+                    PanelRule()
+                    network(current)
+                    if let updated = sampler.updated {
+                        Text("最后更新 \(updated, format: Date.FormatStyle(date: .abbreviated, time: .standard))")
+                            .font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
+                            .monospacedDigit()
+                    }
+                case .processes:
+                    ServerProcessesPanel(model: model, session: session, isProd: isProd)
+                case .ports:
+                    ServerListeningPortsPanel(model: model, session: session)
                 }
             }
         }
@@ -76,6 +117,9 @@ struct ServerResourcesPanel: View {
         .onChange(of: visible) { reconcile() }
         .onChange(of: enabled) { reconcile() }
         .onChange(of: connected) { reconcile() }
+        .sheet(isPresented: $showingDeepOpsDrawer) {
+            ServerDeepOpsDrawer(model: model, session: session, hostName: hostName, isProd: isProd)
+        }
         .accessibilityElement(children: .contain)
     }
 

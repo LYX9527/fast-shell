@@ -9,12 +9,14 @@ final class TerminalContainer: NSView {
     private(set) var isMounting = false
     var onTerminalFocus: (() -> Void)?
 
-    func update(_ terminal: ShellTerminalView, focused: Bool, onClipboard: ((WorkbenchToast) -> Void)?, onFocus: @escaping () -> Void) {
+    func update(_ terminal: ShellTerminalView, focused: Bool, onClipboard: ((WorkbenchToast) -> Void)?,
+                entityActions: ((String) -> [WorkbenchPopupItem])? = nil, onFocus: @escaping () -> Void) {
         let changed = mounted !== terminal || focused != wantsTerminalFocus
         onTerminalFocus = onFocus
         wantsTerminalFocus = focused
         mount(terminal)
         terminal.onClipboard = onClipboard
+        terminal.onEntityActions = entityActions
         if changed && focused { requestFocus() }
     }
 
@@ -86,6 +88,7 @@ final class TerminalContainer: NSView {
         if let mounted, mounted.superview === self {
             mounted.onFocus = nil
             mounted.onClipboard = nil
+            mounted.onEntityActions = nil
             mounted.removeFromSuperview()
         }
         mounted = nil
@@ -96,17 +99,18 @@ struct TerminalHost: NSViewRepresentable {
     let terminal: ShellTerminalView
     let focused: Bool
     var onClipboard: ((WorkbenchToast) -> Void)? = nil
+    var entityActions: ((String) -> [WorkbenchPopupItem])? = nil
     let onFocus: () -> Void
 
     func makeNSView(context: Context) -> TerminalContainer {
         let container = TerminalContainer()
         container.wantsLayer = true
-        container.update(terminal, focused: focused, onClipboard: onClipboard, onFocus: onFocus)
+        container.update(terminal, focused: focused, onClipboard: onClipboard, entityActions: entityActions, onFocus: onFocus)
         return container
     }
 
     func updateNSView(_ view: TerminalContainer, context: Context) {
-        view.update(terminal, focused: focused, onClipboard: onClipboard, onFocus: onFocus)
+        view.update(terminal, focused: focused, onClipboard: onClipboard, entityActions: entityActions, onFocus: onFocus)
     }
 
     static func dismantleNSView(_ view: TerminalContainer, coordinator: ()) { view.unmount() }

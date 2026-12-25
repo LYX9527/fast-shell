@@ -141,7 +141,7 @@ extension RemoteFilesPanel {
         let panel = NSOpenPanel()
         panel.title = WorkbenchLocalization.string("上传文件或文件夹")
         panel.prompt = WorkbenchLocalization.string("上传")
-        panel.message = WorkbenchLocalization.string("文件夹会递归上传。同名目标不会被覆盖或合并。")
+        panel.message = WorkbenchLocalization.string("文件夹会递归上传；单文件遇到同名目标时可选择覆盖或保留两份。")
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.resolvesAliases = false
@@ -223,16 +223,25 @@ extension RemoteFilesPanel {
 
     func confirmDelete(_ entries: [RemoteEntry]) {
         guard canMutate, let host = activeWindow, let directory, !entries.isEmpty else { return }
-        let items = entries.map { RemoteFileBatch.Item(name: $0.name, path: directory.child($0.name), destination: nil) }
+        let items = entries.map {
+            RemoteFileBatch.Item(name: $0.name, path: directory.child($0.name), destination: nil, isDirectory: $0.kind == .folder)
+        }
         guard items.allSatisfy({ RemoteEntry.isSafeText($0.path) }) else {
             feedback = FileFeedback(WorkbenchLocalization.string("文件路径超出长度上限。"), color: PanelPalette.error)
             return
         }
+        let hasFolder = items.contains(where: \.isDirectory)
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = WorkbenchLocalization.string(items.count == 1 ? "永久删除此远端文件？" : "永久删除 \(items.count) 个远端文件？")
+        if items.count == 1 {
+            alert.messageText = WorkbenchLocalization.string(hasFolder ? "永久删除此远端文件夹？" : "永久删除此远端文件？")
+        } else {
+            alert.messageText = WorkbenchLocalization.string(hasFolder ? "永久删除 \(items.count) 个远端条目？" : "永久删除 \(items.count) 个远端文件？")
+        }
         let target = items.count == 1 ? items[0].path : directory.path
-        let detail = WorkbenchLocalization.string("只删除选中的普通文件，不会移入废纸篓，也无法撤销。")
+        let detail = WorkbenchLocalization.string(hasFolder
+            ? "将永久删除所选条目（包括文件夹内的所有子目录与文件），不会移入废纸篓，也无法撤销。"
+            : "只删除选中的普通文件，不会移入废纸篓，也无法撤销。")
         alert.informativeText = "\(target)\n\n\(detail)"
         let delete = alert.addButton(withTitle: WorkbenchLocalization.string("删除"))
         delete.hasDestructiveAction = true

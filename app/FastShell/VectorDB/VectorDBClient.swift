@@ -412,8 +412,19 @@ struct VectorConnector: Connector {
     enum Configuration: Sendable { case browse(VectorDBProfile), verify(VectorDBProfile) }
 
     @MainActor func connect(_ configuration: Configuration, credential: String) async throws -> VectorConnectorSession {
-        let profile = switch configuration {
+        var profile = switch configuration {
         case .browse(let value), .verify(let value): value
+        }
+        var tunnelLease: SSHTunnelBroker.Lease?
+        if let sshID = profile.sshProfileID {
+            let lease = try await SSHTunnelBroker.shared.acquire(
+                sshProfileID: sshID,
+                remoteHost: profile.host,
+                remotePort: profile.port,
+                label: "VectorDB · \(profile.name)"
+            )
+            tunnelLease = lease
+            profile.runtimeTunnelLocalPort = lease.localPort
         }
         let client: any VectorDBClient = switch profile.engine {
         case .milvus: MilvusClient(profile: profile, secret: credential)
@@ -421,8 +432,10 @@ struct VectorConnector: Connector {
         case .weaviate: WeaviateClient(profile: profile, secret: credential)
         case .pgvector: PGVectorClient(profile: profile, secret: credential)
         case .elasticsearch: ElasticsearchClient(profile: profile, secret: credential)
+        case .chroma: ChromaClient(profile: profile, secret: credential)
+        case .pinecone: PineconeClient(profile: profile, secret: credential)
         }
-        let session = VectorConnectorSession(profile, client: client)
+        let session = VectorConnectorSession(profile, client: client, tunnelLease: tunnelLease)
         do {
             switch configuration {
             case .browse: try await session.loadInitialTree()
@@ -458,12 +471,14 @@ struct VectorConnector: Connector {
     }
 
     private var client: (any VectorDBClient)?
+    private var tunnelLease: SSHTunnelBroker.Lease?
     private let pinnedDatabase: String?
     private(set) var initial: (databases: [String], collections: [String]) = ([], [])
 
-    init(_ profile: VectorDBProfile, client: any VectorDBClient) {
+    init(_ profile: VectorDBProfile, client: any VectorDBClient, tunnelLease: SSHTunnelBroker.Lease? = nil) {
         pinnedDatabase = profile.isServer ? nil : (profile.database.isEmpty ? profile.engine.defaultDatabase : profile.database)
         self.client = client
+        self.tunnelLease = tunnelLease
     }
 
     func loadInitialTree() async throws {
@@ -473,6 +488,9 @@ struct VectorConnector: Connector {
     }
 
     func close() async {
+        let lease = tunnelLease
+        tunnelLease = nil
+        defer { lease?.release() }
         guard let client else { return }
         self.client = nil
         await client.close()

@@ -169,11 +169,32 @@ struct MQTTCapabilities {
     var shared = true
 }
 
-struct MQTTMessage: Equatable {
+struct MQTTUserProperty: Identifiable, Codable, Equatable, Sendable {
+    var id = UUID()
+    var key: String = ""
+    var value: String = ""
+
+    init(id: UUID = UUID(), key: String = "", value: String = "") {
+        self.id = id
+        self.key = key
+        self.value = value
+    }
+}
+
+struct MQTTMessage: Equatable, Sendable {
     let topic: String
     let payload: Data
     let qos: UInt8
     let retain: Bool
+    var userProperties: [MQTTUserProperty] = []
+
+    init(topic: String, payload: Data, qos: UInt8, retain: Bool, userProperties: [MQTTUserProperty] = []) {
+        self.topic = topic
+        self.payload = payload
+        self.qos = qos
+        self.retain = retain
+        self.userProperties = userProperties
+    }
 }
 
 enum MQTTServerPacket {
@@ -324,7 +345,16 @@ enum MQTTWire {
         }
         var body = try text(message.topic)
         if let id { body.append(u16(id)) }
-        if version == .v5 { body.append(0) }
+        if version == .v5 {
+            var props = Data()
+            for prop in message.userProperties where !prop.key.isEmpty || !prop.value.isEmpty {
+                props.append(0x26)
+                props.append(try text(prop.key))
+                props.append(try text(prop.value))
+            }
+            body.append(variable(props.count))
+            body.append(props)
+        }
         guard message.payload.count <= packetLimit - body.count else { throw MQTTClientError.input(WorkbenchLocalization.string("负载超过本地报文大小限制")) }
         body.append(message.payload)
         return try frame(0x30 | (message.qos << 1) | (message.retain ? 1 : 0), body, limit: limit)
@@ -353,13 +383,15 @@ enum MQTTWire {
         let v5 = version == .v5
         switch frame.type {
         case 2:
-            let flags = try cursor.byte(), reason = try cursor.byte()
-            guard flags <= (version == .v31 ? 0 : 1), reason == 0 || flags == 0 else {
+            let connackFlags = try cursor.byte(), reason = try cursor.byte()
+            let validFlags: Bool = version == .v31 ? (connackFlags == 0) : ((connackFlags & 0xFE) == 0)
+            guard validFlags, reason == 0 || (connackFlags & 0x01) == 0 else {
                 throw MQTTClientError.malformed(WorkbenchLocalization.string("CONNACK 会话标志无效"))
             }
             var info = MQTTCapabilities()
-            info.sessionPresent = flags == 1
-            if v5 { info = try properties(&cursor, .connack, info: info) }
+            info.sessionPresent = (connackFlags & 0x01) != 0
+            var ignoredProps: [MQTTUserProperty] = []
+            if v5 { info = try properties(&cursor, .connack, info: info, userProperties: &ignoredProps) }
             try cursor.end()
             let valid: [UInt8] = v5 ? [0, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8C, 0x90, 0x95, 0x97, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9F] : [0, 1, 2, 3, 4, 5]
             guard valid.contains(reason) else { throw MQTTClientError.malformed(WorkbenchLocalization.string("CONNACK 原因码无效")) }
@@ -370,15 +402,21 @@ enum MQTTWire {
             guard validTopic(topic) else { throw MQTTClientError.malformed(WorkbenchLocalization.string("PUBLISH 主题无效")) }
             let qos = (frame.header >> 1) & 3
             let id: UInt16? = qos == 0 ? nil : try cursor.packetID()
-            if v5 { _ = try properties(&cursor, .publish) }
+            var userProps: [MQTTUserProperty] = []
+            if v5 { _ = try properties(&cursor, .publish, userProperties: &userProps) }
             let payload = try cursor.take(cursor.remaining)
-            return .publish(MQTTMessage(topic: topic, payload: payload, qos: qos, retain: frame.header & 1 != 0), id: id, duplicate: frame.header & 8 != 0)
+            return .publish(
+                MQTTMessage(topic: topic, payload: payload, qos: qos, retain: frame.header & 1 != 0, userProperties: userProps),
+                id: id,
+                duplicate: frame.header & 8 != 0
+            )
         case 4...7:
             let id = try cursor.packetID()
             var reason: UInt8 = 0
+            var ignoredProps: [MQTTUserProperty] = []
             if v5 && cursor.remaining > 0 {
                 reason = try cursor.byte()
-                if cursor.remaining > 0 { _ = try properties(&cursor, .ack) }
+                if cursor.remaining > 0 { _ = try properties(&cursor, .ack, userProperties: &ignoredProps) }
             }
             try cursor.end()
             let valid: [UInt8] = frame.type <= 5 ? [0, 0x10, 0x80, 0x83, 0x87, 0x90, 0x91, 0x97, 0x99] : [0, 0x92]
@@ -386,7 +424,8 @@ enum MQTTWire {
             return .ack(type: frame.type, id: id, reason: reason)
         case 9, 11:
             let id = try cursor.packetID()
-            if v5 { _ = try properties(&cursor, .ack) }
+            var ignoredProps: [MQTTUserProperty] = []
+            if v5 { _ = try properties(&cursor, .ack, userProperties: &ignoredProps) }
             let reason: UInt8 = frame.type == 11 && !v5 ? 0 : try cursor.byte()
             try cursor.end() // Exactly one filter per request.
             let valid: [UInt8] = frame.type == 9
@@ -399,7 +438,8 @@ enum MQTTWire {
             return .pingresp
         case 14 where v5:
             let reason: UInt8 = cursor.remaining == 0 ? 0 : try cursor.byte()
-            if cursor.remaining > 0 { _ = try properties(&cursor, .disconnect) }
+            var ignoredProps: [MQTTUserProperty] = []
+            if cursor.remaining > 0 { _ = try properties(&cursor, .disconnect, userProperties: &ignoredProps) }
             try cursor.end()
             let valid: [UInt8] = [0, 0x80, 0x81, 0x82, 0x83, 0x87, 0x89, 0x8B, 0x8D, 0x8E, 0x8F, 0x90, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0x9F, 0xA0, 0xA1, 0xA2]
             guard valid.contains(reason) else { throw MQTTClientError.malformed(WorkbenchLocalization.string("DISCONNECT 原因码无效")) }
@@ -416,7 +456,8 @@ enum MQTTWire {
     /// Parse known properties by both type and packet context; unknown properties
     /// cannot safely be skipped (the identifier does not encode the value type).
     private static func properties(_ input: inout MQTTCursor, _ context: PropertyContext,
-                                   info initial: MQTTCapabilities = MQTTCapabilities()) throws -> MQTTCapabilities {
+                                   info initial: MQTTCapabilities = MQTTCapabilities(),
+                                   userProperties: inout [MQTTUserProperty]) throws -> MQTTCapabilities {
         let length = try input.variable()
         var cursor = MQTTCursor(try input.take(length))
         var info = initial
@@ -453,7 +494,12 @@ enum MQTTWire {
                 if id == 0x25 { info.retain = value == 1 }
                 if id == 0x28 { info.wildcard = value == 1 }
                 if id == 0x2A { info.shared = value == 1 }
-            case (_, 0x26): _ = try cursor.text(); _ = try cursor.text()
+            case (_, 0x26):
+                let propKey = try cursor.text()
+                let propVal = try cursor.text()
+                if userProperties.count < 128 {
+                    userProperties.append(MQTTUserProperty(key: propKey, value: propVal))
+                }
             case (.connack, 0x27):
                 let size = try cursor.u32()
                 guard size > 0 else { throw invalid() }
@@ -529,7 +575,7 @@ struct MQTTQoS2Inbox {
         // Keep only the payload, not the packet storage (which may contain a
         // large property section not counted against the inbox's byte budget).
         let ownedPayload = message.payload.withUnsafeBytes { Data($0) }
-        messages[id] = MQTTMessage(topic: message.topic, payload: ownedPayload, qos: message.qos, retain: message.retain)
+        messages[id] = MQTTMessage(topic: message.topic, payload: ownedPayload, qos: message.qos, retain: message.retain, userProperties: message.userProperties)
         bytes += size
         return true
     }
@@ -577,8 +623,9 @@ final class MQTTTransport {
     private(set) var closed = false
 
     init(_ profile: ServiceProfile) {
-        channel = ServiceChannel(host: profile.host, port: profile.port, transport: profile.transport,
-                                 webSocketPath: profile.webSocketPath, caPEM: profile.caPEM)
+        channel = ServiceChannel(host: profile.effectiveConnectHost, port: profile.effectiveConnectPort,
+                                 transport: profile.transport, webSocketPath: profile.webSocketPath,
+                                 caPEM: profile.caPEM, tlsServerName: profile.effectiveTLSServerName)
     }
 
     deinit { channel.cancel() }

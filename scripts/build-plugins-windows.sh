@@ -86,6 +86,7 @@ case "$mode" in
         dest="${2:-$cache_dir/bundles}"
         build_windows_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$app_version" "$dest"
         build_windows_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$app_version" "$dest"
+        build_windows_plugin_bundle "mongo" "./cmd/fastshell-plugin-mongo" "fastshell-plugin-mongo" 1 "$app_version" "$dest"
         printf 'Built Windows (%s) plugins in %s\n' "$arch" "$dest"
         ;;
 
@@ -97,8 +98,9 @@ case "$mode" in
         mkdir -p "$bundle_dir" "$dist_dir"
         build_windows_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$rel_version" "$bundle_dir"
         build_windows_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$rel_version" "$bundle_dir"
+        build_windows_plugin_bundle "mongo" "./cmd/fastshell-plugin-mongo" "fastshell-plugin-mongo" 1 "$rel_version" "$bundle_dir"
 
-        for id in sql kafka; do
+        for id in sql kafka mongo; do
             archive="$dist_dir/FastShell-Plugin-$id-$rel_version-windows-$arch.tar.gz"
             COPYFILE_DISABLE=1 tar -czf "$archive" -C "$bundle_dir" "$id.fsplugin"
             printf 'Packaged %s\n' "$archive"

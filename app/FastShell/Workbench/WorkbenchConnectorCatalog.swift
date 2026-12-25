@@ -68,7 +68,19 @@ struct SSHTerminalConnector: Connector {
     // Starts an SSH challenge flow. The host still verifies each host key and submits
     // proof or credentials only for the specific native session and challenge.
     @MainActor func connect(_ configuration: Configuration, credential: Void) throws -> TerminalConnectorSession {
-        let opened = configuration.bridge.openSSH(route: configuration.route, size: configuration.size)
+        let meta = ConnectionMetadataStore.shared
+        let firstHopOpts = configuration.route.first.map { meta.sshPreHopOptions(for: $0.id) } ?? SSHPreHopOptions()
+        let finalHopOpts = configuration.route.last.map { meta.sshPreHopOptions(for: $0.id) } ?? SSHPreHopOptions()
+        let firstProxy = firstHopOpts.proxyURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalProxy = finalHopOpts.proxyURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let proxyURL = !firstProxy.isEmpty ? firstProxy : finalProxy
+        let agentForwarding = finalHopOpts.agentForwarding || firstHopOpts.agentForwarding
+        let opened = configuration.bridge.openSSH(
+            route: configuration.route,
+            size: configuration.size,
+            proxyURL: proxyURL.isEmpty ? nil : proxyURL,
+            agentForwarding: agentForwarding
+        )
         guard opened.status == FS_OK else { throw TerminalAdmissionError(status: opened.status) }
         return TerminalConnectorSession(opened.session, bridge: configuration.bridge)
     }
@@ -139,7 +151,7 @@ struct SFTPConnector: Connector {
     }
 
     enum FileCommand: Sendable {
-        case download(Download), upload(pipelined: Bool), replaceEdit(baseline: String)
+        case download(Download), upload(pipelined: Bool, overwrite: Bool = false), replaceEdit(baseline: String)
 
         var wire: (operation: Int32, options: String) {
             switch self {
@@ -149,7 +161,8 @@ struct SFTPConnector: Connector {
             case let .download(.checked(identity)): (4, "download-v1:\(identity)")
             case let .download(.resume(identity)): (4, "resume-v1:\(identity)")
             case .download(.probe): (10, "")
-            case let .upload(pipelined): (5, pipelined ? "pipeline-v1" : "")
+            case let .upload(pipelined, overwrite):
+                (5, overwrite ? (pipelined ? "pipeline-overwrite-v1" : "overwrite-v1") : (pipelined ? "pipeline-v1" : ""))
             case let .replaceEdit(baseline): (11, baseline)
             }
         }
@@ -177,6 +190,7 @@ struct SFTPConnector: Connector {
         var effect: ConnectorOperationEffect {
             switch request {
             case .directory(.remove), .file(.replaceEdit, _, _): .destructive
+            case let .file(.upload(_, overwrite), _, _) where overwrite: .destructive
             case .file(.download, _, _): .readOnly
             default: .modifies
             }

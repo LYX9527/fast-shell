@@ -255,6 +255,7 @@ pub(crate) fn login_shell_with(override_path: Option<PathBuf>) -> io::Result<Com
     let mut cmd = Command::new(&exe);
     cmd.current_dir(home)
         .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor")
         .env("TERM_PROGRAM", "FastShell");
     Ok(cmd)
 }

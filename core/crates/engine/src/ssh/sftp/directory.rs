@@ -15,9 +15,9 @@ const MAX_PAGE_REQUESTS: usize = 16;
 const CLOSE_BUDGET: Duration = Duration::from_millis(200);
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
-    pub(super) async fn browse(&mut self, path: &str) -> Result<Vec<u8>> {
+    pub(super) async fn browse(&mut self, path: &str, include_permissions: bool) -> Result<Vec<u8>> {
         let (canonical, handle) = self.open_directory(path, false).await?;
-        let result = self.list(&canonical, &handle).await;
+        let result = self.list(&canonical, &handle, include_permissions).await;
         self.close_after(&handle, result).await
     }
 
@@ -28,27 +28,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             checked_spelling(path)
         };
         if !path.is_empty() {
-            self.lstat(start).await?.require(b'd')?;
+            match self.lstat(start).await?.kind() {
+                b'd' => {}
+                b'l' => self.stat(start).await?.require(b'd')?,
+                _ => return Err(Error::Refused),
+            }
         }
-        let reply = self.realpath(start).await?;
-        let mut names = reply.payload(NAME)?;
-        if names.u32()? != 1 {
-            return Err(Error::Invalid);
-        }
-        let (canonical, _) = names.entry()?;
-        names.finish()?;
-        let canonical = std::str::from_utf8(canonical).map_err(|_| Error::Invalid)?;
+        let canonical = self.canonical_path(start).await?;
         if paged && canonical.len() > MAX_PATH {
             return Err(Error::Refused);
         }
-        if !canonical.starts_with('/') || !safe_text(canonical) {
+        if !canonical.starts_with('/') || !safe_text(&canonical) {
             return Err(Error::Invalid);
         }
-        let handle = self.opendir(canonical).await?;
-        Ok((canonical.to_owned(), handle))
+        let handle = self.opendir(&canonical).await?;
+        Ok((canonical, handle))
     }
 
-    async fn list(&mut self, canonical: &str, handle: &[u8]) -> Result<Vec<u8>> {
+    async fn list(
+        &mut self,
+        canonical: &str,
+        handle: &[u8],
+        include_permissions: bool,
+    ) -> Result<Vec<u8>> {
         let mut output = Vec::from(canonical.as_bytes());
         output.push(b'\n');
         let mut entries = 0;
@@ -68,7 +70,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 if raw.len() > MAX_PATH {
                     continue;
                 }
-                let Some(row) = ListingRow::new(raw, attrs, false) else {
+                let Some(row) = ListingRow::new(raw, attrs, false, include_permissions) else {
                     continue;
                 };
                 if entries == MAX_LIST_ENTRIES || output.len() + row.len() > MAX_LIST_BYTES {
@@ -90,11 +92,16 @@ pub(in crate::ssh) struct Directory<S> {
     canonical: String,
     handle: Vec<u8>,
     pending: Option<PendingNames>,
+    include_permissions: bool,
     healthy: bool,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Directory<S> {
-    pub(in crate::ssh) async fn open(stream: S, path: &str) -> std::result::Result<Self, i32> {
+    pub(in crate::ssh) async fn open(
+        stream: S,
+        path: &str,
+        include_permissions: bool,
+    ) -> std::result::Result<Self, i32> {
         if !safe_text(path) {
             return Err(Error::Invalid.code());
         }
@@ -108,6 +115,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Directory<S> {
             canonical,
             handle,
             pending: None,
+            include_permissions,
             healthy: true,
         })
     }
@@ -138,7 +146,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Directory<S> {
             if let Some(names) = &mut self.pending {
                 let mut reader = Reader::new(&names.packet[names.offset..]);
                 let (raw, attrs) = reader.entry()?;
-                if let Some(row) = ListingRow::new(raw, attrs, true) {
+                if let Some(row) = ListingRow::new(raw, attrs, true, self.include_permissions) {
                     if raw.len() > MAX_PATH || header + row.len() > MAX_LIST_BYTES {
                         return Err(Error::Refused);
                     }
@@ -221,15 +229,17 @@ struct ListingRow<'a> {
     size: String,
     modified: Option<String>,
     uid: Option<String>,
+    mode: Option<String>,
     name: &'a str,
 }
 
 impl<'a> ListingRow<'a> {
-    fn new(raw: &'a [u8], attrs: Attrs, paged: bool) -> Option<Self> {
+    fn new(raw: &'a [u8], attrs: Attrs, paged: bool, include_permissions: bool) -> Option<Self> {
         let name = std::str::from_utf8(raw).ok()?;
         if !safe_basename_content(name) {
             return None;
         }
+        let full_meta = paged || include_permissions;
         Some(Self {
             kind: attrs.kind(),
             size: attrs
@@ -238,13 +248,20 @@ impl<'a> ListingRow<'a> {
             modified: attrs
                 .modified
                 .map(|seconds| seconds.to_string())
-                .or_else(|| paged.then(|| "-".to_owned())),
+                .or_else(|| full_meta.then(|| "-".to_owned())),
             // SFTP v3 reports a UID/GID pair, not an authenticated owner name.
             // Do not parse the server's free-form longname or issue per-row lookups.
-            uid: paged.then(|| {
+            uid: full_meta.then(|| {
                 attrs
                     .owner
                     .map_or_else(|| "-".to_owned(), |(uid, _)| uid.to_string())
+            }),
+            mode: include_permissions.then(|| {
+                if attrs.mode != 0 {
+                    format!("{:04o}", attrs.mode & 0o7777)
+                } else {
+                    "-".to_owned()
+                }
             }),
             name,
         })
@@ -255,13 +272,14 @@ impl<'a> ListingRow<'a> {
             + self.name.len()
             + self.modified.as_ref().map_or(0, |date| date.len() + 1)
             + self.uid.as_ref().map_or(0, |uid| uid.len() + 1)
+            + self.mode.as_ref().map_or(0, |mode| mode.len() + 1)
     }
 
     fn append_to(self, output: &mut Vec<u8>) {
         output.extend_from_slice(&[self.kind, b'\t']);
         output.extend_from_slice(self.size.as_bytes());
         output.push(b'\t');
-        for field in [self.modified, self.uid].into_iter().flatten() {
+        for field in [self.modified, self.uid, self.mode].into_iter().flatten() {
             output.extend_from_slice(field.as_bytes());
             output.push(b'\t');
         }

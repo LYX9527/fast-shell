@@ -4,12 +4,16 @@ import Foundation
 import Security
 import SQLite3
 
-struct RDPProfile: Identifiable, Equatable, Sendable {
+struct RDPProfile: Identifiable, Equatable, Codable, Sendable {
     static let defaultPort: UInt16 = 3389
 
-    enum TrustMode: Int32, Sendable {
+    enum TrustMode: Int32, Codable, Sendable {
         case strictCA = 0
         case fingerprint = 1
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, host, port, user, domain, groupID, caPEM, trustMode, fingerprint, icon, sshProfileID
     }
 
     let id: UUID
@@ -23,10 +27,12 @@ struct RDPProfile: Identifiable, Equatable, Sendable {
     let trustMode: TrustMode
     let fingerprint: String?
     let icon: ServerIconPreset
+    let sshProfileID: UUID?
 
     init(id: UUID = UUID(), name: String, host: String, port: UInt16 = Self.defaultPort, user: String,
          domain: String = "", groupID: UUID? = nil, caPEM: String? = nil,
-         trustMode: TrustMode? = nil, fingerprint: String? = nil, icon: ServerIconPreset = .desktop) {
+         trustMode: TrustMode? = nil, fingerprint: String? = nil, icon: ServerIconPreset = .desktop,
+         sshProfileID: UUID? = nil) {
         self.id = id
         self.name = name
         self.host = host
@@ -38,6 +44,33 @@ struct RDPProfile: Identifiable, Equatable, Sendable {
         self.trustMode = trustMode ?? (caPEM == nil ? .fingerprint : .strictCA)
         self.fingerprint = fingerprint
         self.icon = icon
+        self.sshProfileID = sshProfileID
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(UUID.self, forKey: .id)
+        let name = try container.decode(String.self, forKey: .name)
+        let host = try container.decode(String.self, forKey: .host)
+        let port = try container.decodeIfPresent(UInt16.self, forKey: .port) ?? Self.defaultPort
+        let user = try container.decode(String.self, forKey: .user)
+        let domain = try container.decodeIfPresent(String.self, forKey: .domain) ?? ""
+        let groupID = try container.decodeIfPresent(UUID.self, forKey: .groupID)
+        let caPEM = try container.decodeIfPresent(String.self, forKey: .caPEM)
+        let trustMode = try container.decodeIfPresent(TrustMode.self, forKey: .trustMode)
+        let fingerprint = try container.decodeIfPresent(String.self, forKey: .fingerprint)
+        let icon = try container.decodeIfPresent(ServerIconPreset.self, forKey: .icon) ?? .desktop
+        let sshProfileID = try container.decodeIfPresent(UUID.self, forKey: .sshProfileID)
+        self.init(id: id, name: name, host: host, port: port, user: user, domain: domain,
+                  groupID: groupID, caPEM: caPEM, trustMode: trustMode, fingerprint: fingerprint,
+                  icon: icon, sshProfileID: sshProfileID)
+    }
+
+    /// Strips pinned server fingerprint trust state for portable exports.
+    func portableCopy() -> RDPProfile {
+        RDPProfile(id: id, name: name, host: host, port: port, user: user, domain: domain,
+                   groupID: groupID, caPEM: caPEM, trustMode: caPEM == nil ? .fingerprint : .strictCA,
+                   fingerprint: nil, icon: icon, sshProfileID: sshProfileID)
     }
 
     var endpoint: String {
@@ -100,7 +133,8 @@ struct RDPProfile: Identifiable, Equatable, Sendable {
         }
         return try RDPProfile(id: id, name: name, host: host, port: port, user: user, domain: domain,
                               groupID: groupID, caPEM: caPEM.map(RDPPrivateCA.validatePEM),
-                              trustMode: trustMode, fingerprint: fingerprint, icon: icon)
+                              trustMode: trustMode, fingerprint: fingerprint, icon: icon,
+                              sshProfileID: sshProfileID)
     }
 
     private static func field(_ input: String, limit: Int, allowEmpty: Bool = false, message: String) throws -> String {
@@ -206,6 +240,45 @@ extension ProfileStore {
     func rdpProfiles() throws -> [RDPProfile] {
         try withDatabase { database, _ in
             try transaction(on: database) { try readRDPProfiles(on: database) }
+        }
+    }
+
+    func readAllRDPProfiles(on database: OpaquePointer) throws -> [RDPProfile] {
+        try readRDPProfiles(on: database)
+    }
+
+    func insertImportedRDPProfile(_ input: RDPProfile, on database: OpaquePointer) throws {
+        let profile = try input.portableCopy().validated()
+        try statement("""
+            CREATE TABLE IF NOT EXISTS rdp_profiles (
+                id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL,
+                port INTEGER NOT NULL CHECK(typeof(port) = 'integer' AND port BETWEEN 1 AND 65535),
+                username TEXT NOT NULL, domain TEXT NOT NULL,
+                group_id TEXT REFERENCES connection_groups(id) ON DELETE SET NULL,
+                ca_pem TEXT CHECK(length(CAST(ca_pem AS BLOB)) <= \(RDPPrivateCA.maxFileBytes)),
+                trust_mode INTEGER CHECK(trust_mode IN (0, 1)),
+                fingerprint TEXT CHECK(length(fingerprint) = 64),
+                icon TEXT NOT NULL DEFAULT 'desktop');
+            """, on: database) { row in
+            guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
+        }
+        try ensureRDPTrustColumns(on: database)
+        try statement("""
+            INSERT INTO rdp_profiles (id, name, host, port, username, domain, group_id, ca_pem, trust_mode, icon, ssh_profile_id)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM connection_groups WHERE id = ?7), ?8, ?9, ?10, ?11)
+            """, on: database) { row in
+            try bind(profile.id.uuidString, at: 1, on: row)
+            try bind(profile.name, at: 2, on: row)
+            try bind(profile.host, at: 3, on: row)
+            guard sqlite3_bind_int(row, 4, Int32(profile.port)) == SQLITE_OK else { throw StoreError.database }
+            try bind(profile.user, at: 5, on: row)
+            try bind(profile.domain, at: 6, on: row)
+            try bind(profile.groupID?.uuidString, at: 7, on: row)
+            try bind(profile.caPEM, at: 8, on: row)
+            try bind(profile.icon.rawValue, at: 10, on: row)
+            try bind(profile.sshProfileID?.uuidString, at: 11, on: row)
+            guard sqlite3_bind_int(row, 9, profile.trustMode.rawValue) == SQLITE_OK,
+                  sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
         }
     }
 
@@ -372,11 +445,12 @@ extension ProfileStore {
                 }
                 try ensureRDPTrustColumns(on: database)
                 try statement("""
-                    INSERT INTO rdp_profiles (id, name, host, port, username, domain, group_id, ca_pem, trust_mode, icon)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM connection_groups WHERE id = ?7), ?8, ?9, ?10)
+                    INSERT INTO rdp_profiles (id, name, host, port, username, domain, group_id, ca_pem, trust_mode, icon, ssh_profile_id)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM connection_groups WHERE id = ?7), ?8, ?9, ?10, ?11)
                     ON CONFLICT(id) DO UPDATE SET name = excluded.name, host = excluded.host, port = excluded.port,
                         username = excluded.username, domain = excluded.domain, group_id = excluded.group_id,
                         ca_pem = excluded.ca_pem, trust_mode = excluded.trust_mode, icon = excluded.icon,
+                        ssh_profile_id = excluded.ssh_profile_id,
                         fingerprint = CASE WHEN excluded.trust_mode = 1 AND rdp_profiles.host = excluded.host
                             AND rdp_profiles.port = excluded.port THEN rdp_profiles.fingerprint ELSE NULL END;
                     """, on: database) { row in
@@ -389,6 +463,7 @@ extension ProfileStore {
                     try bind(profile.groupID?.uuidString, at: 7, on: row)
                     try bind(profile.caPEM, at: 8, on: row)
                     try bind(profile.icon.rawValue, at: 10, on: row)
+                    try bind(profile.sshProfileID?.uuidString, at: 11, on: row)
                     guard sqlite3_bind_int(row, 9, profile.trustMode.rawValue) == SQLITE_OK,
                           sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
                 }
@@ -455,6 +530,11 @@ extension ProfileStore {
                 guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
             }
         }
+        if !columns.contains("ssh_profile_id") {
+            try statement("ALTER TABLE rdp_profiles ADD COLUMN ssh_profile_id TEXT", on: database) { row in
+                guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
+            }
+        }
         // Keep legacy endpoint edits from retargeting an existing fingerprint.
         try statement("""
             CREATE TRIGGER IF NOT EXISTS rdp_discard_stale_fingerprint
@@ -474,7 +554,7 @@ extension ProfileStore {
     private func readRDPProfiles(on database: OpaquePointer, id: UUID? = nil) throws -> [RDPProfile] {
         guard try hasRDPProfiles(on: database) else { return [] }
         try ensureRDPTrustColumns(on: database)
-        let select = "SELECT id, name, host, port, username, domain, group_id, ca_pem, trust_mode, fingerprint, icon FROM rdp_profiles"
+        let select = "SELECT id, name, host, port, username, domain, group_id, ca_pem, trust_mode, fingerprint, icon, ssh_profile_id FROM rdp_profiles"
         return try statement(select + (id == nil ? " ORDER BY id" : " WHERE id = ?1"), on: database) { row in
             if let id { try bind(id.uuidString, at: 1, on: row) }
             func string(_ index: Int32, limit: Int) throws -> String {
@@ -512,10 +592,13 @@ extension ProfileStore {
                     }
                     let fingerprint = if sqlite3_column_type(row, 9) == SQLITE_NULL { nil as String? }
                                       else { try string(9, limit: 64) }
+                    let sshProfileID: UUID? = if sqlite3_column_type(row, 11) == SQLITE_NULL { nil }
+                                              else { UUID(uuidString: try string(11, limit: 36)) }
                     profiles.append(try RDPProfile(id: id, name: string(1, limit: 160), host: string(2, limit: 1024), port: port,
                                                   user: string(4, limit: 255), domain: string(5, limit: 255), groupID: groupID,
                                                   caPEM: caPEM, trustMode: trustMode, fingerprint: fingerprint,
-                                                  icon: ServerIconPreset(rawValue: string(10, limit: 64)) ?? .desktop).validated())
+                                                  icon: ServerIconPreset(rawValue: string(10, limit: 64)) ?? .desktop,
+                                                  sshProfileID: sshProfileID).validated())
                 default: throw StoreError.database
                 }
             }

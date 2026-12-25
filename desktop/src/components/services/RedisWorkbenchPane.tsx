@@ -2,12 +2,18 @@ import React, { useEffect, useState } from "react";
 import { Server } from "lucide-react";
 import { callBackend } from "../../api";
 import { useI18n } from "../../i18n";
-import type { ConnectionProfile } from "../../types";
+import type { ConnectionProfile, EnvTierKind } from "../../types";
+import { WorkbenchSegmented } from "../WorkbenchChrome";
+import { resolveProfileEnvTier } from "../workbench/envContextHelpers";
 import { RedisKeyBrowserAndInspector } from "./RedisKeyBrowserAndInspector";
 import {
   RedisModals,
   RedisOverviewAndConsole,
 } from "./RedisOverviewConsoleAndModal";
+import {
+  RedisPubSubView,
+  RedisSlowlogView,
+} from "./RedisPubSubAndSlowlogViews";
 import {
   parseBase64ToBytes,
   type RedisEditActionKind,
@@ -19,18 +25,26 @@ import {
 } from "./ServicePageHeader";
 
 export interface RedisWorkbenchPaneProps {
+  tabId?: string;
   profile: ConnectionProfile;
+  envTier?: EnvTierKind;
   externalSearchKey?: { key: string; nonce: number } | null;
   onStatusMessage: (msg: string) => void;
 }
 
 export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
+  tabId,
   profile,
+  envTier,
   externalSearchKey,
   onStatusMessage,
 }) => {
   const { t } = useI18n();
+  const isProd = (envTier || resolveProfileEnvTier(profile)) === "prod";
   const [sessionId, setSessionId] = useState<number | null>(null);
+  const [redisPage, setRedisPage] = useState<"keys" | "pubsub" | "slowlog">(
+    "keys"
+  );
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -90,7 +104,12 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
     }
   };
 
-  const scanKeys = async (sid: number, matchPattern: string, cursor = "0") => {
+  const scanKeys = async (
+    sid: number,
+    matchPattern: string,
+    cursor = "0",
+    append = false
+  ) => {
     setError(null);
     try {
       const effectivePattern =
@@ -106,7 +125,11 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
         pattern: effectivePattern || "*",
         count: 200,
       });
-      setKeys(page.keys);
+      setKeys((prev) => {
+        if (!append) return page.keys;
+        const seen = new Set(prev.map((k) => k.key));
+        return [...prev, ...page.keys.filter((k) => !seen.has(k.key))];
+      });
       setNextCursor(page.nextCursor || "0");
     } catch (err) {
       setError(String(err));
@@ -327,9 +350,9 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
     setEditSheet({
       ...editSheet,
       error: null,
-      pendingSummary: `${title}\n${t("目标键")}：${target}\n${t(
-        "命令"
-      )}：${cmdName}`,
+      pendingSummary: `${
+        isProd ? `[PROD] ${t("env.prodWriteConfirmTitle")}\n` : ""
+      }${title}\n${t("目标键")}：${target}\n${t("命令")}：${cmdName}`,
     });
   };
 
@@ -472,44 +495,80 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
             gap: 12,
           }}
         >
-          <RedisKeyBrowserAndInspector
-            sessionId={sessionId}
-            dbIndex={dbIndex}
-            showDbInput={showDbInput}
-            setShowDbInput={setShowDbInput}
-            customDbInput={customDbInput}
-            setCustomDbInput={setCustomDbInput}
-            infoMetrics={infoMetrics}
-            switchRedisDatabase={switchRedisDatabase}
-            pattern={pattern}
-            setPattern={setPattern}
-            patternEncoding={patternEncoding}
-            setPatternEncoding={setPatternEncoding}
-            nextCursor={nextCursor}
-            keys={keys}
-            selectedKey={selectedKey}
-            scanKeys={scanKeys}
-            inspectKey={inspectKey}
-            openEditSheet={openEditSheet}
-            mutateEntry={mutateRedisEntry}
-            editSheetTitle={editSheetTitle}
-            onStatusMessage={onStatusMessage}
-          />
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ width: 320 }}>
+              <WorkbenchSegmented
+                value={redisPage}
+                onChange={setRedisPage}
+                options={[
+                  { value: "keys", label: t("redis.tabKeys") },
+                  { value: "pubsub", label: t("redis.tabPubsub") },
+                  { value: "slowlog", label: t("redis.tabSlowlog") },
+                ]}
+              />
+            </div>
+            {profile.options?.redisMode &&
+              profile.options.redisMode !== "standalone" && (
+                <span className="fs-badge fs-badge-info">
+                  {profile.options.redisMode.toUpperCase()}
+                </span>
+              )}
+          </div>
 
-          <RedisOverviewAndConsole
-            sessionId={sessionId}
-            dbIndex={dbIndex}
-            showOverview={showOverview}
-            setShowOverview={setShowOverview}
-            infoMetrics={infoMetrics}
-            loadInfoOverview={loadInfoOverview}
-            showConsole={showConsole}
-            setShowConsole={setShowConsole}
-            cliInput={cliInput}
-            setCliInput={setCliInput}
-            cliOutput={cliOutput}
-            runCliCommand={runCliCommand}
-          />
+          {redisPage === "pubsub" ? (
+            <RedisPubSubView
+              sessionId={sessionId}
+              profileId={profile.id}
+              onStatusMessage={onStatusMessage}
+            />
+          ) : redisPage === "slowlog" ? (
+            <RedisSlowlogView
+              sessionId={sessionId}
+              onStatusMessage={onStatusMessage}
+            />
+          ) : (
+            <>
+              <RedisKeyBrowserAndInspector
+                tabId={tabId}
+                sessionId={sessionId}
+                dbIndex={dbIndex}
+                showDbInput={showDbInput}
+                setShowDbInput={setShowDbInput}
+                customDbInput={customDbInput}
+                setCustomDbInput={setCustomDbInput}
+                infoMetrics={infoMetrics}
+                switchRedisDatabase={switchRedisDatabase}
+                pattern={pattern}
+                setPattern={setPattern}
+                patternEncoding={patternEncoding}
+                setPatternEncoding={setPatternEncoding}
+                nextCursor={nextCursor}
+                keys={keys}
+                selectedKey={selectedKey}
+                scanKeys={scanKeys}
+                inspectKey={inspectKey}
+                openEditSheet={openEditSheet}
+                mutateEntry={mutateRedisEntry}
+                editSheetTitle={editSheetTitle}
+                onStatusMessage={onStatusMessage}
+              />
+
+              <RedisOverviewAndConsole
+                sessionId={sessionId}
+                dbIndex={dbIndex}
+                showOverview={showOverview}
+                setShowOverview={setShowOverview}
+                infoMetrics={infoMetrics}
+                loadInfoOverview={loadInfoOverview}
+                showConsole={showConsole}
+                setShowConsole={setShowConsole}
+                cliInput={cliInput}
+                setCliInput={setCliInput}
+                cliOutput={cliOutput}
+                runCliCommand={runCliCommand}
+              />
+            </>
+          )}
         </div>
       )}
 

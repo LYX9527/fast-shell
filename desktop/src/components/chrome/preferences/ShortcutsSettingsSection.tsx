@@ -33,11 +33,7 @@ export const ShortcutsSettingsSection: React.FC<{
         }}
       >
         <span style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-          {t(
-            platform === "macos"
-              ? "点击快捷键按钮后按下组合键（如 ⌘⇧K、⌘T、⌘\\）。"
-              : "点击快捷键按钮后按下组合键（如 Ctrl+Shift+K、Ctrl+T、Ctrl+\\）。"
-          )}
+          {t(platform === "macos" ? "shortcut.hintMac" : "shortcut.hintWin")}
         </span>
         <button
           type="button"
@@ -72,7 +68,9 @@ export const ShortcutsSettingsSection: React.FC<{
       )}
 
       {SHORTCUT_ACTION_SPECS.map((spec, idx, arr) => {
-        const defShortcut = `${modLabel}${spec.defaultSuffix}`;
+        const defShortcut = `${modLabel}${
+          platform === "macos" ? spec.macSuffix : spec.winSuffix
+        }`;
         const isRec = recordingKey === spec.id;
         const rowConflicts = conflicts[spec.id];
         return (

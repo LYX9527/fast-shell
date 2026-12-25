@@ -292,7 +292,7 @@ extension WorkspaceModel {
             case (FS_SSH_PASSWORD, .password) where awaitingInitialReply: request = .password
             case (FS_SSH_PRIVATE_KEY, .key) where awaitingInitialReply: request = .privateKey
             case (FS_SSH_AGENT, .agent) where awaitingInitialReply: request = .agent
-            case (FS_SSH_KEYBOARD_INTERACTIVE, .interactive) where !awaitingInitialReply:
+            case (FS_SSH_KEYBOARD_INTERACTIVE, _) where !awaitingInitialReply:
                 guard let round = SSHKeyboardRound(payload: event.bytes) else {
                     block(index, WorkbenchLocalization.string("服务器发送了无效的 SSH 键盘交互提示。"))
                     return

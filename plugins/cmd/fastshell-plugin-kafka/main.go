@@ -14,8 +14,13 @@ const requestMillis = 18_000
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--plugin-info" {
-		fmt.Println(`{"id":"kafka","protocol":1,"services":["KAFKA"]}`)
+		fmt.Println(`{"id":"kafka","protocol":1,"daemon":true,"services":["KAFKA"]}`)
 		return
+	}
+
+	daemonMode := len(os.Args) == 2 && os.Args[1] == "--daemon"
+	if len(os.Args) > 1 && !daemonMode {
+		os.Exit(2)
 	}
 
 	protoOut, err := duplicateStdout()
@@ -29,7 +34,13 @@ func main() {
 		os.Stderr = devNull
 	}
 
-	// Hard watchdog matching original Worker.java so hung DNS or TLS sockets never leak processes.
+	if daemonMode {
+		kafkaplugin.RunDaemon(os.Stdin, protoOut)
+		_ = protoOut.Close()
+		os.Exit(0)
+	}
+
+	// Hard watchdog matching original Worker.java so hung DNS or TLS sockets never leak single-shot processes.
 	go func() {
 		time.Sleep((requestMillis + 2_000) * time.Millisecond)
 		os.Exit(1)

@@ -3,12 +3,63 @@ import Foundation
 import SQLite3
 
 struct SavedWorkspace: Identifiable, Codable, Sendable {
+    enum EntryKind: String, Codable, Sendable {
+        case local
+        case ssh
+        case database
+        case vectorDB
+        case api
+        case redis
+        case kafka
+        case mqtt
+        case mongodb
+        case kubernetes
+        case objectStorage
+        case rdp
+        case vnc
+        case mosh
+        case telnet
+        case serial
+
+        var isShellTab: Bool {
+            switch self {
+            case .local, .ssh, .mosh, .telnet, .serial: true
+            case .database, .vectorDB, .api, .redis, .kafka, .mqtt, .mongodb, .kubernetes, .objectStorage, .rdp, .vnc: false
+            }
+        }
+    }
+
     struct Entry: Codable, Sendable {
         let title: String
         let profileID: UUID?
         let remoteDirectory: String?
         let routeStamp: String?
+        // Optional v2 All-in-One fields; absent in legacy terminal-only snapshots.
+        var kind: EntryKind? = nil
+        var databaseCatalog: String? = nil
+        var apiMethod: String? = nil
+        var apiURL: String? = nil
+
+        var resolvedKind: EntryKind {
+            if let kind { return kind }
+            return profileID == nil ? .local : .ssh
+        }
+
+        var badgeIcon: ServerIconPreset {
+            switch resolvedKind {
+            case .local, .ssh, .mosh, .telnet, .serial: .terminal
+            case .database, .mongodb: .database
+            case .vectorDB, .redis: .layers
+            case .kafka: .workflow
+            case .mqtt: .satelliteDish
+            case .kubernetes: .container
+            case .objectStorage: .cloud
+            case .rdp, .vnc: .desktop
+            case .api: .squareCode
+            }
+        }
     }
+
     struct Window: Codable, Sendable {
         struct Pane: Codable, Sendable {
             let entries: [Entry]
@@ -28,22 +79,39 @@ struct SavedWorkspace: Identifiable, Codable, Sendable {
         let focusRight: Bool
         // Absent in legacy payloads and in new single/side-by-side snapshots.
         var grid: Grid? = nil
+        // Optional v2 split orientation and divider ratios (100% backward compatible via decodeIfPresent).
+        var vertical: Bool? = nil
+        var columnFraction: Double? = nil
+        var rowFraction: Double? = nil
+        // Optional v3 recursive binary-tree split & extra panes (`左1右2 品字形`, `左2右1`, 5-6 pane splits).
+        var splitTree: SplitNode? = nil
+        var extraPanes: [String: Pane]? = nil
+        var focusedPaneRaw: String? = nil
 
-        var focused: SessionPane { grid?.focused ?? (focusRight ? .right : .left) }
+        var focused: SessionPane {
+            if let raw = focusedPaneRaw, let parsed = SessionPane(rawValue: raw) { return parsed }
+            return grid?.focused ?? (focusRight ? .right : .left)
+        }
         var entries: [Entry] { SessionPane.allCases.flatMap { self[$0].entries } }
 
         subscript(pane: SessionPane) -> Pane {
             switch pane {
-            case .left: Pane(entries: left, selected: selectedLeft)
-            case .right: Pane(entries: right, selected: selectedRight)
-            case .bottomLeft: grid?.bottomLeft ?? Pane(entries: [], selected: nil)
-            case .bottomRight: grid?.bottomRight ?? Pane(entries: [], selected: nil)
+            case .left: return Pane(entries: left, selected: selectedLeft)
+            case .right: return Pane(entries: right, selected: selectedRight)
+            case .bottomLeft:
+                return grid?.bottomLeft ?? extraPanes?[pane.rawValue] ?? Pane(entries: [], selected: nil)
+            case .bottomRight:
+                return grid?.bottomRight ?? extraPanes?[pane.rawValue] ?? Pane(entries: [], selected: nil)
+            case .extra1, .extra2:
+                return extraPanes?[pane.rawValue] ?? Pane(entries: [], selected: nil)
             }
         }
     }
+
     let id: UUID
     let name: String
     let windows: [Window]
+    var updatedAt: Int64? = nil
 
     static func routeStamp(_ route: [ConnectionProfile]) -> String? {
         guard !route.isEmpty else { return nil }
@@ -70,7 +138,14 @@ struct SavedWorkspace: Identifiable, Codable, Sendable {
             throw ProfileValidation(message: WorkbenchLocalization.string("工作区必须包含 1 至 12 个窗口和 1 至 64 个标签。"))
         }
         for window in windows {
-            guard window.split || (window.right.isEmpty && !window.focusRight && window.grid == nil) else {
+            let hasExtra = window.extraPanes?.values.contains(where: { !$0.entries.isEmpty }) == true
+            guard window.split || (!hasExtra && window.right.isEmpty && !window.focusRight && window.grid == nil && window.vertical != true && window.splitTree == nil) else {
+                throw ProfileValidation(message: WorkbenchLocalization.string("工作区布局无效。"))
+            }
+            if let col = window.columnFraction, !col.isFinite || !(0.05...0.95).contains(col) {
+                throw ProfileValidation(message: WorkbenchLocalization.string("工作区布局无效。"))
+            }
+            if let row = window.rowFraction, !row.isFinite || !(0.05...0.95).contains(row) {
                 throw ProfileValidation(message: WorkbenchLocalization.string("工作区布局无效。"))
             }
             for slot in SessionPane.allCases {
@@ -81,8 +156,21 @@ struct SavedWorkspace: Identifiable, Codable, Sendable {
             }
             for entry in window.entries {
                 _ = try validatedProfileField(entry.title, limit: 160, error: WorkbenchLocalization.string("工作区含有无效的标签名称。"))
-                if let path = entry.remoteDirectory, entry.profileID == nil || !Self.permitsDirectory(path) {
+                let kind = entry.resolvedKind
+                if kind != .local && kind != .api && entry.profileID == nil {
+                    throw ProfileValidation(message: WorkbenchLocalization.string("工作区布局无效。"))
+                }
+                if let path = entry.remoteDirectory, kind != .ssh || entry.profileID == nil || !Self.permitsDirectory(path) {
                     throw ProfileValidation(message: WorkbenchLocalization.string("工作区含有无效的远端目录。"))
+                }
+                if let catalog = entry.databaseCatalog, catalog.utf8.count > 4096 || catalog.utf8.contains(0) {
+                    throw ProfileValidation(message: WorkbenchLocalization.string("工作区布局无效。"))
+                }
+                if let url = entry.apiURL, url.utf8.count > 8192 || url.utf8.contains(0) {
+                    throw ProfileValidation(message: WorkbenchLocalization.string("工作区布局无效。"))
+                }
+                if let method = entry.apiMethod, method.utf8.count > 32 || method.utf8.contains(0) {
+                    throw ProfileValidation(message: WorkbenchLocalization.string("工作区布局无效。"))
                 }
             }
         }
@@ -130,6 +218,26 @@ extension ProfileStore {
                     try bind(String(decoding: payload, as: UTF8.self), at: 3, on: row)
                     guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
                     guard sqlite3_changes(database) == 1 else { throw ProfileValidation(message: WorkbenchLocalization.string("工作区已达上限或此名称已存在。")) }
+                }
+            }
+        }
+    }
+
+    func upsertImportedWorkspace(_ workspace: SavedWorkspace) throws {
+        try workspace.validate()
+        let payload = try JSONEncoder().encode(workspace.windows)
+        guard payload.count <= 524_288 else { return }
+        try withDatabase { database in
+            try transaction(on: database) {
+                try statement("""
+                    INSERT INTO named_workspaces(id, name, payload)
+                    VALUES (?1, ?2, ?3)
+                    ON CONFLICT(id) DO UPDATE SET name = excluded.name, payload = excluded.payload
+                    """, on: database) { row in
+                    try bind(workspace.id.uuidString, at: 1, on: row)
+                    try bind(workspace.name, at: 2, on: row)
+                    try bind(String(decoding: payload, as: UTF8.self), at: 3, on: row)
+                    _ = sqlite3_step(row)
                 }
             }
         }

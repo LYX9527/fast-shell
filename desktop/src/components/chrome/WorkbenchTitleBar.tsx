@@ -20,6 +20,7 @@ export type WindowResizeDir =
 export interface WorkbenchWindowFrameController {
   isMaximized: boolean;
   isWindowFocused: boolean;
+  windowWidth: number;
   minimize: () => void;
   toggleMaximize: () => void;
   close: () => void;
@@ -29,6 +30,9 @@ export interface WorkbenchWindowFrameController {
 export function useWorkbenchWindowFrame(): WorkbenchWindowFrameController {
   const [isMaximized, setIsMaximized] = useState(false);
   const [isWindowFocused, setIsWindowFocused] = useState(true);
+  const [windowWidth, setWindowWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -45,6 +49,7 @@ export function useWorkbenchWindowFrame(): WorkbenchWindowFrameController {
     syncMaximized();
 
     const onResize = () => {
+      setWindowWidth(window.innerWidth);
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(syncMaximized);
     };
@@ -66,6 +71,7 @@ export function useWorkbenchWindowFrame(): WorkbenchWindowFrameController {
   return {
     isMaximized,
     isWindowFocused,
+    windowWidth,
     minimize: () => {
       Backend.windowMinimize().catch(() => {});
     },
@@ -270,6 +276,11 @@ export const WorkbenchTitleBar: React.FC<{
       {brand}
       <div className="fs-topbar-sep" />
       {tabs}
+      <div
+        className="fs-topbar-drag-spacer"
+        style={{ minWidth: 72, height: "100%", flexShrink: 0 }}
+        title=""
+      />
       <div className="fs-topbar-sep" />
       {actions}
       {showWindowControls && (

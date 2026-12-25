@@ -13,13 +13,100 @@ use russh::{
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Weak,
+    Arc, Mutex, Weak,
 };
+#[cfg(unix)]
+use std::path::PathBuf;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::{watch, Notify},
+    sync::{watch, Notify, Semaphore},
     time::timeout,
 };
+
+#[cfg(unix)]
+const MAX_AGENT_FORWARD_CHANNELS: usize = 16;
+
+#[cfg(unix)]
+struct ActiveAgentForward {
+    socket: PathBuf,
+    uid: u32,
+    stop: watch::Sender<bool>,
+    permits: Arc<Semaphore>,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+pub(super) struct AgentForwardSlot(Mutex<Option<ActiveAgentForward>>);
+
+#[cfg(unix)]
+pub(super) struct AgentForwardGuard<'a>(&'a AgentForwardSlot);
+
+#[cfg(unix)]
+impl Drop for AgentForwardGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(active) = self.0 .0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            active.stop.send_replace(true);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl AgentForwardSlot {
+    pub(super) fn enable(&self, socket: PathBuf, uid: u32) -> AgentForwardGuard<'_> {
+        let (stop, _) = watch::channel(false);
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveAgentForward {
+            socket,
+            uid,
+            stop,
+            permits: Arc::new(Semaphore::new(MAX_AGENT_FORWARD_CHANNELS)),
+        });
+        AgentForwardGuard(self)
+    }
+
+    async fn incoming(&self, channel: Channel<client::Msg>, reply: client::ChannelOpenHandle) {
+        let decision = {
+            let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                None => Err(ChannelOpenFailure::AdministrativelyProhibited),
+                Some(active) => match active.permits.clone().try_acquire_owned() {
+                    Ok(permit) => Ok((
+                        active.socket.clone(),
+                        active.uid,
+                        active.stop.subscribe(),
+                        permit,
+                    )),
+                    Err(_) => Err(ChannelOpenFailure::ResourceShortage),
+                },
+            }
+        };
+        let (socket_path, uid, mut stop, _permit) = match decision {
+            Ok(ok) => ok,
+            Err(failure) => {
+                reply.reject(failure).await;
+                return;
+            }
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let Ok(Ok(mut agent_sock)) =
+                timeout(NETWORK_LIMIT, tokio::net::UnixStream::connect(&socket_path)).await
+            else {
+                drop(channel.into_stream());
+                return;
+            };
+            if !agent_sock.peer_cred().is_ok_and(|peer| peer.uid() == uid) {
+                drop(channel.into_stream());
+                return;
+            }
+            let mut ssh_stream = channel.into_stream();
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|s| *s) => {}
+                _ = tokio::io::copy_bidirectional(&mut agent_sock, &mut ssh_stream) => {}
+            }
+        });
+    }
+}
 
 // This symbol is supplied by the audited local rekey patch, not stock russh.
 const _: () = client::FASTSHELL_REVALIDATES_REKEY;
@@ -66,14 +153,21 @@ pub(super) struct HostVerifier {
 impl client::Handler for HostVerifier {
     type Error = SshError;
 
-    // russh accepts incoming agent channels by default. Local signing never
-    // authorizes the server to open one, including after authentication.
+    // russh accepts incoming agent channels by default. Only accept when the user
+    // explicitly enabled agent forwarding on this final-hop interactive shell.
     async fn server_channel_open_agent_forward(
         &mut self,
-        _: Channel<client::Msg>,
+        channel: Channel<client::Msg>,
         reply: client::ChannelOpenHandle,
         _: &mut client::Session,
     ) -> Result<(), Self::Error> {
+        #[cfg(unix)]
+        if let Some(wake) = self.wake.as_ref().and_then(Weak::upgrade) {
+            wake.agent_forward.incoming(channel, reply).await;
+            return Ok(());
+        }
+        #[cfg(not(unix))]
+        let _ = channel;
         reply
             .reject(ChannelOpenFailure::AdministrativelyProhibited)
             .await;
@@ -199,7 +293,9 @@ pub(super) async fn handshake(
         _ = tokio::time::sleep(NETWORK_LIMIT) => return Err(SshError::Failure(Failure::SshConnect)),
     }
     .map_err(|error| match error {
-        SshError::Interrupted if prompted.load(Ordering::Acquire) => {
+        SshError::Interrupted | SshError::RouteTransient
+            if prompted.load(Ordering::Acquire) =>
+        {
             SshError::Failure(Failure::SshConnect)
         }
         other => other,

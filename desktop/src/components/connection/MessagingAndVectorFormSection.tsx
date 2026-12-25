@@ -1,6 +1,6 @@
 import React from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { Layers, Radio, Server } from "lucide-react";
+import { Layers, Radio, Server, X } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ServerIconPreset } from "../../types";
@@ -10,6 +10,10 @@ import {
   WorkbenchDisclosure,
   WorkbenchDropdown,
 } from "../WorkbenchChrome";
+import {
+  K8sTunnelSelectorCard,
+  parseK8sTunnelJson,
+} from "../k8s/K8sTunnelSelectorCard";
 import { ConnectionModalFooter } from "./ConnectionModalFooter";
 import {
   type ConnectionFormSharedProps,
@@ -41,6 +45,7 @@ export const MessagingFormSection: React.FC<ConnectionFormSharedProps> = (
     feedback,
     setFeedback,
     groupChoices,
+    sshTunnelChoices,
     plugins,
     onPluginsChanged,
     onManageDrivers,
@@ -181,6 +186,30 @@ export const MessagingFormSection: React.FC<ConnectionFormSharedProps> = (
               </>
             )}
 
+            <span>{t("conn.sshTunnelLabel")}</span>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <WorkbenchDropdown
+                value={draft.sshTunnelProfileId || ""}
+                choices={sshTunnelChoices}
+                onChange={(v) => setDraft({ ...draft, sshTunnelProfileId: v })}
+              />
+              {draft.sshTunnelProfileId && (
+                <span style={{ fontSize: 11, color: "var(--fs-muted)" }}>
+                  {t("conn.sshTunnelHint")}
+                </span>
+              )}
+              {(draft.kind === "redis" || draft.kind === "kafka") && (
+                <K8sTunnelSelectorCard
+                  spec={parseK8sTunnelJson(draft.options.k8sTunnelJson)}
+                  k8sProfiles={shared.k8sProfiles || []}
+                  defaultRemotePort={draft.port || (draft.kind === "redis" ? 6379 : 9092)}
+                  onChange={(spec) =>
+                    setOpt("k8sTunnelJson", spec ? JSON.stringify(spec) : "")
+                  }
+                />
+              )}
+            </div>
+
             <span>
               {draft.kind === "kafka" ? t("Bootstrap 主机") : t("主机")}
             </span>
@@ -260,7 +289,14 @@ export const MessagingFormSection: React.FC<ConnectionFormSharedProps> = (
                 {kafkaSec === "tls" && (
                   <>
                     <span>{t("客户端证书")}</span>
-                    <div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        minWidth: 0,
+                      }}
+                    >
                       <button
                         type="button"
                         className="fs-btn compact"
@@ -278,7 +314,57 @@ export const MessagingFormSection: React.FC<ConnectionFormSharedProps> = (
                       >
                         {t("选择 PKCS#12…")}
                       </button>
+                      {draft.options.kafkaClientP12 && (
+                        <>
+                          <span
+                            className="fs-mono"
+                            title={draft.options.kafkaClientP12}
+                            style={{
+                              flex: 1,
+                              fontSize: 11,
+                              color: "var(--fs-ink)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {draft.options.kafkaClientP12.split(/[\\/]/).pop()}
+                          </span>
+                          <button
+                            type="button"
+                            className="fs-btn-icon sm"
+                            title={t("conn.clearSelectedFile")}
+                            onClick={() => {
+                              setDraft({
+                                ...draft,
+                                options: {
+                                  ...draft.options,
+                                  kafkaClientP12: "",
+                                  kafkaClientP12Password: "",
+                                },
+                              });
+                            }}
+                          >
+                            <X size={11} />
+                          </button>
+                        </>
+                      )}
                     </div>
+
+                    {Boolean(draft.options.kafkaClientP12) && (
+                      <>
+                        <span>{t("conn.kafkaP12Password")}</span>
+                        <input
+                          type="password"
+                          className="fs-input"
+                          placeholder={t("conn.kafkaP12PasswordPlaceholder")}
+                          value={draft.options.kafkaClientP12Password || ""}
+                          onChange={(e) =>
+                            setOpt("kafkaClientP12Password", e.target.value)
+                          }
+                        />
+                      </>
+                    )}
                   </>
                 )}
 
@@ -291,9 +377,81 @@ export const MessagingFormSection: React.FC<ConnectionFormSharedProps> = (
                     setOpt("kafkaSchemaRegistry", e.target.value)
                   }
                 />
+
+                {Boolean(draft.options.kafkaSchemaRegistry?.trim()) && (
+                  <>
+                    <span>{t("kafka.srAuthMode")}</span>
+                    <WorkbenchDropdown
+                      value={draft.options.kafkaSchemaRegistryAuth || "none"}
+                      choices={[
+                        { value: "none", label: t("无") },
+                        { value: "basic", label: "Basic Auth" },
+                        { value: "bearer", label: "Bearer Token" },
+                      ]}
+                      onChange={(v) => setOpt("kafkaSchemaRegistryAuth", v)}
+                    />
+                    {draft.options.kafkaSchemaRegistryAuth === "basic" && (
+                      <>
+                        <span>{t("kafka.srUser")}</span>
+                        <input
+                          className="fs-input fs-mono"
+                          value={draft.options.kafkaSchemaRegistryUser || ""}
+                          onChange={(e) =>
+                            setOpt("kafkaSchemaRegistryUser", e.target.value)
+                          }
+                        />
+                      </>
+                    )}
+                    {(draft.options.kafkaSchemaRegistryAuth === "basic" ||
+                      draft.options.kafkaSchemaRegistryAuth === "bearer") && (
+                      <>
+                        <span>{t("kafka.srSecret")}</span>
+                        <input
+                          type="password"
+                          className="fs-input"
+                          value={draft.options.kafkaSchemaRegistrySecret || ""}
+                          onChange={(e) =>
+                            setOpt("kafkaSchemaRegistrySecret", e.target.value)
+                          }
+                        />
+                      </>
+                    )}
+                  </>
+                )}
               </>
             ) : (
               <>
+                {draft.kind === "redis" && (
+                  <>
+                    <span>{t("redis.modeLabel")}</span>
+                    <WorkbenchDropdown
+                      value={draft.options.redisMode || "standalone"}
+                      choices={[
+                        {
+                          value: "standalone",
+                          label: t("redis.modeStandalone"),
+                        },
+                        { value: "cluster", label: t("redis.modeCluster") },
+                        { value: "sentinel", label: t("redis.modeSentinel") },
+                      ]}
+                      onChange={(v) => setOpt("redisMode", v)}
+                    />
+                    {draft.options.redisMode === "sentinel" && (
+                      <>
+                        <span>{t("redis.sentinelMaster")}</span>
+                        <input
+                          className="fs-input fs-mono"
+                          placeholder="mymaster"
+                          value={draft.options.sentinelMasterName || ""}
+                          onChange={(e) =>
+                            setOpt("sentinelMasterName", e.target.value)
+                          }
+                        />
+                      </>
+                    )}
+                  </>
+                )}
+
                 <span>{t("传输")}</span>
                 <WorkbenchDropdown
                   value={transport}

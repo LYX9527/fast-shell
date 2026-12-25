@@ -4,12 +4,17 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   HardDriveDownload,
   HardDriveUpload,
   Plus,
   Search,
+  Settings,
+  Sparkles,
   Trash2,
+  Upload,
 } from "lucide-react";
+import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import {
   SyntaxCodeEditor,
@@ -17,12 +22,19 @@ import {
   WorkbenchDropdown,
 } from "../WorkbenchChrome";
 import {
+  exportVectorPointsJsonl,
+  importVectorPointsJsonl,
+  loadEmbeddingProviderConfig,
+  VectorDbEmbeddingModal,
+} from "./VectorDbEmbeddingModal";
+import {
   generateUnitNormalizedVector,
   inspectJsonVectorDimensions,
   type VectorPointRecord,
 } from "./vdbSchemaHelpers";
 
 export const VectorDbResultsGrid: React.FC<{
+  profileId?: string;
   engineKey: string;
   busy: boolean;
   failure: string | null;
@@ -37,7 +49,7 @@ export const VectorDbResultsGrid: React.FC<{
   setFilterJson: (val: string) => void;
   topK: string;
   setTopK: (val: string) => void;
-  onRunSearch: () => void;
+  onRunSearch: (customVectorJson?: string) => void;
   onOpenInsertModal: () => void;
   onMilvusMemory: (action: "load" | "release") => void;
   points: VectorPointRecord[];
@@ -49,6 +61,7 @@ export const VectorDbResultsGrid: React.FC<{
   executedQuery: string;
   onStatusMessage: (msg: string) => void;
 }> = ({
+  profileId = "",
   engineKey,
   busy,
   failure,
@@ -77,6 +90,35 @@ export const VectorDbResultsGrid: React.FC<{
 }) => {
   const { t } = useI18n();
   const [showExecutedStrip, setShowExecutedStrip] = useState(false);
+  const [semanticText, setSemanticText] = useState("");
+  const [embedCfg, setEmbedCfg] = useState(() => loadEmbeddingProviderConfig());
+  const [embeddingModel, setEmbeddingModel] = useState(
+    () => loadEmbeddingProviderConfig().model
+  );
+  const [showEmbedModal, setShowEmbedModal] = useState(false);
+  const [embeddingBusy, setEmbeddingBusy] = useState(false);
+
+  const handleSemanticEmbedSearch = async () => {
+    const query = semanticText.trim();
+    if (!query || embeddingBusy || busy) return;
+    setEmbeddingBusy(true);
+    try {
+      const vec = await Backend.aiEmbedText({
+        provider: embedCfg.provider,
+        endpoint: embedCfg.endpoint,
+        model: embeddingModel.trim() || embedCfg.model || "text-embedding-3-small",
+        input: query,
+        dimensions: expectedSearchDim ?? null,
+      });
+      const vecJson = `[${vec.join(", ")}]`;
+      setVectorInput(vecJson);
+      onRunSearch(vecJson);
+    } catch (err) {
+      onStatusMessage(String(err));
+    } finally {
+      setEmbeddingBusy(false);
+    }
+  };
 
   const actualQueryDim = useMemo(
     () => inspectJsonVectorDimensions(vectorInput),
@@ -100,6 +142,96 @@ export const VectorDbResultsGrid: React.FC<{
         minHeight: 0,
       }}
     >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          padding: "6px 9px",
+          borderBottom: "1px solid var(--fs-track)",
+          background: "var(--fs-toolbar)",
+          flexWrap: "wrap",
+        }}
+      >
+        <Sparkles size={13} color="var(--fs-accent)" />
+        <input
+          className="fs-input"
+          style={{ flex: 1, minWidth: 210 }}
+          placeholder={t("vdb.semanticPlaceholder")}
+          value={semanticText}
+          onChange={(e) => setSemanticText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void handleSemanticEmbedSearch();
+          }}
+        />
+        <input
+          className="fs-input fs-mono"
+          style={{ width: 175 }}
+          placeholder={t("vdb.embeddingModelPlaceholder")}
+          value={embeddingModel}
+          onChange={(e) => setEmbeddingModel(e.target.value)}
+        />
+        <button
+          type="button"
+          className="fs-btn compact"
+          title={t("vdb.embeddingSettings")}
+          onClick={() => setShowEmbedModal(true)}
+        >
+          <Settings size={11} />
+        </button>
+        <button
+          type="button"
+          className="fs-btn fs-btn-primary compact"
+          disabled={!semanticText.trim() || embeddingBusy || busy}
+          onClick={() => void handleSemanticEmbedSearch()}
+        >
+          <Sparkles size={11} />
+          <span>{t("vdb.embedAndSearchBtn")}</span>
+        </button>
+        {activeCollection && (
+          <>
+            <button
+              type="button"
+              className="fs-btn compact"
+              disabled={points.length === 0}
+              onClick={async () => {
+                const cnt = await exportVectorPointsJsonl(
+                  activeCollection,
+                  points
+                );
+                if (cnt > 0) onStatusMessage(`Exported ${cnt} JSONL records`);
+              }}
+            >
+              <Download size={11} />
+              <span>JSONL</span>
+            </button>
+            {profileId && (
+              <button
+                type="button"
+                className="fs-btn compact"
+                onClick={async () => {
+                  try {
+                    const cnt = await importVectorPointsJsonl(
+                      profileId,
+                      activeCollection
+                    );
+                    if (cnt > 0) {
+                      onStatusMessage(`Imported ${cnt} JSONL records`);
+                      onRunSearch();
+                    }
+                  } catch (e) {
+                    onStatusMessage(String(e));
+                  }
+                }}
+              >
+                <Upload size={11} />
+                <span>{t("vdb.jsonlImport")}</span>
+              </button>
+            )}
+          </>
+        )}
+      </div>
+
       <div
         style={{
           display: "flex",
@@ -188,7 +320,7 @@ export const VectorDbResultsGrid: React.FC<{
         <button
           className="fs-btn fs-btn-primary compact"
           disabled={busy}
-          onClick={onRunSearch}
+          onClick={() => onRunSearch()}
         >
           <Search size={11} /> {t("向量检索")}
         </button>
@@ -329,7 +461,32 @@ export const VectorDbResultsGrid: React.FC<{
                       className="fs-mono"
                       style={{ color: "var(--fs-muted)" }}
                     >
-                      {pt.vectorPreview || "—"}
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <span
+                          style={{
+                            flex: 1,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {pt.vectorPreview || "—"}
+                        </span>
+                        {pt.vectorPreview && pt.vectorPreview.startsWith("[") && (
+                          <button
+                            type="button"
+                            className="fs-btn compact"
+                            style={{ height: 19, fontSize: 10 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setVectorInput(pt.vectorPreview!);
+                              onRunSearch(pt.vectorPreview!);
+                            }}
+                          >
+                            {t("vdb.findSimilar")}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -401,6 +558,16 @@ export const VectorDbResultsGrid: React.FC<{
           )}
         </div>
       )}
+
+      <VectorDbEmbeddingModal
+        open={showEmbedModal}
+        onClose={() => setShowEmbedModal(false)}
+        onSaved={(cfg) => {
+          setEmbedCfg(cfg);
+          setEmbeddingModel(cfg.model);
+        }}
+        onStatusMessage={onStatusMessage}
+      />
     </div>
   );
 };

@@ -1,7 +1,7 @@
 //! Streaming downloads and staged upload, copy, and edit transactions.
 
 use super::wire::{Attrs, FXF_CREAT, FXF_EXCL, FXF_READ, FXF_WRITE, FX_UNSUPPORTED, WINDOW};
-use super::{local, safe_file_path, Client, Error, Result, MAX_PATH};
+use super::{checked_spelling, local, safe_edit_path, safe_file_path, Client, Error, Result, MAX_PATH};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::{FileExt, MetadataExt};
@@ -201,8 +201,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     }
 
     pub(super) async fn download_snapshot(&mut self, path: &str) -> Result<Vec<u8>> {
-        let attrs = self.lstat(path).await?;
-        attrs.require(b'f')?;
+        let attrs = self.stat_regular(path).await?;
         // Empty response permits only a fresh transfer. Never resume a source
         // whose identity cannot be reconstructed from complete v3 attributes.
         Ok(snapshot(path, &attrs).map_or_else(Vec::new, |id| id.to_vec()))
@@ -216,13 +215,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         resume: bool,
         report: Report<'_>,
     ) -> Result<()> {
-        let original = self.lstat(path).await?;
+        let original = self.stat_regular(path).await?;
         if let Some(expected) = expected {
             if snapshot(path, &original) != Some(expected) {
                 return Err(Error::SourceChanged);
             }
-        } else {
-            original.require(b'f')?;
         }
         let size = original.size;
         if size.is_some_and(|size| i64::try_from(size).is_err()) {
@@ -304,7 +301,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         }
         .await;
         let (mut progress, copied) = self.close_after(&handle, result).await?;
-        if self.lstat(path).await? != original {
+        if self.stat_regular(path).await? != original {
             return Err(Error::SourceChanged);
         }
         let actual = local(move || {
@@ -391,6 +388,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         dest: &str,
         result: Result<()>,
         published: &mut bool,
+        overwrite: bool,
     ) -> Result<()> {
         if let Err(err) = result {
             if err.can_continue() {
@@ -398,20 +396,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             }
             return Err(err);
         }
-        // Publish only the new file, never a link to the copy's source. link(2)
-        // atomically refuses existing destinations, unlike some v3 RENAMEs.
-        let result = self.hardlink(temp, dest).await;
-        *published = result.is_ok();
-        if result.as_ref().is_err_and(|err| !err.can_continue()) {
-            return result;
-        }
-        // After a successful publish, a cleanup failure is not a publish
-        // failure. Dropping/canceling this future cannot guarantee cleanup.
-        let cleanup = self.remove(temp).await;
-        if cleanup.as_ref().is_err_and(|err| !err.can_continue()) {
-            return result;
-        }
-        self.destination_status(result, dest).await
+        self.publish_staged(temp, dest, published, overwrite).await
     }
 
     pub(super) async fn upload(
@@ -421,12 +406,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         report: Report<'_>,
         published: &mut bool,
         parallel: bool,
+        overwrite: bool,
     ) -> Result<()> {
         if !safe_file_path(dest) {
             return Err(Error::Invalid);
-        }
-        if !self.supports_hardlink() {
-            return Err(Error::Refused);
         }
         let (temp, handle) = self.open_staging(dest, "upload").await?;
         let result = if parallel {
@@ -436,15 +419,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 .await
                 .map(|_| None)
         };
-        let result = self.close_after(&handle, result).await;
-        if let Ok(Some(ref staged)) = result {
-            // The private path still has to name the validated staged file. V3
-            // cannot exclude another writer between this check and HARDLINK.
-            if &self.lstat(&temp).await? != staged {
-                return Err(Error::SourceChanged);
-            }
-        }
-        self.finish_staging(&temp, dest, result.map(|_| ()), published)
+        let result = match self.close_after(&handle, result).await {
+            Ok(Some(staged)) => match self.lstat(&temp).await {
+                Ok(current) if current == staged => Ok(()),
+                Ok(_) => Err(Error::SourceChanged),
+                Err(err) => Err(err),
+            },
+            Ok(None) => Ok(()),
+            Err(err) => Err(err),
+        };
+        self.finish_staging(&temp, dest, result, published, overwrite)
             .await
     }
 
@@ -517,8 +501,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         if !self.supports_posix_rename() {
             return Err(Error::Refused);
         }
-        let original = self.lstat(path).await?;
-        original.require(b'f')?;
+        let initial = self.lstat(path).await?;
+        let resolved_buf;
+        let (target_path, original) = match initial.kind() {
+            b'f' => (path, initial),
+            b'l' => {
+                let stat_attrs = self.stat(path).await?;
+                stat_attrs.require(b'f')?;
+                resolved_buf = self.canonical_path(path).await?;
+                if !safe_edit_path(&resolved_buf) {
+                    return Err(Error::Refused);
+                }
+                let real_attrs = self.lstat(&resolved_buf).await?;
+                real_attrs.require(b'f')?;
+                if real_attrs != stat_attrs {
+                    return Err(Error::EditConflict);
+                }
+                (resolved_buf.as_str(), real_attrs)
+            }
+            _ => return Err(Error::Refused),
+        };
         let size = original.size.ok_or(Error::Refused)?;
         let (uid, gid) = original.owner.ok_or(Error::Refused)?;
         let mode = original.mode & 0o7777;
@@ -530,7 +532,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         }
         // A writable directory alone must not let editing bypass permissions on the file.
         // Open for writing without TRUNC or CREAT and never write to this descriptor.
-        let target = self.open(path, FXF_WRITE, None).await?;
+        let target = self.open(target_path, FXF_WRITE, None).await?;
         let verified = self.regular_attrs(&target).await.and_then(|attrs| {
             if attrs == original {
                 Ok(())
@@ -540,7 +542,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         });
         self.close_after(&target, verified).await?;
 
-        let (temp, handle) = self.open_staging(path, "edit").await?;
+        let (temp, handle) = self.open_staging(target_path, "edit").await?;
         let mut digest = Sha256::new();
         let upload = async {
             let size = self
@@ -565,7 +567,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         let ready = self.close_after(&handle, upload).await;
         let commit = async {
             ready?;
-            let current = self.hash_edit_target(path, &original, size).await?;
+            let current = self.hash_edit_target(target_path, &original, size).await?;
+            if target_path != path && self.stat(path).await? != original {
+                return Err(Error::EditConflict);
+            }
             let edited_digest: [u8; 32] = digest.finalize().into();
             if current == edited_digest {
                 // A previous rename may have succeeded even though its reply was lost.
@@ -578,7 +583,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             }
             // SFTP v3 has no compare-and-swap rename. The bounded re-read and LSTAT
             // narrow, but cannot eliminate, the race with an independent writer.
-            self.posix_rename(&temp, path).await?;
+            self.posix_rename(&temp, target_path).await?;
             *published = true;
             Ok(())
         }
@@ -643,10 +648,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         if source == dest {
             return Err(Error::Conflict);
         }
-        if !self.supports_hardlink() {
-            return Err(Error::Refused);
-        }
-        let input = self.open_read(source).await?;
+        self.lstat(checked_spelling(source)).await?.require(b'f')?;
+        let input = self.open(source, FXF_READ, None).await?;
         let target = async {
             let attrs = self.regular_attrs(&input).await?;
             let (temp, output) = self.open_staging(dest, "copy").await?;
@@ -660,7 +663,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         let result = self.copy_body(&input, &output, attrs.size, report).await;
         let result = self.close_after(&output, result).await;
         let result = self.close_after(&input, result).await;
-        self.finish_staging(&temp, dest, result, published).await
+        self.finish_staging(&temp, dest, result, published, false)
+            .await
     }
 
     async fn copy_body(

@@ -226,6 +226,7 @@ private struct WorkbenchRoot: View {
             })
             .onAppear {
                 delegate.workspace = workspace
+                workspace.registerContentRouter(content, for: windowID)
                 workspace.showWindow(windowID)
             }
     }
@@ -233,7 +234,7 @@ private struct WorkbenchRoot: View {
 
 private struct WorkbenchWindowFocus: FocusedValueKey { typealias Value = UUID }
 
-enum TerminalToolsAction { case tools, newConnection }
+enum TerminalToolsAction { case tools, newConnection, commandPalette }
 private struct TerminalToolsFocus: FocusedValueKey { typealias Value = (TerminalToolsAction) -> Void }
 
 extension FocusedValues {
@@ -323,6 +324,10 @@ private struct WorkbenchCommands: Commands {
             .disabled(windowID == nil || !workspace.controlsEnabled)
             Button(label("新建连接…")) { terminalToolsAction?(.newConnection) }
                 .disabled(terminalToolsAction == nil || !workspace.controlsEnabled)
+            Divider()
+            Button(label("全局命令面板…")) { terminalToolsAction?(.commandPalette) }
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(terminalToolsAction == nil)
         }
         CommandMenu(label("会话")) {
             let layout = windowID.map { workspace.layout(in: $0) }
@@ -344,7 +349,7 @@ private struct WorkbenchCommands: Commands {
             }
             .keyboardShortcut(shortcut(.findInTerminal))
             .disabled(layout?.selectedContent != .terminal || selected?.shellOpened != true)
-            Button(label(layout?.isSplit == true ? "合并左右窗格" : "左右分屏")) {
+            Button(label(layout?.isHorizontalSplit == true ? "合并左右窗格" : "左右分屏")) {
                 if let windowID {
                     workspace.toggleSplit(in: windowID)
                     workspace.focusTerminal(in: windowID)
@@ -352,10 +357,17 @@ private struct WorkbenchCommands: Commands {
             }
             .keyboardShortcut(shortcut(.toggleSplit))
             .disabled(windowID == nil || !workspace.controlsEnabled)
-            Button(label("聚焦左侧窗格")) { focus(.left) }
+            Button(label(layout?.isVerticalSplit == true ? "合并上下窗格" : "上下分屏")) {
+                if let windowID {
+                    workspace.toggleVerticalSplit(in: windowID)
+                    workspace.focusTerminal(in: windowID)
+                }
+            }
+            .disabled(windowID == nil || !workspace.controlsEnabled)
+            Button(label(layout?.isVerticalSplit == true ? "聚焦上侧窗格" : "聚焦左侧窗格")) { focus(.left) }
                 .keyboardShortcut(shortcut(.focusLeft))
                 .disabled(layout?.isSplit != true || !workspace.controlsEnabled)
-            Button(label("聚焦右侧窗格")) { focus(.right) }
+            Button(label(layout?.isVerticalSplit == true ? "聚焦下侧窗格" : "聚焦右侧窗格")) { focus(.right) }
                 .keyboardShortcut(shortcut(.focusRight))
                 .disabled(layout?.isSplit != true || !workspace.controlsEnabled)
             Divider()
@@ -378,18 +390,44 @@ private struct WorkbenchCommands: Commands {
 struct FastShellApp: App {
     nonisolated static let workbenchScene = "workbench"
     @NSApplicationDelegateAdaptor(FastShellAppDelegate.self) private var delegate
-    @StateObject private var workspace = WorkspaceModel(preferences: .standard)
+    @StateObject private var workspace: WorkspaceModel
     @StateObject private var databases = DatabaseWorkbenchModel()
     @StateObject private var vectorDBs = VectorDBWorkbenchModel()
-    @ObservedObject private var settings = TerminalSettingsStore.shared
+    @ObservedObject private var settings: TerminalSettingsStore
+
+    init() {
+        Self.migrateLegacyPreferencesIfNeeded()
+        _workspace = StateObject(wrappedValue: WorkspaceModel(preferences: .standard))
+        settings = TerminalSettingsStore.shared
+    }
+
+    private static func migrateLegacyPreferencesIfNeeded() {
+        let migrationFlag = "fastshell.migrated-legacy-defaults.v1"
+        let standard = UserDefaults.standard
+        guard !standard.bool(forKey: migrationFlag) else { return }
+        defer { standard.set(true, forKey: migrationFlag) }
+        guard Bundle.main.bundleIdentifier != "com.fastshell.workbench",
+              let legacy = UserDefaults(suiteName: "com.fastshell.workbench") else { return }
+        let legacyValues = legacy.persistentDomain(forName: "com.fastshell.workbench") ?? [:]
+        for (key, value) in legacyValues where standard.object(forKey: key) == nil {
+            standard.set(value, forKey: key)
+        }
+    }
 
     var body: some Scene {
         WindowGroup("FastShell", id: Self.workbenchScene, for: UUID.self) { $windowID in
             WorkbenchRoot(workspace: workspace, delegate: delegate, windowID: windowID)
+                .environmentObject(workspace)
                 .environmentObject(databases)
                 .environmentObject(vectorDBs)
                 .workbenchLocale(settings)
-                .task { databases.bindSSHWorkspace(workspace) }
+                .task {
+                    databases.bindSSHWorkspace(workspace)
+                    SSHTunnelBroker.shared.bind(workspace)
+                    CloudSyncCoordinator.shared.bind(workspace: workspace, databases: databases, vectorDBs: vectorDBs)
+                    APICrossStackContextRegistry.workspace = workspace
+                    APICrossStackContextRegistry.databases = databases
+                }
         } defaultValue: {
             UUID()
         }

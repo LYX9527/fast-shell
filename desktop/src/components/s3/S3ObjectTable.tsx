@@ -1,0 +1,125 @@
+import React from "react";
+import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+import { Download, ExternalLink, Eye, Folder } from "lucide-react";
+import { Backend } from "../../api";
+import { useI18n } from "../../i18n";
+import type { S3ObjectItem, S3ObjectPreviewResult } from "../../types";
+import { WorkbenchCheckbox } from "../common/WorkbenchControls";
+
+export const S3ObjectTable: React.FC<{
+  profileId: string;
+  activeBucket: string;
+  objects: S3ObjectItem[];
+  selectedKeys: Set<string>;
+  onToggleKey: (key: string, checked: boolean) => void;
+  onEnterPrefix: (nextPrefix: string) => void;
+  onPreview: (pv: S3ObjectPreviewResult) => void;
+  onPresignToApi: (key: string) => void;
+  onToast: (msg: string) => void;
+}> = ({
+  profileId,
+  activeBucket,
+  objects,
+  selectedKeys,
+  onToggleKey,
+  onEnterPrefix,
+  onPreview,
+  onPresignToApi,
+  onToast,
+}) => {
+  const { t } = useI18n();
+  return (
+    <table className="fs-grid-table">
+      <thead>
+        <tr>
+          <th style={{ width: 28 }} />
+          <th>Key / Folder</th>
+          <th>Size</th>
+          <th>Last Modified</th>
+          <th style={{ textAlign: "right" }}>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {objects.map((obj) => (
+          <tr key={obj.key}>
+            <td>
+              {!obj.isPrefix && (
+                <WorkbenchCheckbox
+                  checked={selectedKeys.has(obj.key)}
+                  onChange={(on) => onToggleKey(obj.key, on)}
+                />
+              )}
+            </td>
+            <td className="fs-mono">
+              {obj.isPrefix ? (
+                <button
+                  type="button"
+                  className="fs-btn compact"
+                  onClick={() => onEnterPrefix(obj.key)}
+                >
+                  <Folder size={12} color="var(--fs-accent)" />
+                  <span>{obj.name || obj.key}</span>
+                </button>
+              ) : (
+                <span>{obj.name || obj.key}</span>
+              )}
+            </td>
+            <td className="fs-mono">
+              {obj.isPrefix ? "—" : `${obj.sizeBytes} B`}
+            </td>
+            <td className="fs-mono">{obj.lastModified || "—"}</td>
+            <td style={{ textAlign: "right" }}>
+              {!obj.isPrefix && (
+                <div style={{ display: "inline-flex", gap: 5 }}>
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    onClick={async () => {
+                      const pv = await Backend.s3GetObjectPreview({
+                        profileId,
+                        bucket: activeBucket,
+                        key: obj.key,
+                      });
+                      onPreview(pv);
+                    }}
+                  >
+                    <Eye size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    onClick={async () => {
+                      const out = await saveFileDialog({
+                        defaultPath: obj.name || obj.key.split("/").pop(),
+                      });
+                      if (out) {
+                        await Backend.s3DownloadObject({
+                          profileId,
+                          bucket: activeBucket,
+                          key: obj.key,
+                          localPath: out,
+                        });
+                        onToast(out);
+                      }
+                    }}
+                  >
+                    <Download size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    title={t("s3.presignToApi")}
+                    onClick={() => onPresignToApi(obj.key)}
+                  >
+                    <ExternalLink size={11} />
+                    <span>{t("s3.presignToApi")}</span>
+                  </button>
+                </div>
+              )}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+};

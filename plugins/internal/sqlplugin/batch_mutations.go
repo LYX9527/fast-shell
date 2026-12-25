@@ -12,7 +12,7 @@ import (
 const (
 	MaxBatchEdits   = 1000
 	MaxBatchInserts = 500
-	BatchCellMax    = 64 * 1024
+	BatchCellMax    = 4 * 1024 * 1024
 )
 
 type batchCellAssignment struct {

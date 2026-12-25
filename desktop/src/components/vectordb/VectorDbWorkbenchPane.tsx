@@ -40,6 +40,32 @@ export type {
   VectorSchemaFieldInfo,
 };
 
+interface VectorDocTabState {
+  vectorInput: string;
+  filterJson: string;
+  topK: string;
+  points: VectorPointRecord[];
+  selectedPointIdx: number | null;
+  checkedRowIds: Set<string>;
+  executedRaw: string;
+  queryLoading: boolean;
+  failure: string | null;
+}
+
+function createEmptyVectorDocState(): VectorDocTabState {
+  return {
+    vectorInput: "",
+    filterJson: "",
+    topK: "20",
+    points: [],
+    selectedPointIdx: null,
+    checkedRowIds: new Set(),
+    executedRaw: "",
+    queryLoading: false,
+    failure: null,
+  };
+}
+
 export const VectorDbWorkbenchPane: React.FC<{
   profile: ConnectionProfile;
   onInspectCollection?: (detail: VectorInspectedCollection | null) => void;
@@ -77,21 +103,14 @@ export const VectorDbWorkbenchPane: React.FC<{
     }[]
   >([]);
   const [activeDocId, setActiveDocId] = useState<string>("");
+  const [docStateById, setDocStateById] = useState<
+    Record<string, VectorDocTabState>
+  >({});
 
   const [selectedCol, setSelectedCol] = useState("");
-  const [vectorInput, setVectorInput] = useState("");
-  const [filterJson, setFilterJson] = useState("");
-  const [topK, setTopK] = useState("20");
-  const [points, setPoints] = useState<VectorPointRecord[]>([]);
-  const [selectedPointIdx, setSelectedPointIdx] = useState<number | null>(null);
-  const [checkedRowIds, setCheckedRowIds] = useState<Set<string>>(
-    () => new Set()
-  );
   const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(
     null
   );
-
-  const [executedQuery, setExecutedQuery] = useState<string>("");
 
   const [createModal, setCreateModal] = useState<VectorCreateModalState | null>(
     null
@@ -112,11 +131,34 @@ export const VectorDbWorkbenchPane: React.FC<{
     [docs, activeDocId]
   );
 
+  const activeDocState = useMemo<VectorDocTabState>(
+    () =>
+      (activeDoc && docStateById[activeDoc.id]) || createEmptyVectorDocState(),
+    [activeDoc, docStateById]
+  );
+
+  const patchDocState = (
+    docId: string,
+    patch:
+      | Partial<VectorDocTabState>
+      | ((prev: VectorDocTabState) => Partial<VectorDocTabState>)
+  ) => {
+    if (!docId) return;
+    setDocStateById((prev) => {
+      const cur = prev[docId] || createEmptyVectorDocState();
+      const resolved = typeof patch === "function" ? patch(cur) : patch;
+      return {
+        ...prev,
+        [docId]: { ...cur, ...resolved },
+      };
+    });
+  };
+
   const syncInspector = (
     colName: string,
     ptIdx: number | null,
     colList = collections,
-    ptList = points,
+    ptList = activeDocState.points,
     metaMap = describeByCol
   ) => {
     const found = colList.find((c) => c.name === colName);
@@ -147,9 +189,9 @@ export const VectorDbWorkbenchPane: React.FC<{
 
   const fetchCollectionDescribe = async (
     colName: string,
-    ptIdx: number | null = selectedPointIdx,
+    ptIdx: number | null = activeDocState.selectedPointIdx,
     colList = collections,
-    ptList = points
+    ptList = activeDocState.points
   ) => {
     if (!colName) return;
     try {
@@ -202,23 +244,40 @@ export const VectorDbWorkbenchPane: React.FC<{
 
   const openCollectionDoc = (colName: string) => {
     setSelectedCol(colName);
-    setSelectedPointIdx(null);
-    setCheckedRowIds(new Set());
     const existing = docs.find(
       (d) => d.kind === "collection" && d.collection === colName
     );
+    const targetDocId = existing ? existing.id : `vdoc-col-${colName}`;
     if (existing) {
       setActiveDocId(existing.id);
+      const st = docStateById[existing.id] || createEmptyVectorDocState();
+      void fetchCollectionDescribe(
+        colName,
+        st.selectedPointIdx,
+        collections,
+        st.points
+      );
+      if (st.points.length === 0 && !st.executedRaw) {
+        void runSearch(colName, "", existing.id);
+      }
     } else {
-      const id = `vdoc-col-${colName}`;
       setDocs((prev) => [
         ...prev,
-        { id, kind: "collection", title: colName, collection: colName },
+        {
+          id: targetDocId,
+          kind: "collection",
+          title: colName,
+          collection: colName,
+        },
       ]);
-      setActiveDocId(id);
+      setDocStateById((prev) => ({
+        ...prev,
+        [targetDocId]: createEmptyVectorDocState(),
+      }));
+      setActiveDocId(targetDocId);
+      void fetchCollectionDescribe(colName, null, collections, []);
+      void runSearch(colName, "", targetDocId);
     }
-    void fetchCollectionDescribe(colName, null);
-    void runSearch(colName, "");
   };
 
   const openNewSearchDoc = () => {
@@ -233,19 +292,37 @@ export const VectorDbWorkbenchPane: React.FC<{
         collection: target,
       },
     ]);
+    setDocStateById((prev) => ({
+      ...prev,
+      [id]: createEmptyVectorDocState(),
+    }));
     setActiveDocId(id);
-    if (target) void fetchCollectionDescribe(target, null);
+    if (target) void fetchCollectionDescribe(target, null, collections, []);
   };
 
-  const runSearch = async (targetCol?: string, customVec?: string) => {
-    const colName = targetCol ?? activeDoc?.collection ?? selectedCol;
+  const runSearch = async (
+    targetCol?: string,
+    customVec?: string,
+    explicitDocId?: string
+  ) => {
+    const docId = explicitDocId ?? activeDoc?.id ?? "";
+    const targetDoc = docs.find((d) => d.id === docId) ?? activeDoc;
+    const colName = targetCol ?? targetDoc?.collection ?? selectedCol;
     if (!colName) return;
-    setBusy(true);
-    setFailure(null);
+    const curState =
+      (docId && docStateById[docId]) || createEmptyVectorDocState();
+
+    if (docId) {
+      patchDocState(docId, { queryLoading: true, failure: null });
+    } else {
+      setBusy(true);
+      setFailure(null);
+    }
     try {
-      const rawVec = customVec !== undefined ? customVec : vectorInput;
+      const rawVec =
+        customVec !== undefined ? customVec : curState.vectorInput;
       const vec = rawVec.trim() ? (JSON.parse(rawVec) as number[]) : [];
-      const limit = Math.min(200, Math.max(1, Number(topK) || 20));
+      const limit = Math.min(200, Math.max(1, Number(curState.topK) || 20));
       const vf =
         describeByCol[colName]?.vectorField ||
         (engineKey === "elasticsearch" ? "embedding" : "vector");
@@ -253,7 +330,7 @@ export const VectorDbWorkbenchPane: React.FC<{
         engineKey,
         colName,
         vec,
-        filterJson,
+        curState.filterJson,
         limit,
         vf
       );
@@ -265,7 +342,7 @@ export const VectorDbWorkbenchPane: React.FC<{
         profileId: profile.id,
         collection: colName,
         vector: vec,
-        filterJson,
+        filterJson: curState.filterJson,
         topK: limit,
       });
 
@@ -275,16 +352,29 @@ export const VectorDbWorkbenchPane: React.FC<{
           ? res.executedQuery
           : previewStr;
 
-      setExecutedQuery(execReq);
-      setPoints(list);
-      setSelectedPointIdx(null);
-      setCheckedRowIds(new Set());
-      syncInspector(colName, null, collections, list);
+      if (docId) {
+        patchDocState(docId, {
+          points: list,
+          executedRaw: execReq,
+          selectedPointIdx: null,
+          checkedRowIds: new Set(),
+          queryLoading: false,
+          failure: null,
+        });
+      }
+      if (!docId || docId === activeDocId || !activeDocId) {
+        syncInspector(colName, null, collections, list);
+      }
     } catch (err) {
-      setFailure(String(err));
-      onStatusMessage(String(err));
+      const msg = String(err);
+      if (docId) {
+        patchDocState(docId, { queryLoading: false, failure: msg });
+      } else {
+        setFailure(msg);
+      }
+      onStatusMessage(msg);
     } finally {
-      setBusy(false);
+      if (!docId) setBusy(false);
     }
   };
 
@@ -370,8 +460,7 @@ export const VectorDbWorkbenchPane: React.FC<{
                   setDescribeByCol({});
                   setDocs([]);
                   setActiveDocId("");
-                  setPoints([]);
-                  setCheckedRowIds(new Set());
+                  setDocStateById({});
                   onInspectCollection?.(null);
                 }}
               >
@@ -382,7 +471,9 @@ export const VectorDbWorkbenchPane: React.FC<{
         </div>
       </div>
 
-      {busy && <div className="fs-activity-line" />}
+      {(busy || activeDocState.queryLoading) && (
+        <div className="fs-activity-line" />
+      )}
 
       {!connected ? (
         <VectorDbDisconnectedCard
@@ -529,9 +620,16 @@ export const VectorDbWorkbenchPane: React.FC<{
                   }`}
                   onClick={() => {
                     setActiveDocId(doc.id);
+                    const st =
+                      docStateById[doc.id] || createEmptyVectorDocState();
                     if (doc.collection) {
                       setSelectedCol(doc.collection);
-                      void fetchCollectionDescribe(doc.collection, null);
+                      void fetchCollectionDescribe(
+                        doc.collection,
+                        st.selectedPointIdx,
+                        collections,
+                        st.points
+                      );
                     }
                   }}
                 >
@@ -557,8 +655,27 @@ export const VectorDbWorkbenchPane: React.FC<{
                       e.stopPropagation();
                       const next = docs.filter((x) => x.id !== doc.id);
                       setDocs(next);
+                      setDocStateById((prev) => {
+                        const copy = { ...prev };
+                        delete copy[doc.id];
+                        return copy;
+                      });
                       if (activeDocId === doc.id) {
-                        setActiveDocId(next[0]?.id || "");
+                        const nextActive = next[0];
+                        setActiveDocId(nextActive?.id || "");
+                        if (nextActive?.collection) {
+                          const nextSt =
+                            docStateById[nextActive.id] ||
+                            createEmptyVectorDocState();
+                          syncInspector(
+                            nextActive.collection,
+                            nextSt.selectedPointIdx,
+                            collections,
+                            nextSt.points
+                          );
+                        } else {
+                          onInspectCollection?.(null);
+                        }
                       }
                     }}
                   >
@@ -576,9 +693,10 @@ export const VectorDbWorkbenchPane: React.FC<{
               />
             ) : (
               <VectorDbResultsGrid
+                profileId={profile.id}
                 engineKey={engineKey}
-                busy={busy}
-                failure={failure}
+                busy={busy || activeDocState.queryLoading}
+                failure={activeDocState.failure ?? failure}
                 activeDocKind={activeDoc.kind}
                 activeCollection={activeDoc.collection}
                 collections={collections}
@@ -594,17 +712,33 @@ export const VectorDbWorkbenchPane: React.FC<{
                         : d
                     )
                   );
+                  patchDocState(activeDoc.id, {
+                    points: [],
+                    executedRaw: "",
+                    selectedPointIdx: null,
+                    checkedRowIds: new Set(),
+                  });
                   setSelectedCol(col);
-                  void fetchCollectionDescribe(col, null);
+                  void fetchCollectionDescribe(col, null, collections, []);
                 }}
-                vectorInput={vectorInput}
-                setVectorInput={setVectorInput}
+                vectorInput={activeDocState.vectorInput}
+                setVectorInput={(val) =>
+                  patchDocState(activeDoc.id, { vectorInput: val })
+                }
                 expectedSearchDim={expectedSearchDim}
-                filterJson={filterJson}
-                setFilterJson={setFilterJson}
-                topK={topK}
-                setTopK={setTopK}
-                onRunSearch={() => void runSearch(activeDoc.collection)}
+                filterJson={activeDocState.filterJson}
+                setFilterJson={(val) =>
+                  patchDocState(activeDoc.id, { filterJson: val })
+                }
+                topK={activeDocState.topK}
+                setTopK={(val) => patchDocState(activeDoc.id, { topK: val })}
+                onRunSearch={(customVecJson) =>
+                  void runSearch(
+                    activeDoc.collection,
+                    customVecJson,
+                    activeDoc.id
+                  )
+                }
                 onOpenInsertModal={() => {
                   const dim = expectedSearchDim || 4;
                   const vf = activeColMeta?.vectorField;
@@ -622,16 +756,28 @@ export const VectorDbWorkbenchPane: React.FC<{
                   });
                 }}
                 onMilvusMemory={(action) => void handleMilvusMemory(action)}
-                points={points}
-                selectedPointIdx={selectedPointIdx}
+                points={activeDocState.points}
+                selectedPointIdx={activeDocState.selectedPointIdx}
                 onSelectPointIdx={(i) => {
-                  setSelectedPointIdx(i);
-                  syncInspector(activeDoc.collection || selectedCol, i);
+                  patchDocState(activeDoc.id, { selectedPointIdx: i });
+                  syncInspector(
+                    activeDoc.collection || selectedCol,
+                    i,
+                    collections,
+                    activeDocState.points
+                  );
                 }}
-                checkedRowIds={checkedRowIds}
-                setCheckedRowIds={setCheckedRowIds}
+                checkedRowIds={activeDocState.checkedRowIds}
+                setCheckedRowIds={(updater) =>
+                  patchDocState(activeDoc.id, (cur) => ({
+                    checkedRowIds:
+                      typeof updater === "function"
+                        ? updater(cur.checkedRowIds)
+                        : updater,
+                  }))
+                }
                 onRequestDeleteIds={setConfirmDeleteIds}
-                executedQuery={executedQuery}
+                executedQuery={activeDocState.executedRaw}
                 onStatusMessage={onStatusMessage}
               />
             )}

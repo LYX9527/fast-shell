@@ -3,18 +3,21 @@ import type {
   ConnectionProfile,
   CreateTableDraft,
   DbCell,
+  DbColumnInfo,
   DbObjectEntry,
   DbSessionSummary,
   DbTablePage,
+  EnvTierKind,
   InsertColumnAssignment,
   PluginStatusItem,
 } from "../../types";
 
 export interface DatabaseSubDoc {
   id: string;
-  kind: "table" | "query" | "users";
+  kind: "table" | "query" | "users" | "design";
   title: string;
   object?: DbObjectEntry;
+  savedQueryId?: string;
 }
 
 export interface CellSelectionBox {
@@ -45,6 +48,14 @@ export interface ActiveCellEditState {
     width: number;
     height: number;
   } | null;
+}
+
+export interface StagedGridBatchEditState {
+  coords: { r: number; c: number }[];
+  value: string;
+  isNull: boolean;
+  cellOverrides?: Record<string, { value: string; isNull: boolean }>;
+  saving?: boolean;
 }
 
 export type InlineRowDraftState =
@@ -165,11 +176,17 @@ export type DbExternalActionKind =
   | "duplicateTable"
   | "dropTable"
   | "truncateTable"
+  | "designTable"
+  | "openSavedQuery"
   | "filterValue";
 
 export interface DatabasePaneProps {
+  tabId?: string;
   profile: ConnectionProfile;
+  allProfiles?: ConnectionProfile[];
+  envTier?: EnvTierKind;
   plugins: PluginStatusItem[];
+  onOpenNetDiag?: () => void;
   externalSwitchDatabase?: { database: string; nonce: number } | null;
   externalOpenObject?: {
     database?: string;
@@ -179,6 +196,7 @@ export interface DatabasePaneProps {
   externalAction?: {
     kind: DbExternalActionKind;
     payload?: string;
+    fieldHint?: string;
     nonce: number;
   } | null;
   onPluginsChanged?: (next: PluginStatusItem[]) => void;
@@ -384,14 +402,45 @@ export function buildAccountLockSql(
   return "";
 }
 
+export function columnTypeBadgeSymbol(rawType: string): string {
+  const lower = (rawType || "").toLowerCase();
+  if (
+    lower.includes("int") ||
+    lower.includes("dec") ||
+    lower.includes("num") ||
+    lower.includes("float") ||
+    lower.includes("double") ||
+    lower.includes("real") ||
+    lower.includes("serial")
+  ) {
+    return "#";
+  }
+  if (
+    lower.includes("date") ||
+    lower.includes("time") ||
+    lower.includes("year")
+  ) {
+    return "◷";
+  }
+  return "Abc";
+}
+
 export function sampleGridColumnWidths(
   columns: string[],
-  rows: DbCell[][]
+  rows: DbCell[][],
+  colInfos?: DbColumnInfo[]
 ): number[] {
   const sample = rows.slice(0, 20);
-  const cap = 264;
+  const cap = 280;
   return columns.map((col, idx) => {
-    let w = Math.max(108, Math.min(36, col.length) * 8 + 34);
+    let w = Math.max(122, Math.min(36, col.length) * 8 + 34);
+    const info = colInfos?.find((c) => c.name === col) ?? colInfos?.[idx];
+    if (info) {
+      w = Math.max(w, Math.min(28, info.dataType.length) * 7 + 36);
+      if (info.comment) {
+        w = Math.max(w, Math.min(18, info.comment.length) * 10 + 24);
+      }
+    }
     if (w >= cap) return cap;
     for (const row of sample) {
       const cell = row[idx];
@@ -484,6 +533,18 @@ export function parseClipboardTsv(raw: string): string[][] {
     rows.push(row);
   }
   return rows;
+}
+
+export function looksLikeClipboardHeaderRow(
+  firstRow: string[],
+  tableColumns: string[]
+): boolean {
+  if (firstRow.length < 2 || tableColumns.length === 0) return false;
+  const lowerSet = new Set(tableColumns.map((c) => c.toLowerCase()));
+  const matched = firstRow.filter(
+    (cell) => cell.trim() !== "" && lowerSet.has(cell.trim().toLowerCase())
+  ).length;
+  return matched >= Math.min(2, firstRow.length) && matched * 2 >= firstRow.length;
 }
 
 export function formatTsvCell(val: string): string {

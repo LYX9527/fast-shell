@@ -189,53 +189,100 @@ export const RedisOverviewAndConsole: React.FC<
         open={showConsole}
         onToggle={() => setShowConsole((v) => !v)}
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <div style={{ display: "flex", gap: 6 }}>
-            <input
-              className="fs-input fs-mono"
-              style={{ flex: 1 }}
-              placeholder={t('例如 GET "demo key"')}
-              value={cliInput}
-              onChange={(e) => setCliInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && cliInput.trim()) {
-                  void runCliCommand(cliInput);
-                }
-              }}
-            />
-            <button
-              className="fs-btn compact"
-              onClick={() => void runCliCommand(cliInput)}
-            >
-              {t("运行")}
-            </button>
-          </div>
-          <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-            {t(
-              "在 DB %@ 执行一条数据或诊断命令。带空格的参数用双引号；写入需确认。",
-              dbIndex
-            )}
-          </div>
-          {cliOutput && (
-            <pre
-              className="fs-mono"
-              style={{
-                margin: 0,
-                height: 150,
-                overflow: "auto",
-                padding: 8,
-                borderRadius: 5,
-                background: "var(--fs-listing)",
-                fontSize: 11,
-                userSelect: "text",
-              }}
-            >
-              {cliOutput}
-            </pre>
-          )}
-        </div>
+        <RedisCliConsoleBody
+          cliInput={cliInput}
+          setCliInput={setCliInput}
+          cliOutput={cliOutput}
+          dbIndex={dbIndex}
+          runCliCommand={runCliCommand}
+        />
       </WorkbenchDisclosure>
     </>
+  );
+};
+
+const RedisCliConsoleBody: React.FC<{
+  cliInput: string;
+  setCliInput: (val: string) => void;
+  cliOutput: string;
+  dbIndex: string;
+  runCliCommand: (cmd: string) => Promise<void>;
+}> = ({ cliInput, setCliInput, cliOutput, dbIndex, runCliCommand }) => {
+  const { t } = useI18n();
+  const [history, setHistory] = React.useState<string[]>([]);
+  const [histCursor, setHistCursor] = React.useState<number>(-1);
+
+  const submitCmd = () => {
+    const trimmed = cliInput.trim();
+    if (!trimmed) return;
+    setHistory((prev) =>
+      prev[0] === trimmed ? prev : [trimmed, ...prev.slice(0, 99)]
+    );
+    setHistCursor(-1);
+    void runCliCommand(trimmed);
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ display: "flex", gap: 6 }}>
+        <input
+          className="fs-input fs-mono"
+          style={{ flex: 1 }}
+          placeholder={t('例如 GET "demo key"')}
+          value={cliInput}
+          onChange={(e) => {
+            setCliInput(e.target.value);
+            setHistCursor(-1);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && cliInput.trim()) {
+              submitCmd();
+            } else if (e.key === "ArrowUp" && history.length > 0) {
+              e.preventDefault();
+              const next = Math.min(history.length - 1, histCursor + 1);
+              setHistCursor(next);
+              setCliInput(history[next]);
+            } else if (e.key === "ArrowDown") {
+              e.preventDefault();
+              if (histCursor <= 0) {
+                setHistCursor(-1);
+                setCliInput("");
+              } else {
+                const next = histCursor - 1;
+                setHistCursor(next);
+                setCliInput(history[next]);
+              }
+            }
+          }}
+        />
+        <button className="fs-btn compact" onClick={submitCmd}>
+          {t("运行")}
+        </button>
+      </div>
+      <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
+        {t(
+          "在 DB %@ 执行一条数据或诊断命令。带空格的参数用双引号；写入需确认。",
+          dbIndex
+        )}
+      </div>
+      {cliOutput && (
+        <pre
+          className="fs-mono"
+          style={{
+            margin: 0,
+            height: 150,
+            overflow: "auto",
+            padding: 8,
+            borderRadius: 5,
+            background: "var(--fs-listing)",
+            fontSize: 11,
+            userSelect: "text",
+          }}
+        >
+          {cliOutput}
+        </pre>
+      )}
+    </div>
   );
 };
 

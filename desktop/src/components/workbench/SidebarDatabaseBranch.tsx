@@ -16,6 +16,7 @@ import type {
   DbTabCatalogState,
   WorkbenchContextMenuState,
 } from "./workbenchHelpers";
+import { SidebarDbExtendedFolders } from "./SidebarDbExtendedFolders";
 
 export interface SidebarDatabaseBranchProps {
   profile: ConnectionProfile;
@@ -40,6 +41,7 @@ export interface SidebarDatabaseBranchProps {
     React.SetStateAction<Record<string, DbTabCatalogState>>
   >;
   onSelectDbObjectForInspector: (
+    tabId: string,
     sessionId: number | null,
     obj: DbObjectEntry | null
   ) => Promise<void>;
@@ -284,6 +286,7 @@ export const SidebarDatabaseBranch: React.FC<SidebarDatabaseBranchProps> = ({
                       : tbl.name;
                     const dispatchTableAction = (
                       kind:
+                        | "designTable"
                         | "addColumn"
                         | "renameTable"
                         | "duplicateTable"
@@ -318,6 +321,7 @@ export const SidebarDatabaseBranch: React.FC<SidebarDatabaseBranchProps> = ({
                           onActivateTab(openDbTab);
                           if (dbCatalog.session) {
                             void onSelectDbObjectForInspector(
+                              openDbTab.id,
                               dbCatalog.session.sessionId,
                               tbl
                             );
@@ -360,6 +364,10 @@ export const SidebarDatabaseBranch: React.FC<SidebarDatabaseBranchProps> = ({
                                     },
                                   }));
                                 },
+                              },
+                              {
+                                label: t("db.designTableMenu"),
+                                run: () => dispatchTableAction("designTable"),
                               },
                               {
                                 label: t("新增字段…"),
@@ -462,6 +470,23 @@ export const SidebarDatabaseBranch: React.FC<SidebarDatabaseBranchProps> = ({
                         </div>
                       ))}
                   </>
+                )}
+
+                {dbCatalog.session && (
+                  <SidebarDbExtendedFolders
+                    profile={profile}
+                    dbName={dbName}
+                    dbKey={dbKey}
+                    depth={depth}
+                    sessionId={dbCatalog.session.sessionId}
+                    filterTerm={filterTerm}
+                    openDbTab={openDbTab}
+                    foldedObjectFolders={foldedObjectFolders}
+                    onSetFoldedObjectFolders={onSetFoldedObjectFolders}
+                    onActivateTab={onActivateTab}
+                    onSetDbCatalogByTab={onSetDbCatalogByTab}
+                    onSetCtxMenu={onSetCtxMenu}
+                  />
                 )}
               </>
             )}

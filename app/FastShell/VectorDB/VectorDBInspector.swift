@@ -164,6 +164,12 @@ struct VectorDBInspector: View {
         if let entity = session.selectedEntity {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
+                    if let key = session.inspectedCollection {
+                        WorkbenchAction("以此向量搜相似 (Find Similar)", primary: true, compact: true) {
+                            session.findSimilar(from: entity, in: key.database, collection: key.name)
+                        }
+                        .disabled(session.operation != nil)
+                    }
                     if let distance = entity.distance {
                         HStack {
                             Text("相似度 / 距离").font(.system(size: 11)).foregroundStyle(PanelPalette.muted)

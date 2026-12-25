@@ -11,6 +11,8 @@ import {
   type DropdownChoice,
   WorkbenchDisclosure,
   WorkbenchDropdown,
+  WorkbenchSegmented,
+  WorkbenchSwitch,
 } from "../WorkbenchControls";
 import {
   ANSI_COLOR_ROLES,
@@ -357,6 +359,57 @@ export const TerminalSettingsSection: React.FC<{
         </div>
         <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
           {t("范围 0–20,000 行。滚动历史上限仅对新终端生效；设为 0 将禁用滚动历史。")}
+        </div>
+
+        <div className="fs-rule" />
+
+        <WorkbenchSwitch
+          checked={draft.terminalCopyOnSelect ?? true}
+          onChange={(terminalCopyOnSelect) =>
+            setDraft({ ...draft, terminalCopyOnSelect })
+          }
+          label={t("term.copyOnSelect")}
+        />
+        <WorkbenchSwitch
+          checked={Boolean(draft.terminalRightClickPaste)}
+          onChange={(terminalRightClickPaste) =>
+            setDraft({ ...draft, terminalRightClickPaste })
+          }
+          label={t("term.rightClickPaste")}
+        />
+        <WorkbenchSwitch
+          checked={draft.terminalKeywordHighlight ?? true}
+          onChange={(terminalKeywordHighlight) =>
+            setDraft({ ...draft, terminalKeywordHighlight })
+          }
+          label={t("term.keywordHighlight")}
+        />
+        <WorkbenchSwitch
+          checked={draft.terminalCursorBlink ?? true}
+          onChange={(terminalCursorBlink) => {
+            const next = { ...draft, terminalCursorBlink };
+            setDraft(next);
+            dispatchTerminalAppearanceEvent(next, colors, colorsCustomized);
+          }}
+          label={t("term.cursorBlink")}
+        />
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <span style={{ fontSize: 11.5, fontWeight: 500 }}>
+            {t("term.cursorStyle")}
+          </span>
+          <WorkbenchSegmented
+            value={draft.terminalCursorStyle || "block"}
+            onChange={(terminalCursorStyle) => {
+              const next = { ...draft, terminalCursorStyle };
+              setDraft(next);
+              dispatchTerminalAppearanceEvent(next, colors, colorsCustomized);
+            }}
+            options={[
+              { value: "block", label: "Block" },
+              { value: "bar", label: "Bar" },
+              { value: "underline", label: "Underline" },
+            ]}
+          />
         </div>
       </div>
 

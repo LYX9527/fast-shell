@@ -44,21 +44,53 @@ struct DatabaseAIDateRange: Decodable, Sendable {
         if amount == 0 { return expression }
         let effectiveUnit = unit == .quarter ? Unit.month : unit
         let magnitude = abs(amount) * (unit == .quarter ? 3 : 1)
-        let interval = dialect.usesMySQLSyntax
-            ? "INTERVAL \(magnitude) \(effectiveUnit.rawValue.uppercased())"
-            : "INTERVAL '\(magnitude) \(effectiveUnit.rawValue)'"
-        return "\(expression) \(amount > 0 ? "+" : "-") \(interval)"
+        let signed = (amount > 0 ? 1 : -1) * magnitude
+        switch dialect {
+        case .sqlServer:
+            return "DATEADD(\(effectiveUnit.rawValue), \(signed), \(expression))"
+        case .oracle, .dm:
+            if effectiveUnit == .month {
+                return "ADD_MONTHS(\(expression), \(signed))"
+            } else if effectiveUnit == .year {
+                return "ADD_MONTHS(\(expression), \(signed * 12))"
+            } else if effectiveUnit == .week {
+                return "(\(expression) \(amount > 0 ? "+" : "-") \(magnitude * 7))"
+            } else {
+                return "(\(expression) \(amount > 0 ? "+" : "-") INTERVAL '\(magnitude)' \(effectiveUnit.rawValue.uppercased()))"
+            }
+        default:
+            let interval = dialect.usesMySQLSyntax
+                ? "INTERVAL \(magnitude) \(effectiveUnit.rawValue.uppercased())"
+                : "INTERVAL '\(magnitude) \(effectiveUnit.rawValue)'"
+            return "\(expression) \(amount > 0 ? "+" : "-") \(interval)"
+        }
     }
 
     private static func periodStart(_ unit: Unit, dialect: DatabaseSQLDialect) -> String {
-        if !dialect.usesMySQLSyntax { return "DATE_TRUNC('\(unit.rawValue)', CAST(CURRENT_DATE AS timestamp))" }
-        let month = "DATE_SUB(CURRENT_DATE, INTERVAL (DAYOFMONTH(CURRENT_DATE) - 1) DAY)"
-        switch unit {
-        case .week: return "DATE_SUB(CURRENT_DATE, INTERVAL WEEKDAY(CURRENT_DATE) DAY)"
-        case .month: return month
-        case .quarter: return "DATE_SUB(\(month), INTERVAL MOD(MONTH(CURRENT_DATE) - 1, 3) MONTH)"
-        case .year: return "MAKEDATE(YEAR(CURRENT_DATE), 1)"
-        default: return "CURRENT_DATE" // Calendar accepts day or larger units.
+        switch dialect {
+        case .sqlServer:
+            return "DATETRUNC(\(unit.rawValue), CAST(GETDATE() AS date))"
+        case .oracle, .dm:
+            let fmt: String = switch unit {
+            case .week: "IW"
+            case .month: "MM"
+            case .quarter: "Q"
+            case .year: "YYYY"
+            default: "DD"
+            }
+            return "TRUNC(CURRENT_DATE, '\(fmt)')"
+        case .clickHouse:
+            return "date_trunc('\(unit.rawValue)', today())"
+        default:
+            if !dialect.usesMySQLSyntax { return "DATE_TRUNC('\(unit.rawValue)', CAST(CURRENT_DATE AS timestamp))" }
+            let month = "DATE_SUB(CURRENT_DATE, INTERVAL (DAYOFMONTH(CURRENT_DATE) - 1) DAY)"
+            switch unit {
+            case .week: return "DATE_SUB(CURRENT_DATE, INTERVAL WEEKDAY(CURRENT_DATE) DAY)"
+            case .month: return month
+            case .quarter: return "DATE_SUB(\(month), INTERVAL MOD(MONTH(CURRENT_DATE) - 1, 3) MONTH)"
+            case .year: return "MAKEDATE(YEAR(CURRENT_DATE), 1)"
+            default: return "CURRENT_DATE"
+            }
         }
     }
 

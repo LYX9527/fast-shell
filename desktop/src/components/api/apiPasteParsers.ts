@@ -1,4 +1,4 @@
-import { callBackend } from "../../api";
+import { Backend, callBackend } from "../../api";
 import type { ApiBodyKind, ApiFieldRow, ApiRequestModel } from "../../types";
 import {
   createEmptyApiRequest,
@@ -6,6 +6,146 @@ import {
   type PastePreviewModel,
   type TranslateFn,
 } from "./apiModels";
+import {
+  isOpenApiOrSwaggerJson,
+  parseCurlCommandEnhanced,
+  parseNestedPostmanCollection,
+  parseOpenApiOrSwaggerJson,
+} from "./apiOpenApiAndCurlParsers";
+
+/**
+ * Lightweight zero-dependency indentation-aware YAML -> JSON object converter
+ * tailored for OpenAPI 3.x / Swagger 2.0 `.yaml` / `.yml` specifications.
+ */
+export function parseSimpleOpenApiYamlToObject(
+  yamlText: string
+): Record<string, unknown> | null {
+  const rawLines = yamlText.replace(/\r\n/g, "\n").split("\n");
+  interface CleanLine {
+    indent: number;
+    content: string;
+  }
+  const lines: CleanLine[] = [];
+  for (const raw of rawLines) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed === "---") continue;
+    // Strip unquoted trailing comments (` # ...`)
+    const noComment = raw.replace(/\s+#(?![^"']*["'][^"']*$).*$/, "");
+    const content = noComment.trim();
+    if (!content) continue;
+    const indent = noComment.length - noComment.trimStart().length;
+    lines.push({ indent, content });
+  }
+  if (lines.length === 0) return null;
+
+  const parseScalar = (val: string): unknown => {
+    const v = val.trim();
+    if (!v || v === "~" || v === "null") return null;
+    if (v === "true") return true;
+    if (v === "false") return false;
+    if (/^-?\d+(\.\d+)?$/.test(v)) return Number(v);
+    if (
+      (v.startsWith('"') && v.endsWith('"')) ||
+      (v.startsWith("'") && v.endsWith("'"))
+    ) {
+      return v.slice(1, -1);
+    }
+    if ((v.startsWith("[") && v.endsWith("]")) || (v.startsWith("{") && v.endsWith("}"))) {
+      try {
+        return JSON.parse(v);
+      } catch {
+        if (v.startsWith("[") && v.endsWith("]")) {
+          const inner = v.slice(1, -1).trim();
+          return inner ? inner.split(",").map((item) => parseScalar(item)) : [];
+        }
+      }
+    }
+    return v;
+  };
+
+  let idx = 0;
+  const parseBlock = (baseIndent: number): unknown => {
+    if (idx >= lines.length) return {};
+    if (lines[idx].content.startsWith("- ") || lines[idx].content === "-") {
+      const arr: unknown[] = [];
+      while (
+        idx < lines.length &&
+        lines[idx].indent === baseIndent &&
+        (lines[idx].content.startsWith("- ") || lines[idx].content === "-")
+      ) {
+        const afterDash = lines[idx].content.slice(1).trim();
+        idx++;
+        if (!afterDash) {
+          if (idx < lines.length && lines[idx].indent > baseIndent) {
+            arr.push(parseBlock(lines[idx].indent));
+          } else {
+            arr.push(null);
+          }
+        } else if (afterDash.includes(":")) {
+          const colonPos = afterDash.indexOf(":");
+          const k = parseScalar(afterDash.slice(0, colonPos)) as string;
+          const rest = afterDash.slice(colonPos + 1).trim();
+          const itemObj: Record<string, unknown> = {};
+          if (rest) {
+            itemObj[k] = parseScalar(rest);
+          } else if (idx < lines.length && lines[idx].indent > baseIndent) {
+            itemObj[k] = parseBlock(lines[idx].indent);
+          } else {
+            itemObj[k] = null;
+          }
+          while (idx < lines.length && lines[idx].indent > baseIndent) {
+            const subIndent = lines[idx].indent;
+            const subObj = parseBlock(subIndent);
+            if (subObj && typeof subObj === "object" && !Array.isArray(subObj)) {
+              Object.assign(itemObj, subObj);
+            } else {
+              break;
+            }
+          }
+          arr.push(itemObj);
+        } else {
+          arr.push(parseScalar(afterDash));
+        }
+      }
+      return arr;
+    }
+
+    const obj: Record<string, unknown> = {};
+    while (idx < lines.length && lines[idx].indent === baseIndent) {
+      const line = lines[idx].content;
+      if (line.startsWith("- ") || line === "-") break;
+      const colonPos = line.indexOf(":");
+      if (colonPos < 0) {
+        idx++;
+        continue;
+      }
+      const key = String(parseScalar(line.slice(0, colonPos)));
+      const rest = line.slice(colonPos + 1).trim();
+      idx++;
+      if (rest && rest !== "|" && rest !== ">") {
+        obj[key] = parseScalar(rest);
+      } else if (rest === "|" || rest === ">") {
+        const textChunks: string[] = [];
+        const childIndent = idx < lines.length ? lines[idx].indent : baseIndent + 2;
+        while (idx < lines.length && lines[idx].indent >= childIndent && childIndent > baseIndent) {
+          textChunks.push(lines[idx].content);
+          idx++;
+        }
+        obj[key] = textChunks.join(rest === "|" ? "\n" : " ");
+      } else if (idx < lines.length && lines[idx].indent > baseIndent) {
+        obj[key] = parseBlock(lines[idx].indent);
+      } else {
+        obj[key] = {};
+      }
+    }
+    return obj;
+  };
+
+  const parsed = parseBlock(lines[0].indent);
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
+}
 
 /** Parses PowerShell `Invoke-WebRequest` / `Invoke-RestMethod` (`iwr` / `irm`) commands into an `ApiRequestModel`. */
 export function parsePowerShellRequest(raw: string): {
@@ -150,60 +290,97 @@ type PostmanItemNode = {
 
 export async function parseApiPasteText(
   trimmed: string,
-  t: TranslateFn
+  t: TranslateFn,
+  sshTunnelProfileId?: string
 ): Promise<PastePreviewModel> {
-  if (trimmed.startsWith("{")) {
-    const json = JSON.parse(trimmed) as {
-      info?: { name?: string };
-      item?: PostmanItemNode[];
-    };
-    const colName = json.info?.name || "Postman";
-    const importedReqs: ApiRequestModel[] = [];
-    const walkItems = (items: PostmanItemNode[], prefix = "") => {
-      for (const it of items) {
-        if (it.request) {
-          const r = it.request;
-          const rawUrl = typeof r.url === "string" ? r.url : r.url?.raw || "";
-          const bodyStr = r.body?.raw || "";
-          const title = prefix
-            ? `${prefix} / ${it.name || `Request ${importedReqs.length + 1}`}`
-            : it.name || `Request ${importedReqs.length + 1}`;
-          importedReqs.push({
-            ...createEmptyApiRequest(title),
-            auth: { kind: "none", username: "", key: "X-API-Key", inQuery: false, secretId: null },
-            method: (r.method || "GET").toUpperCase(),
-            url: rawUrl,
-            headers: (r.header || []).map((h, hi) => ({
-              id: `h-${Date.now()}-${importedReqs.length}-${hi}`,
-              enabled: true,
-              key: h.key || "",
-              value: h.value || "",
-            })),
-            bodyKind: bodyStr
-              ? bodyStr.trim().startsWith("{") || bodyStr.trim().startsWith("[")
-                ? "json"
-                : "text"
-              : "none",
-            body: bodyStr,
-          });
-        }
-        if (Array.isArray(it.item)) {
-          walkItems(it.item, prefix ? `${prefix} / ${it.name || ""}` : it.name || "");
-        }
-      }
-    };
-    walkItems(json.item || []);
-    const hasSensitive = importedReqs.some((r) =>
+  let effectiveText = trimmed;
+
+  // Support Tunneled or Direct OpenAPI URL import (`https://.../openapi.json` or `.yaml`)
+  if (
+    /^https?:\/\/\S+$/i.test(effectiveText) &&
+    /(openapi|swagger|api-docs|\.ya?ml$|\.json$)/i.test(effectiveText)
+  ) {
+    const fetched = await Backend.apiExecuteRequest<{
+      status: number;
+      body: string;
+    }>({
+      method: "GET",
+      url: effectiveText,
+      headers: [["Accept", "application/json, application/yaml, text/yaml, */*"]],
+      body: "",
+      sshTunnelProfileId: sshTunnelProfileId || undefined,
+      timeoutMs: 15000,
+      followsRedirects: true,
+    });
+    if (fetched.body && fetched.body.trim()) {
+      effectiveText = fetched.body.trim();
+    }
+  }
+
+  // OpenAPI 3 YAML / Swagger 2 YAML auto-detection
+  if (
+    !effectiveText.startsWith("{") &&
+    /^(?:---\s*\n)?\s*(?:openapi|swagger)\s*:\s*['"]?[23]\./im.test(
+      effectiveText
+    )
+  ) {
+    const yamlObj = parseSimpleOpenApiYamlToObject(effectiveText);
+    if (yamlObj && isOpenApiOrSwaggerJson(yamlObj)) {
+      const { collection, allRequests, suggestedEnvironment } =
+        parseOpenApiOrSwaggerJson(yamlObj);
+      const hasSensitive = allRequests.some((r) =>
+        r.headers.some((h) => isSensitiveHeaderName(h.key))
+      );
+      return {
+        collectionName: collection.name,
+        isCollection: true,
+        isCurl: false,
+        sourceKind: "openapi",
+        hasSensitiveHeaders: hasSensitive,
+        warnings: [],
+        requests: allRequests,
+        rootCollection: collection,
+        suggestedEnvironment,
+      };
+    }
+  }
+
+  if (effectiveText.startsWith("{")) {
+    const rawJson = JSON.parse(effectiveText) as Record<string, unknown>;
+    if (isOpenApiOrSwaggerJson(rawJson)) {
+      const { collection, allRequests, suggestedEnvironment } =
+        parseOpenApiOrSwaggerJson(rawJson);
+      const hasSensitive = allRequests.some((r) =>
+        r.headers.some((h) => isSensitiveHeaderName(h.key))
+      );
+      return {
+        collectionName: collection.name,
+        isCollection: true,
+        isCurl: false,
+        sourceKind: "openapi",
+        hasSensitiveHeaders: hasSensitive,
+        warnings: [],
+        requests: allRequests,
+        rootCollection: collection,
+        suggestedEnvironment,
+      };
+    }
+
+    const { collection, allRequests } = parseNestedPostmanCollection(
+      rawJson as { info?: { name?: string }; item?: [] }
+    );
+    const hasSensitive = allRequests.some((r) =>
       r.headers.some((h) => isSensitiveHeaderName(h.key))
     );
     return {
-      collectionName: colName,
+      collectionName: collection.name,
       isCollection: true,
       isCurl: false,
       sourceKind: "postman",
       hasSensitiveHeaders: hasSensitive,
       warnings: [],
-      requests: importedReqs,
+      requests: allRequests,
+      rootCollection: collection,
     };
   }
 
@@ -223,30 +400,35 @@ export async function parseApiPasteText(
     };
   }
 
-  const parsed = await callBackend<{
-    method: string;
-    url: string;
-    headers: [string, string][];
-    body: string;
-  }>("api_parse_curl", { curl: trimmed });
-  const nextReq: ApiRequestModel = {
-    ...createEmptyApiRequest(parsed.url),
-    auth: { kind: "none", username: "", key: "X-API-Key", inQuery: false, secretId: null },
-    method: parsed.method,
-    url: parsed.url,
-    headers: parsed.headers.map(([k, v], idx) => ({
-      id: `hdr-${Date.now()}-${idx}`,
-      enabled: true,
-      key: k,
-      value: v,
-    })),
-    bodyKind: parsed.body
-      ? parsed.body.trim().startsWith("{") || parsed.body.trim().startsWith("[")
-        ? "json"
-        : "text"
-      : "none",
-    body: parsed.body,
-  };
+  let nextReq: ApiRequestModel;
+  try {
+    nextReq = parseCurlCommandEnhanced(trimmed);
+  } catch {
+    const parsed = await callBackend<{
+      method: string;
+      url: string;
+      headers: [string, string][];
+      body: string;
+    }>("api_parse_curl", { curl: trimmed });
+    nextReq = {
+      ...createEmptyApiRequest(parsed.url),
+      auth: { kind: "none", username: "", key: "X-API-Key", inQuery: false, secretId: null },
+      method: parsed.method,
+      url: parsed.url,
+      headers: parsed.headers.map(([k, v], idx) => ({
+        id: `hdr-${Date.now()}-${idx}`,
+        enabled: true,
+        key: k,
+        value: v,
+      })),
+      bodyKind: parsed.body
+        ? parsed.body.trim().startsWith("{") || parsed.body.trim().startsWith("[")
+          ? "json"
+          : "text"
+        : "none",
+      body: parsed.body,
+    };
+  }
   return {
     collectionName: t("导入的请求"),
     isCollection: false,

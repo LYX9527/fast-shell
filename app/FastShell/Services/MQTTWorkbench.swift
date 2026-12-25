@@ -15,6 +15,8 @@ struct MQTTWorkbench: View {
     @State private var historyTopic = ""
     @State private var historyPayload = ""
     @State private var expandedHistory: Set<UUID> = []
+    @State private var showUserProperties = false
+    @State private var showTopicTree = true
 
     private var canAct: Bool { session.phase == .connected && session.canChangeSubscriptions }
     private var filteredHistory: [MQTTHistoryItem] {
@@ -50,6 +52,13 @@ struct MQTTWorkbench: View {
                         }
                     }
                     rule
+                    if !session.history.isEmpty {
+                        MQTTTelemetrySparklineView(history: session.history, topicFilter: historyTopic)
+                        if showTopicTree {
+                            MQTTTopicHierarchyTreeView(history: session.history, selectedTopicFilter: $historyTopic)
+                        }
+                        rule
+                    }
                     historyPanel
                 }
                 .padding(12)
@@ -103,8 +112,61 @@ struct MQTTWorkbench: View {
                     }
                 }
                 .accessibilityLabel("发布负载")
-            WorkbenchAction("发布", primary: true) { Task { await session.publish() } }
-                .disabled(!canAct || session.publishTopic.isEmpty)
+
+            if session.activeVersion == .v5 {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        WorkbenchTogglePill("MQTT 5.0 用户属性 (User Properties)", isOn: $showUserProperties)
+                        Spacer()
+                        if showUserProperties {
+                            WorkbenchAction("+ 属性", compact: true) {
+                                session.publishUserProperties.append(MQTTUserProperty())
+                            }
+                        }
+                    }
+                    if showUserProperties {
+                        ForEach($session.publishUserProperties) { $prop in
+                            HStack(spacing: 6) {
+                                WorkbenchField(label: localized("属性名"), text: $prop.key, placeholder: "trace-id")
+                                    .frame(width: 120)
+                                WorkbenchField(label: localized("属性值"), text: $prop.value, placeholder: "value")
+                                Button {
+                                    let pid = prop.id
+                                    session.publishUserProperties.removeAll { $0.id == pid }
+                                } label: {
+                                    Image(systemName: "minus.circle").foregroundStyle(PanelPalette.muted)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                WorkbenchAction("发布", primary: true) { Task { await session.publish() } }
+                    .disabled(!canAct || session.publishTopic.isEmpty)
+                WorkbenchDropdown(
+                    label: localized("定时发布周期"),
+                    selection: $session.periodicIntervalSeconds,
+                    choices: [
+                        (1.0, localized("每 1 秒")),
+                        (2.0, localized("每 2 秒")),
+                        (5.0, localized("每 5 秒")),
+                        (10.0, localized("每 10 秒"))
+                    ]
+                ) { EmptyView() }
+                .frame(width: 96)
+                .disabled(session.periodicPublishing)
+                WorkbenchAction(
+                    session.periodicPublishing ? "停止定时 (\(session.periodicSentCount))" : "定时发布",
+                    destructive: session.periodicPublishing,
+                    compact: true
+                ) {
+                    session.togglePeriodicPublish()
+                }
+                .disabled(session.phase != .connected || (!session.periodicPublishing && session.publishTopic.isEmpty))
+            }
         }
     }
 
@@ -118,7 +180,7 @@ struct MQTTWorkbench: View {
     }
 
     private func retainToggle(_ selection: Binding<Bool>) -> some View {
-        Toggle("保留消息", isOn: selection).toggleStyle(.checkbox).font(.system(size: 11))
+        WorkbenchTogglePill("保留消息", isOn: selection)
             .disabled(!session.canRetain)
             .help(session.canRetain ? "让服务器保留此主题的最后一条消息；发布空负载可清除保留消息" : "服务器不支持保留消息")
     }
@@ -177,9 +239,10 @@ struct MQTTWorkbench: View {
                 sectionTitle(localized("消息记录"))
                 Spacer(minLength: 4)
                 if !session.history.isEmpty {
+                    WorkbenchTogglePill("主题树", isOn: $showTopicTree)
                     WorkbenchDropdown(label: localized("预览负载编码"), selection: $historyEncoding,
                                       choices: HistoryEncoding.allCases.map { ($0, localized($0.title)) }) { EmptyView() }
-                        .frame(width: 86)
+                        .frame(width: 96)
                     WorkbenchAction("清空记录", compact: true, action: session.clearHistory)
                 }
             }
@@ -240,7 +303,7 @@ struct MQTTWorkbench: View {
 
     private var historyPayloadField: some View {
         WorkbenchField(label: localized("筛选记录负载预览"), text: $historyPayload, placeholder: localized("按负载预览筛选"))
-            .help("在所选编码的负载预览中查找；每条消息最多保留前 1024 字节")
+            .help("在所选编码的负载预览中查找；每条消息最多保留前 64 KiB")
     }
 
     private func historyRow(_ item: MQTTHistoryItem) -> some View {
@@ -249,7 +312,34 @@ struct MQTTWorkbench: View {
         })) {
             if expandedHistory.contains(item.id) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: item.topic).textSelection(.enabled)
+                    HStack(spacing: 6) {
+                        Text(verbatim: item.topic).textSelection(.enabled)
+                        if historyEncoding == .automatic, item.formattedJSON != nil {
+                            Text("JSON")
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(PanelPalette.accent)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(PanelPalette.selected, in: Capsule())
+                        }
+                    }
+                    if !item.userProperties.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(item.userProperties) { prop in
+                                HStack(spacing: 6) {
+                                    Text(verbatim: prop.key)
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(PanelPalette.accent)
+                                    Text(verbatim: "=")
+                                        .foregroundStyle(PanelPalette.muted)
+                                    Text(verbatim: prop.value)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(PanelPalette.ink)
+                                }
+                            }
+                        }
+                        .padding(5)
+                        .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 4))
+                    }
                     Text(verbatim: historyEncoding.render(item, empty: localized("空负载")))
                         .foregroundStyle(PanelPalette.ink).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -270,7 +360,9 @@ struct MQTTWorkbench: View {
                     Spacer(minLength: 0)
                     Text(item.time, style: .time).font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
                 }
-                Text(item.retain ? "QoS \(item.qos)  /  \(item.byteCount) 字节  /  保留" : "QoS \(item.qos)  /  \(item.byteCount) 字节")
+                Text(item.retain
+                     ? "QoS \(item.qos)  /  \(item.byteCount) 字节  /  保留\(item.userProperties.isEmpty ? "" : "  /  \(item.userProperties.count) 属性")"
+                     : "QoS \(item.qos)  /  \(item.byteCount) 字节\(item.userProperties.isEmpty ? "" : "  /  \(item.userProperties.count) 属性")")
                     .font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
             }
             .lineLimit(1)
@@ -304,11 +396,12 @@ struct MQTTWorkbench: View {
     }
 
     private enum HistoryEncoding: CaseIterable {
-        case automatic, hex, base64
+        case automatic, raw, hex, base64
 
         var title: LocalizedStringResource {
             switch self {
-            case .automatic: "自动"
+            case .automatic: "自动美化"
+            case .raw: "原文"
             case .hex: "Hex"
             case .base64: "Base64"
             }
@@ -317,7 +410,8 @@ struct MQTTWorkbench: View {
         func render(_ item: MQTTHistoryItem, empty: @autoclosure () -> String) -> String {
             guard !item.payload.isEmpty else { return empty() }
             switch self {
-            case .automatic: return item.preview
+            case .automatic: return item.formattedJSON ?? item.preview
+            case .raw: return item.preview
             case .hex: return item.payload.map { String(format: "%02X", $0) }.joined(separator: " ")
             case .base64: return item.payload.base64EncodedString()
             }

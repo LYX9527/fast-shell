@@ -344,6 +344,8 @@ enum SFTPDownload {
         let destination: URL
         let canOverwrite: Bool
         var isDirectory = false
+        var isRemote = false
+        var remotePath: String? = nil
     }
 
     fileprivate struct Entry: Equatable {
@@ -562,11 +564,20 @@ final class DownloadConflictPresenter {
         let id = UUID()
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = WorkbenchLocalization.string("本机已有同名条目")
-        let detail: LocalizedStringResource = if conflict.isDirectory { "下载的文件夹不会合并或覆盖现有条目。请选择保留两份或取消。" }
-            else if conflict.canOverwrite { "覆盖会替换现有文件。保留两份会用新名称保存下载。" }
-            else { "目标不是普通文件，不能覆盖。请选择保留两份或取消。" }
-        alert.informativeText = "\(conflict.destination.path)\n\n\(WorkbenchLocalization.string(detail))"
+        if conflict.isRemote {
+            alert.messageText = WorkbenchLocalization.string("远端已有同名条目")
+            let detail: LocalizedStringResource = if conflict.isDirectory { "上传的文件夹不会合并或覆盖现有条目。请选择保留两份或取消。" }
+                else if conflict.canOverwrite { "覆盖会替换远端现有文件。保留两份会用新名称上传文件。" }
+                else { "目标不是普通文件，不能覆盖。请选择保留两份或取消。" }
+            let targetPath = conflict.remotePath ?? conflict.destination.path
+            alert.informativeText = "\(targetPath)\n\n\(WorkbenchLocalization.string(detail))"
+        } else {
+            alert.messageText = WorkbenchLocalization.string("本机已有同名条目")
+            let detail: LocalizedStringResource = if conflict.isDirectory { "下载的文件夹不会合并或覆盖现有条目。请选择保留两份或取消。" }
+                else if conflict.canOverwrite { "覆盖会替换现有文件。保留两份会用新名称保存下载。" }
+                else { "目标不是普通文件，不能覆盖。请选择保留两份或取消。" }
+            alert.informativeText = "\(conflict.destination.path)\n\n\(WorkbenchLocalization.string(detail))"
+        }
         let keepBoth = alert.addButton(withTitle: WorkbenchLocalization.string("保留两份"))
         keepBoth.keyEquivalent = ""
         let cancel = alert.addButton(withTitle: WorkbenchLocalization.string("取消"))

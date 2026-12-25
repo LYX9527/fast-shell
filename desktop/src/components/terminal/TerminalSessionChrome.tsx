@@ -4,13 +4,19 @@ import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   ArrowRight,
   Box,
+  Cable,
   Check,
   Lock,
+  RadioTower,
   Search,
+  Send,
   Sparkles,
   SquareTerminal,
+  Upload,
 } from "lucide-react";
 import { useI18n } from "../../i18n";
+import { WorkbenchFloatingContextMenu } from "../WorkbenchChrome";
+import { SmartEntityLensFloatingItems } from "../workbench/smartEntityLens";
 import type {
   ConnectionProfile,
   WorkbenchSettings,
@@ -124,6 +130,7 @@ export const TerminalSessionRouteBar: React.FC<{
   showFindBar: boolean;
   onToggleAiDock: () => void;
   onToggleFindBar: () => void;
+  onOpenStreamUpload?: () => void;
 }> = ({
   tab,
   profile,
@@ -133,6 +140,7 @@ export const TerminalSessionRouteBar: React.FC<{
   showFindBar,
   onToggleAiDock,
   onToggleFindBar,
+  onOpenStreamUpload,
 }) => {
   const { t, hostLabel, platform } = useI18n();
   return (
@@ -239,6 +247,51 @@ export const TerminalSessionRouteBar: React.FC<{
             <span>{profile.name}</span>
           </span>
         </div>
+      ) : (tab.kind === "mosh" ||
+          tab.kind === "telnet" ||
+          tab.kind === "serial") &&
+        profile ? (
+        <>
+          <ArrowRight
+            size={11}
+            color="var(--fs-accent)"
+            style={{ opacity: 0.65, flexShrink: 0 }}
+          />
+          <span
+            title={
+              tab.kind === "serial"
+                ? `${profile.filePath} (${profile.options?.baud || "115200"})`
+                : `${profile.user ? `${profile.user}@` : ""}${profile.host}:${
+                    profile.port || (tab.kind === "telnet" ? 23 : 22)
+                  }`
+            }
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              height: 21,
+              padding: "0 7px",
+              borderRadius: 4,
+              background: "var(--fs-action)",
+              color: tab.connected ? "var(--fs-good)" : "var(--fs-muted)",
+              fontWeight: 500,
+              flexShrink: 0,
+            }}
+          >
+            {tab.kind === "serial" ? (
+              <Cable size={11} />
+            ) : tab.kind === "mosh" ? (
+              <RadioTower size={11} />
+            ) : (
+              <SquareTerminal size={11} />
+            )}
+            <span>
+              {tab.kind === "serial"
+                ? `${profile.name} (${profile.filePath})`
+                : `${tab.kind.toUpperCase()} · ${profile.name}`}
+            </span>
+          </span>
+        </>
       ) : (
         <>
           <span
@@ -258,6 +311,16 @@ export const TerminalSessionRouteBar: React.FC<{
 
       {shellOpened && focused && (
         <>
+          {onOpenStreamUpload && (
+            <button
+              type="button"
+              className="fs-btn-icon sm"
+              title={t("term.streamUploadBtn")}
+              onClick={onOpenStreamUpload}
+            >
+              <Upload size={13} />
+            </button>
+          )}
           <button
             className={`fs-btn-icon sm ${showAiDock ? "active" : ""}`}
             title={t("终端助手")}
@@ -268,7 +331,7 @@ export const TerminalSessionRouteBar: React.FC<{
           <button
             className={`fs-btn-icon sm ${showFindBar ? "active" : ""}`}
             title={`${t("在当前终端查找")} (${
-              platform === "macos" ? "⌘F" : "Ctrl+F"
+              platform === "macos" ? "⌘F" : "Ctrl+Shift+F"
             })`}
             onClick={onToggleFindBar}
           >
@@ -303,9 +366,10 @@ export const TerminalContextMenuPopup: React.FC<{
 }) => {
   const { t } = useI18n();
   return (
-    <div
-      className="fs-ctx-menu"
-      style={{ left: x, top: y }}
+    <WorkbenchFloatingContextMenu
+      x={x}
+      y={y}
+      minWidth={170}
       onClick={(e) => e.stopPropagation()}
     >
       <button
@@ -363,36 +427,51 @@ export const TerminalContextMenuPopup: React.FC<{
         <span>{t("清屏")}</span>
       </button>
 
-      {selection.trim() &&
-        (onCrossPaneFilterSql || onCrossPaneLocateRedis) && (
-          <>
-            <div className="fs-ctx-sep" />
-            {onCrossPaneFilterSql && (
-              <button
-                type="button"
-                className="fs-ctx-item"
-                onClick={() => {
-                  onCrossPaneFilterSql(selection.trim());
-                  onClose();
-                }}
-              >
-                <span>{t("term.filterInSql")}</span>
-              </button>
-            )}
-            {onCrossPaneLocateRedis && (
-              <button
-                type="button"
-                className="fs-ctx-item"
-                onClick={() => {
-                  onCrossPaneLocateRedis(selection.trim());
-                  onClose();
-                }}
-              >
-                <span>{t("term.locateInRedis")}</span>
-              </button>
-            )}
-          </>
-        )}
-    </div>
+      {selection.trim() && (
+        <>
+          <div className="fs-ctx-sep" />
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={() => {
+              const rawText = selection.trim();
+              onClose();
+              window.dispatchEvent(
+                new CustomEvent("fastshell:pin-incident-evidence", {
+                  detail: {
+                    kind: "terminal",
+                    title: "Terminal Log Excerpt",
+                    sourceLabel: "SSH / Terminal",
+                    content: rawText,
+                  },
+                })
+              );
+            }}
+          >
+            <span>{t("inc.pinBtn")}</span>
+          </button>
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={() => {
+              const rawText = selection.trim();
+              onClose();
+              window.dispatchEvent(
+                new CustomEvent("fastshell:replay-in-api", {
+                  detail: { rawText },
+                })
+              );
+            }}
+          >
+            <span>{t("api.replayFromLog")}</span>
+            <Send size={11} color="var(--fs-accent)" />
+          </button>
+          <SmartEntityLensFloatingItems
+            value={selection.trim()}
+            onAfterSelect={onClose}
+          />
+        </>
+      )}
+    </WorkbenchFloatingContextMenu>
   );
 };

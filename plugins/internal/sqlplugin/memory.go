@@ -2,7 +2,7 @@ package sqlplugin
 
 import "sync/atomic"
 
-const MaxRetainedBytes = 48 * 1024 * 1024
+const MaxRetainedBytes = 96 * 1024 * 1024
 
 type RetainedMemory struct {
 	used atomic.Int64

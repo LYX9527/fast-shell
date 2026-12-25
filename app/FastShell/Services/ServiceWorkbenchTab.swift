@@ -1,12 +1,15 @@
 import SwiftUI
 
-/// One session per open profile per window. Opening a tab never reads credentials or opens a socket.
+/// One session per open profile/tab per window. Opening a tab never reads credentials or opens a socket.
 @Observable @MainActor
 final class ServiceWorkbenchTab {
     enum Client {
         case redis(RedisWorkbenchSession)
         case mqtt(MQTTWorkbenchSession)
         case kafka(KafkaWorkbenchSession)
+        case mongodb(MongoWorkbenchSession)
+        case kubernetes(KubernetesWorkbenchSession)
+        case objectStorage(ObjectStorageWorkbenchSession)
     }
 
     private(set) var profile: ServiceProfile
@@ -15,6 +18,7 @@ final class ServiceWorkbenchTab {
     private var opening: Task<Void, Never>?
     private let kafkaDriverLease = UUID()
     private var kafkaDriverUsage: DatabaseWorkbenchModel?
+    private var tunnelRelease: (@Sendable () -> Void)?
 
     init(_ profile: ServiceProfile, using store: ProfileStore) {
         self.profile = profile
@@ -22,6 +26,9 @@ final class ServiceWorkbenchTab {
         case .redis: .redis(RedisWorkbenchSession())
         case .mqtt: .mqtt(MQTTWorkbenchSession(store: store))
         case .kafka: .kafka(KafkaWorkbenchSession())
+        case .mongodb: .mongodb(MongoWorkbenchSession())
+        case .kubernetes: .kubernetes(KubernetesWorkbenchSession())
+        case .objectStorage: .objectStorage(ObjectStorageWorkbenchSession())
         }
     }
 
@@ -30,6 +37,9 @@ final class ServiceWorkbenchTab {
         case let .redis(session): session.ready
         case let .mqtt(session): session.phase == .connected
         case let .kafka(session): session.ready
+        case let .mongodb(session): session.ready
+        case let .kubernetes(session): session.ready
+        case let .objectStorage(session): session.ready
         }
     }
     var connecting: Bool { opening != nil && !connected }
@@ -55,16 +65,75 @@ final class ServiceWorkbenchTab {
             do {
                 let password = try await store.readServicePassword(for: profile)
                 guard !Task.isCancelled, let self else { return }
+                var effectiveProfile = profile
+                if let sshID = profile.sshProfileID {
+                    if profile.kind == .kafka || profile.kind == .mongodb {
+                        // Dynamic SOCKS5 proxy preserves original broker/replica advertised addresses & Schema Registry!
+                        let socksLease = try await SSHTunnelBroker.shared.acquireDynamicSOCKS5(
+                            sshProfileID: sshID,
+                            label: "\(profile.kind.title) · \(profile.name)",
+                            ownerID: profile.id
+                        )
+                        guard !Task.isCancelled else { socksLease.release(); return }
+                        self.tunnelRelease = { socksLease.release() }
+                        effectiveProfile.runtimeTunnel = .init(
+                            connectHost: profile.host,
+                            connectPort: profile.port,
+                            tlsServerName: profile.host,
+                            socks5Proxy: "127.0.0.1:\(socksLease.localPort)"
+                        )
+                    } else if profile.kind != .kubernetes {
+                        let lease = try await SSHTunnelBroker.shared.acquire(
+                            sshProfileID: sshID,
+                            remoteHost: profile.host,
+                            remotePort: profile.port,
+                            label: "\(profile.kind.title) · \(profile.name)"
+                        )
+                        guard !Task.isCancelled else { lease.release(); return }
+                        self.tunnelRelease = { lease.release() }
+                        effectiveProfile.runtimeTunnel = .init(
+                            connectHost: "127.0.0.1",
+                            connectPort: lease.localPort,
+                            tlsServerName: profile.host
+                        )
+                    }
+                } else if let k8sTarget = profile.k8sTunnel,
+                          !k8sTarget.targetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          profile.kind != .kubernetes {
+                    let k8sLease = try await K8sTunnelBroker.shared.acquire(target: k8sTarget, using: store)
+                    guard !Task.isCancelled else { k8sLease.release(); return }
+                    self.tunnelRelease = { k8sLease.release() }
+                    effectiveProfile.runtimeTunnel = .init(
+                        connectHost: "127.0.0.1",
+                        connectPort: k8sLease.localPort,
+                        tlsServerName: profile.host,
+                        mappedKafkaBootstrap: profile.kind == .kafka ? ["127.0.0.1:\(k8sLease.localPort)"] : nil
+                    )
+                }
                 switch client {
-                case let .redis(session): await session.connect(profile, password: password)
-                case let .mqtt(session): await session.connect(profile, password: password)
+                case let .redis(session): await session.connect(effectiveProfile, password: password)
+                case let .mqtt(session): await session.connect(effectiveProfile, password: password)
                 case let .kafka(session):
-                    await session.connect(profile, password: password)
+                    await session.connect(effectiveProfile, password: password)
                     if !session.ready, !Task.isCancelled { await drivers.refreshKafkaComponents() }
+                case let .mongodb(session):
+                    await session.connect(effectiveProfile, password: password)
+                case let .kubernetes(session):
+                    await session.connect(effectiveProfile, password: password)
+                case let .objectStorage(session):
+                    await session.connect(effectiveProfile, password: password)
+                }
+                if !self.connected {
+                    self.tunnelRelease?()
+                    self.tunnelRelease = nil
                 }
             } catch {
                 guard !Task.isCancelled, let self else { return }
-                credentialFailure = WorkbenchLocalization.string("无法读取此连接的配置或密码。请检查已保存的连接后重试。")
+                self.tunnelRelease?()
+                self.tunnelRelease = nil
+                credentialFailure = error.localizedDescription.isEmpty
+                    ? WorkbenchLocalization.string("无法读取此连接的配置或建立隧道。请检查已保存的连接后重试。")
+                    : error.localizedDescription
             }
         }
     }
@@ -78,14 +147,39 @@ final class ServiceWorkbenchTab {
         opening?.cancel()
         opening = nil
         credentialFailure = nil
+        let releaseTunnel = tunnelRelease
+        tunnelRelease = nil
         switch client {
         case let .redis(session):
             session.disconnect()
+            releaseTunnel?()
             return nil
-        case let .mqtt(session): return session.disconnect()
+        case let .mqtt(session):
+            let task = session.disconnect()
+            if let task, let releaseTunnel {
+                return Task {
+                    await task.value
+                    releaseTunnel()
+                }
+            }
+            releaseTunnel?()
+            return task
         case let .kafka(session):
             session.disconnect()
             releaseKafkaDriver()
+            releaseTunnel?()
+            return nil
+        case let .mongodb(session):
+            session.disconnect()
+            releaseTunnel?()
+            return nil
+        case let .kubernetes(session):
+            session.disconnect()
+            releaseTunnel?()
+            return nil
+        case let .objectStorage(session):
+            session.disconnect()
+            releaseTunnel?()
             return nil
         }
     }
@@ -107,8 +201,20 @@ final class ServiceWorkbenchTabs {
         return true
     }
 
-    func connect(_ profile: ServiceProfile, using store: ProfileStore, drivers: DatabaseWorkbenchModel) {
-        tabs[profile.id]?.connect(profile, using: store, drivers: drivers, after: retirements[profile.id]?.completion)
+    /// Opens a service workbench tab under an explicit `tabID` (or `profile.id` when nil)
+    /// while preserving `profile.id` intact so `store.readServicePassword(for: profile)` never fails on split sessions.
+    @discardableResult
+    func open(_ profile: ServiceProfile, tabID: UUID? = nil, using store: ProfileStore) -> UUID {
+        let key = tabID ?? profile.id
+        if tabs[key] == nil, tabs.count < 12 {
+            tabs[key] = ServiceWorkbenchTab(profile, using: store)
+        }
+        return key
+    }
+
+    func connect(_ profile: ServiceProfile, tabID: UUID? = nil, using store: ProfileStore, drivers: DatabaseWorkbenchModel) {
+        let key = tabID ?? profile.id
+        tabs[key]?.connect(profile, using: store, drivers: drivers, after: retirements[key]?.completion)
     }
 
     func isDisconnecting(_ id: UUID) -> Bool { retirements[id] != nil }
@@ -184,14 +290,22 @@ struct ServiceWorkbenchPage: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
             switch tab.client {
-            case let .redis(session): RedisWorkbench(session: session)
+            case let .redis(session):
+                RedisWorkbench(session: session)
             case let .mqtt(session):
                 MQTTWorkbench(session: session)
                     .task(id: OfflineSubscriptionLoad(scope: savedProfile?.mqttSubscriptionBinding,
                                                        offline: session.phase == .disconnected)) {
                         await session.loadSavedSubscriptions(for: savedProfile)
                     }
-            case let .kafka(session): KafkaWorkbench(session: session, showDrivers: showKafkaDrivers)
+            case let .kafka(session):
+                KafkaWorkbench(session: session, showDrivers: showKafkaDrivers)
+            case let .mongodb(session):
+                MongoWorkbenchView(session: session)
+            case let .kubernetes(session):
+                KubernetesWorkbenchView(session: session)
+            case let .objectStorage(session):
+                ObjectStorageWorkbenchView(session: session)
             }
         }.font(.system(size: 11)).foregroundStyle(PanelPalette.ink).background(PanelPalette.surface)
     }

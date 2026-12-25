@@ -2,14 +2,17 @@ import React, { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
+  Activity,
   ArrowDownToLine,
   ClipboardPaste,
   Copy,
+  Database,
   Edit3,
   FolderPlus,
   FolderSync,
   Link2,
   RefreshCw,
+  Shield,
   Trash2,
 } from "lucide-react";
 import { Backend } from "../../api";
@@ -19,7 +22,10 @@ import type {
   SftpDirListing,
   SftpEntry,
 } from "../../types";
-import { WorkbenchSwitch } from "../WorkbenchChrome";
+import {
+  WorkbenchFloatingContextMenu,
+  WorkbenchSwitch,
+} from "../WorkbenchChrome";
 import type { SftpContextMenuState } from "./TerminalSftpBrowserPanel";
 
 export const SftpPathFollowControl: React.FC<{
@@ -47,11 +53,16 @@ export const SftpPathFollowControl: React.FC<{
     if (btnRef.current) {
       const r = btnRef.current.getBoundingClientRect();
       const width = 236;
+      const estH = 108;
       const left = Math.max(
         8,
         Math.min(r.right - width, window.innerWidth - width - 8)
       );
-      setPos({ left, top: r.bottom + 5 });
+      const top =
+        r.bottom + 5 + estH <= window.innerHeight - 8
+          ? r.bottom + 5
+          : Math.max(8, r.top - estH - 5);
+      setPos({ left, top });
     }
     setVisible(true);
   };
@@ -146,6 +157,7 @@ export const SftpBrowserContextMenu: React.FC<{
   onCopyEntries: (entries: SftpEntry[]) => void;
   onPasteToDir: (targetDir: string) => Promise<void>;
   onOpenRename: (entry: SftpEntry) => void;
+  onOpenChmod?: (entry: SftpEntry) => void;
   onOpenMkdir: () => void;
   onConfirmDelete: (entries: SftpEntry[]) => void;
   onOpenRemoteText: (snap: RemoteTextSnapshot) => void;
@@ -163,6 +175,7 @@ export const SftpBrowserContextMenu: React.FC<{
   onCopyEntries,
   onPasteToDir,
   onOpenRename,
+  onOpenChmod,
   onOpenMkdir,
   onConfirmDelete,
   onOpenRemoteText,
@@ -172,11 +185,7 @@ export const SftpBrowserContextMenu: React.FC<{
   const { t } = useI18n();
 
   return (
-    <div
-      className="fs-ctx-menu"
-      style={{ left: menu.x, top: menu.y }}
-      onClick={(e) => e.stopPropagation()}
-    >
+    <WorkbenchFloatingContextMenu x={menu.x} y={menu.y} onClose={onClose}>
       {menu.entry ? (
         <>
           {menu.entry.kind === "dir" ? (
@@ -244,6 +253,50 @@ export const SftpBrowserContextMenu: React.FC<{
                 <span>{t("下载")}</span>
                 <ArrowDownToLine size={11} color="var(--fs-accent)" />
               </button>
+              <button
+                type="button"
+                className="fs-ctx-item"
+                onClick={() => {
+                  const target = menu.entry!;
+                  onClose();
+                  if (!sshSessionId) return;
+                  window.dispatchEvent(
+                    new CustomEvent("fastshell:open-logstream", {
+                      detail: {
+                        sourceKind: "sftp",
+                        title: `Tail · ${target.name}`,
+                        sshSessionId,
+                        remotePath: target.path,
+                      },
+                    })
+                  );
+                }}
+              >
+                <span>{t("sftp.liveTailLog")}</span>
+                <Activity size={11} color="var(--fs-copper, #F39C75)" />
+              </button>
+              {/\.(parquet|csv|tsv|jsonl|ndjson)$/i.test(menu.entry.name) && (
+                <button
+                  type="button"
+                  className="fs-ctx-item"
+                  onClick={() => {
+                    const target = menu.entry!;
+                    onClose();
+                    if (!sshSessionId) return;
+                    window.dispatchEvent(
+                      new CustomEvent("fastshell:open-filesql-sftp", {
+                        detail: {
+                          sshSessionId,
+                          remotePath: target.path,
+                        },
+                      })
+                    );
+                  }}
+                >
+                  <span>{t("sftp.analyzeWithFileSql")}</span>
+                  <Database size={11} color="var(--fs-accent)" />
+                </button>
+              )}
             </>
           ) : null}
 
@@ -291,6 +344,20 @@ export const SftpBrowserContextMenu: React.FC<{
           >
             <span>{t("重命名")}</span>
           </button>
+          {menu.entry.kind !== "symlink" && onOpenChmod && (
+            <button
+              type="button"
+              className="fs-ctx-item"
+              onClick={() => {
+                const target = menu.entry!;
+                onClose();
+                onOpenChmod(target);
+              }}
+            >
+              <span>{t("sftp.chmodMenu")}</span>
+              <Shield size={11} color="var(--fs-accent)" />
+            </button>
+          )}
           <button
             type="button"
             className="fs-ctx-item"
@@ -356,6 +423,6 @@ export const SftpBrowserContextMenu: React.FC<{
           </button>
         </>
       )}
-    </div>
+    </WorkbenchFloatingContextMenu>
   );
 };

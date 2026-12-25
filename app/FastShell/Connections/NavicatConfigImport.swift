@@ -10,21 +10,18 @@ enum NavicatConfigImport {
     private static let maxDepth = 32
     private static let maxPasswordBytes = 4096
 
-    struct Entry: Identifiable, Sendable, CustomReflectable {
-        let id: Int
-        let name: String
-        let kind: String
-        let profile: JDBCProfile?
-        let warning: String?
+    struct SSHTunnel: Sendable, CustomReflectable {
+        let host: String
+        let port: UInt16
+        let user: String
+        let prefersAgent: Bool
         private let password: Password
 
-        fileprivate init(id: Int, name: String, kind: String, profile: JDBCProfile? = nil,
-                         warning: String? = nil, password: Password = .none) {
-            self.id = id
-            self.name = name
-            self.kind = kind
-            self.profile = profile
-            self.warning = warning
+        fileprivate init(host: String, port: UInt16, user: String, prefersAgent: Bool, password: Password) {
+            self.host = host
+            self.port = port
+            self.user = user
+            self.prefersAgent = prefersAgent
             self.password = password
         }
 
@@ -33,10 +30,58 @@ enum NavicatConfigImport {
             return true
         }
 
+        var endpointSummary: String {
+            "\(user)@\(host.contains(":") ? "[\(host)]" : host):\(port)"
+        }
+
+        var customMirror: Mirror {
+            Mirror(self, children: ["host": host, "port": port, "user": user,
+                                    "prefersAgent": prefersAgent, "hasPassword": hasPassword], displayStyle: .struct)
+        }
+
+        func importedPassword() throws -> String? {
+            switch password {
+            case .none: nil
+            case .invalid: throw ImportError.invalidPassword
+            case .ciphertext(let bytes): try decrypt(bytes)
+            }
+        }
+    }
+
+    struct Entry: Identifiable, Sendable, CustomReflectable {
+        let id: Int
+        let name: String
+        let kind: String
+        let profile: JDBCProfile?
+        let sshTunnel: SSHTunnel?
+        let warning: String?
+        private let password: Password
+
+        fileprivate init(id: Int, name: String, kind: String, profile: JDBCProfile? = nil,
+                         sshTunnel: SSHTunnel? = nil, warning: String? = nil, password: Password = .none) {
+            self.id = id
+            self.name = name
+            self.kind = kind
+            self.profile = profile
+            self.sshTunnel = sshTunnel
+            self.warning = warning
+            self.password = password
+        }
+
+        var hasPassword: Bool {
+            hasDatabasePassword || sshTunnel?.hasPassword == true
+        }
+
+        var hasDatabasePassword: Bool {
+            if case .none = password { return false }
+            return true
+        }
+
         // Keep ciphertext out of ordinary previews, dumps, and debug descriptions.
         var customMirror: Mirror {
             Mirror(self, children: ["id": id, "name": name, "kind": kind, "profile": profile as Any,
-                                    "warning": warning as Any, "hasPassword": hasPassword], displayStyle: .struct)
+                                    "sshTunnel": sshTunnel as Any, "warning": warning as Any,
+                                    "hasPassword": hasPassword], displayStyle: .struct)
         }
 
         /// Call only after the user confirms this row and opts into importing its password.
@@ -79,20 +124,22 @@ enum NavicatConfigImport {
         return reader.entries
     }
 
-    static func prepareImport(_ entries: [Entry], selecting selected: Set<Int>, group: UUID?, savePasswords: Bool)
+    static func prepareImport(_ entries: [Entry], selecting selected: Set<Int>, group: UUID?, savePasswords: Bool,
+                              sshProfileIDs: [Int: UUID] = [:])
         -> (connections: [NewJDBCConnection], savedPasswords: Int, failedPasswords: Int) {
         var connections: [NewJDBCConnection] = []
         var saved = 0, failed = 0
         for entry in entries where selected.contains(entry.id) {
             guard let profile = entry.profile else { continue }
             var password: String?
-            if savePasswords && entry.hasPassword {
+            if savePasswords && entry.hasDatabasePassword {
                 if let decoded = try? entry.importedPassword(), !decoded.isEmpty {
                     password = decoded
                     saved += 1
                 } else { failed += 1 }
             }
-            connections.append(NewJDBCConnection(profile: profile.grouped(in: group), password: password))
+            let linked = profile.grouped(in: group).withSSHProfile(sshProfileIDs[entry.id])
+            connections.append(NewJDBCConnection(profile: linked, password: password))
         }
         return (connections, saved, failed)
     }
@@ -139,9 +186,9 @@ enum NavicatConfigImport {
     fileprivate enum Password: Sendable {
         case none, invalid, ciphertext([UInt8])
 
-        init(_ fields: [String: String]) {
-            let first = fields["password"] ?? ""
-            let second = fields["encryptedpassword"] ?? ""
+        init(_ fields: [String: String], passwordKey: String = "password", encryptedKey: String = "encryptedpassword") {
+            let first = fields[passwordKey] ?? ""
+            let second = fields[encryptedKey] ?? ""
             guard first.isEmpty || second.isEmpty || first == second else { self = .invalid; return }
             let hex = (second.isEmpty ? first : second).utf8
             if hex.isEmpty { self = .none; return }
@@ -196,10 +243,16 @@ enum NavicatConfigImport {
         return password
     }
 
-    private static let catalogKeys = ["database", "databasename", "initialdatabase", "defaultdatabase", "dbname", "initialcatalog"]
+    private static let catalogKeys = ["database", "databasename", "initialdatabase", "defaultdatabase", "dbname",
+                                      "initialcatalog", "servicename", "sid"]
     private static let pathKeys = ["databasefile", "databasefilename", "databasefilepath", "databasepath", "dbfile", "dbfilename",
                                    "filepath", "filename", "sqlitefile", "sqlitefilepath", "sqlitepath", "dbfilepath", "dbpath", "path"]
-    private static let fieldKeys = Set(["connectionname", "conntype", "host", "port", "username", "password", "encryptedpassword", "ssl"] + catalogKeys + pathKeys)
+    private static let sshFieldKeys = ["ssh", "usessh", "sshenabled", "sshtunnel", "sshhost", "sshhostname", "sshport",
+                                       "sshusername", "sshuser", "sshpassword", "sshencryptedpassword",
+                                       "sshauthenmethod", "sshauthmethod", "sshauthtype", "sshauthentication",
+                                       "sshprivatekey", "sshprivatekeyfile", "sshprivatekeypath"]
+    private static let fieldKeys = Set(["connectionname", "conntype", "host", "port", "username", "password", "encryptedpassword", "ssl"]
+                                       + catalogKeys + pathKeys + sshFieldKeys)
 
     private struct Row {
         var fields = [String: String]()
@@ -229,20 +282,43 @@ enum NavicatConfigImport {
             case "mysql": engine = .mysql
             case "mariadb": engine = .mariadb
             case "sqlite", "sqlite3": engine = .sqlite
+            case "mssql", "sqlserver", "sql server": engine = .sqlServer
+            case "ora", "oracle": engine = .oracle
             default: return skip("不支持此数据库类型。")
             }
             guard !invalid, title != nil else { return skip("连接名称或字段无效、重复。") }
-            guard !routes.isUnsupported else { return skip("不支持迁移隧道、代理、连接 URL 或自定义连接参数。") }
+            guard !routes.isUnsupported else { return skip("不支持迁移代理、HTTP 隧道、连接 URL 或自定义连接参数。") }
 
             let isSQLite = engine == .sqlite
-            let keys = isSQLite ? pathKeys + catalogKeys : catalogKeys
-            let databases = Set(keys.compactMap { fields[$0] }.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-            guard databases.count <= 1 else { return skip("数据库字段存在冲突。") }
-            let database = databases.first ?? ""
-            let host = fields["host"] ?? ""
-            let rawPort = (fields["port"] ?? "").trimmingCharacters(in: .whitespaces)
+            let database: String
+            if engine == .oracle {
+                let oracleService = ["servicename", "sid", "database", "databasename", "initialdatabase"]
+                    .compactMap { fields[$0]?.trimmingCharacters(in: .whitespaces) }
+                    .first { !$0.isEmpty }
+                database = oracleService ?? "ORCL"
+            } else {
+                let keys = isSQLite ? pathKeys + catalogKeys : catalogKeys
+                let databases = Set(keys.compactMap { fields[$0] }.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+                guard databases.count <= 1 else { return skip("数据库字段存在冲突。") }
+                database = databases.first ?? ""
+            }
+
+            var host = (fields["host"] ?? "").trimmingCharacters(in: .whitespaces)
+            var rawPort = (fields["port"] ?? "").trimmingCharacters(in: .whitespaces)
+            if engine == .sqlServer {
+                if !host.contains(":"), let comma = host.firstIndex(of: ",") {
+                    let parsedPort = String(host[host.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
+                    host = String(host[..<comma]).trimmingCharacters(in: .whitespaces)
+                    if rawPort.isEmpty && !parsedPort.isEmpty { rawPort = parsedPort }
+                }
+                if let slash = host.firstIndex(of: "\\") {
+                    host = String(host[..<slash]).trimmingCharacters(in: .whitespaces)
+                }
+            }
+
             if isSQLite {
-                guard ["", "localhost"].contains(host.trimmingCharacters(in: .whitespaces).lowercased()),
+                guard !routes.sshEnabled else { return skip("本地 SQLite 文件连接不使用 SSH 隧道。") }
+                guard ["", "localhost"].contains(host.lowercased()),
                       ["", "0"].contains(rawPort), database.hasPrefix("/"), !database.hasPrefix("//"),
                       !database.hasSuffix("/"), !database.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
                     return skip("SQLite 仅支持本机绝对文件路径，并以只读方式打开。")
@@ -258,15 +334,52 @@ enum NavicatConfigImport {
             let ssl = fields["ssl"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             let useDefault = ["", "false", "0", "no", "off", "disabled"].contains(ssl)
             let tls: JDBCProfile.TLS = !isSQLite && useDefault ? .automatic : .verify
+            var dbUser = (fields["username"] ?? "").trimmingCharacters(in: .whitespaces)
+            if dbUser.isEmpty && engine == .sqlServer { dbUser = "sa" }
             guard let profile = try? JDBCProfile.validate(id: UUID(), name: name, engine: engine, host: host, port: port,
-                                                         database: database, user: fields["username"] ?? "", tls: tls) else {
+                                                         database: database, user: dbUser, tls: tls) else {
                 return skip("连接的主机、端口、数据库或用户名无效。")
             }
+
+            var sshTunnel: SSHTunnel?
+            var warnings: [String] = []
+            if routes.sshEnabled {
+                let rawSSHHost = (fields["sshhost"] ?? fields["sshhostname"] ?? "").trimmingCharacters(in: .whitespaces)
+                let rawSSHPort = (fields["sshport"] ?? "").trimmingCharacters(in: .whitespaces)
+                let sshPortText = rawSSHPort.isEmpty ? "22" : rawSSHPort
+                let rawSSHUser = (fields["sshusername"] ?? fields["sshuser"] ?? "").trimmingCharacters(in: .whitespaces)
+                guard let normalizedSSHHost = ProfileDraft.normalizedHost(rawSSHHost),
+                      sshPortText.utf8.allSatisfy({ (48...57).contains($0) }),
+                      let sshPort = UInt16(sshPortText), sshPort > 0,
+                      !rawSSHUser.isEmpty, rawSSHUser.utf8.count <= 255,
+                      !rawSSHUser.contains("@"), !rawSSHUser.contains(where: \.isWhitespace),
+                      !rawSSHUser.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+                    return skip("SSH 隧道的主机、端口或用户名无效。")
+                }
+                let sshPassword = Password(fields, passwordKey: "sshpassword", encryptedKey: "sshencryptedpassword")
+                let sshAuthRaw = (fields["sshauthenmethod"] ?? fields["sshauthmethod"] ?? fields["sshauthtype"] ?? fields["sshauthentication"] ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let hasPrivateKeyRef = !(fields["sshprivatekey"] ?? fields["sshprivatekeyfile"] ?? fields["sshprivatekeypath"] ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let prefersKey = sshAuthRaw.contains("key") || sshAuthRaw == "1" || hasPrivateKeyRef
+                let hasUsableSSHPassword: Bool = switch sshPassword {
+                case .ciphertext: true
+                case .none, .invalid: false
+                }
+                if case .invalid = sshPassword {
+                    warnings.append(WorkbenchLocalization.string("SSH 隧道密码格式不受支持；连接仍会绑定该 SSH 主机。"))
+                }
+                sshTunnel = SSHTunnel(host: normalizedSSHHost, port: sshPort, user: rawSSHUser,
+                                      prefersAgent: prefersKey && !hasUsableSSHPassword, password: sshPassword)
+            }
+
             let password = isSQLite ? .none : Password(fields)
-            let warning: String?
-            if case .invalid = password { warning = WorkbenchLocalization.string("密码格式不受支持；仍可导入连接而不导入密码。") }
-            else { warning = nil }
-            return Entry(id: id, name: name, kind: kind, profile: profile, warning: warning, password: password)
+            if case .invalid = password {
+                warnings.append(WorkbenchLocalization.string("密码格式不受支持；仍可导入连接而不导入密码。"))
+            }
+            let warning = warnings.isEmpty ? nil : warnings.joined(separator: " ")
+            return Entry(id: id, name: name, kind: kind, profile: profile, sshTunnel: sshTunnel,
+                         warning: warning, password: password)
         }
     }
 
@@ -276,6 +389,7 @@ enum NavicatConfigImport {
 
         private var disabled = Set<Family>()
         private var configured = Set<Family>()
+        private(set) var sshEnabled = false
         private var blocked = false
         private static let off: Set<String> = ["false", "0", "no", "off", "disabled"]
         private static let families: [(String, Family)] = [("httpproxy", .httpProxy), ("socksproxy", .proxy), ("proxy", .proxy),
@@ -294,7 +408,7 @@ enum NavicatConfigImport {
         private static let otherMarkers = ["url", "jdbc", "dsn", "connectionstring", "connectstring", "custom", "params", "parameter",
                                            "options", "propert", "socket", "namedpipe", "portforward", "failover", "loadbalance", "srvrecord"]
 
-        var isUnsupported: Bool { blocked || !configured.isSubset(of: disabled) }
+        var isUnsupported: Bool { blocked || !configured.subtracting([.ssh]).isSubset(of: disabled) }
 
         static func option(_ key: String) -> Option? {
             if key == "httpuseproxy" { return .toggle(.httpProxy) }
@@ -302,7 +416,9 @@ enum NavicatConfigImport {
             for (token, family) in families where key.contains(token) {
                 if key == token || togglePrefixes.contains(where: { key == $0 + token }) ||
                     toggleSuffixes.contains(where: { key == token + $0 }) { return .toggle(family) }
-                if key.hasPrefix(token), details.contains(String(key.dropFirst(token.count))) { return .setting(family) }
+                if key.hasPrefix(token), details.contains(String(key.dropFirst(token.count))) || family == .ssh {
+                    return .setting(family)
+                }
                 // An unrecognized option may enable routing even if a known flag is off.
                 return .other
             }
@@ -319,10 +435,17 @@ enum NavicatConfigImport {
             guard !value.isEmpty else { return }
             switch option {
             case .toggle(let family):
-                if Self.off.contains(value) { disabled.insert(family) }
-                else { blocked = true }
+                if Self.off.contains(value) {
+                    disabled.insert(family)
+                    if family == .ssh { sshEnabled = false }
+                } else if family == .ssh {
+                    sshEnabled = true
+                } else {
+                    blocked = true
+                }
             case .setting(let family): configured.insert(family)
-            case .method: if !["direct", "tcp", "tcpip", "tcp/ip"].contains(value) { blocked = true }
+            case .method:
+                if !["direct", "tcp", "tcpip", "tcp/ip", "basic", "standard"].contains(value) { blocked = true }
             case .otherToggle: if !Self.off.contains(value) { blocked = true }
             case .other: blocked = true
             }

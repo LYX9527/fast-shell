@@ -47,4 +47,9 @@ xcodebuild -project "$root/app/FastShell.xcodeproj" -scheme FastShell \
   ${extra_flags[@]+"${extra_flags[@]}"} \
   "ARCHS=$target_arch" "ONLY_ACTIVE_ARCH=YES" "FASTSHELL_TARGET_ARCH=$target_arch" \
   "FASTSHELL_EXPERIMENTAL_SSH=$ssh" "FASTSHELL_UPDATE_PUBLIC_KEY=$update_public_key" build
-printf '\nApp (%s): %s\n' "$target_arch" "$derived/Build/Products/$configuration/FastShell.app"
+built_app="$derived/Build/Products/$configuration/FastShell.app"
+lsreg="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ "${FASTSHELL_REGISTER_BUILD_APP:-0}" != 1 && -d /Applications/FastShell.app && -x "$lsreg" ]]; then
+  "$lsreg" -u "$built_app" >/dev/null 2>&1 || true
+fi
+printf '\nApp (%s): %s\n' "$target_arch" "$built_app"

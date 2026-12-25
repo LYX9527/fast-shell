@@ -9,6 +9,8 @@ export type SettingsSectionId =
   | "general"
   | "terminal"
   | "shortcuts"
+  | "security"
+  | "sync"
   | "ai"
   | "diagnostics"
   | "audit"
@@ -367,30 +369,40 @@ export function serializeAiProfilesStore(store: AiProfilesStoreData): string {
 export interface ShortcutActionSpec {
   id: string;
   titleKey: string;
-  defaultSuffix: string;
+  macSuffix: string;
+  winSuffix: string;
 }
 
 export const SHORTCUT_ACTION_SPECS: ShortcutActionSpec[] = [
-  { id: "quickConnect", titleKey: "wb.quickConnectFull", defaultSuffix: "Shift+K" },
-  { id: "newLocal", titleKey: "wb.newLocalTerminal", defaultSuffix: "T" },
-  { id: "newConnection", titleKey: "wb.newConnection", defaultSuffix: "Shift+N" },
-  { id: "preferences", titleKey: "wb.preferences", defaultSuffix: "," },
-  { id: "closeTab", titleKey: "关闭当前标签", defaultSuffix: "W" },
-  { id: "toggleSplit", titleKey: "wb.splitHorizontal", defaultSuffix: "\\" },
-  { id: "splitGrid", titleKey: "wb.splitGrid", defaultSuffix: "Shift+D" },
-  { id: "focusPrevPane", titleKey: "聚焦上一分栏", defaultSuffix: "Alt+ArrowLeft" },
-  { id: "focusNextPane", titleKey: "聚焦下一分栏", defaultSuffix: "Alt+ArrowRight" },
-  { id: "toggleSidebar", titleKey: "wb.toggleSidebar", defaultSuffix: "B" },
-  { id: "toggleInspector", titleKey: "wb.toggleInspector", defaultSuffix: "I" },
+  { id: "quickConnect", titleKey: "wb.quickConnectFull", macSuffix: "Shift+K", winSuffix: "Shift+K" },
+  { id: "newLocal", titleKey: "wb.newLocalTerminal", macSuffix: "T", winSuffix: "Shift+T" },
+  { id: "newConnection", titleKey: "wb.newConnection", macSuffix: "Shift+N", winSuffix: "Shift+N" },
+  { id: "preferences", titleKey: "wb.preferences", macSuffix: ",", winSuffix: "," },
+  { id: "closeTab", titleKey: "关闭当前标签", macSuffix: "W", winSuffix: "Shift+W" },
+  { id: "toggleSplit", titleKey: "wb.splitHorizontal", macSuffix: "\\", winSuffix: "Shift+D" },
+  { id: "splitGrid", titleKey: "wb.splitGrid", macSuffix: "Shift+D", winSuffix: "Alt+D" },
+  { id: "focusPrevPane", titleKey: "聚焦上一分栏", macSuffix: "Alt+ArrowLeft", winSuffix: "Alt+ArrowLeft" },
+  { id: "focusNextPane", titleKey: "聚焦下一分栏", macSuffix: "Alt+ArrowRight", winSuffix: "Alt+ArrowRight" },
+  { id: "toggleSidebar", titleKey: "wb.toggleSidebar", macSuffix: "B", winSuffix: "Shift+B" },
+  { id: "toggleInspector", titleKey: "wb.toggleInspector", macSuffix: "I", winSuffix: "Shift+I" },
+  { id: "terminalFind", titleKey: "term.findShortcutTitle", macSuffix: "F", winSuffix: "Shift+F" },
 ];
 
 export function buildDefaultShortcuts(modLabel: string): Record<string, string> {
+  const isMac = modLabel === "⌘";
   const out: Record<string, string> = {};
   for (const item of SHORTCUT_ACTION_SPECS) {
-    out[item.id] = `${modLabel}${item.defaultSuffix}`;
+    out[item.id] = `${modLabel}${isMac ? item.macSuffix : item.winSuffix}`;
   }
   return out;
 }
+
+const LEGACY_WIN_UNSHIFTED: Record<string, string> = {
+  newLocal: "CTRL+T",
+  closeTab: "CTRL+W",
+  toggleSidebar: "CTRL+B",
+  toggleInspector: "CTRL+I",
+};
 
 export function parseShortcutsJson(
   raw: string | undefined,
@@ -401,7 +413,15 @@ export function parseShortcutsJson(
   try {
     const parsed = JSON.parse(raw) as Record<string, string>;
     if (parsed && typeof parsed === "object") {
-      return { ...defaults, ...parsed };
+      const merged = { ...defaults, ...parsed };
+      if (modLabel !== "⌘") {
+        for (const [k, legacyCombo] of Object.entries(LEGACY_WIN_UNSHIFTED)) {
+          if ((merged[k] || "").trim().toUpperCase() === legacyCombo) {
+            merged[k] = defaults[k];
+          }
+        }
+      }
+      return merged;
     }
   } catch {
     // ignore malformed JSON

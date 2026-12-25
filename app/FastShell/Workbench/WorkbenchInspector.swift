@@ -224,20 +224,52 @@ extension WorkbenchView {
                     if tab.shellOpened { Text("终端中的输出仍可查看。").foregroundStyle(muted) }
                 }.fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 6) {
-                if tab.previousTerminal != nil {
-                    WorkbenchAction("上次输出", compact: true) { previousOutput = tab }
-                }
-                if tab.profile != nil, tab.phase == .active {
-                    WorkbenchAction("复制 tmux 附着命令", compact: true) {
-                        let pasteboard = NSPasteboard.general
-                        pasteboard.clearContents()
-                        if pasteboard.setString("tmux attach-session", forType: .string) {
-                            toasts.show(.copied(localized("已复制 tmux 附着命令")))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    sessionActionButtons(tab)
+                }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        if tab.previousTerminal != nil {
+                            WorkbenchAction("上次输出", compact: true) { previousOutput = tab }
                         }
-                    }.help("粘贴到远端 Shell 后可附着已有 tmux 会话。FastShell 不会代你执行。")
+                        if tab.profile != nil, tab.phase == .active {
+                            WorkbenchAction("部署公钥 / 密钥库…", compact: true) {
+                                keyVaultDeploySessionID = tab.id
+                                showingKeyVault = true
+                            }
+                        }
+                    }
+                    if tab.profile != nil, tab.phase == .active {
+                        WorkbenchAction("复制 tmux 附着命令", compact: true) {
+                            copyTmuxAttachCommand()
+                        }.help("粘贴到远端 Shell 后可附着已有 tmux 会话。FastShell 不会代你执行。")
+                    }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func sessionActionButtons(_ tab: SessionTab) -> some View {
+        if tab.previousTerminal != nil {
+            WorkbenchAction("上次输出", compact: true) { previousOutput = tab }
+        }
+        if tab.profile != nil, tab.phase == .active {
+            WorkbenchAction("部署公钥 / 密钥库…", compact: true) {
+                keyVaultDeploySessionID = tab.id
+                showingKeyVault = true
+            }
+            WorkbenchAction("复制 tmux 附着命令", compact: true) {
+                copyTmuxAttachCommand()
+            }.help("粘贴到远端 Shell 后可附着已有 tmux 会话。FastShell 不会代你执行。")
+        }
+    }
+
+    private func copyTmuxAttachCommand() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        if pasteboard.setString("tmux attach-session", forType: .string) {
+            toasts.show(.copied(localized("已复制 tmux 附着命令")))
         }
     }
 

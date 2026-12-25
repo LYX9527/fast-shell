@@ -31,13 +31,25 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
 }
 
 @MainActor struct RedisWorkbench: View {
+    enum PageTab: String, CaseIterable {
+        case keys
+        case pubsub
+        case slowlog
+    }
+
     @Environment(\.locale) private var locale
+    @EnvironmentObject private var workspace: WorkspaceModel
 
     private func localized(_ resource: LocalizedStringResource) -> String {
         WorkbenchLocalization.string(resource, locale: locale)
     }
 
     let session: RedisWorkbenchSession
+    @StateObject private var pubSubController = RedisPubSubController()
+    @State private var activePageTab: PageTab = .keys
+    @State private var useTreeMode = true
+    @State private var decompressPreview = true
+    @State private var msgpackPreview = true
     @State private var pattern = ""
     @State private var patternMode = RedisInputMode.utf8
     @State private var databaseInput = ""
@@ -46,15 +58,19 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
     @State private var showConsole = false
     @State private var commandLine = ""
     @State private var pendingCommand: ConsoleRequest?
+    @State private var prefixAction: RedisPrefixBatchAction?
 
-    private struct ConsoleRequest {
+    private struct ConsoleRequest: Identifiable {
+        let id = UUID()
         let command: RedisConsoleCommand
         let context: UUID
         let destination: String
+        var prodHazard: String? = nil
     }
     @State private var entryIndex: Int?
     @State private var streamFieldIndex = 0
     @State private var entryBase64 = false
+    @State private var entryFormatJSON = true
     @State private var showField = false
     @State private var contentOffset = 0
     @State private var edit: RedisEditContext?
@@ -70,9 +86,13 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
                     if let message = session.message { Text(verbatim: message).foregroundStyle(PanelPalette.good) }
                     if session.ready {
                         databaseToolbar
-                        if geometry.size.width >= 720 {
+                        if activePageTab == .pubsub {
+                            RedisPubSubSection(session: session, controller: pubSubController)
+                        } else if activePageTab == .slowlog {
+                            RedisSlowlogSection(session: session)
+                        } else if geometry.size.width >= 720 {
                             HStack(alignment: .top, spacing: 12) {
-                                browser.frame(width: min(340, geometry.size.width * 0.39))
+                                browser.frame(width: min(360, geometry.size.width * 0.40))
                                 inspector.frame(maxWidth: .infinity)
                             }
                         } else {
@@ -101,6 +121,12 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
             databaseInput = ""; showDatabaseInput = false
         }
         .onChange(of: session.inspectionRevision) { _, _ in entryIndex = nil; resetViewer() }
+        .onChange(of: session.externalPatternRevision) { _, _ in
+            if let ext = session.externalPatternText {
+                patternMode = .utf8
+                pattern = ext
+            }
+        }
         .onChange(of: streamFieldIndex) { _, _ in contentOffset = 0 }
         .onChange(of: showField) { _, _ in contentOffset = 0 }
         .sheet(item: $edit) { edit in
@@ -109,15 +135,22 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
                 Task { await session.apply(mutation, in: edit.context, revision: edit.revision) }
             }
         }
-        .alert("执行 Redis 写入？", isPresented: Binding(get: { pendingCommand != nil }, set: { if !$0 { pendingCommand = nil } }),
-               presenting: pendingCommand) { request in
-            Button("取消", role: .cancel) {}
-            Button("执行写入", role: .destructive) {
-                pendingCommand = nil
-                Task { await session.run(request.command, in: request.context, confirmed: true) }
-            }
-        } message: { request in
-            Text(verbatim: localized("目标：\(request.destination)\n命令：\(RedisDisplay.text(Data(request.command.source.utf8), limit: 500, multiline: true))\n此命令会更改数据，执行后不会自动撤销或重试。"))
+        .sheet(item: $prefixAction) { action in
+            RedisPrefixActionSheet(action: action, session: session)
+        }
+        .sheet(item: $pendingCommand) { request in
+            WorkbenchConfirmSheet(
+                title: localized("执行 Redis 写入？"),
+                message: localized("目标：\(request.destination)\n命令：\(RedisDisplay.text(Data(request.command.source.utf8), limit: 500, multiline: true))\n\(request.prodHazard.map { "⚠️ " + $0 + "\n" } ?? "")此命令会更改数据，执行后不会自动撤销或重试。"),
+                confirmTitle: localized("执行写入"),
+                destructive: true,
+                onConfirm: {
+                    let req = request
+                    pendingCommand = nil
+                    Task { await session.run(req.command, in: req.context, confirmed: true) }
+                },
+                onCancel: { pendingCommand = nil }
+            )
         }
     }
 
@@ -125,16 +158,38 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 heading(localized("数据库"))
-                WorkbenchDropdown(localized("当前 Redis 数据库"), selection: Binding(get: { session.database }, set: { switchDatabase($0) }),
-                                  choices: session.databaseIDs.map { ($0, databaseCaption($0)) })
-                    .frame(minWidth: 110, idealWidth: 158, maxWidth: 170)
-                    .disabled(session.busy)
-                WorkbenchAction(showDatabaseInput ? "收起" : "按编号选择", compact: true) { showDatabaseInput.toggle() }
-                    .disabled(session.busy).fixedSize()
+                if session.isClusterMode {
+                    Text("Cluster 固定 DB 0")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(PanelPalette.muted)
+                        .padding(.horizontal, 9)
+                        .frame(height: 28)
+                        .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(PanelPalette.track) }
+                        .help(localized("Redis Cluster 模式仅支持 DB 0，不可切换 SELECT 数据库"))
+                } else {
+                    WorkbenchDropdown(localized("当前 Redis 数据库"), selection: Binding(get: { session.database }, set: { switchDatabase($0) }),
+                                      choices: session.databaseIDs.map { ($0, databaseCaption($0)) })
+                        .frame(minWidth: 110, idealWidth: 158, maxWidth: 170)
+                        .disabled(session.busy)
+                    WorkbenchAction(showDatabaseInput ? "收起" : "按编号选择", compact: true) { showDatabaseInput.toggle() }
+                        .disabled(session.busy).fixedSize()
+                }
+                Divider().frame(height: 16)
+                pageTabChip("键空间", tab: .keys)
+                pageTabChip("Pub/Sub 订阅", tab: .pubsub)
+                pageTabChip("Slowlog 慢日志", tab: .slowlog)
                 Spacer(minLength: 0)
+                if session.isClusterMode || (session.profile?.redis?.topology != nil && session.profile?.redis?.topology != .standalone) {
+                    Text(session.isClusterMode || session.profile?.redis?.topology == .cluster ? "Cluster 多分片路由" : "Sentinel 主节点")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(PanelPalette.accent)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(PanelPalette.selected, in: Capsule())
+                }
                 if session.busy { ProgressView().controlSize(.small).accessibilityLabel("正在等待 Redis") }
             }
-            if showDatabaseInput {
+            if showDatabaseInput && !session.isClusterMode {
                 HStack {
                     WorkbenchField(label: localized("Redis 数据库编号"), text: $databaseInput, placeholder: localized("数据库编号，例如 2"),
                                    onSubmit: selectEnteredDatabase)
@@ -170,37 +225,71 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
         Task { await session.selectDatabase(id) }
     }
 
+    private func pageTabChip(_ title: LocalizedStringResource, tab: PageTab) -> some View {
+        Button { activePageTab = tab } label: {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+        }
+        .buttonStyle(WorkbenchButton(
+            ink: activePageTab == tab ? PanelPalette.accent : PanelPalette.muted,
+            fill: activePageTab == tab ? PanelPalette.selected : PanelPalette.listing
+        ))
+    }
+
     private var browser: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
+        let displayedKeys = session.accumulatedKeys.isEmpty ? (session.page?.items ?? []) : session.accumulatedKeys
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
                 heading(localized("键浏览"))
                 Spacer()
+                Button { useTreeMode.toggle() } label: {
+                    Label(useTreeMode ? "树形 (: /)" : "平铺列表", systemImage: useTreeMode ? "list.bullet.indent" : "list.bullet")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .padding(.horizontal, 7).frame(height: 22)
+                }
+                .buttonStyle(WorkbenchButton(ink: PanelPalette.accent, fill: PanelPalette.selected))
                 WorkbenchAction("新建键", compact: true) { begin(.create) }.disabled(session.busy)
             }
             HStack {
                 WorkbenchField(label: localized("键名或 MATCH 模式"), text: $pattern, placeholder: localized("键名或 MATCH 模式（如 cache:*）"),
-                               onSubmit: { startScan(next: false) })
+                               onSubmit: { startScan(next: false, append: false) })
                 WorkbenchDropdown(localized("键编码"), selection: $patternMode, choices: RedisInputMode.allCases.map { ($0, localized($0.title)) })
                     .frame(width: 94)
             }
-            HStack {
-                WorkbenchAction("开始扫描", primary: true, compact: true) { startScan(next: false) }
+            HStack(spacing: 6) {
+                WorkbenchAction("开始扫描", primary: true, compact: true) { startScan(next: false, append: false) }
                 WorkbenchAction("读取确切键", compact: true) { openExactKey() }
                 if session.page?.next != nil {
-                    WorkbenchAction("下一批", compact: true) { startScan(next: true) }
+                    WorkbenchAction("加载更多（追加）", compact: true) { startScan(next: true, append: true) }
+                        .disabled((try? scanFilter()) != session.scanPattern)
+                    WorkbenchAction("下一批（替换）", compact: true) { startScan(next: true, append: false) }
                         .disabled((try? scanFilter()) != session.scanPattern)
                 }
             }.disabled(session.busy)
             if let page = session.page {
-                Text(page.next == nil ? "\(page.items.count) 个键 · 游标归零" : "\(page.items.count) 个键 · 游标 \(page.next?.position ?? 0)")
+                Text(page.next == nil ? "已加载 \(displayedKeys.count) 个键 · 游标归零" : "已加载 \(displayedKeys.count) 个键 · 游标 \(page.next?.position ?? 0)")
                     .font(.system(size: 11, design: .monospaced)).foregroundStyle(PanelPalette.muted)
-                if page.items.isEmpty {
-                    Text(page.next == nil ? "本批没有匹配键。" : "本批为空；可继续下一批。")
+                if displayedKeys.isEmpty {
+                    Text(page.next == nil ? "本批没有匹配键。" : "本批为空；可点击加载更多继续扫描。")
                         .foregroundStyle(PanelPalette.muted)
+                } else if useTreeMode {
+                    RedisNamespaceTreeView(
+                        keys: displayedKeys,
+                        selectedKey: session.selectedKey,
+                        disabled: session.busy,
+                        onSelectKey: { key in Task { await session.inspect(key) } },
+                        onPrefixAction: { action in prefixAction = action },
+                        smartEntityActions: { raw in
+                            workspace.crossPaneEntityActions(rawText: raw, sourceKind: .redis, locale: locale)
+                        }
+                    )
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 1) {
-                            ForEach(page.items, id: \.self) { key in
+                            ForEach(displayedKeys, id: \.self) { key in
+                                let keyText = String(data: key, encoding: .utf8) ?? key.base64EncodedString()
                                 Button { Task { await session.inspect(key) } } label: {
                                     Text(verbatim: RedisDisplay.text(key, limit: 96))
                                         .font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
@@ -210,13 +299,16 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
                                 .buttonStyle(WorkbenchButton(ink: PanelPalette.ink,
                                                               fill: session.selectedKey == key ? PanelPalette.selected : .clear))
                                 .accessibilityAddTraits(session.selectedKey == key ? .isSelected : [])
+                                .workbenchContextMenu(keyText) {
+                                    workspace.crossPaneEntityActions(rawText: keyText, sourceKind: .redis, locale: locale)
+                                }
                             }
                         }.padding(4)
-                    }.frame(height: min(262, CGFloat(page.items.count) * 26 + 8))
+                    }.frame(height: min(262, CGFloat(displayedKeys.count) * 26 + 8))
                         .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
                         .disabled(session.busy)
                 }
-                Text("扫描不是快照；不同批次可能重复或漏掉正在变化的键。")
+                Text("扫描不是快照；点击「加载更多（追加）」可持续向树形命名空间追加后续批次的键。")
                     .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
             } else {
                 Text("按批扫描，或输入确切键名直接读取（留空可读取空键名）。")
@@ -273,27 +365,53 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
                 if value.next != nil || value.nextStreamID != nil {
                     WorkbenchAction("下一批值", compact: true) { Task { await session.inspect(key, next: true) } }
                 }
-                Menu("管理键…") {
+                WorkbenchMenuButton(label: localized("管理键…"), items: {
+                    var items: [WorkbenchPopupItem] = []
                     if let type {
-                        Button(localized("\(localized(RedisEditAction.put.title(for: type)))…")) { begin(.put) }
+                        items.append(WorkbenchPopupItem(localized("\(localized(RedisEditAction.put.title(for: type)))…"), icon: "plus") { begin(.put) })
                     }
                     if type == .list {
-                        Button("替换所选位置…") { begin(.replaceListItem) }.disabled(selected?.index == nil)
-                        Button("移除末项…", role: .destructive) { begin(.pop) }
+                        items.append(WorkbenchPopupItem(localized("替换所选位置…"), icon: "pencil", enabled: selected?.index != nil) { begin(.replaceListItem) })
+                        items.append(WorkbenchPopupItem(localized("移除末项…"), icon: "minus.circle", destructive: true) { begin(.pop) })
                     }
                     if type == .hash || type == .set || type == .zset || type == .stream {
-                        Button("移除所选条目…", role: .destructive) { begin(.removeEntry) }.disabled(selected == nil)
+                        items.append(WorkbenchPopupItem(localized("移除所选条目…"), icon: "minus.circle", enabled: selected != nil, destructive: true) { begin(.removeEntry) })
                     }
-                    Divider()
-                    Button("重命名…") { begin(.rename) }
-                    Button("设置有效期…") { begin(.expire) }
-                    if value.ttl >= 0 { Button("移除有效期…") { begin(.persist) } }
-                    Button("删除键…", role: .destructive) { begin(.delete) }
-                }.fixedSize()
+                    items.append(WorkbenchPopupItem(localized("重命名…"), icon: "character.cursor.ibeam", separator: !items.isEmpty) { begin(.rename) })
+                    items.append(WorkbenchPopupItem(localized("设置有效期…"), icon: "timer") { begin(.expire) })
+                    if value.ttl >= 0 {
+                        items.append(WorkbenchPopupItem(localized("移除有效期…"), icon: "infinity") { begin(.persist) })
+                    }
+                    items.append(WorkbenchPopupItem(localized("删除键…"), icon: "trash", destructive: true) { begin(.delete) })
+                    return items
+                }) {
+                    HStack(spacing: 5) {
+                        Text("管理键…").font(.system(size: 11, weight: .medium))
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(PanelPalette.accent)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 23)
+                    .background(PanelPalette.action, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(PanelPalette.muted.opacity(0.25)).allowsHitTesting(false) }
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
             }.disabled(session.busy)
+            if type == .stream {
+                RedisStreamGroupsView(
+                    groups: session.streamGroups,
+                    loading: session.streamGroupsLoading,
+                    onRefresh: { Task { await session.refreshStreamConsumerGroups() } }
+                )
+            }
             if type == nil {
-                Text("此类型仅显示元数据；不能查看或修改其内容。")
-                    .foregroundStyle(PanelPalette.muted)
+                if value.type == "ReJSON-RL", let entry = value.entries.first {
+                    byteViewer(entry.value, total: value.size, offset: 0)
+                } else {
+                    Text("此类型仅显示元数据；不能查看或修改其内容。")
+                        .foregroundStyle(PanelPalette.muted)
+                }
             } else if type == .string, let entry = value.entries.first {
                 byteViewer(entry.value, total: value.size, offset: entry.index ?? 0)
             } else if value.entries.isEmpty {
@@ -352,36 +470,87 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
 
     @ViewBuilder private func fieldViewer(_ entry: RedisEntry) -> some View {
         if let field = entry.field {
-            Toggle("查看字段名（关闭则查看值）", isOn: $showField).toggleStyle(.checkbox)
+            WorkbenchTogglePill("查看字段名（关闭则查看值）", isOn: $showField)
             byteViewer(showField ? field : entry.value)
         } else { byteViewer(entry.value) }
     }
 
     private func byteViewer(_ bytes: Data, total: Int64? = nil, offset: UInt64 = 0) -> some View {
-        let start = min(contentOffset, bytes.count)
-        let page = Data(bytes.dropFirst(start).prefix(RedisLimits.stringPreview))
-        let length = total ?? Int64(bytes.count)
-        let label = length > page.count
-            ? localized("偏移 \(offset + UInt64(start))，本批 \(page.count) / \(length) 字节") : localized("\(page.count) 字节")
+        let isCompletePayload = offset == 0 && (total == nil || total == Int64(bytes.count)) && bytes.count <= 512 * 1024
+        let decompressed = isCompletePayload ? RedisCompressionPreview.tryDecompress(bytes) : nil
+        let effectiveBytes = (!entryBase64 && decompressPreview && decompressed != nil) ? decompressed!.data : bytes
+        let decodedMsgPackJSON: String? = (!entryBase64 && isCompletePayload)
+            ? RedisMsgPackPreview.tryDecodeToPrettyJSON(effectiveBytes)
+            : nil
+        let showingMsgPack = msgpackPreview && decodedMsgPackJSON != nil && !entryBase64
+        let start = min(contentOffset, effectiveBytes.count)
+        let page = Data(effectiveBytes.dropFirst(start).prefix(RedisLimits.stringPreview))
+        let length = (decompressed != nil && decompressPreview && !entryBase64) ? Int64(effectiveBytes.count) : (total ?? Int64(bytes.count))
+        let formattedJSON: String? = (!entryBase64 && isCompletePayload && !showingMsgPack)
+            ? String(data: effectiveBytes, encoding: .utf8).flatMap { try? APIJSONFormatting.pretty($0) }
+            : nil
+        let showingJSON = (entryFormatJSON && formattedJSON != nil && !entryBase64) || showingMsgPack
+        let activeFormattedText = showingMsgPack ? decodedMsgPackJSON : formattedJSON
+        let compNote = (decompressed != nil && decompressPreview && !entryBase64)
+            ? " · \(decompressed!.format) 解压 (\(bytes.count) B → \(effectiveBytes.count) B)"
+            : ""
+        let formatBadge = showingMsgPack ? " · MsgPack → JSON" : (showingJSON ? " · JSON" : "")
+        let label = showingJSON
+            ? localized("\(bytes.count) 字节\(compNote)\(formatBadge)")
+            : (length > page.count
+                ? localized("偏移 \(offset + UInt64(start))，本批 \(page.count) / \(length) 字节\(compNote)")
+                : localized("\(page.count) 字节\(compNote)"))
+        let renderedText: String = if entryBase64 {
+            Data(bytes.prefix(RedisLimits.stringPreview)).base64EncodedString()
+        } else if let activeFormattedText, showingJSON {
+            activeFormattedText
+        } else {
+            RedisDisplay.text(page, limit: page.count, multiline: true)
+        }
+        let viewerHeight: CGFloat = if showingJSON, let activeFormattedText {
+            min(220, max(72, CGFloat(activeFormattedText.split(separator: "\n", omittingEmptySubsequences: false).count) * 16 + 14))
+        } else {
+            page.count > 180 ? 128 : 54
+        }
         return VStack(alignment: .leading, spacing: 5) {
-            HStack {
+            HStack(spacing: 6) {
                 Text(verbatim: label)
                 Spacer()
-                Toggle("Base64", isOn: $entryBase64).toggleStyle(.checkbox)
+                if let decompressed {
+                    WorkbenchTogglePill(verbatim: "\(decompressed.format) 自动解压", isOn: $decompressPreview)
+                        .disabled(entryBase64)
+                }
+                if decodedMsgPackJSON != nil {
+                    WorkbenchTogglePill("MsgPack 解码", isOn: $msgpackPreview)
+                        .disabled(entryBase64)
+                }
+                WorkbenchTogglePill("JSON 格式化", isOn: $entryFormatJSON)
+                    .disabled(entryBase64 || formattedJSON == nil)
+                WorkbenchTogglePill("Base64", isOn: $entryBase64)
             }.foregroundStyle(PanelPalette.muted)
-            if bytes.count > RedisLimits.stringPreview {
+            if !showingJSON && effectiveBytes.count > RedisLimits.stringPreview {
                 HStack {
                     WorkbenchAction("上一段", compact: true) { contentOffset = max(0, start - RedisLimits.stringPreview) }
                         .disabled(start == 0)
                     WorkbenchAction("下一段", compact: true) { contentOffset = start + page.count }
-                        .disabled(start + page.count >= bytes.count)
+                        .disabled(start + page.count >= effectiveBytes.count)
                 }
             }
             ScrollView {
-                Text(verbatim: entryBase64 ? page.base64EncodedString() : RedisDisplay.text(page, limit: page.count))
+                Text(verbatim: renderedText)
                     .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(6)
-            }.frame(height: page.count > 180 ? 114 : 43)
+                    .workbenchContextMenu(localized("Redis 值操作")) {
+                        var items: [WorkbenchPopupItem] = [
+                            WorkbenchPopupItem(localized("复制当前展示内容"), icon: "doc.on.doc") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(renderedText, forType: .string)
+                            }
+                        ]
+                        items.append(contentsOf: workspace.crossPaneEntityActions(rawText: renderedText, sourceKind: .redis, locale: locale))
+                        return items
+                    }
+            }.frame(height: viewerHeight)
         }
     }
 
@@ -460,12 +629,22 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
     private var consolePanel: some View {
         DisclosureGroup("命令控制台", isExpanded: $showConsole) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    WorkbenchField(label: localized("Redis 命令"), text: $commandLine, placeholder: localized("例如 GET \"demo key\""),
-                                   onSubmit: runConsoleCommand)
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "terminal")
+                            .font(.system(size: 11))
+                            .foregroundStyle(PanelPalette.muted)
+                        RedisHistoryCommandField(
+                            text: $commandLine,
+                            placeholder: localized("例如 GET \"demo key\" / XINFO GROUPS mystream / JSON.GET doc:1（支持 ↑ / ↓ 历史记录）"),
+                            history: session.commandHistory,
+                            onSubmit: runConsoleCommand
+                        )
+                    }
+                    .modifier(WorkbenchControlChrome(focused: false))
                     WorkbenchAction("运行", compact: true, action: runConsoleCommand).fixedSize()
                 }.disabled(session.busy)
-                Text("在 DB \(session.database) 执行一条数据或诊断命令。带空格的参数用双引号；写入需确认。")
+                Text("在 DB \(session.database) 执行一条数据或诊断命令（↑/↓ 切换历史记录）。带空格的参数用双引号；写入需确认。")
                     .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                 if let output = session.consoleOutput {
                     ScrollView([.vertical, .horizontal]) {
@@ -483,9 +662,15 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
         do {
             let command = try RedisConsoleCommand(commandLine)
             let context = session.context
-            if command.writesData {
-                pendingCommand = .init(command: command, context: context,
-                                       destination: "\(profile.name) (\(profile.endpoint)) / DB \(session.database)")
+            let tier = EnvironmentContextStore.shared.effectiveTier(connectionID: profile.id, groupID: profile.groupID)
+            let hazard = (tier == .prod) ? ProductionSafetyGuard.classifyRedisCommand(command.tokens, locale: locale) : nil
+            if command.writesData || hazard != nil {
+                pendingCommand = .init(
+                    command: command,
+                    context: context,
+                    destination: "\(profile.name) (\(profile.endpoint)) / DB \(session.database)",
+                    prodHazard: hazard
+                )
             } else {
                 Task { await session.run(command, in: context) }
             }
@@ -503,10 +688,10 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
 
     private func scanFilter() throws -> Data? { pattern.isEmpty ? nil : try patternMode.decode(pattern) }
 
-    private func startScan(next: Bool) {
+    private func startScan(next: Bool, append: Bool = false) {
         do {
             let filter = try scanFilter()
-            Task { await session.scan(filter, next: next) }
+            Task { await session.scan(filter, next: next, append: append) }
         } catch { session.inputError(error) }
     }
 
@@ -608,8 +793,7 @@ private struct RedisEditSheet: View {
                 HStack {
                     Spacer()
                     WorkbenchAction("返回编辑") { self.pending = nil }
-                    Button("确认\(title)", role: target.action.destructive ? .destructive : nil) { execute(pending) }
-                        .keyboardShortcut(nil)
+                    WorkbenchAction(verbatim: "确认\(title)", primary: !target.action.destructive, destructive: target.action.destructive) { execute(pending) }
                 }
             } else {
                 editor
@@ -629,13 +813,25 @@ private struct RedisEditSheet: View {
             Text("目标键：\(RedisDisplay.text(key, limit: 128))").textSelection(.enabled)
         }
         if target.action == .create || target.action == .put || target.action == .replaceListItem || target.action == .rename {
-            Picker("输入编码", selection: $mode) {
-                ForEach(RedisInputMode.allCases) { Text(verbatim: localized($0.title)).tag($0) }
-            }.fixedSize()
+            HStack(spacing: 8) {
+                Text("输入编码").foregroundStyle(PanelPalette.muted)
+                WorkbenchSegmentedTabs(
+                    selection: $mode,
+                    items: RedisInputMode.allCases.map { ($0, localized($0.title)) },
+                    expand: false
+                )
+            }
         }
         if target.action == .create {
             WorkbenchField(label: localized("键名"), text: $keyText, placeholder: localized("键名（可为空）"))
-            Picker("键类型", selection: $type) { ForEach(RedisKeyType.allCases) { Text($0.rawValue).tag($0) } }.fixedSize()
+            HStack(spacing: 8) {
+                Text("键类型").foregroundStyle(PanelPalette.muted)
+                WorkbenchDropdown(
+                    localized("键类型"),
+                    selection: $type,
+                    choices: RedisKeyType.allCases.map { ($0, $0.rawValue) }
+                ).frame(width: 140)
+            }
         }
         switch target.action {
         case .create, .put, .replaceListItem:

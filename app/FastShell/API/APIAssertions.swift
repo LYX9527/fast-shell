@@ -206,6 +206,7 @@ struct APIRulesEditor: View {
     @APIViewLocalization private var localized
     @Binding var assertions: [APIAssertion]
     @Binding var extractions: [APIExtraction]
+    @Binding var crossStackAssertions: [APICrossStackAssertion]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -223,6 +224,7 @@ struct APIRulesEditor: View {
                     .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            APICrossStackRulesSection(rules: $crossStackAssertions)
         }
     }
 

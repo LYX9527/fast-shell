@@ -56,7 +56,7 @@ func (e Engine) SupportsGridWrites() bool {
 }
 
 func (e Engine) ApproximateDDL() bool {
-	return e == EnginePostgres || e == EngineKingbase || e == EngineSQLServer
+	return false
 }
 
 func (e Engine) IdentifierQuote() string {
@@ -202,4 +202,63 @@ func FormatEndpoint(host string, port uint16) string {
 		return fmt.Sprintf("[%s]:%d", host, port)
 	}
 	return fmt.Sprintf("%s:%d", host, port)
+}
+
+// ResolveTableObject constructs an ObjectRef from (schema, table) according to the active engine's catalog/schema conventions.
+func ResolveTableObject(session *Session, schema, table string) ObjectRef {
+	schema = strings.TrimSpace(schema)
+	table = strings.TrimSpace(table)
+	switch session.Engine {
+	case EngineMySQL, EngineMariaDB:
+		cat := schema
+		if cat == "" {
+			cat = session.Database()
+		}
+		return ObjectRef{
+			Catalog: cat,
+			Schema:  "",
+			Name:    table,
+			Type:    "BASE TABLE",
+		}
+	case EngineSQLServer:
+		sch := schema
+		if sch == "" {
+			sch = "dbo"
+		}
+		return ObjectRef{
+			Catalog: session.Database(),
+			Schema:  sch,
+			Name:    table,
+			Type:    "BASE TABLE",
+		}
+	case EngineOracle, EngineDM:
+		sch := schema
+		if sch == "" {
+			sch = session.Database()
+			if sch == "" {
+				sch = session.ResolvedCatalog()
+			}
+		}
+		return ObjectRef{
+			Catalog: "",
+			Schema:  sch,
+			Name:    table,
+			Type:    "TABLE",
+		}
+	default:
+		sch := schema
+		if sch == "" {
+			sch = "public"
+		}
+		cat := session.Database()
+		if cat == "" {
+			cat = session.ResolvedCatalog()
+		}
+		return ObjectRef{
+			Catalog: cat,
+			Schema:  sch,
+			Name:    table,
+			Type:    "TABLE",
+		}
+	}
 }

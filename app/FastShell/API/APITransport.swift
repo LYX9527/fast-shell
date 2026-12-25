@@ -16,10 +16,19 @@ enum APITransport {
         /// Contains resolved credentials. Do not persist or log this request.
         let urlRequest: URLRequest
         let followsRedirects: Bool
+        var tunnelLocalPort: UInt16?
+        let insecureSkipTLSVerify: Bool
+        let customCAPEM: String?
 
-        fileprivate init(urlRequest: URLRequest, followsRedirects: Bool) {
+        fileprivate init(urlRequest: URLRequest, followsRedirects: Bool,
+                         tunnelLocalPort: UInt16? = nil,
+                         insecureSkipTLSVerify: Bool = false,
+                         customCAPEM: String? = nil) {
             self.urlRequest = urlRequest
             self.followsRedirects = followsRedirects
+            self.tunnelLocalPort = tunnelLocalPort
+            self.insecureSkipTLSVerify = insecureSkipTLSVerify
+            self.customCAPEM = customCAPEM
         }
     }
 
@@ -175,7 +184,12 @@ enum APITransport {
                 request.addValue(header.value, forHTTPHeaderField: header.name)
             }
         }
-        return PreparedRequest(urlRequest: request, followsRedirects: model.followsRedirects)
+        return PreparedRequest(
+            urlRequest: request,
+            followsRedirects: model.followsRedirects,
+            insecureSkipTLSVerify: model.insecureSkipTLSVerify,
+            customCAPEM: model.customCAPEM
+        )
     }
 
     static func send(_ model: APIRequest, environment: [String: String] = [:], authSecret: String? = nil,
@@ -189,8 +203,15 @@ enum APITransport {
         let connector = try WorkbenchConnectorCatalog.require(HTTPConnector.self)
         let session = try await connector.connect(cookieSession, credential: clientIdentity)
         do {
-            let response = try await session.performOperation(.init(urlRequest: prepared.urlRequest,
-                                                                     followsRedirects: prepared.followsRedirects))
+            let response = try await session.performOperation(
+                .init(
+                    urlRequest: prepared.urlRequest,
+                    followsRedirects: prepared.followsRedirects,
+                    tunnelLocalPort: prepared.tunnelLocalPort,
+                    insecureSkipTLSVerify: prepared.insecureSkipTLSVerify,
+                    customCAPEM: prepared.customCAPEM
+                )
+            )
             await session.close()
             return response
         } catch {
@@ -231,8 +252,32 @@ enum APITransport {
         return String(decoding: bytes, as: UTF8.self)
     }
 
+    static func expandTemplate(_ template: String, environment: [String: String], limit: Int = 65_536) throws -> String {
+        try expand(template, environment, limit: limit)
+    }
+
+    static func resolveDynamicVariable(_ name: String) -> String? {
+        switch name {
+        case "$timestamp":
+            return String(Int(Date().timeIntervalSince1970))
+        case "$isoTimestamp":
+            let fmt = ISO8601DateFormatter()
+            fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return fmt.string(from: Date())
+        case "$uuid", "$guid":
+            return UUID().uuidString.lowercased()
+        case "$randomInt":
+            return String(Int.random(in: 0...1000))
+        default:
+            return nil
+        }
+    }
+
     private static func expand(_ template: String, _ environment: [String: String], limit: Int) throws -> String {
-        try expand(template, limit: limit, lookup: { environment[$0] })
+        try expand(template, limit: limit, lookup: { key in
+            if let value = environment[key] { return value }
+            return resolveDynamicVariable(key)
+        })
     }
 
     private static func expand(_ template: String, limit: Int, lookup: (String) -> String?) throws -> String {

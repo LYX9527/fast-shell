@@ -19,10 +19,19 @@ pub(super) async fn run_shell(
     wake: &Wake,
     handle: Handle,
     initial: Size,
+    agent_forwarding: bool,
 ) -> Result<EventKind, Failure> {
     let mut channel = net(handle.channel_open_session(), Failure::SshShellRejected).await?;
     let mut early_output = Vec::new();
     request_pty(core, session, &mut channel, initial, &mut early_output).await?;
+    #[cfg(unix)]
+    let _agent_guard = if agent_forwarding {
+        try_enable_agent_forwarding(wake, &mut channel, &mut early_output).await?
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    let _ = agent_forwarding;
     net(channel.request_shell(true), Failure::SshShellRejected).await?;
     confirm_request(&mut channel, &mut early_output).await?;
     let handle = Arc::new(handle);
@@ -36,6 +45,62 @@ pub(super) async fn run_shell(
         result = write_input(core, session, wake, &write) => result,
         _ = tools::serve(core, session, wake, &handle) => Err(Failure::SshTransportLost),
     }
+}
+
+#[cfg(unix)]
+async fn try_enable_agent_forwarding<'a>(
+    wake: &'a Wake,
+    channel: &mut Channel<client::Msg>,
+    early_output: &mut Vec<u8>,
+) -> Result<Option<super::trust::AgentForwardGuard<'a>>, Failure> {
+    // SAFETY: geteuid has no arguments or memory preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let Ok(Ok(Some(socket))) = timeout(
+        NETWORK_LIMIT,
+        tokio::task::spawn_blocking(move || super::auth::trusted_agent_path(String::new(), uid)),
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    if net(channel.agent_forward(true), Failure::SshShellRejected)
+        .await
+        .is_err()
+    {
+        return Ok(None);
+    }
+    if confirm_optional_request(channel, early_output).await? {
+        Ok(Some(wake.agent_forward.enable(socket, uid)))
+    } else {
+        // Server declined auth-agent-req@openssh.com; cleanly no-op without failing shell startup.
+        Ok(None)
+    }
+}
+
+#[cfg(unix)]
+async fn confirm_optional_request(
+    channel: &mut Channel<client::Msg>,
+    early_output: &mut Vec<u8>,
+) -> Result<bool, Failure> {
+    const STARTUP_LIMIT: usize = 32 * 1024;
+    timeout(NETWORK_LIMIT, async {
+        loop {
+            match channel.wait().await {
+                Some(ChannelMsg::Success) => return Ok(true),
+                Some(ChannelMsg::Failure) => return Ok(false),
+                Some(ChannelMsg::WindowAdjusted { .. }) => {}
+                Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                    if data.len() > STARTUP_LIMIT - early_output.len() {
+                        return Err(Failure::SshShellRejected);
+                    }
+                    early_output.extend_from_slice(&data);
+                }
+                _ => return Err(Failure::SshShellRejected),
+            }
+        }
+    })
+    .await
+    .map_err(|_| Failure::SshShellRejected)?
 }
 
 pub(super) async fn request_pty(

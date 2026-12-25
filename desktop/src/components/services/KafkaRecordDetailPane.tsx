@@ -1,20 +1,27 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { CheckCircle2, Copy } from "lucide-react";
-import { Backend } from "../../api";
+import { CheckCircle2, Copy, Forward } from "lucide-react";
+import { Backend, base64ToUint8Array } from "../../api";
 import { useI18n } from "../../i18n";
 import type { PluginStatusItem } from "../../types";
 import {
   formatJsonLossless,
   SyntaxCodeEditor,
   WorkbenchDropdown,
+  WorkbenchFloatingContextMenu,
+  WorkbenchSegmented,
 } from "../WorkbenchChrome";
+import {
+  inferJsonFieldHintFromText,
+  SmartEntityLensFloatingItems,
+} from "../workbench/smartEntityLens";
 import {
   bytesToBase64,
   bytesToHex,
   type KafkaPayloadFormat,
   type KafkaRecordItem,
 } from "./ServicePageHeader";
+import { tryUnpackBinaryValue } from "./redisMsgpackAndPrefixTools";
 
 export interface FormattedKafkaPayload {
   resolvedFormat: Exclude<KafkaPayloadFormat, "auto">;
@@ -25,13 +32,26 @@ export interface FormattedKafkaPayload {
 
 export function formatKafkaField(
   raw: string | null | undefined,
-  format: KafkaPayloadFormat
+  format: KafkaPayloadFormat,
+  rawBase64?: string | null
 ): FormattedKafkaPayload | null {
-  if (raw === null || raw === undefined) return null;
-  const bytes = new TextEncoder().encode(raw);
+  if ((raw === null || raw === undefined) && !rawBase64) return null;
+  const textRaw = raw ?? "";
+  let bytes: Uint8Array;
+  if (rawBase64) {
+    try {
+      bytes = base64ToUint8Array(rawBase64);
+    } catch {
+      bytes = new TextEncoder().encode(textRaw);
+    }
+  } else {
+    bytes = new TextEncoder().encode(textRaw);
+  }
   const byteLength = bytes.length;
   const lossless =
-    format === "auto" || format === "JSON" ? formatJsonLossless(raw) : null;
+    textRaw && (format === "auto" || format === "JSON")
+      ? formatJsonLossless(textRaw)
+      : null;
 
   if (format === "auto" || format === "JSON") {
     if (lossless?.ok) {
@@ -44,7 +64,7 @@ export function formatKafkaField(
     }
     return {
       resolvedFormat: "UTF-8",
-      text: raw,
+      text: textRaw,
       byteLength,
       isJson: false,
     };
@@ -60,14 +80,14 @@ export function formatKafkaField(
   if (format === "Base64") {
     return {
       resolvedFormat: "Base64",
-      text: bytesToBase64(bytes),
+      text: rawBase64 ? rawBase64.trim() : bytesToBase64(bytes),
       byteLength,
       isJson: false,
     };
   }
   return {
     resolvedFormat: "UTF-8",
-    text: raw,
+    text: textRaw,
     byteLength,
     isJson: false,
   };
@@ -159,23 +179,96 @@ export const KafkaDisconnectedSetupCard: React.FC<{
 };
 
 export const KafkaRecordDetailPane: React.FC<{
+  tabId?: string;
   inspectedRecord: KafkaRecordItem | null;
+  onRequestReplay?: (record: KafkaRecordItem) => void;
   onClose: () => void;
   onStatusMessage: (msg: string) => void;
-}> = ({ inspectedRecord, onClose, onStatusMessage }) => {
+}> = ({ tabId, inspectedRecord, onRequestReplay, onClose, onStatusMessage }) => {
   const { t } = useI18n();
   const [keyFormat, setKeyFormat] = useState<KafkaPayloadFormat>("auto");
   const [valueFormat, setValueFormat] = useState<KafkaPayloadFormat>("auto");
+  const [showDecodedView, setShowDecodedView] = useState(true);
+  const [gzipUnpacked, setGzipUnpacked] = useState<{
+    format: string;
+    text: string;
+  } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    text: string;
+    fieldHint?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setGzipUnpacked(null);
+    if (!inspectedRecord?.valueBase64) return;
+    try {
+      const bytes = base64ToUint8Array(inspectedRecord.valueBase64);
+      void tryUnpackBinaryValue(bytes).then((res) => {
+        if (res) setGzipUnpacked(res);
+      });
+    } catch {
+      // ignore
+    }
+  }, [inspectedRecord?.valueBase64, inspectedRecord?.offset]);
+
+  const effectiveDecodedRaw =
+    inspectedRecord?.decodedJson || gzipUnpacked?.text || "";
+  const hasDecodedJson = Boolean(effectiveDecodedRaw.trim());
+
+  useEffect(() => {
+    setShowDecodedView(hasDecodedJson);
+  }, [hasDecodedJson, inspectedRecord?.offset, inspectedRecord?.partition]);
+
+  const decodedFormattedJson = useMemo(() => {
+    if (!effectiveDecodedRaw) return "";
+    const res = formatJsonLossless(effectiveDecodedRaw);
+    return res.ok ? res.formatted : effectiveDecodedRaw;
+  }, [effectiveDecodedRaw]);
 
   const keyFormatted = useMemo(
-    () => formatKafkaField(inspectedRecord?.key, keyFormat),
-    [inspectedRecord?.key, keyFormat]
+    () =>
+      formatKafkaField(
+        inspectedRecord?.key,
+        keyFormat,
+        inspectedRecord?.keyBase64
+      ),
+    [inspectedRecord?.key, inspectedRecord?.keyBase64, keyFormat]
   );
 
   const valueFormatted = useMemo(
-    () => formatKafkaField(inspectedRecord?.value, valueFormat),
-    [inspectedRecord?.value, valueFormat]
+    () =>
+      formatKafkaField(
+        inspectedRecord?.value,
+        valueFormat,
+        inspectedRecord?.valueBase64
+      ),
+    [inspectedRecord?.value, inspectedRecord?.valueBase64, valueFormat]
   );
+
+  const openPayloadContextMenu = (
+    e: React.MouseEvent<HTMLElement>,
+    rawBlock: string,
+    defaultHint: string
+  ) => {
+    const sel = window.getSelection()?.toString().trim() || "";
+    const fallback =
+      rawBlock.trim().length > 0 && rawBlock.trim().length <= 256
+        ? rawBlock.trim()
+        : "";
+    const chosen = sel || fallback;
+    if (!chosen) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({
+      x: e.clientX,
+      y: e.clientY,
+      text: chosen,
+      fieldHint:
+        inferJsonFieldHintFromText(rawBlock, chosen) || defaultHint,
+    });
+  };
 
   const formatChoices: { value: KafkaPayloadFormat; label: string }[] = [
     { value: "auto", label: t("自动") },
@@ -202,14 +295,32 @@ export const KafkaRecordDetailPane: React.FC<{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
+          gap: 6,
         }}
       >
         <strong style={{ fontSize: 13 }}>{t("消息详情")}</strong>
-        {inspectedRecord && (
-          <button className="fs-btn compact" onClick={onClose}>
-            {t("关闭详情")}
-          </button>
-        )}
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          {gzipUnpacked && (
+            <span className="fs-badge fs-badge-good">
+              {gzipUnpacked.format}
+            </span>
+          )}
+          {inspectedRecord && onRequestReplay && (
+            <button
+              type="button"
+              className="fs-btn fs-btn-primary compact"
+              onClick={() => onRequestReplay(inspectedRecord)}
+            >
+              <Forward size={11} />
+              <span>{t("kafka.dlqReplayBtn")}</span>
+            </button>
+          )}
+          {inspectedRecord && (
+            <button className="fs-btn compact" onClick={onClose}>
+              {t("关闭详情")}
+            </button>
+          )}
+        </div>
       </div>
 
       {inspectedRecord ? (
@@ -293,11 +404,25 @@ export const KafkaRecordDetailPane: React.FC<{
                   language="json"
                   minHeight={54}
                   maxHeight={142}
+                  onContextMenu={(e) =>
+                    openPayloadContextMenu(
+                      e,
+                      inspectedRecord.key || keyFormatted.text,
+                      "kafka_key"
+                    )
+                  }
                   value={keyFormatted.text}
                 />
               ) : (
                 <pre
                   className="fs-mono"
+                  onContextMenu={(e) =>
+                    openPayloadContextMenu(
+                      e,
+                      inspectedRecord.key || keyFormatted.text,
+                      "kafka_key"
+                    )
+                  }
                   style={{
                     margin: 0,
                     padding: 7,
@@ -316,7 +441,7 @@ export const KafkaRecordDetailPane: React.FC<{
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
               <strong>{t("值")}</strong>
               <span
                 className="fs-mono"
@@ -326,7 +451,19 @@ export const KafkaRecordDetailPane: React.FC<{
                   ? `${valueFormatted.byteLength} ${t("字节")}`
                   : "null"}
               </span>
-              {valueFormatted && valueFormat === "auto" && (
+              {hasDecodedJson && (
+                <span className="fs-badge fs-badge-good">
+                  {t(
+                    "kafka.decodedBadge",
+                    `${(inspectedRecord.schemaFormat || "SCHEMA").toUpperCase()}${
+                      inspectedRecord.schemaId != null
+                        ? ` #${inspectedRecord.schemaId}`
+                        : ""
+                    }`
+                  )}
+                </span>
+              )}
+              {valueFormatted && !hasDecodedJson && valueFormat === "auto" && (
                 <span
                   className="fs-mono"
                   style={{
@@ -341,30 +478,63 @@ export const KafkaRecordDetailPane: React.FC<{
                 </span>
               )}
               <div style={{ flex: 1 }} />
-              {valueFormatted && (
-                <>
-                  <WorkbenchDropdown
-                    ariaLabel={t("值的显示格式")}
-                    compact
-                    width={92}
-                    value={valueFormat}
-                    onChange={(v) => setValueFormat(v as KafkaPayloadFormat)}
-                    choices={formatChoices}
+              {hasDecodedJson && (
+                <div style={{ width: 196 }}>
+                  <WorkbenchSegmented
+                    value={showDecodedView ? "decoded" : "raw"}
+                    onChange={(v) => setShowDecodedView(v === "decoded")}
+                    options={[
+                      { value: "decoded", label: t("kafka.viewDecoded") },
+                      { value: "raw", label: t("kafka.viewRawWire") },
+                    ]}
                   />
-                  <button
-                    type="button"
-                    className="fs-btn compact"
-                    onClick={async () => {
-                      await writeText(valueFormatted.text);
-                      onStatusMessage(t("common.copied"));
-                    }}
-                  >
-                    <Copy size={11} /> {t("复制值")}
-                  </button>
-                </>
+                </div>
+              )}
+              {valueFormatted && (!hasDecodedJson || !showDecodedView) && (
+                <WorkbenchDropdown
+                  ariaLabel={t("值的显示格式")}
+                  compact
+                  width={92}
+                  value={valueFormat}
+                  onChange={(v) => setValueFormat(v as KafkaPayloadFormat)}
+                  choices={formatChoices}
+                />
+              )}
+              {(valueFormatted || hasDecodedJson) && (
+                <button
+                  type="button"
+                  className="fs-btn compact"
+                  onClick={async () => {
+                    const textToCopy =
+                      hasDecodedJson && showDecodedView
+                        ? decodedFormattedJson
+                        : valueFormatted?.text || "";
+                    await writeText(textToCopy);
+                    onStatusMessage(t("common.copied"));
+                  }}
+                >
+                  <Copy size={11} /> {t("复制值")}
+                </button>
               )}
             </div>
-            {valueFormatted ? (
+            {hasDecodedJson && showDecodedView ? (
+              <SyntaxCodeEditor
+                readOnly
+                enableFolding
+                kafkaJsonLiterals
+                language="json"
+                minHeight={110}
+                maxHeight={320}
+                onContextMenu={(e) =>
+                  openPayloadContextMenu(
+                    e,
+                    decodedFormattedJson,
+                    "kafka_value"
+                  )
+                }
+                value={decodedFormattedJson}
+              />
+            ) : valueFormatted ? (
               valueFormatted.isJson ? (
                 <SyntaxCodeEditor
                   readOnly
@@ -373,11 +543,25 @@ export const KafkaRecordDetailPane: React.FC<{
                   language="json"
                   minHeight={110}
                   maxHeight={320}
+                  onContextMenu={(e) =>
+                    openPayloadContextMenu(
+                      e,
+                      inspectedRecord.value || valueFormatted.text,
+                      "kafka_value"
+                    )
+                  }
                   value={valueFormatted.text}
                 />
               ) : (
                 <pre
                   className="fs-mono"
+                  onContextMenu={(e) =>
+                    openPayloadContextMenu(
+                      e,
+                      inspectedRecord.value || valueFormatted.text,
+                      "kafka_value"
+                    )
+                  }
                   style={{
                     margin: 0,
                     padding: 8,
@@ -399,7 +583,40 @@ export const KafkaRecordDetailPane: React.FC<{
             <strong style={{ display: "block", marginBottom: 4 }}>
               {t("消息头")}
             </strong>
-            {inspectedRecord.headers ? (
+            {Array.isArray(inspectedRecord.headers) ? (
+              inspectedRecord.headers.length === 0 ? (
+                <span style={{ color: "var(--fs-muted)" }}>
+                  {t("没有消息头。")}
+                </span>
+              ) : (
+                <table className="fs-grid-table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 150 }}>Key</th>
+                      <th>UTF-8 Value</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {inspectedRecord.headers.map((hdr, idx) => (
+                      <tr key={`${hdr.key}-${idx}`}>
+                        <td className="fs-mono" style={{ fontWeight: 600 }}>
+                          {hdr.key}
+                        </td>
+                        <td
+                          className="fs-mono"
+                          style={{
+                            wordBreak: "break-all",
+                            userSelect: "text",
+                          }}
+                        >
+                          {hdr.valueUtf8 || hdr.valueBase64 || ""}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )
+            ) : inspectedRecord.headers ? (
               <pre
                 className="fs-mono"
                 style={{
@@ -426,6 +643,32 @@ export const KafkaRecordDetailPane: React.FC<{
         <div style={{ color: "var(--fs-muted)" }}>
           {t("从消息列表选择一条记录，即可查看键、值和消息头。")}
         </div>
+      )}
+
+      {ctxMenu && (
+        <WorkbenchFloatingContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          onClose={() => setCtxMenu(null)}
+        >
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={async () => {
+              await writeText(ctxMenu.text);
+              onStatusMessage(t("common.copied"));
+              setCtxMenu(null);
+            }}
+          >
+            <span>{t("common.copy")}</span>
+          </button>
+          <SmartEntityLensFloatingItems
+            value={ctxMenu.text}
+            fieldHint={ctxMenu.fieldHint}
+            sourceTabId={tabId}
+            onAfterSelect={() => setCtxMenu(null)}
+          />
+        </WorkbenchFloatingContextMenu>
       )}
     </div>
   );

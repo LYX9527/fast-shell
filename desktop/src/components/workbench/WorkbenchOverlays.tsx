@@ -2,15 +2,25 @@ import React from "react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
+  ApiLibraryState,
+  ApiRequestModel,
+  CommandSnippet,
   ConnectionGroup,
   ConnectionProfile,
+  DbSavedQueryItem,
+  EnvTierKind,
+  PaneSlot,
   PluginStatusItem,
   SavedWorkspaceLayout,
+  SplitNode,
   TransferJobItem,
+  WorkbenchLayoutMode,
   WorkbenchSettings,
+  WorkbenchTopologyPreset,
   WorkspaceTab,
 } from "../../types";
 import { ConnectionModal } from "../ConnectionModal";
+import { SshKeyVaultModal } from "../terminal/SshKeyVaultModal";
 import {
   AboutFastShellModal,
   ConnectionGroupModal,
@@ -49,8 +59,13 @@ export interface WorkbenchOverlaysProps {
   onCloseWorkspacesModal: () => void;
   showMigrationModal: boolean;
   onCloseMigrationModal: () => void;
+  onOpenMigrationModal: () => void;
+  showSshKeyVault: boolean;
+  onCloseSshKeyVault: () => void;
+  onOpenSshKeyVault: () => void;
   preferencesSection: SettingsSectionId | null;
   onClosePreferences: () => void;
+  onOpenPreferencesSection: (sec: SettingsSectionId) => void;
   showAboutModal: boolean;
   onCloseAboutModal: () => void;
   confirmAlert: WorkbenchConfirmAlertState | null;
@@ -65,14 +80,30 @@ export interface WorkbenchOverlaysProps {
   onSetTransferJobs: React.Dispatch<React.SetStateAction<TransferJobItem[]>>;
   workspaces: SavedWorkspaceLayout[];
   onSetWorkspaces: React.Dispatch<React.SetStateAction<SavedWorkspaceLayout[]>>;
+  apiLibrary: ApiLibraryState;
+  snippets: CommandSnippet[];
   tabs: WorkspaceTab[];
-  layoutMode: "single" | "split" | "grid";
+  layoutMode: WorkbenchLayoutMode;
+  splitTree?: SplitNode;
+  colSplitRatio: number;
+  rowSplitRatio: number;
+  focusedPane: PaneSlot;
   onRestoreWorkspace: (ws: SavedWorkspaceLayout) => void;
   settings: WorkbenchSettings;
   onSetSettings: React.Dispatch<React.SetStateAction<WorkbenchSettings>>;
   onOpenLocalTerminal: () => void;
   onNewConnection: () => void;
   onOpenProfileTab: (profile: ConnectionProfile) => void;
+  onActivateTab: (tab: WorkspaceTab) => void;
+  onOpenApiRequestTab: (req: ApiRequestModel) => void;
+  onOpenSavedSqlQuery: (item: DbSavedQueryItem) => void;
+  onRunSnippetFromPalette: (snip: CommandSnippet) => void;
+  onToggleTheme: () => void;
+  onSwitchGlobalEnv?: (tier: EnvTierKind) => void;
+  onApplySplitPreset?: (preset: WorkbenchTopologyPreset) => void;
+  onOpenNetDiag?: () => void;
+  onOpenIncidentPinboard?: () => void;
+  onOpenFileSql?: () => void;
   onOpenPluginManagerTab: (cat: "database" | "messaging") => void;
   onCopySavedPassword: (profileId: string) => Promise<boolean>;
   onToast: (msg: string) => void;
@@ -91,8 +122,13 @@ export const WorkbenchOverlays: React.FC<WorkbenchOverlaysProps> = ({
   onCloseWorkspacesModal,
   showMigrationModal,
   onCloseMigrationModal,
+  onOpenMigrationModal,
+  showSshKeyVault,
+  onCloseSshKeyVault,
+  onOpenSshKeyVault,
   preferencesSection,
   onClosePreferences,
+  onOpenPreferencesSection,
   showAboutModal,
   onCloseAboutModal,
   confirmAlert,
@@ -107,14 +143,30 @@ export const WorkbenchOverlays: React.FC<WorkbenchOverlaysProps> = ({
   onSetTransferJobs,
   workspaces,
   onSetWorkspaces,
+  apiLibrary,
+  snippets,
   tabs,
   layoutMode,
+  splitTree,
+  colSplitRatio,
+  rowSplitRatio,
+  focusedPane,
   onRestoreWorkspace,
   settings,
   onSetSettings,
   onOpenLocalTerminal,
   onNewConnection,
   onOpenProfileTab,
+  onActivateTab,
+  onOpenApiRequestTab,
+  onOpenSavedSqlQuery,
+  onRunSnippetFromPalette,
+  onToggleTheme,
+  onSwitchGlobalEnv,
+  onApplySplitPreset,
+  onOpenNetDiag,
+  onOpenIncidentPinboard,
+  onOpenFileSql,
   onOpenPluginManagerTab,
   onCopySavedPassword,
   onToast,
@@ -129,6 +181,7 @@ export const WorkbenchOverlays: React.FC<WorkbenchOverlaysProps> = ({
           initialKind={connModalState.kind}
           groups={groups}
           sshProfiles={profiles.filter((p) => p.kind === "ssh")}
+          k8sProfiles={profiles.filter((p) => p.kind === "kubernetes")}
           plugins={plugins}
           onOpenPlugins={(cat) => onOpenPluginManagerTab(cat)}
           onPluginsChanged={onSetPlugins}
@@ -173,12 +226,38 @@ export const WorkbenchOverlays: React.FC<WorkbenchOverlaysProps> = ({
         <QuickConnectPalette
           profiles={profiles}
           groups={groups}
+          openTabs={tabs}
+          workspaces={workspaces}
+          apiLibrary={apiLibrary}
+          snippets={snippets}
           onClose={onCloseQuickPalette}
           onOpenLocal={onOpenLocalTerminal}
           onNewConnection={onNewConnection}
           onSelectProfile={onOpenProfileTab}
+          onActivateTab={onActivateTab}
+          onRestoreWorkspace={onRestoreWorkspace}
+          onOpenApiRequest={onOpenApiRequestTab}
+          onOpenSavedSqlQuery={onOpenSavedSqlQuery}
+          onRunSnippet={onRunSnippetFromPalette}
+          onOpenSshKeyVault={onOpenSshKeyVault}
+          onOpenMigrationCenter={onOpenMigrationModal}
+          onOpenCloudSyncSettings={() => onOpenPreferencesSection("sync")}
+          onToggleTheme={onToggleTheme}
+          onSwitchGlobalEnv={onSwitchGlobalEnv}
+          onApplySplitPreset={onApplySplitPreset}
+          onOpenNetDiag={onOpenNetDiag}
+          onOpenIncidentPinboard={onOpenIncidentPinboard}
+          onOpenFileSql={onOpenFileSql}
         />
       )}
+
+      <SshKeyVaultModal
+        open={showSshKeyVault}
+        profiles={profiles}
+        openTabs={tabs}
+        onClose={onCloseSshKeyVault}
+        onStatusMessage={onToast}
+      />
 
       {showTransferCenter && (
         <TransferCenterModal
@@ -209,7 +288,12 @@ export const WorkbenchOverlays: React.FC<WorkbenchOverlaysProps> = ({
           workspaces={workspaces}
           onSaveCurrent={async (name) => {
             const next = [
-              buildSavedWorkspaceLayout(name, layoutMode, tabs),
+              buildSavedWorkspaceLayout(name, layoutMode, tabs, {
+                splitTree,
+                colSplitRatio,
+                rowSplitRatio,
+                activePane: focusedPane,
+              }),
               ...workspaces,
             ];
             onSetWorkspaces(next);

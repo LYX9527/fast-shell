@@ -28,6 +28,7 @@ struct RemoteFilesPanel: View {
     @State var deleteAlert: NSAlert?
     @State private var appeared = false
     @State var edit: NameEdit?
+    @State var chmodEntry: RemoteEntry?
     @State var name = ""
     @State var enteringPath = false
     @State var manualPath = ""
@@ -42,6 +43,7 @@ struct RemoteFilesPanel: View {
     @State var pendingDrop: UUID?
     @State private var followAnchorHovered = false
     @State private var expandedFollowAnchorHovered = false
+    @State private var logStreamPath: String?
 
     var directory: RemoteDirectory? { browser.directory }
     var work: FileWork? { browser.work }
@@ -69,7 +71,7 @@ struct RemoteFilesPanel: View {
     var activeWindow: NSWindow? { expanded ? expandedWindow.value : window.value }
     var connected: Bool { model.hasRemoteSession(session) }
     var available: Bool { appeared && visible && connected }
-    var idle: Bool { available && work == nil && edit == nil && !enteringPath && chooser == nil && deleteAlert == nil }
+    var idle: Bool { available && work == nil && edit == nil && chmodEntry == nil && !enteringPath && chooser == nil && deleteAlert == nil }
     var transferActive: Bool { model.transfers.activeSessions.contains(session) }
     var fileIdle: Bool { idle && !transferActive }
     var canSelectFiles: Bool { idle && directory != nil && !needsRefresh }
@@ -85,7 +87,26 @@ struct RemoteFilesPanel: View {
         canMutate && clipboardForSession?.canPaste(in: path, session: session) == true
     }
     static func canBrowse(_ path: String) -> Bool {
-        path.utf8.first == 47 && RemoteEntry.isSafeText(path)
+        let trimmed = path.trimmingCharacters(in: .whitespaces)
+        if trimmed == "~" || (trimmed.hasPrefix("~/") && RemoteEntry.isSafeText(String(trimmed.dropFirst(1)))) {
+            return true
+        }
+        return path.utf8.first == 47 && RemoteEntry.isSafeText(path)
+    }
+
+    func resolveBrowseTarget(_ rawPath: String) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespaces)
+        if trimmed == "~" {
+            return browser.remoteHomeDirectory ?? ""
+        }
+        if trimmed.hasPrefix("~/") {
+            let suffix = String(trimmed.dropFirst(2))
+            if let home = browser.remoteHomeDirectory, !home.isEmpty {
+                return home == "/" ? "/\(suffix)" : "\(home)/\(suffix)"
+            }
+            return suffix
+        }
+        return rawPath
     }
 
     var followsTerminal: Binding<Bool> {
@@ -128,13 +149,14 @@ struct RemoteFilesPanel: View {
             Text("前往远端目录").font(.headline)
             Text(enteringExplicitPath ? "输入服务器上的绝对路径。" : "未识别到终端目录。可将终端里 pwd 显示的绝对路径粘贴到这里。")
                 .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-            WorkbenchField(label: WorkbenchLocalization.string("远端目录"), text: $manualPath, placeholder: "/path/to/folder", autofocus: true)
+            WorkbenchField(label: WorkbenchLocalization.string("远端目录"), text: $manualPath, placeholder: "/path/to/folder 或 ~/logs", autofocus: true)
             WorkbenchFormActions {
                 WorkbenchAction("取消", shortcut: .cancelAction) { enteringPath = false }
                 WorkbenchAction("前往", primary: true, shortcut: .defaultAction) {
                     guard !transferActive, Self.canBrowse(manualPath) else { return }
+                    let resolved = resolveBrowseTarget(manualPath)
                     enteringPath = false
-                    begin(.list(manualPath))
+                    begin(.list(resolved))
                 }.disabled(transferActive || !Self.canBrowse(manualPath))
             }
         }.padding(16).frame(width: 360).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
@@ -184,17 +206,38 @@ struct RemoteFilesPanel: View {
         }
         .onChange(of: pendingDrop) { reconcile() }
         .sheet(item: editBinding(inExpanded: false)) { editing in nameSheet(editing) }
+        .sheet(item: chmodBinding(inExpanded: false)) { entry in chmodSheet(entry) }
         .sheet(isPresented: pathBinding(inExpanded: false)) { pathSheet }
         .sheet(isPresented: $expanded, onDismiss: {
             expandedWindow.value = nil
             resetDrop()
         }) { expandedBrowser }
+        .sheet(isPresented: Binding(get: { logStreamPath != nil }, set: { if !$0 { logStreamPath = nil } })) {
+            if let path = logStreamPath {
+                StructuredLogStreamView(model: model, session: session, hostName: hostName, initialPath: path)
+            }
+        }
         .onChange(of: expanded) { followAnchorHovered = false; expandedFollowAnchorHovered = false }
         .accessibilityElement(children: .contain)
     }
 
     func editBinding(inExpanded: Bool) -> Binding<NameEdit?> {
         Binding(get: { expanded == inExpanded ? edit : nil }, set: { if expanded == inExpanded { edit = $0 } })
+    }
+
+    func chmodBinding(inExpanded: Bool) -> Binding<RemoteEntry?> {
+        Binding(get: { expanded == inExpanded ? chmodEntry : nil }, set: { if expanded == inExpanded { chmodEntry = $0 } })
+    }
+
+    func chmodSheet(_ entry: RemoteEntry) -> some View {
+        let fullPath = directory?.child(entry.name) ?? entry.name
+        return SFTPChmodSheet(entry: entry, fullPath: fullPath) { modeOctal in
+            chmodEntry = nil
+            guard available, !transferActive, let directory else { return }
+            let target = directory.child(entry.name)
+            guard RemoteEntry.isSafeText(target) else { return }
+            begin(.chmod(target, modeOctal))
+        }
     }
 
     func pathBinding(inExpanded: Bool) -> Binding<Bool> {
@@ -208,6 +251,13 @@ struct RemoteFilesPanel: View {
                 .lineLimit(1).truncationMode(.middle).help(hostName)
             Spacer(minLength: 0)
             terminalDirectoryControl()
+            PanelIconButton("text.line.last.and.arrowtriangle.forward", "实时流式日志分析 (Tail -f)") {
+                if let firstSel = selectedFiles.first, let directory {
+                    logStreamPath = directory.child(firstSel.name)
+                } else {
+                    logStreamPath = "/var/log/syslog"
+                }
+            }.disabled(!connected)
             PanelIconButton("folder.badge.plus", "新建文件夹") { editName(.mkdir) }.disabled(!canMutate)
             PanelIconButton("arrow.up.to.line", "上传文件（可多选）") { chooseUpload() }.disabled(!canSelectFiles || window.value == nil)
             if !selection.isBatch {
@@ -362,8 +412,14 @@ struct RemoteFilesPanel: View {
                 .workbenchContextMenu(entry.name) {
                     [
                         WorkbenchPopupItem(WorkbenchLocalization.string("打开文件夹"), icon: "folder", enabled: fileIdle && Self.canBrowse(path)) { begin(.list(path)) },
+                        WorkbenchPopupItem(WorkbenchLocalization.string(wide ? "下载到本机当前目录" : "下载"), icon: "arrow.down.to.line",
+                                           enabled: wide ? canDownloadInExpanded : canSelectFiles && activeWindow != nil) { chooseDownload([entry]) },
+                        WorkbenchPopupItem(WorkbenchLocalization.string("重命名"), icon: "pencil", enabled: canMutate) { editName(.rename(entry)) },
+                        WorkbenchPopupItem(WorkbenchLocalization.string("修改权限…"), icon: "lock.shield", enabled: canMutate) { chmodEntry = entry },
                         WorkbenchPopupItem(WorkbenchLocalization.string("复制路径"), icon: "link", enabled: available && Self.canBrowse(path)) { copyPath(path) },
                         WorkbenchPopupItem(WorkbenchLocalization.string("粘贴到此文件夹"), icon: "clipboard", enabled: canPaste(in: path)) { pasteFiles(in: path) },
+                        WorkbenchPopupItem(WorkbenchLocalization.string("删除…"), icon: "trash", enabled: canMutate && activeWindow != nil,
+                                           destructive: true, separator: true) { confirmDelete([entry]) },
                     ]
                 }
         case .file:
@@ -392,10 +448,16 @@ struct RemoteFilesPanel: View {
                 return browser.dragStore.provider(for: .remote(path: directory.path, files: ids))
             }))
             .workbenchContextMenu(entry.name) {
-                [WorkbenchPopupItem(WorkbenchLocalization.string("以文本打开"), icon: "square.and.pencil", enabled: canEditText, action: editText)] + [
+                [
+                    WorkbenchPopupItem(WorkbenchLocalization.string("以文本打开"), icon: "square.and.pencil", enabled: canEditText, action: editText),
+                    WorkbenchPopupItem(WorkbenchLocalization.string("实时流式日志分析 (Tail -f)…"), icon: "text.line.last.and.arrowtriangle.forward", enabled: connected) {
+                        logStreamPath = directory.child(entry.name)
+                    },
+                ] + [
                     WorkbenchPopupItem(WorkbenchLocalization.string(wide ? "下载到本机当前目录" : "下载"), icon: "arrow.down.to.line",
                                        enabled: wide ? canDownloadInExpanded : canSelectFiles && activeWindow != nil) { chooseDownload([entry]) },
                     WorkbenchPopupItem(WorkbenchLocalization.string("重命名"), icon: "pencil", enabled: canMutate) { editName(.rename(entry)) },
+                    WorkbenchPopupItem(WorkbenchLocalization.string("修改权限…"), icon: "lock.shield", enabled: canMutate) { chmodEntry = entry },
                     WorkbenchPopupItem(WorkbenchLocalization.string("复制"), icon: "plus.square.on.square", enabled: canMutate) { copyFiles([entry]) },
                     WorkbenchPopupItem(WorkbenchLocalization.string("复制路径"), icon: "link", enabled: available) { copyPath(directory.child(entry.name)) },
                     WorkbenchPopupItem(WorkbenchLocalization.string("粘贴到当前目录"), icon: "clipboard", enabled: canPaste) { pasteFiles() },
@@ -414,7 +476,8 @@ struct RemoteFilesPanel: View {
 
     @ViewBuilder private func rowLabel(_ entry: RemoteEntry, wide: Bool, listWidth: CGFloat) -> some View {
         if wide {
-            FileTableRow(name: entry.name, kind: entry.kind, size: entry.size, modified: entry.modified, metadataHelp: entry.metadataHelp)
+            FileTableRow(name: entry.name, kind: entry.kind, size: entry.size, modified: entry.modified,
+                         permissions: entry.permissionsText, metadataHelp: entry.metadataHelp)
         } else {
             compactRowLabel(entry, listWidth: listWidth)
         }
@@ -427,6 +490,9 @@ struct RemoteFilesPanel: View {
                 .frame(width: 13).accessibilityHidden(true)
             Text(verbatim: entry.name).lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if listWidth >= 245, let shortPerm = entry.shortPermissionsText {
+                fileMetadata(shortPerm, width: 66)
+            }
             if listWidth >= 305 {
                 fileMetadata(entry.modified?.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute()) ?? "—", width: 92)
             }
@@ -520,7 +586,7 @@ struct RemoteFilesPanel: View {
     func nameSheet(_ editing: NameEdit) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(editing.title).font(.headline)
-            let label = WorkbenchLocalization.string(editing.entry == nil ? "文件夹名称" : "新文件名")
+            let label = WorkbenchLocalization.string(editing.entry == nil ? "文件夹名称" : (editing.entry?.kind == .folder ? "新文件夹名称" : "新文件名"))
             WorkbenchField(label: label, text: $name, placeholder: label, autofocus: true)
             Text("只输入名称，不要输入路径。不会覆盖现有条目。")
                 .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)

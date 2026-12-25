@@ -23,7 +23,7 @@ struct DiagnosticsSettingsView: View {
             PanelRule()
             VStack(alignment: .leading, spacing: 6) {
                 // Swift 6.3 IRGen crashes when Binding converts the isolated Bool method reference.
-                Toggle("记录本地诊断日志", isOn: Binding(get: { status?.enabled == true }, set: { setEnabled($0) }))
+                WorkbenchSwitch("记录本地诊断日志", isOn: Binding(get: { status?.enabled == true }, set: { setEnabled($0) }), compact: true)
                     .disabled(busy || status == nil)
                     .accessibilityIdentifier("diagnostics-recording")
                 PanelNote("默认关闭。开启后记录部分操作的成功、失败或取消状态；关闭后停止新增自动记录，已有日志保留。")
@@ -66,12 +66,15 @@ struct DiagnosticsSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             Task { await refresh() }
         }
-        .confirmationDialog("清空本地诊断日志？", isPresented: $confirmingClear, titleVisibility: .visible) {
-            Button("清空日志", role: .destructive, action: clear)
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("此操作无法撤销，不会更改记录开关。")
-        }
+        .workbenchConfirm(
+            title: WorkbenchLocalization.string("清空本地诊断日志？", locale: locale),
+            isPresented: $confirmingClear,
+            message: WorkbenchLocalization.string("此操作无法撤销，不会更改记录开关。", locale: locale),
+            confirmTitle: WorkbenchLocalization.string("清空日志", locale: locale),
+            cancelTitle: WorkbenchLocalization.string("取消", locale: locale),
+            destructive: true,
+            onConfirm: clear
+        )
         .sheet(isPresented: $showingPreview, onDismiss: { preview = nil }) {
             if let preview { previewSheet(preview) }
         }
@@ -218,16 +221,17 @@ private struct TerminalAuditSettingsView: View {
     private var searchSheet: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("终端命令审计").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            TextField("命令关键词", text: $keyword).onSubmit(search)
-            HStack {
-                Picker("审查结论", selection: $decision) {
-                    Text("全部").tag(Optional<Event.Decision>.none)
-                    ForEach(Event.Decision.allCases, id: \.self) { decision in
-                        Text(verbatim: decision.rawValue).tag(Optional(decision))
-                    }
-                }
-                Toggle("起始日期", isOn: $filterDate)
-                if filterDate { DatePicker("起始日期", selection: $since, displayedComponents: .date).labelsHidden() }
+            WorkbenchField(label: WorkbenchLocalization.string("命令关键词"), text: $keyword, placeholder: WorkbenchLocalization.string("命令关键词"), icon: "magnifyingglass", onSubmit: search)
+            HStack(spacing: 8) {
+                Text("审查结论").foregroundStyle(PanelPalette.muted)
+                WorkbenchDropdown(
+                    WorkbenchLocalization.string("审查结论"),
+                    selection: $decision,
+                    choices: [(Optional<Event.Decision>.none, WorkbenchLocalization.string("全部"))]
+                        + Event.Decision.allCases.map { (Optional($0), $0.rawValue) }
+                ).frame(width: 120)
+                WorkbenchCheckbox("起始日期", isOn: $filterDate, compact: true)
+                if filterDate { WorkbenchDateStepper(date: $since) }
                 Spacer()
                 WorkbenchAction("检索", compact: true, action: search)
             }

@@ -113,7 +113,7 @@ struct SSHKeyboardRound: Equatable {
 
 struct SessionTab: Identifiable {
     let id: UInt64
-    let windowID: UUID
+    var windowID: UUID
     let title: String
     let surface: TerminalSurface
     var profile: ConnectionProfile? = nil
@@ -161,6 +161,7 @@ struct LiveForward: Identifiable, Equatable {
     let label: String?
     let ipv6: Bool
     let localPort: UInt16
+    var remoteHost: String = ForwardPreset.sessionHost
     var remotePort: UInt16
     var mode: ForwardMode = .local
     var connections: UInt32 = 0
@@ -169,6 +170,10 @@ struct LiveForward: Identifiable, Equatable {
 
     var localAddress: String { loopbackAddress(localPort) }
     var remoteAddress: String { loopbackAddress(remotePort) }
+    var targetAddress: String {
+        let formattedHost = remoteHost.contains(":") && !remoteHost.hasPrefix("[") ? "[\(remoteHost)]" : remoteHost
+        return "\(formattedHost):\(remotePort)"
+    }
     private func loopbackAddress(_ port: UInt16) -> String { ipv6 ? "[::1]:\(port)" : "127.0.0.1:\(port)" }
     var browserURL: URL? {
         guard mode == .local, !stopping, localPort > 0 else { return nil }

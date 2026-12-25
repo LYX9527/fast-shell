@@ -336,7 +336,9 @@ struct DatabaseAIPlan: Decodable, Sendable {
                 guard task.contains(x) else { throw DatabaseAIError.invalidPlan }
                 return x
             case let .boolean(x):
-                if dialect == .sqlite { return x ? "1" : "0" }
+                if dialect == .sqlite || dialect == .sqlServer || dialect == .oracle || dialect == .dm {
+                    return x ? "1" : "0"
+                }
                 return x ? "TRUE" : "FALSE"
             case let .text(x):
                 guard AIEndpoint.isSafeLabel(x, max: 192), !x.contains("\\"), x.isEmpty || task.contains(x) else { throw DatabaseAIError.invalidPlan }
@@ -506,7 +508,7 @@ struct DatabaseAICompiler {
         var from = ["FROM " + (try table(plan.source))]
         for step in joining {
             guard let edge = joins.first(where: { $0.id == step.id }), active.contains(edge.from) != active.contains(edge.to),
-                  !edge.pairs.isEmpty, !edge.requiresReview || (dialect == .mysql && !forView) else { throw DatabaseAIRejection.relationship }
+                  !edge.pairs.isEmpty, !edge.requiresReview || (dialect != .sqlite && !forView) else { throw DatabaseAIRejection.relationship }
             let next = active.contains(edge.from) ? edge.to : edge.from
             active.insert(next)
             let relation = try table(next)
@@ -538,7 +540,9 @@ struct DatabaseAICompiler {
         if aggregates || !groups.isEmpty {
             guard Set(groups) == unaggregated else { throw DatabaseAIRejection.grouping }
         }
-        var lines = ["SELECT " + fields.joined(separator: ", ")] + from
+        let applyLimit = !forView || plan.limit != nil
+        let selectPrefix = (applyLimit && dialect == .sqlServer) ? "SELECT TOP (\(limit)) " : "SELECT "
+        var lines = [selectPrefix + fields.joined(separator: ", ")] + from
         if !filters.isEmpty {
             let terms = try filters.map { filter -> String in
                 let ref = DatabaseAIReference(table: filter.table, column: filter.column)
@@ -569,7 +573,16 @@ struct DatabaseAICompiler {
             guard sorts.allSatisfy({ selected.indices.contains($0.field) }), Set(sorts.map(\.field)).count == sorts.count else { throw DatabaseAIRejection.order }
             lines.append("ORDER BY " + sorts.map { "\($0.field + 1) \($0.direction.rawValue.uppercased())" }.joined(separator: ", "))
         }
-        if !forView || plan.limit != nil { lines.append("LIMIT \(limit)") }
+        if applyLimit {
+            switch dialect {
+            case .sqlServer:
+                break
+            case .oracle:
+                lines.append("FETCH FIRST \(limit) ROWS ONLY")
+            default:
+                lines.append("LIMIT \(limit)")
+            }
+        }
         let sql = lines.joined(separator: "\n") + ";"
         guard sql.utf8.count <= 8192 else { throw DatabaseAIError.invalidPlan }
         return (sql, columns)

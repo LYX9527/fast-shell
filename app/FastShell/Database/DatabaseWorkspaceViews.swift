@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import WorkbenchConnectors
 import WorkbenchCore
@@ -5,6 +6,7 @@ import WorkbenchCore
 struct JDBCWorkspace: View {
     @Environment(\.locale) private var locale
     @EnvironmentObject private var catalog: DatabaseWorkbenchModel
+    @EnvironmentObject private var workspace: WorkspaceModel
     @ObservedObject var session: DatabaseSessionModel
     let showDrivers: @MainActor () -> Void
     @State private var password = ""
@@ -15,11 +17,17 @@ struct JDBCWorkspace: View {
             if let profile = session.profile {
                 header(profile)
                 DatabaseRule()
+                if session.connected, let txDoc = session.activeUncommittedTransactionDocument {
+                    uncommittedTransactionBanner(txDoc)
+                    DatabaseRule()
+                }
+                if session.connected, let failure = session.failure {
+                    errorBanner(failure)
+                    DatabaseRule()
+                }
                 if session.connected { documents }
                 else { disconnected(profile) }
-                if let failure = session.failure {
-                    statusLine(failure, icon: "exclamationmark.circle", color: PanelPalette.error)
-                } else if let notice = session.notice {
+                if let notice = session.notice {
                     statusLine(notice, icon: "checkmark.circle", color: PanelPalette.good)
                 }
                 if session.operation != nil { WorkbenchActivityLine() }
@@ -33,6 +41,75 @@ struct JDBCWorkspace: View {
         .sheet(item: $session.activeTableModal) { modal in
             DatabaseTableSheetView(session: session, modal: modal)
         }
+        .sheet(item: $session.activeTransferModal) { modal in
+            DatabaseTransferSheetView(session: session, modal: modal)
+        }
+        .sheet(isPresented: $session.showSessionMonitor) {
+            DatabaseSessionMonitorSheet(session: session)
+        }
+        .sheet(isPresented: $session.showFileSQLModal) {
+            DatabaseFileSQLSheet()
+        }
+        .sheet(isPresented: Binding(
+            get: { session.explainPlanModal != nil },
+            set: { if !$0 { session.explainPlanModal = nil } }
+        )) {
+            if let item = session.explainPlanModal {
+                DatabaseExplainPlanSheet(sql: item.sql, plan: item.plan)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { session.dumpModalDatabase != nil },
+            set: { if !$0 { session.dumpModalDatabase = nil } }
+        )) {
+            if let db = session.dumpModalDatabase {
+                DatabaseDumpSheet(session: session, database: db)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { session.schemaDiffModalDatabase != nil },
+            set: { if !$0 { session.schemaDiffModalDatabase = nil } }
+        )) {
+            if let db = session.schemaDiffModalDatabase {
+                DatabaseSchemaDiffWizard(session: session, catalog: catalog, sourceDatabase: db)
+            }
+        }
+        .workbenchConfirm(
+            item: $session.pendingDatabaseSwitchAfterTx,
+            title: { _ in WorkbenchLocalization.string("当前存在未提交的手动事务", locale: locale) },
+            message: { target in WorkbenchLocalization.string("切换数据库到「\(target)」前，建议先提交 (Commit) 或回滚 (Rollback) 当前查询页的手动事务。确定仍要直接切换库吗？", locale: locale) },
+            confirmTitle: { target in WorkbenchLocalization.string("仍切换到 \(target)", locale: locale) },
+            cancelTitle: WorkbenchLocalization.string("留在当前库", locale: locale),
+            destructive: false
+        ) { target in
+            session.chooseDatabase(target, bypassTxGuard: true)
+        }
+        .sheet(isPresented: $session.showSavedQueriesSheet) {
+            DatabaseSavedQueriesBrowserSheet { sql, saved, inNewTab in
+                session.openSQLInQueryTab(
+                    sql,
+                    title: saved?.title,
+                    savedQueryID: saved?.id,
+                    in: session.activeDatabase,
+                    createNew: inNewTab
+                )
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { session.saveQueryPromptDocumentID != nil },
+            set: { if !$0 { session.saveQueryPromptDocumentID = nil } }
+        )) {
+            if let docID = session.saveQueryPromptDocumentID,
+               let doc = session.documents.first(where: { $0.id == docID }),
+               case let .query(q) = doc.content {
+                DatabaseSaveQueryPromptSheet(
+                    initialTitle: q.customTitle ?? DatabaseSavedQueriesStore.suggestedTitle(from: q.sql),
+                    sqlPreview: q.sql
+                ) { title in
+                    session.saveQueryDocument(docID, title: title)
+                }
+            }
+        }
         .task(id: session.profile) {
             password = ""
             hasStoredPassword = false
@@ -43,44 +120,225 @@ struct JDBCWorkspace: View {
         }
     }
 
-    private func header(_ profile: JDBCProfile) -> some View {
+    private func uncommittedTransactionBanner(_ txDoc: DatabaseDocument) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: profile.engine.symbol).font(.system(size: 14)).foregroundStyle(PanelPalette.accent)
-            Text(verbatim: profile.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-            if let database = session.databaseTitle, database != profile.name {
-                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(PanelPalette.muted)
-                Text(verbatim: database).font(.system(size: 12)).lineLimit(1)
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(PanelPalette.warning)
+            Text("手动事务未提交 · \(txDoc.displayTitle(locale: locale))（未提交前长持行锁，请及时处理）")
+                .font(.system(size: 11.5, weight: .semibold))
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            WorkbenchAction("✓ 提交 (Commit)", primary: true, compact: true) {
+                session.commitQueryTransaction(documentID: txDoc.id)
             }
+            .disabled(session.operation != nil)
+            WorkbenchAction("↺ 回滚 (Rollback)", compact: true) {
+                session.rollbackQueryTransaction(documentID: txDoc.id)
+            }
+            .disabled(session.operation != nil)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(PanelPalette.warning.opacity(0.16))
+    }
+
+    /// 550px Decluttered Golden Toolbar: 4 core controls (`DB Selector [+新建库]`, `🔒只读`, `⚡手动事务`, `[工具 ▾]`).
+    private func header(_ profile: JDBCProfile) -> some View {
+        let activeQueryDoc: (id: UUID, query: DatabaseQueryDocument)? = {
+            if let doc = session.activeDocument, case let .query(q) = doc.content { return (doc.id, q) }
+            return nil
+        }()
+        return HStack(spacing: 7) {
+            Image(systemName: profile.engine.symbol).font(.system(size: 13.5)).foregroundStyle(PanelPalette.accent)
+
+            // 1. DB Selector (+ New Database)
+            if session.connected && !session.databases.isEmpty {
+                WorkbenchMenuButton(label: WorkbenchLocalization.string("切换数据库", locale: locale), items: {
+                    var list: [WorkbenchPopupItem] = session.databases.map { dbName in
+                        WorkbenchPopupItem(
+                            session.databaseLabel(dbName),
+                            icon: session.activeDatabase == dbName ? "checkmark.circle.fill" : "cylinder"
+                        ) {
+                            session.chooseDatabase(dbName)
+                        }
+                    }
+                    if DatabaseAdminSQL.supportsCatalogCRUD(profile.engine) {
+                        list.append(WorkbenchPopupItem(
+                            WorkbenchLocalization.string("＋ 新建数据库…", locale: locale),
+                            icon: "plus.circle",
+                            enabled: session.canRunAdminOperations && !session.isClientReadOnlyLocked,
+                            separator: true
+                        ) {
+                            session.activeCatalogModal = .create
+                        })
+                    }
+                    return list
+                }) {
+                    HStack(spacing: 5) {
+                        Text(verbatim: session.databaseTitle ?? profile.name)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(PanelPalette.muted)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(verbatim: profile.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            }
+
             if let sshName = catalog.sshHostName(for: profile.sshProfileID) {
-                Label(sshName, systemImage: "lock.shield")
-                    .font(.system(size: 10, weight: .medium))
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 10.5))
                     .foregroundStyle(PanelPalette.accent)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(PanelPalette.selected, in: Capsule())
                     .help("通过 SSH 主机「\(sshName)」隧道转发")
             }
+
             Spacer(minLength: 4)
-            if profile.engine == .sqlite && session.connected && session.operation == nil {
-                WorkbenchAction(session.sqliteReadWrite ? "读写模式 · 切回只读" : "只读保护 · 解锁读写",
-                                compact: true, action: session.toggleSQLiteReadWrite)
-                    .disabled(session.hasWriteDraft)
+
+            // 2. Read-Only Safety Lock
+            if session.connected && session.operation == nil {
+                Button {
+                    session.toggleClientReadOnlyLock()
+                } label: {
+                    Label(
+                        session.isClientReadOnlyLocked ? "只读" : "读写",
+                        systemImage: session.isClientReadOnlyLocked ? "lock.fill" : "lock.open"
+                    )
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                }
+                .buttonStyle(WorkbenchButton(
+                    ink: session.isClientReadOnlyLocked ? PanelPalette.good : PanelPalette.warning,
+                    fill: session.isClientReadOnlyLocked ? PanelPalette.good.opacity(0.14) : PanelPalette.warning.opacity(0.14)
+                ))
+                .disabled(session.hasWriteDraft)
+                .help("客户端只读安全锁（PROD 连接默认开启）")
             }
-            if session.connected {
-                if DatabaseAdminSQL.supportsCatalogCRUD(profile.engine) {
-                    WorkbenchAction("新建数据库", compact: true) {
-                        session.activeCatalogModal = .create
+
+            // 3. Manual Transaction Toggle
+            if session.connected, profile.engine != .clickHouse {
+                let manualActive = activeQueryDoc?.query.autoCommit == false
+                Button {
+                    if let qdoc = activeQueryDoc {
+                        session.toggleQueryAutoCommit(documentID: qdoc.id)
+                    } else if let db = session.activeDatabase {
+                        session.createQuery(in: db)
+                        if let created = session.activeDocument {
+                            session.toggleQueryAutoCommit(documentID: created.id)
+                        }
                     }
-                    .disabled(!session.canRunAdminOperations)
+                } label: {
+                    Label(
+                        manualActive ? "手动事务" : "自动提交",
+                        systemImage: manualActive ? "bolt.fill" : "bolt.badge.checkmark"
+                    )
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
                 }
-                if DatabaseUserSQL.supportsUserManagement(profile.engine) {
-                    WorkbenchAction("用户管理", compact: true, action: session.openUsersManager)
-                        .disabled(!session.canRunAdminOperations)
-                }
+                .buttonStyle(WorkbenchButton(
+                    ink: manualActive ? PanelPalette.warning : PanelPalette.muted,
+                    fill: manualActive ? PanelPalette.warning.opacity(0.15) : PanelPalette.listing
+                ))
+                .disabled(session.operation != nil || session.isClientReadOnlyLocked)
             }
-            if session.canCancelQuery { WorkbenchAction("取消查询", compact: true, action: session.cancel) }
-            else if session.operation != nil { WorkbenchAction("取消并断开", compact: true, action: session.cancel) }
-            else if session.connected { WorkbenchAction("断开", compact: true, action: session.disconnect) }
-            WorkbenchAction("插件管理", compact: true, action: showDrivers)
+
+            // 4. Unified Tools Menu (`[工具 ▾]`)
+            if session.canCancelQuery || session.operation != nil {
+                WorkbenchAction("取消", compact: true, action: session.cancel)
+            } else {
+                WorkbenchMenuButton(label: WorkbenchLocalization.string("数据库工具菜单", locale: locale), items: {
+                    var items: [WorkbenchPopupItem] = []
+                    if session.connected, let db = session.activeDatabase ?? session.databases.first {
+                        items.append(WorkbenchPopupItem(
+                            WorkbenchLocalization.string("整库多表转储 SQL Dump…", locale: locale),
+                            icon: "externaldrive.badge.arrow.down",
+                            enabled: profile.engine != .clickHouse
+                        ) {
+                            session.dumpModalDatabase = db
+                        })
+                        items.append(WorkbenchPopupItem(
+                            WorkbenchLocalization.string("跨环境 Schema 结构对比与同步…", locale: locale),
+                            icon: "arrow.triangle.swap",
+                            enabled: profile.engine != .sqlite && profile.engine != .clickHouse
+                        ) {
+                            session.schemaDiffModalDatabase = db
+                        })
+                        items.append(WorkbenchPopupItem(
+                            WorkbenchLocalization.string("运行 .sql 脚本文件…", locale: locale),
+                            icon: "play.rectangle",
+                            enabled: session.canRunAdminOperations && !session.isClientReadOnlyLocked
+                        ) {
+                            session.activeTransferModal = .runSQLFile(database: db)
+                        })
+                    }
+                    items.append(WorkbenchPopupItem(
+                        WorkbenchLocalization.string("FileSQL 本地文件直查 (Parquet / CSV / JSONL)…", locale: locale),
+                        icon: "doc.text.magnifyingglass",
+                        separator: !items.isEmpty
+                    ) {
+                        session.showFileSQLModal = true
+                    })
+                    if session.connected {
+                        items.append(WorkbenchPopupItem(
+                            WorkbenchLocalization.string("查询历史与已存查询…", locale: locale),
+                            icon: "clock.arrow.circlepath"
+                        ) {
+                            session.showSavedQueriesSheet = true
+                        })
+                        if profile.engine != .sqlite {
+                            items.append(WorkbenchPopupItem(
+                                WorkbenchLocalization.string("会话与慢查询监控…", locale: locale),
+                                icon: "waveform.path.ecg"
+                            ) {
+                                session.showSessionMonitor = true
+                            })
+                        }
+                        if DatabaseUserSQL.supportsUserManagement(profile.engine) {
+                            items.append(WorkbenchPopupItem(
+                                WorkbenchLocalization.string("用户与权限管理", locale: locale),
+                                icon: "person.2",
+                                enabled: session.canRunAdminOperations
+                            ) {
+                                session.openUsersManager()
+                            })
+                        }
+                    }
+                    items.append(WorkbenchPopupItem(
+                        WorkbenchLocalization.string("插件管理", locale: locale),
+                        icon: "puzzlepiece.extension",
+                        separator: true
+                    ) {
+                        showDrivers()
+                    })
+                    if session.connected {
+                        items.append(WorkbenchPopupItem(
+                            WorkbenchLocalization.string("断开数据库连接", locale: locale),
+                            icon: "bolt.slash",
+                            destructive: true
+                        ) {
+                            session.disconnect()
+                        })
+                    }
+                    return items
+                }) {
+                    HStack(spacing: 4) {
+                        Text("工具")
+                        Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold))
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+            }
         }.padding(.horizontal, 10).frame(height: 39).help(profile.address)
     }
 
@@ -115,12 +373,34 @@ struct JDBCWorkspace: View {
                     }
                 }
             } else {
-                Label(session.failure == nil ? "未连接" : "连接未就绪", systemImage: "bolt.slash")
+                Label(session.failure == nil ? "未连接" : "连接已断开或连接失败", systemImage: session.failure == nil ? "bolt.slash" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(session.failure == nil ? PanelPalette.ink : PanelPalette.error)
+                    .font(.system(size: 14, weight: .semibold))
+                if let failure = session.failure {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.octagon.fill")
+                            .foregroundStyle(PanelPalette.error)
+                            .font(.system(size: 13))
+                            .padding(.top, 1)
+                        Text(verbatim: failure)
+                            .font(.system(size: 12))
+                            .foregroundStyle(PanelPalette.ink)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(PanelPalette.error.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(PanelPalette.error.opacity(0.45), lineWidth: 1)
+                    }
+                }
                 if profile.engine != .sqlite {
                     WorkbenchField(label: WorkbenchLocalization.string("密码", locale: locale), text: $password,
                                    placeholder: hasStoredPassword ? WorkbenchLocalization.string("已保存，留空继续使用", locale: locale) : WorkbenchLocalization.string("输入数据库密码", locale: locale), secure: true)
                 }
-                WorkbenchAction("打开连接", primary: true, shortcut: .defaultAction) {
+                WorkbenchAction(session.failure == nil ? "打开连接" : "重新连接", primary: true, shortcut: .defaultAction) {
                     session.open(enteredPassword: password)
                     password = ""
                 }
@@ -137,6 +417,8 @@ struct JDBCWorkspace: View {
                 switch document.content {
                 case let .table(table):
                     DatabaseTableBrowser(session: session, document: document, table: table).id(document.id)
+                case let .structure(structureDoc):
+                    DatabaseStructureDesignerView(session: session, document: document, structureDoc: structureDoc).id(document.id)
                 case let .query(query):
                     queryPane(document, query: query).id(document.id)
                 case .users:
@@ -228,12 +510,7 @@ struct JDBCWorkspace: View {
     private func queryPane(_ document: DatabaseDocument, query: DatabaseQueryDocument) -> some View {
         let text = Binding(get: { query.sql }, set: { session.setSQL($0, document: document.id) })
         let engine = session.profile?.engine
-        let dialect: DatabaseSQLDialect = switch engine {
-        case .postgres, .kingbase: .postgres
-        case .mysql: .mysql
-        case .mariadb: .mariadb
-        default: .sqlite
-        }
+        let dialect: DatabaseSQLDialect = DatabaseSQLDialect.forAI(engine) ?? .sqlite
         let relations = (session.branches[document.database]?.items ?? []).map { item in
             let qualifier = engine == .sqlite ? "main" : item.schema.isEmpty ? item.catalog : item.schema
             return DatabaseSQLRelation(object: item, qualifier: qualifier.isEmpty ? nil : qualifier)
@@ -243,18 +520,62 @@ struct JDBCWorkspace: View {
         let aiScope = session.aiScope(for: document)
         return VSplitView {
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     Label(session.databaseLabel(document.database), systemImage: "cylinder").lineLimit(1)
-                    if engine == .sqlite {
-                        Text(session.profile?.sqliteWritable == true ? "读写" : "只读")
-                            .foregroundStyle(session.profile?.sqliteWritable == true ? PanelPalette.warning : PanelPalette.muted)
-                            .lineLimit(1)
-                    } else if engine == .clickHouse {
-                        Text("SQL 按账号权限执行").foregroundStyle(PanelPalette.muted).lineLimit(1)
-                            .help("分析型列存表格浏览器为只读；运行 SQL 仍可写入或修改结构，取决于数据库账号权限。")
+                    if engine != .clickHouse {
+                        Button {
+                            session.toggleQueryAutoCommit(documentID: document.id)
+                        } label: {
+                            Label(
+                                query.autoCommit ? "Auto-Commit" : (query.inTransaction ? "手动事务 · 进行中" : "手动事务"),
+                                systemImage: query.autoCommit ? "bolt.badge.checkmark" : "arrow.triangle.branch"
+                            )
+                            .padding(.horizontal, 7).frame(height: 23)
+                        }
+                        .buttonStyle(WorkbenchButton(
+                            ink: query.autoCommit ? PanelPalette.muted : PanelPalette.warning,
+                            fill: query.autoCommit ? PanelPalette.listing : PanelPalette.warning.opacity(0.14)
+                        ))
+                        .disabled(session.operation != nil || session.isClientReadOnlyLocked)
+
+                        if !query.autoCommit {
+                            WorkbenchAction("Commit", compact: true) {
+                                session.commitQueryTransaction(documentID: document.id)
+                            }
+                            .disabled(session.operation != nil)
+                            WorkbenchAction("Rollback", compact: true) {
+                                session.rollbackQueryTransaction(documentID: document.id)
+                            }
+                            .disabled(session.operation != nil)
+                        }
                     }
                     Spacer(minLength: 2)
-                    Text("选中语句 · ⌘↵").foregroundStyle(PanelPalette.muted).lineLimit(1)
+                    WorkbenchAction("格式化", compact: true) {
+                        session.setSQL(DatabaseSQLFormatter.format(query.sql), document: document.id)
+                    }
+                    .disabled(query.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("一键美化格式化 SQL 语句")
+                    WorkbenchAction("EXPLAIN", compact: true) {
+                        session.runExplainPlan(query.sql, database: document.database)
+                    }
+                    .disabled(session.operation != nil || query.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("可视化分析 SQL 执行计划树与全表扫描热点")
+                    WorkbenchAction("保存查询", compact: true, shortcut: KeyboardShortcut("s", modifiers: .command)) {
+                        session.saveQueryPromptDocumentID = document.id
+                    }
+                    .disabled(query.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button {
+                        session.showValueInspector.toggle()
+                    } label: {
+                        Image(systemName: "sidebar.right")
+                            .frame(width: 24, height: 23)
+                    }
+                    .buttonStyle(WorkbenchButton(
+                        ink: session.showValueInspector ? PanelPalette.accent : PanelPalette.muted,
+                        fill: session.showValueInspector ? PanelPalette.selected : .clear
+                    ))
+                    .help("切换单元格值查看器抽屉")
+
                     DatabaseAISQLAction(dialect: aiDialect, scope: aiScope,
                                         connectionTitle: session.profile?.name ?? "", databaseTitle: session.databaseLabel(document.database),
                                         current: { session.permitsAI($0) }, open: { try await session.openAIAccess($0) },
@@ -272,11 +593,54 @@ struct JDBCWorkspace: View {
                                   onRun: { session.run($0, document: document.id) })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }.frame(minHeight: 115, idealHeight: 220, maxHeight: .infinity)
-            VStack(spacing: 0) {
-                DatabaseQueryResults(result: query.result)
-                if let sql = query.executedSQL { DatabaseSQLPreview(sql: sql) }
+            HSplitView {
+                VStack(spacing: 0) {
+                    DatabaseMultiQueryResultsView(
+                        session: session,
+                        documentID: document.id,
+                        database: document.database,
+                        query: query,
+                        smartEntityActions: { raw in
+                            workspace.crossPaneEntityActions(rawText: raw, sourceKind: .database, locale: locale)
+                        }
+                    )
+                    if let sql = query.executedSQL { DatabaseSQLPreview(sql: sql) }
+                }
+                if session.showValueInspector, let inspected = session.inspectedCell {
+                    DatabaseValueInspectorDrawer(
+                        inspected: inspected,
+                        onClose: { session.showValueInspector = false }
+                    )
+                }
             }.frame(minHeight: 105, idealHeight: 225, maxHeight: .infinity)
         }
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(PanelPalette.error)
+            Text(verbatim: message)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(PanelPalette.ink)
+                .textSelection(.enabled)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(message, forType: .string)
+            } label: {
+                Text("复制").font(.system(size: 11)).padding(.horizontal, 6).frame(height: 22)
+            }
+            .buttonStyle(WorkbenchButton(ink: PanelPalette.muted, fill: PanelPalette.surface))
+            DatabaseIconButton("xmark", "关闭错误提示") {
+                session.dismissFailure()
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(PanelPalette.error.opacity(0.14))
     }
 
     private func statusLine(_ message: String, icon: String, color: Color) -> some View {
@@ -285,381 +649,5 @@ struct JDBCWorkspace: View {
             Label(message, systemImage: icon).font(.system(size: 11)).foregroundStyle(color)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 9).padding(.vertical, 6)
         }
-    }
-}
-
-struct DatabaseSidebarSections: PreferenceKey {
-    struct Section {
-        let profileID: UUID
-        let connection: String
-        let database: String
-        let title: String
-        let bounds: Anchor<CGRect>
-    }
-
-    static var defaultValue: [Section] { [] }
-    static func reduce(value: inout [Section], nextValue: () -> [Section]) { value += nextValue() }
-}
-
-struct DatabaseConnectionBranches: View {
-    @Environment(\.locale) private var locale
-    @ObservedObject var session: DatabaseSessionModel
-    let showWorkspace: () -> Void
-    let showInspector: () -> Void
-    @State private var folded: Set<Folder> = []
-    @State private var objectFilter: [String: String] = [:]
-
-    private struct Folder: Hashable { let database: String; let views: Bool }
-
-    var body: some View {
-        LazyVStack(alignment: .leading, spacing: 1) {
-            ForEach(session.databases, id: \.self) { name in
-                if session.expandedDatabases.contains(name), let branch = session.branches[name], let profile = session.profile {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        databaseRow(name)
-                        if branch.items.count >= 8 || !(objectFilter[name] ?? "").isEmpty {
-                            filterBar(for: name)
-                        }
-                        folder(name, branch: branch, views: false)
-                        folder(name, branch: branch, views: true)
-                        if branch.next != nil { loadMore("加载更多对象", depth: 2) { session.loadMoreObjects(in: name) } }
-                        if branch.limited { hint("已达到对象列表上限，仍有对象未显示。", depth: 2) }
-                    }
-                    .anchorPreference(key: DatabaseSidebarSections.self, value: .bounds) {
-                        [.init(profileID: profile.id, connection: profile.name, database: name, title: session.databaseLabel(name), bounds: $0)]
-                    }
-                } else { databaseRow(name) }
-            }
-            if session.databases.isEmpty { hint("没有可打开的库", depth: 1) }
-            if session.databaseCursor != nil { loadMore("加载更多数据库", depth: 1, action: session.loadMoreDatabases) }
-            if session.databasesLimited { hint("已达到数据库列表上限，仍有数据库未显示。", depth: 1) }
-        }
-        .disabled(session.operation != nil || session.hasWriteDraft)
-        .accessibilityElement(children: .contain).accessibilityLabel("数据库对象树")
-    }
-
-    private func databaseRow(_ name: String) -> some View {
-        let expanded = session.expandedDatabases.contains(name)
-        return HStack(spacing: 1) {
-            Button {
-                showWorkspace()
-                session.toggleDatabase(name)
-            } label: { chevron(expanded).frame(width: 14, height: 24) }
-                .buttonStyle(WorkbenchButton(ink: PanelPalette.muted))
-                .accessibilityLabel(expanded ? "收起数据库" : "展开数据库")
-            Button {
-                showWorkspace()
-                session.chooseDatabase(name)
-            } label: {
-                treeLabel(session.databaseLabel(name), icon: "cylinder", indent: 0, tint: PanelPalette.good)
-            }.buttonStyle(WorkbenchButton(ink: PanelPalette.ink,
-                                          fill: session.activeDatabase == name ? PanelPalette.selected : .clear))
-                .help(session.databaseLabel(name))
-        }.padding(.leading, 18).padding(.trailing, 2)
-            .workbenchContextMenu(session.databaseLabel(name)) {
-                let engine = session.profile?.engine
-                let sqliteLocked = engine == .sqlite && !session.sqliteReadWrite
-                var items: [WorkbenchPopupItem] = [
-                    WorkbenchPopupItem(WorkbenchLocalization.string("打开数据库", locale: locale), icon: "cylinder") { showWorkspace(); session.chooseDatabase(name) },
-                    WorkbenchPopupItem(WorkbenchLocalization.string("新建查询", locale: locale), icon: "plus", enabled: session.branches[name] != nil) { showWorkspace(); session.createQuery(in: name) },
-                    WorkbenchPopupItem(WorkbenchLocalization.string("新建表…", locale: locale), icon: "tablecells", enabled: session.branches[name] != nil && session.canRunAdminOperations && !sqliteLocked) {
-                        showWorkspace()
-                        session.activeTableModal = .create(database: name)
-                    },
-                    WorkbenchPopupItem(WorkbenchLocalization.string("刷新对象", locale: locale), icon: "arrow.clockwise", enabled: session.branches[name] != nil) { session.reloadObjects(in: name) }
-                ]
-                if let engine, DatabaseAdminSQL.supportsCatalogCRUD(engine) {
-                    items.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("编辑数据库…", locale: locale),
-                        icon: "slider.horizontal.3",
-                        enabled: session.canRunAdminOperations,
-                        separator: true
-                    ) {
-                        session.activeCatalogModal = .edit(name)
-                    })
-                    items.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("删除数据库…", locale: locale),
-                        icon: "trash",
-                        enabled: session.canRunAdminOperations && !DatabaseAdminSQL.isProtectedCatalog(name),
-                        destructive: true
-                    ) {
-                        session.activeCatalogModal = .drop(name)
-                    })
-                }
-                items.append(WorkbenchPopupItem(
-                    WorkbenchLocalization.string("关闭此库和标签", locale: locale),
-                    icon: "xmark",
-                    enabled: session.profile?.isServer == true && session.branches[name] != nil,
-                    separator: true
-                ) {
-                    session.closeDatabase(name)
-                })
-                return items
-            }
-    }
-
-    private func filterBar(for database: String) -> some View {
-        let query = Binding<String>(
-            get: { objectFilter[database] ?? "" },
-            set: { objectFilter[database] = $0 }
-        )
-        return HStack(spacing: 4) {
-            Image(systemName: "magnifyingglass").font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
-            TextField(WorkbenchLocalization.string("筛选表或视图…", locale: locale), text: query)
-                .textFieldStyle(.plain)
-                .font(.system(size: 11))
-            if !(objectFilter[database] ?? "").isEmpty {
-                DatabaseIconButton("xmark.circle.fill", "清除筛选") {
-                    objectFilter[database] = nil
-                }
-            }
-        }
-        .padding(.horizontal, 6)
-        .frame(height: 22)
-        .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 4))
-        .padding(.leading, 33)
-        .padding(.trailing, 6)
-        .padding(.vertical, 2)
-    }
-
-    @ViewBuilder private func folder(_ database: String, branch: DatabaseTreeBranch, views: Bool) -> some View {
-        let allOfKind = branch.items.filter { $0.isView == views }
-        let keyword = (objectFilter[database] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let items = keyword.isEmpty ? allOfKind : allOfKind.filter {
-            $0.name.lowercased().contains(keyword) || $0.schema.lowercased().contains(keyword) || $0.comment.lowercased().contains(keyword)
-        }
-        if !items.isEmpty || (!views && keyword.isEmpty) {
-            let key = Folder(database: database, views: views)
-            let open = !folded.contains(key)
-            let sqliteLocked = session.profile?.engine == .sqlite && !session.sqliteReadWrite
-            Button {
-                if folded.remove(key) == nil { folded.insert(key) }
-            } label: {
-                HStack(spacing: 5) {
-                    chevron(open)
-                    Image(systemName: views ? "eye" : "tablecells").foregroundStyle(PanelPalette.accent).frame(width: 14)
-                    Text(views ? "视图" : "表").lineLimit(1)
-                    Spacer(minLength: 2)
-                    Text("\(items.count)").font(.system(size: 9, design: .monospaced)).foregroundStyle(PanelPalette.muted)
-                }.padding(.leading, 33).padding(.trailing, 6).frame(height: 24).contentShape(Rectangle())
-            }
-            .buttonStyle(WorkbenchButton(ink: PanelPalette.muted))
-            .workbenchContextMenu(views ? WorkbenchLocalization.string("视图", locale: locale) : WorkbenchLocalization.string("表", locale: locale)) {
-                var menu: [WorkbenchPopupItem] = []
-                if !views {
-                    menu.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("新建表…", locale: locale),
-                        icon: "plus",
-                        enabled: session.canRunAdminOperations && !sqliteLocked
-                    ) {
-                        showWorkspace()
-                        session.activeTableModal = .create(database: database)
-                    })
-                }
-                menu.append(WorkbenchPopupItem(
-                    WorkbenchLocalization.string("刷新对象", locale: locale),
-                    icon: "arrow.clockwise",
-                    enabled: session.canRunAdminOperations
-                ) {
-                    session.reloadObjects(in: database)
-                })
-                return menu
-            }
-            if open { ForEach(items, id: \.id) { objectRow($0, database: database) } }
-        }
-    }
-
-    private func objectRow(_ item: JDBCObject, database: String) -> some View {
-        let title = item.schema.isEmpty || item.schema == "public" ? item.name : "\(item.schema).\(item.name)"
-        let selected = session.inspectedDatabase == database && session.object == item
-        let open: @MainActor @Sendable () -> Void = { showWorkspace(); session.openTable(item, in: database) }
-        let inspect: @MainActor @Sendable () -> Void = { showWorkspace(); showInspector(); session.inspect(item, in: database) }
-        let inspectDDL: @MainActor @Sendable () -> Void = { showWorkspace(); showInspector(); session.inspectDDL(item, in: database) }
-        return treeLabel(title, icon: item.isView ? "eye" : "tablecells", indent: 47, tint: PanelPalette.accent)
-            .foregroundStyle(selected ? PanelPalette.ink : PanelPalette.muted)
-            .background(selected ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 4))
-            .contentShape(Rectangle())
-            .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { value in
-                switch value { case .first: open(); case .second: inspect() }
-            })
-            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { open() }
-            .help(item.comment.isEmpty ? title : "\(title)\n\(item.comment)")
-            .workbenchContextMenu(title) {
-                let eng = session.profile?.engine
-                let canMutate = session.canRunAdminOperations && !(eng == .sqlite && !session.sqliteReadWrite)
-                var items: [WorkbenchPopupItem] = [
-                    WorkbenchPopupItem(WorkbenchLocalization.string("打开数据", locale: locale), icon: "tablecells", action: open),
-                    WorkbenchPopupItem(WorkbenchLocalization.string("查看列结构", locale: locale), icon: "list.bullet", action: inspect),
-                    WorkbenchPopupItem(WorkbenchLocalization.string("查看 DDL", locale: locale), icon: "doc.text", action: inspectDDL)
-                ]
-                if !item.isView {
-                    items.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("新增字段…", locale: locale),
-                        icon: "plus",
-                        enabled: canMutate,
-                        separator: true
-                    ) {
-                        session.activeTableModal = .addColumn(database: database, object: item)
-                    })
-                    items.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("重命名表…", locale: locale),
-                        icon: "pencil",
-                        enabled: canMutate
-                    ) {
-                        session.activeTableModal = .rename(database: database, object: item)
-                    })
-                    if eng != .sqlite && eng != .sqlServer {
-                        items.append(WorkbenchPopupItem(
-                            WorkbenchLocalization.string("修改表备注…", locale: locale),
-                            icon: "text.bubble",
-                            enabled: canMutate
-                        ) {
-                            session.activeTableModal = .editComment(database: database, object: item)
-                        })
-                    }
-                    items.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("复制表…", locale: locale),
-                        icon: "doc.on.doc",
-                        enabled: canMutate
-                    ) {
-                        session.activeTableModal = .duplicate(database: database, object: item)
-                    })
-                    items.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("清空表数据…", locale: locale),
-                        icon: "eraser",
-                        enabled: canMutate,
-                        destructive: true,
-                        separator: true
-                    ) {
-                        session.activeTableModal = .truncate(database: database, object: item)
-                    })
-                    items.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("删除表…", locale: locale),
-                        icon: "trash",
-                        enabled: canMutate,
-                        destructive: true
-                    ) {
-                        session.activeTableModal = .drop(database: database, object: item)
-                    })
-                } else {
-                    items.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("删除视图…", locale: locale),
-                        icon: "trash",
-                        enabled: canMutate,
-                        destructive: true,
-                        separator: true
-                    ) {
-                        session.activeTableModal = .drop(database: database, object: item)
-                    })
-                }
-                return items
-            }
-    }
-
-    private func chevron(_ open: Bool) -> some View {
-        Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold)).frame(width: 10)
-    }
-
-    private func treeLabel(_ title: String, icon: String, indent: CGFloat, tint: Color) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon).foregroundStyle(tint).frame(width: 14).accessibilityHidden(true)
-            Text(verbatim: title).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 2)
-        }.padding(.leading, indent).padding(.trailing, 4).frame(height: 24).contentShape(Rectangle())
-    }
-
-    private func loadMore(_ title: LocalizedStringResource, depth: Int, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label { Text(title) } icon: { Image(systemName: "plus.circle") }
-                .font(.system(size: 11)).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, CGFloat(17 + depth * 12)).frame(minHeight: 24).contentShape(Rectangle())
-        }.buttonStyle(WorkbenchButton(ink: PanelPalette.accent))
-    }
-
-    private func hint(_ title: LocalizedStringResource, depth: Int) -> some View {
-        Text(title).font(.system(size: 10)).foregroundStyle(PanelPalette.muted).padding(.leading, CGFloat(17 + depth * 12)).padding(.vertical, 3)
-    }
-}
-
-struct DatabaseIconButton: View {
-    let symbol: String
-    let title: LocalizedStringResource
-    let action: () -> Void
-
-    init(_ symbol: String, _ title: LocalizedStringResource, action: @escaping () -> Void) {
-        self.symbol = symbol
-        self.title = title
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 10, weight: .medium)).frame(width: 23, height: 23).contentShape(Rectangle())
-        }.buttonStyle(WorkbenchButton(ink: PanelPalette.muted)).help(Text(title)).accessibilityLabel(Text(title))
-    }
-}
-
-/// A compact strip that keeps the actual statement attached to its result.
-struct DatabaseSQLPreview: View {
-    let sql: String
-    var parameterized = false
-    @State private var expanded = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            DatabaseRule()
-            Button { expanded.toggle() } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8, weight: .semibold)).frame(width: 10)
-                    Text("已执行 SQL").fontWeight(.semibold).fixedSize()
-                    if parameterized { Text("参数绑定").foregroundStyle(PanelPalette.muted).fixedSize() }
-                    if !expanded {
-                        Text(verbatim: String(sql.prefix(320)))
-                            .font(.system(size: 11, design: .monospaced)).lineLimit(1).foregroundStyle(PanelPalette.accent)
-                            .accessibilityHidden(true)
-                    }
-                    Spacer(minLength: 2)
-                }.font(.system(size: 11)).padding(.horizontal, 9).frame(height: 27).contentShape(Rectangle())
-            }.buttonStyle(WorkbenchButton(ink: PanelPalette.ink))
-                .accessibilityHint(expanded ? "收起语句" : "展开并查看语句")
-            if expanded {
-                ScrollView([.vertical, .horizontal]) {
-                    Text(verbatim: sql).font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(PanelPalette.accent).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                }.frame(height: 76).background(PanelPalette.listing)
-            }
-        }.background(PanelPalette.surface)
-    }
-}
-
-struct DatabaseQueryResults: View {
-    let result: TabularResult?
-    var allowsLocalEdits = true
-    @State private var resizedWidths: [Int: CGFloat] = [:]
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Text("查询结果").fontWeight(.semibold)
-                if let result {
-                    if !result.columns.isEmpty {
-                        Text(result.truncated ? "仅显示前 \(result.rows.count) 行" : "\(result.rows.count) 行")
-                            .foregroundStyle(PanelPalette.muted)
-                    }
-                }
-                Spacer(minLength: 0)
-            }.font(.system(size: 11)).padding(.horizontal, 9).frame(height: 29)
-            DatabaseRule()
-            if let result, !result.columns.isEmpty { DatabaseDataGrid(result: result, allowsLocalEdits: allowsLocalEdits, resizedWidths: $resizedWidths) }
-            else {
-                Text(result.map { $0.updates >= 0 ? "操作完成，影响 \($0.updates) 行" : "操作完成，没有返回结果集" } ?? "运行 SQL 后在此查看结果。")
-                    .font(.system(size: 12)).foregroundStyle(PanelPalette.muted).padding(8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }.background(PanelPalette.listing)
     }
 }

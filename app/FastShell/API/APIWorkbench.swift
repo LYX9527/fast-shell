@@ -9,9 +9,25 @@ struct APIWorkbench: View {
     @Bindable var session: APISession
     let open: (APIRequest) -> Void
     let library: APILibrary
+    let entityActions: ((String) -> [WorkbenchPopupItem])?
+    enum ProtocolMode: String, CaseIterable, Identifiable {
+        case http
+        case grpc
+        case stream
+
+        var id: String { rawValue }
+        var titleResource: LocalizedStringResource {
+            switch self {
+            case .http: "HTTP"
+            case .grpc: "gRPC"
+            case .stream: "WS / SSE"
+            }
+        }
+    }
+
     @State private var section = Section.query
     @State private var responseTab = ResponseTab.body
-    @State private var streamMode = false
+    @State private var protocolMode = ProtocolMode.http
     @State private var showLibrary = true
     @State private var requestFraction = 0.48
     @GestureState private var dragOffset: CGFloat = 0
@@ -22,6 +38,11 @@ struct APIWorkbench: View {
     @State private var search = ""
     @State private var runTarget: APICollection?
     @State private var confirmRawCurl = false
+    @State private var confirmProdWrite = false
+    @State private var pendingOverwriteCurl: APIRequest?
+    @State private var showTimingPopover = false
+    @State private var choosingCustomCA = false
+    @ObservedObject private var tunnelBroker = SSHTunnelBroker.shared
     @State private var bodyPreview = APIResponseBodyPreview()
     @State private var foldDocument: APIJSONFoldDocument?
     @State private var foldProjection: APIJSONFoldDocument.Projection?
@@ -29,9 +50,11 @@ struct APIWorkbench: View {
     @Environment(\.locale) private var locale
     @Environment(\.workbenchToast) private var toasts
 
-    init(session: APISession, library: APILibrary = .shared, open: @escaping (APIRequest) -> Void) {
-        self.session = session; self.library = library; self.open = open
+    init(session: APISession, library: APILibrary = .shared, open: @escaping (APIRequest) -> Void,
+         entityActions: ((String) -> [WorkbenchPopupItem])? = nil) {
+        self.session = session; self.library = library; self.open = open; self.entityActions = entityActions
         _section = State(initialValue: session.request.bodyKind == .none ? .query : .body)
+        _protocolMode = State(initialValue: ProtocolMode(rawValue: session.request.protocolModeRaw ?? "") ?? .http)
     }
 
     protocol Titled { var title: LocalizedStringResource { get } }
@@ -62,7 +85,7 @@ struct APIWorkbench: View {
             }
         }
     }
-    enum PreviewStyle: CaseIterable, Titled {
+    enum PreviewStyle: String, CaseIterable, Titled {
         case formatted, raw, tree
 
         var title: LocalizedStringResource {
@@ -75,11 +98,16 @@ struct APIWorkbench: View {
     }
     private enum Sheet: Identifiable {
         case paste(APIPasteSheet.Input, id: UUID = UUID())
+        case openAPIMerge, codeGen, historyDiff, aiDiagnosis
         case environments, authSecret, oauth, runner, certificate, library, save
 
         var id: String {
             switch self {
             case .paste(_, let id): "paste-\(id)"
+            case .openAPIMerge: "openAPIMerge"
+            case .codeGen: "codeGen"
+            case .historyDiff: "historyDiff"
+            case .aiDiagnosis: "aiDiagnosis"
             case .environments: "environments"
             case .authSecret: "authSecret"
             case .oauth: "oauth"
@@ -95,35 +123,111 @@ struct APIWorkbench: View {
         GeometryReader { geometry in
             HStack(spacing: 0) {
                 if showLibrary && geometry.size.width >= 700 {
-                    libraryView.frame(width: 201)
+                    libraryView.frame(width: 208)
                     Rectangle().fill(PanelPalette.track).frame(width: 1)
                 }
                 VStack(spacing: 0) {
                     toolbar(narrow: geometry.size.width < 700)
                     Divider()
+                    if let failure {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(PanelPalette.error)
+                            Text(failure).font(.system(size: 11)).foregroundStyle(PanelPalette.error).lineLimit(2)
+                            Spacer()
+                            WorkbenchAction("关闭", compact: true) { self.failure = nil }
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(PanelPalette.error.opacity(0.08))
+                        Divider()
+                    }
                     ZStack {
-                        httpWorkspace.opacity(streamMode ? 0 : 1).allowsHitTesting(!streamMode).accessibilityHidden(streamMode)
-                        if streamMode { APIStreamsPage() }
+                        httpWorkspace
+                            .opacity(protocolMode == .http ? 1 : 0)
+                            .allowsHitTesting(protocolMode == .http)
+                            .accessibilityHidden(protocolMode != .http)
+                        if protocolMode == .grpc {
+                            GRPCWorkbenchView(session: session, library: library)
+                        } else if protocolMode == .stream {
+                            APIStreamsPage(apiSession: session, library: library)
+                        }
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .environmentSafetyChrome(activeEnvironmentTier)
         .font(.system(size: 12)).foregroundStyle(PanelPalette.ink).background(PanelPalette.surface)
-        .sheet(item: $sheet) { active in sheets(active) }
-        .alert("API 工作台", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-            Button("好", role: .cancel) { failure = nil }
-        } message: { Text(failure ?? "") }
-        .confirmationDialog("运行「\(runTarget?.name ?? "")」中的所有请求？", isPresented: Binding(get: { runTarget != nil }, set: { if !$0 { runTarget = nil } }), titleVisibility: .visible, presenting: runTarget) { target in
-            Button("运行集合") { sheet = .runner; session.run(target, in: library) }
-            Button("取消", role: .cancel) {}
-        } message: { _ in Text("按集合顺序发送实际请求，包含写操作。请先确认目标环境。网络错误或断言失败后停止。") }
-        .confirmationDialog("复制原始请求头？", isPresented: $confirmRawCurl, titleVisibility: .visible) {
-            Button("复制 cURL 与原始请求头") {
-                attempt { try copy(APIInterchange.copyCurl(session.request, inheritedAuth: library.request(session.request.id)?.1, preservingHeaders: true)) }
+        .fileImporter(isPresented: $choosingCustomCA, allowedContentTypes: [.item]) { result in
+            if case let .success(url) = result {
+                do { session.request.customCAPEM = try RDPPrivateCA.read(url) }
+                catch { failure = error.localizedDescription }
             }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("原始请求头可能含令牌或 Cookie。复制会将其明文放入剪贴板，不会读取钥匙串或执行命令。URL、参数和正文仍按脱敏规则处理。")
+        }
+        .sheet(isPresented: $confirmProdWrite) {
+            WorkbenchConfirmSheet(
+                title: localized("生产环境写请求确认"),
+                message: localized("当前处于 PROD 生产环境，即将向服务器发送 \(session.request.method) 变更请求。请核对地址与参数。"),
+                confirmTitle: localized("确认发送"),
+                destructive: true,
+                onConfirm: {
+                    confirmProdWrite = false
+                    session.send(in: library)
+                },
+                onCancel: { confirmProdWrite = false }
+            )
+        }
+        .sheet(item: $sheet) { active in sheets(active) }
+        .sheet(isPresented: Binding(get: { runTarget != nil }, set: { if !$0 { runTarget = nil } })) {
+            if let target = runTarget {
+                WorkbenchConfirmSheet(
+                    title: localized("运行集合中的所有请求？"),
+                    message: localized("将按「\(target.name)」顺序发送实际请求（含写操作）。网络错误或断言失败后自动停止。"),
+                    confirmTitle: localized("运行集合"),
+                    destructive: false,
+                    onConfirm: {
+                        runTarget = nil
+                        sheet = .runner
+                        session.run(target, in: library)
+                    },
+                    onCancel: { runTarget = nil }
+                )
+            }
+        }
+        .sheet(isPresented: $confirmRawCurl) {
+            WorkbenchConfirmSheet(
+                title: localized("复制原始请求头？"),
+                message: localized("原始请求头可能含令牌或 Cookie。复制会将其明文放入剪贴板，不会读取钥匙串或执行命令。"),
+                confirmTitle: localized("复制 cURL"),
+                destructive: false,
+                onConfirm: {
+                    confirmRawCurl = false
+                    attempt { try copy(APIInterchange.copyCurl(session.request, inheritedAuth: library.request(session.request.id)?.1, preservingHeaders: true)) }
+                },
+                onCancel: { confirmRawCurl = false }
+            )
+        }
+        .sheet(isPresented: Binding(get: { pendingOverwriteCurl != nil }, set: { if !$0 { pendingOverwriteCurl = nil } })) {
+            if let incoming = pendingOverwriteCurl {
+                WorkbenchConfirmSheet(
+                    title: localized("覆盖当前未保存的请求？"),
+                    message: localized("当前标签页「\(session.request.name)」存在未保存修改（*）。确认覆盖当前标签，或取消后在新标签页中打开。"),
+                    confirmTitle: localized("覆盖当前标签"),
+                    destructive: true,
+                    onConfirm: {
+                        var copyReq = incoming
+                        copyReq.id = session.request.id
+                        session.request = copyReq
+                        section = incoming.bodyKind == .none ? .query : .body
+                        pendingOverwriteCurl = nil
+                    },
+                    onCancel: {
+                        open(incoming)
+                        pendingOverwriteCurl = nil
+                    }
+                )
+            }
+        }
+        .onChange(of: protocolMode) { _, mode in
+            session.request.protocolModeRaw = mode == .http ? nil : mode.rawValue
         }
         .onChange(of: session.response?.id, initial: true) {
             foldedLines = []
@@ -134,7 +238,7 @@ struct APIWorkbench: View {
     }
 
     private var libraryView: some View {
-        APILibrarySidebar(library: library, activeID: session.request.id, open: open,
+        APILibrarySidebar(library: library, activeID: session.request.id, isActiveDirty: session.isDirty, open: open,
                           export: { collection in attempt { try saveFile(APIInterchange.exportPostman(collection), name: "FastShell.postman_collection.json") } },
                           run: { if !session.running { runTarget = $0 } })
     }
@@ -144,6 +248,12 @@ struct APIWorkbench: View {
             WorkbenchAction("集合", compact: true) {
                 if narrow { sheet = .library } else { showLibrary.toggle() }
             }
+            Text(verbatim: session.displayTitle)
+                .font(.system(size: 11.5, weight: session.isDirty ? .semibold : .medium))
+                .foregroundStyle(session.isDirty ? PanelPalette.warning : PanelPalette.muted)
+                .lineLimit(1)
+                .frame(maxWidth: 130, alignment: .leading)
+                .help(session.isDirty ? localized("当前请求有未保存修改 (*)") : session.request.name)
             WorkbenchAction("粘贴导入", compact: true) {
                 let value = NSPasteboard.general.string(forType: .string) ?? ""
                 guard value.utf8.count <= 512 * 1024 else { failure = localized("剪贴板内容超过 512 KiB。"); return }
@@ -151,13 +261,36 @@ struct APIWorkbench: View {
             }
                 .keyboardShortcut("v", modifiers: [.command, .shift])
             Spacer(minLength: 2)
-            WorkbenchDropdown(localized("协议模式"), selection: $streamMode, choices: [(false, localized("HTTP")), (true, localized("WebSocket / SSE"))]).frame(maxWidth: 140)
+            if protocolMode != .stream {
+                if let tier = activeEnvironmentTier {
+                    EnvironmentBadge(tier: tier, compact: true)
+                }
+                let envChoices: [(UUID?, String)] = [(nil, localized("无环境"))]
+                    + library.environments.map { (Optional($0.id), $0.name) }
+                WorkbenchDropdown(localized("环境"), selection: $session.environmentID, choices: envChoices)
+                    .frame(maxWidth: 124)
+            }
+            WorkbenchSegmentedTabs(selection: $protocolMode, items: ProtocolMode.allCases) { mode in
+                localized(mode.titleResource)
+            }
+            .fixedSize()
+
+            if protocolMode == .http {
+                WorkbenchAction("代码", systemImage: "chevron.left.forwardslash.chevron.right", compact: true) {
+                    sheet = .codeGen
+                }
+                .help("生成 Go / Python / TypeScript / Rust / Java / cURL 客户端代码")
+            }
+
             WorkbenchMenuButton(label: localized("请求操作"), items: {
-                [WorkbenchPopupItem(localized("导入 Postman 集合…"), icon: "square.and.arrow.down") { importFile() },
+                [WorkbenchPopupItem(localized("导入 / 合并 OpenAPI (YAML / JSON / URL)…"), icon: "doc.badge.gearshape") { sheet = .openAPIMerge },
+                 WorkbenchPopupItem(localized("导入 Postman 集合…"), icon: "square.and.arrow.down") { importFile() },
+                 WorkbenchPopupItem(localized("生成多语言客户端代码…"), icon: "chevron.left.forwardslash.chevron.right") { sheet = .codeGen },
                  WorkbenchPopupItem(localized("复制脱敏 cURL"), icon: "doc.on.doc") {
                      attempt { try copy(APIInterchange.copyCurl(session.request, inheritedAuth: library.request(session.request.id)?.1)) }
                  },
                  WorkbenchPopupItem(localized("复制含原始请求头的 cURL…"), icon: "doc.on.clipboard") { confirmRawCurl = true },
+                 WorkbenchPopupItem(localized("响应历史 JSON Diff…"), icon: "arrow.left.arrow.right.square") { sheet = .historyDiff },
                  WorkbenchPopupItem(localized("复制为新请求"), icon: "plus.square.on.square") {
                      var request = session.request
                      request.id = UUID()
@@ -208,9 +341,17 @@ struct APIWorkbench: View {
                     .help("明文 HTTP：请求和响应不会加密。")
                     .accessibilityLabel("明文 HTTP")
             }
-            WorkbenchAction("保存", compact: true) { sheet = .save }.disabled(session.running)
+            WorkbenchAction(session.isDirty ? "保存 *" : "保存", compact: true) { sheet = .save }
+                .keyboardShortcut("s", modifiers: [.command])
+                .disabled(session.running)
             WorkbenchAction(session.running ? "取消" : "发送", primary: true, compact: true) {
-                if session.running { session.cancel() } else { session.send(in: library) }
+                if session.running {
+                    session.cancel()
+                } else if activeEnvironmentTier == .prod && ProductionSafetyGuard.isMutatingHTTPMethod(session.request.method) {
+                    confirmProdWrite = true
+                } else {
+                    session.send(in: library)
+                }
             }.keyboardShortcut(.return, modifiers: [.command]).disabled(!session.running && session.request.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }.padding(8)
     }
@@ -227,7 +368,7 @@ struct APIWorkbench: View {
                         case .query: APIFieldRows(label: "查询参数", items: $session.request.query)
                         case .headers: APIFieldRows(label: "请求头", items: $session.request.headers, automatic: automaticHeaders)
                         case .authentication: authEditor
-                        case .rules: APIRulesEditor(assertions: $session.request.assertions, extractions: $session.request.extractions)
+                        case .rules: APIRulesEditor(assertions: $session.request.assertions, extractions: $session.request.extractions, crossStackAssertions: $session.request.crossStackAssertions)
                         case .options: options
                         case .body: EmptyView()
                         }
@@ -253,8 +394,16 @@ struct APIWorkbench: View {
                 }
                 WorkbenchAction("OAuth 2.0 / PKCE…", compact: true) { sheet = .oauth }
             }
-            Text("认证值仅保存在系统钥匙串。OAuth 授权完成后作为 Bearer 使用，不自动刷新。")
+            Text("认证值仅保存在系统钥匙串。")
                 .foregroundStyle(PanelPalette.muted).font(.system(size: 11))
+            APIPreRequestAuthEditor(
+                config: Binding(
+                    get: { session.request.preRequestAuth ?? APIPreRequestAuthConfig() },
+                    set: { session.request.preRequestAuth = $0.mode == .none ? nil : $0 }
+                ),
+                library: library,
+                currentRequestID: session.request.id
+            )
         }
     }
 
@@ -329,18 +478,68 @@ struct APIWorkbench: View {
         return values
     }
 
+    private var activeEnvironmentTier: EnvironmentTier? {
+        guard let env = library.environment(session.environmentID) else { return nil }
+        if let tier = env.environmentTier { return tier }
+        let lower = env.name.lowercased()
+        if lower == "生产" || lower == "prod" || lower == "production" { return .prod }
+        return nil
+    }
+
     private var options: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let envSSH = library.environment(session.environmentID)?.sshProfileID
+        let envSSHTitle = envSSH.flatMap { tunnelBroker.sshProfileName(for: $0) }
+        let noneLabel = envSSHTitle.map { localized("继承环境隧道（\($0)）") } ?? localized("不使用（直连）")
+        return VStack(alignment: .leading, spacing: 9) {
             WorkbenchDropdown(localized("超时"), selection: $session.request.timeout, choices: [5, 15, 30, 60, 120].map { (Double($0), localized("\($0) 秒")) })
-            Toggle("跟随同源重定向", isOn: $session.request.followsRedirects).toggleStyle(.checkbox)
-            Toggle("保留此标签的 Cookie 会话", isOn: $session.useCookies).toggleStyle(.checkbox)
+            HStack(spacing: 8) {
+                Text("通过 SSH 主机路由").foregroundStyle(PanelPalette.ink)
+                WorkbenchDropdown(
+                    localized("通过 SSH 主机路由"),
+                    selection: $session.request.sshProfileID,
+                    choices: tunnelBroker.sshChoices(
+                        noneLabel: noneLabel,
+                        currentID: session.request.sshProfileID,
+                        missingLabel: localized("绑定的 SSH 主机不存在")
+                    )
+                )
+            }
+            if session.request.sshProfileID != nil || envSSH != nil {
+                Text("已启用 SSH 隧道直连：将在 SSH 本地随机转发端口上建立连接，同时自动保留原始 HTTPS SNI 与 Host 请求头。")
+                    .foregroundStyle(PanelPalette.accent).font(.system(size: 11))
+            }
+            HStack(spacing: 8) {
+                WorkbenchTogglePill(title: "跟随同源重定向", isOn: $session.request.followsRedirects)
+                WorkbenchTogglePill(title: "保留 Cookie 会话", isOn: $session.useCookies)
+                WorkbenchTogglePill(title: "跳过 TLS 证书校验 (-k)", isOn: $session.request.insecureSkipTLSVerify)
+            }
+            if session.request.insecureSkipTLSVerify {
+                Label("已跳过服务端 TLS 证书校验，仅建议在内网自签名联调时临时启用。", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(PanelPalette.warning).font(.system(size: 11))
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
+                    Text("自定义 CA PEM").fontWeight(.medium)
+                    WorkbenchAction("从证书文件载入…", compact: true) { choosingCustomCA = true }.disabled(session.running)
+                    if session.request.customCAPEM?.isEmpty == false {
+                        WorkbenchAction("清除自定义 CA", compact: true) { session.request.customCAPEM = nil }.disabled(session.running)
+                    }
+                }
+                APITextInput(
+                    text: Binding(
+                        get: { session.request.customCAPEM ?? "" },
+                        set: { session.request.customCAPEM = $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+                    ),
+                    label: "自定义 CA PEM"
+                ).frame(height: 68)
+            }
             HStack {
                 WorkbenchAction("清除会话 Cookie", compact: true) { session.clearCookies() }.disabled(session.running)
                 WorkbenchAction(session.clientIdentity == nil ? "选择客户端证书…" : "管理客户端证书…", compact: true) { sheet = .certificate }.disabled(session.running)
             }
-            Text("Cookie 和客户端证书仅在当前标签使用，关闭标签即清除。TLS 使用系统证书验证。")
+            Text("内置动态变量：{{$timestamp}}、{{$isoTimestamp}}、{{$uuid}}、{{$randomInt}}。Cookie 和客户端证书仅在当前标签使用。")
                 .foregroundStyle(PanelPalette.muted).font(.system(size: 11))
-        }
+        }.task { await tunnelBroker.refreshSSHProfiles() }
     }
 
     private var responseEditor: some View {
@@ -350,12 +549,41 @@ struct APIWorkbench: View {
                 Spacer()
                 if session.running { ProgressView().controlSize(.small).accessibilityLabel("正在发送请求") }
                 if let response = session.response {
+                    if response.routedViaSSHTunnel {
+                        Text("SSH 隧道")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .padding(.horizontal, 5).padding(.vertical, 1.5)
+                            .foregroundStyle(PanelPalette.accent)
+                            .background(PanelPalette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 3.5))
+                    }
                     let status = response.statusCode
                     let reason = status == 200 ? "OK" : HTTPURLResponse.localizedString(forStatusCode: status)
                     Label("\(status) \(reason)", systemImage: status >= 400 ? "exclamationmark.circle" : "circle.fill")
                         .foregroundStyle(response.statusCode >= 400 ? PanelPalette.error : PanelPalette.good).lineLimit(1)
-                    Text("\(Int(response.elapsed * 1000)) ms · \(ByteCountFormatter.string(fromByteCount: Int64(response.receivedBytes), countStyle: .file))")
+                    if status >= 400 {
+                        WorkbenchAction("AI 跨栈诊断", systemImage: "sparkles", primary: true, compact: true) {
+                            sheet = .aiDiagnosis
+                        }
+                    }
+                    if session.responseHistory.count >= 2 {
+                        WorkbenchAction("历史 Diff", systemImage: "arrow.left.arrow.right", compact: true) {
+                            sheet = .historyDiff
+                        }
+                    }
+                    Button {
+                        showTimingPopover.toggle()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "clock").font(.system(size: 10))
+                            Text("\(Int(response.elapsed * 1000)) ms · \(ByteCountFormatter.string(fromByteCount: Int64(response.receivedBytes), countStyle: .file))")
+                        }
                         .font(.system(size: 11, design: .monospaced)).foregroundStyle(PanelPalette.muted).lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .help("点击查看分阶段耗时明细")
+                    .popover(isPresented: $showTimingPopover, arrowEdge: .bottom) {
+                        timingBreakdownView(response.timing, viaTunnel: response.routedViaSSHTunnel)
+                    }
                 }
             }.padding(.horizontal, 9).frame(height: 27)
             if let note = session.notice { Text(note).foregroundStyle(PanelPalette.warning).padding(.horizontal, 9).padding(.bottom, 4).lineLimit(3) }
@@ -405,19 +633,33 @@ struct APIWorkbench: View {
                 ScrollView {
                     VStack(alignment: .leading) { OutlineGroup([jsonTree], children: \.children) { node in
                         Text(verbatim: node.label).textSelection(.enabled)
+                            .workbenchContextMenu(node.rawScalar ?? node.label) {
+                                entityActions?(node.rawScalar ?? node.label) ?? []
+                            }
                     } }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
                 }.font(.system(size: 11, design: .monospaced))
             } else if bodyPreview.isFormattedJSON && search.isEmpty {
                 APICodeEditor(text: .constant(foldProjection?.text ?? bodyPreview.text), syntax: .json,
                               label: "格式化 JSON 响应", readOnly: true, folding: foldControls,
-                              unfoldedText: foldedLines.isEmpty ? nil : bodyPreview.text)
+                              unfoldedText: foldedLines.isEmpty ? nil : bodyPreview.text,
+                              entityActions: entityActions)
                     .id(response.id)
             } else {
-                ScrollView([.vertical, .horizontal]) {
-                    let lines = search.isEmpty ? bodyPreview.text : bodyPreview.text.split(separator: "\n", omittingEmptySubsequences: false).filter { $0.localizedStandardContains(search) }.joined(separator: "\n")
-                    Text(verbatim: lines.isEmpty ? (localized(search.isEmpty ? "无文本预览，可另存二进制响应。" : "没有匹配的行。")) : lines)
-                        .font(.system(size: 11, design: .monospaced)).textSelection(.enabled).padding(8)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                let lines = search.isEmpty
+                    ? bodyPreview.text
+                    : bodyPreview.text.split(separator: "\n", omittingEmptySubsequences: false)
+                        .filter { $0.localizedStandardContains(search) }
+                        .joined(separator: "\n")
+                if lines.isEmpty {
+                    ScrollView([.vertical, .horizontal]) {
+                        Text(verbatim: localized(search.isEmpty ? "无文本预览，可另存二进制响应。" : "没有匹配的行。"))
+                            .font(.system(size: 11, design: .monospaced)).textSelection(.enabled).padding(8)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                } else {
+                    APICodeEditor(text: .constant(lines), syntax: bodyPreview.isFormattedJSON ? .json : .plain,
+                                  label: "响应正文", readOnly: true, entityActions: entityActions)
+                        .id("\(response.id)-\(previewStyle.rawValue)-\(search)")
                 }
             }
         }
@@ -441,7 +683,11 @@ struct APIWorkbench: View {
                 APIVerdictList(verdicts: session.verdicts)
                 if !session.extractedKeys.isEmpty {
                     let keys = session.extractedKeys.formatted(.list(type: .and).locale(locale))
-                    Text("已验证提取：\(keys)")
+                    if let envName = session.updatedEnvironmentName {
+                        Text("已提取并写入环境「\(envName)」：\(keys)")
+                    } else {
+                        Text("已验证提取：\(keys)")
+                    }
                 }
             }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -465,12 +711,32 @@ struct APIWorkbench: View {
         switch active {
         case .paste(let input, _): APIPasteSheet(input: input) { preview in
             if !preview.isCollection, let first = preview.collection.requests.first {
-                if session.request.url.isEmpty && library.request(session.request.id) == nil {
-                    var incoming = first; incoming.id = session.request.id; session.request = incoming
-                } else { open(first) }
-                section = first.bodyKind == .none ? .query : .body
+                if session.request.url.isEmpty && !session.isDirty && library.request(session.request.id) == nil {
+                    var incoming = first; incoming.id = session.request.id
+                    session.replaceBaselineAndRequest(incoming)
+                    section = first.bodyKind == .none ? .query : .body
+                } else if session.isDirty && !session.request.url.isEmpty {
+                    pendingOverwriteCurl = first
+                } else {
+                    open(first)
+                    section = first.bodyKind == .none ? .query : .body
+                }
             } else { try library.importCollection(preview.collection) }
         }
+        case .openAPIMerge:
+            APIOpenAPIMergeSheet(library: library, activeEnvironmentID: $session.environmentID) { msg in
+                toasts?.show(.init(text: msg, icon: "checkmark.seal.fill"))
+            }
+        case .codeGen:
+            APICodeGeneratorSheet(
+                request: session.request,
+                inheritedAuth: library.request(session.request.id)?.1,
+                environmentVariables: (try? library.environment(session.environmentID)?.resolved()) ?? [:]
+            )
+        case .historyDiff:
+            APIResponseDiffSheet(snapshots: session.responseHistory)
+        case .aiDiagnosis:
+            APIAIDiagnosisSheet(session: session, library: library)
         case .environments: APIEnvironmentSheet(library: library, active: $session.environmentID)
         case .authSecret: APICredentialSheet(secretID: $session.request.auth.secretID)
         case .oauth: APIOAuthSheet { token in
@@ -488,6 +754,7 @@ struct APIWorkbench: View {
             session.request.name = name
             session.request.environmentID = environmentID
             session.environmentID = environmentID
+            session.markSaved()
             toasts?.show(.init(text: localized("已保存 API 请求"), icon: "checkmark.circle"))
         }
         }
@@ -500,6 +767,62 @@ struct APIWorkbench: View {
             // Present the parsed preview and the sheet together. No UI state is read by the importer.
             sheet = .paste(.postman(try APIPostmanAdapter.previewFile(url)))
         }
+    }
+
+    private func importOpenAPIFile() {
+        let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        attempt {
+            sheet = .paste(.postman(try APIOpenAPIAdapter.previewFile(url)))
+        }
+    }
+
+    private func timingBreakdownView(_ timing: HTTPTransport.TimingBreakdown, viaTunnel: Bool) -> some View {
+        let phases: [(LocalizedStringResource, Double?, Color)] = [
+            ("DNS 解析", timing.dnsMs, .teal),
+            ("TCP 握手", timing.tcpMs, .blue),
+            ("TLS 握手", timing.tlsMs, .purple),
+            ("首字节等待 (TTFB)", timing.ttfbMs, .orange),
+            ("内容下载", timing.downloadMs, .green)
+        ]
+        let total = max(0.1, timing.totalMs)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("响应分阶段耗时").font(.system(size: 12, weight: .semibold))
+                Spacer()
+                if viaTunnel {
+                    Text("SSH 隧道直连").font(.system(size: 10)).foregroundStyle(PanelPalette.accent)
+                }
+            }
+            ForEach(Array(phases.enumerated()), id: \.offset) { _, item in
+                let ms = item.1
+                HStack(spacing: 8) {
+                    Text(item.0).frame(width: 106, alignment: .leading).foregroundStyle(PanelPalette.muted)
+                    GeometryReader { geo in
+                        let frac = min(1.0, max(0.03, (ms ?? 0) / total))
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 2.5).fill(PanelPalette.track)
+                            if ms != nil {
+                                RoundedRectangle(cornerRadius: 2.5).fill(item.2).frame(width: geo.size.width * frac)
+                            }
+                        }
+                    }.frame(width: 96, height: 7)
+                    Text(verbatim: ms.map { String(format: "%.1f ms", $0) } ?? "—")
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(width: 66, alignment: .trailing)
+                }
+            }
+            Divider()
+            HStack {
+                Text("总耗时").fontWeight(.semibold)
+                Spacer()
+                Text(verbatim: String(format: "%.1f ms", timing.totalMs))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            }
+        }
+        .font(.system(size: 11))
+        .padding(12)
+        .frame(width: 308)
     }
 
     private var foldControls: WorkbenchLineGutter.Folding? {
@@ -556,6 +879,7 @@ struct APIWorkbench: View {
 private struct APIJSONNode: Identifiable {
     let id = UUID()
     let label: String
+    let rawScalar: String?
     let children: [Self]?
     static func build(_ value: Any, name: String, depth: Int, budget: inout Int, locale: Locale) -> Self? {
         guard budget > 0 else { return nil }
@@ -569,8 +893,8 @@ private struct APIJSONNode: Identifiable {
                     children.append(node)
                 }
             }
-            if children.count < map.count { children.append(.init(label: WorkbenchLocalization.string("其余条目请在正文中查看", locale: locale), children: nil)) }
-            return .init(label: "\(name)  {\(map.count)}", children: children.isEmpty ? nil : children)
+            if children.count < map.count { children.append(.init(label: WorkbenchLocalization.string("其余条目请在正文中查看", locale: locale), rawScalar: nil, children: nil)) }
+            return .init(label: "\(name)  {\(map.count)}", rawScalar: nil, children: children.isEmpty ? nil : children)
         }
         if let array = value as? [Any] {
             var children: [Self] = []
@@ -580,10 +904,13 @@ private struct APIJSONNode: Identifiable {
                     children.append(node)
                 }
             }
-            if children.count < array.count { children.append(.init(label: WorkbenchLocalization.string("其余条目请在正文中查看", locale: locale), children: nil)) }
-            return .init(label: "\(name)  [\(array.count)]", children: children.isEmpty ? nil : children)
+            if children.count < array.count { children.append(.init(label: WorkbenchLocalization.string("其余条目请在正文中查看", locale: locale), rawScalar: nil, children: nil)) }
+            return .init(label: "\(name)  [\(array.count)]", rawScalar: nil, children: children.isEmpty ? nil : children)
         }
+        let scalarText: String? = if let str = value as? String { str }
+        else if let num = value as? NSNumber { num.stringValue }
+        else { nil }
         let data = (try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])) ?? Data()
-        return .init(label: "\(name): \(String(String(decoding: data, as: UTF8.self).prefix(360)))", children: nil)
+        return .init(label: "\(name): \(String(String(decoding: data, as: UTF8.self).prefix(360)))", rawScalar: scalarText, children: nil)
     }
 }

@@ -73,6 +73,20 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
             payload.text(password)
             payload.integer(UInt8(profile.tls.rawValue))
             let sniOverride = profile.tlsServerName?.trimmingCharacters(in: .whitespaces) ?? ""
+            let socks5Override = profile.socks5Proxy?.trimmingCharacters(in: .whitespaces) ?? ""
+            let trailingOptionText: String = {
+                if !socks5Override.isEmpty {
+                    struct ConnectOpts: Encodable {
+                        let tlsServerName: String
+                        let socks5Proxy: String
+                    }
+                    if let encoded = try? JSONEncoder().encode(ConnectOpts(tlsServerName: sniOverride, socks5Proxy: socks5Override)),
+                       let str = String(data: encoded, encoding: .utf8) {
+                        return str
+                    }
+                }
+                return sniOverride
+            }()
             if let trustedCA = profile.trustedCA {
                 guard profile.engine.acceptsCustomCA, profile.tls == .verify,
                       (1...JDBCConnection.maximumCABytes).contains(trustedCA.count) else {
@@ -80,10 +94,10 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
                 }
                 payload.integer(UInt32(trustedCA.count))
                 payload.data.append(trustedCA)
-                if !sniOverride.isEmpty { payload.text(sniOverride) }
-            } else if !sniOverride.isEmpty {
+                if !trailingOptionText.isEmpty { payload.text(trailingOptionText) }
+            } else if !trailingOptionText.isEmpty {
                 payload.integer(UInt32(0))
-                payload.text(sniOverride)
+                payload.text(trailingOptionText)
             }
             try transport.start()
             do {
@@ -276,6 +290,319 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
             input.text(sql)
             let wire = try withTransport(&transport) { try $0.exchange(5, input) }
             return try decode(wire)
+        }
+    }
+
+    public func queryEx(_ sql: String, maxRows: UInt32 = 1000, offset: UInt32 = 0) throws -> TabularResult {
+        guard !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              sql.utf8.count <= JDBCGridLimits.cellBytes, !sql.utf8.contains(0) else {
+            throw JDBCError(localizing: "请输入有效的 SQL 语句。")
+        }
+        let clampedMax = min(max(maxRows, 1), 10_000)
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.queryEx(sql, maxRows: Int(clampedMax), offset: Int(offset))
+        case .clickHouse(let ch):
+            return try ch.queryEx(sql, maxRows: Int(clampedMax), offset: Int(offset))
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.text(sql)
+            input.integer(clampedMax)
+            input.integer(offset)
+            let wire = try withTransport(&transport) { try $0.exchange(27, input) }
+            return try decode(wire, maxRows: Int(clampedMax))
+        }
+    }
+
+    public func txControl(_ action: JDBCTxAction) throws -> Bool {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.txControl(action)
+        case .clickHouse:
+            if action == .status { return false }
+            throw JDBCError(localizing: "ClickHouse 为无事务自动提交引擎，不支持手动开启/回滚事务。")
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.text(action.rawValue)
+            var wire = try withTransport(&transport) { try $0.exchange(28, input, seconds: 20) }
+            let jsonText = try wire.text(atMost: 4096)
+            try wire.end()
+            struct TxReply: Decodable { let inTransaction: Bool }
+            guard let parsed = try? JSONDecoder().decode(TxReply.self, from: Data(jsonText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed.inTransaction
+        }
+    }
+
+    public func exportData(_ request: JDBCExportRequest) throws -> JDBCExportResponse {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.exportData(request)
+        case .clickHouse(let ch):
+            return try ch.exportData(request)
+        case .plugin(var transport):
+            var input = JDBCWire()
+            let json = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+            input.text(json)
+            var wire = try withTransport(&transport) { try $0.exchange(29, input, seconds: 1800) }
+            let replyText = try wire.text(atMost: 65_536)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCExportResponse.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func runSQLFile(path: String, continueOnError: Bool) throws -> JDBCRunSQLFileResponse {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.runSQLFile(path: path, continueOnError: continueOnError)
+        case .clickHouse(let ch):
+            return try ch.runSQLFile(path: path, continueOnError: continueOnError)
+        case .plugin(var transport):
+            var input = JDBCWire()
+            let req = JDBCRunSQLFileRequest(filePath: path, continueOnError: continueOnError)
+            input.text(String(decoding: try JSONEncoder().encode(req), as: UTF8.self))
+            var wire = try withTransport(&transport) { try $0.exchange(30, input, seconds: 1800) }
+            let replyText = try wire.text(atMost: JDBCGridLimits.replyBytes)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCRunSQLFileResponse.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func importData(_ request: JDBCImportRequest) throws -> JDBCImportResponse {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.importData(request)
+        case .clickHouse(let ch):
+            return try ch.importData(request)
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.text(String(decoding: try JSONEncoder().encode(request), as: UTF8.self))
+            var wire = try withTransport(&transport) { try $0.exchange(31, input, seconds: 1800) }
+            let replyText = try wire.text(atMost: 65_536)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCImportResponse.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func tableStructure(handle: UInt32? = nil, schema: String = "", table: String = "") throws -> JDBCTableStructure {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.tableStructure(handle: handle, table: table)
+        case .clickHouse(let ch):
+            return try ch.tableStructure(handle: handle, schema: schema, table: table)
+        case .plugin(var transport):
+            var input = JDBCWire()
+            if let handle {
+                input.integer(handle)
+            } else {
+                struct Target: Encodable { let schema: String; let table: String }
+                input.text(String(decoding: try JSONEncoder().encode(Target(schema: schema, table: table)), as: UTF8.self))
+            }
+            var wire = try withTransport(&transport) { try $0.exchange(32, input, seconds: 25) }
+            let replyText = try wire.text(atMost: JDBCGridLimits.replyBytes)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCTableStructure.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func processList() throws -> [JDBCProcessItem] {
+        switch backend {
+        case .sqlite:
+            return []
+        case .clickHouse(let ch):
+            return try ch.processList()
+        case .plugin(var transport):
+            var wire = try withTransport(&transport) { try $0.exchange(33, JDBCWire(), seconds: 20) }
+            let replyText = try wire.text(atMost: JDBCGridLimits.replyBytes)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode([JDBCProcessItem].self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func killProcess(id: String, queryOnly: Bool) throws -> JDBCKillProcessResponse {
+        switch backend {
+        case .sqlite:
+            throw JDBCError(localizing: "本地 SQLite 文件连接无远程会话进程。")
+        case .clickHouse(let ch):
+            return try ch.killProcess(id: id)
+        case .plugin(var transport):
+            struct Req: Encodable { let id: String; let queryOnly: Bool }
+            var input = JDBCWire()
+            input.text(String(decoding: try JSONEncoder().encode(Req(id: id, queryOnly: queryOnly)), as: UTF8.self))
+            var wire = try withTransport(&transport) { try $0.exchange(34, input, seconds: 20) }
+            let replyText = try wire.text(atMost: 65_536)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCKillProcessResponse.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func aiSchemaUniversal(schema: String? = nil, maxTables: Int = 200) throws -> JDBCUniversalAISchema {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.aiSchemaUniversal(maxTables: maxTables)
+        case .clickHouse(let ch):
+            return try ch.aiSchemaUniversal(schema: schema, maxTables: maxTables)
+        case .plugin(var transport):
+            struct Req: Encodable { let schema: String?; let maxTables: Int }
+            var input = JDBCWire()
+            input.text(String(decoding: try JSONEncoder().encode(Req(schema: schema, maxTables: maxTables)), as: UTF8.self))
+            var wire = try withTransport(&transport) { try $0.exchange(35, input, seconds: 25) }
+            let replyText = try wire.text(atMost: JDBCGridLimits.replyBytes)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCUniversalAISchema.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func aiSampleUniversal(schema: String, table: String, columns: [String], sampleLimit: Int = 256) throws -> JDBCUniversalAISample {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.aiSampleUniversal(table: table, columns: columns, sampleLimit: sampleLimit)
+        case .clickHouse(let ch):
+            return try ch.aiSampleUniversal(schema: schema, table: table, columns: columns, sampleLimit: sampleLimit)
+        case .plugin(var transport):
+            struct Req: Encodable { let schema: String; let table: String; let columns: [String]; let sampleLimit: Int }
+            var input = JDBCWire()
+            input.text(String(decoding: try JSONEncoder().encode(Req(schema: schema, table: table, columns: columns, sampleLimit: sampleLimit)), as: UTF8.self))
+            var wire = try withTransport(&transport) { try $0.exchange(36, input, seconds: 20) }
+            let replyText = try wire.text(atMost: JDBCGridLimits.replyBytes)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCUniversalAISample.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func manageIndexOrFK(_ request: JDBCManageIndexOrFKRequest) throws -> String {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.manageIndexOrFK(request)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持通过设计器直接修改索引或外键。")
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.text(String(decoding: try JSONEncoder().encode(request), as: UTF8.self))
+            var wire = try withTransport(&transport) { try $0.exchange(37, input, seconds: 30) }
+            let ddl = try wire.text(atMost: 65_536)
+            try wire.end()
+            return ddl
+        }
+    }
+
+    public func fetchFullLob(_ request: JDBCFetchFullLobRequest) throws -> JDBCFetchFullLobResponse {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.fetchFullLob(request)
+        case .clickHouse(let ch):
+            return try ch.fetchFullLob(request)
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.text(String(decoding: try JSONEncoder().encode(request), as: UTF8.self))
+            var wire = try withTransport(&transport) { try $0.exchange(38, input, seconds: 45) }
+            let replyText = try wire.text(atMost: 24 * 1024 * 1024)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCFetchFullLobResponse.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func listExtendedObjects(_ request: JDBCListExtendedObjectsRequest) throws -> JDBCListExtendedObjectsResponse {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.listExtendedObjects(request)
+        case .clickHouse(let ch):
+            return try ch.listExtendedObjects(request)
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.text(String(decoding: try JSONEncoder().encode(request), as: UTF8.self))
+            var wire = try withTransport(&transport) { try $0.exchange(39, input, seconds: 30) }
+            let replyText = try wire.text(atMost: JDBCGridLimits.replyBytes)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCListExtendedObjectsResponse.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func explainQuery(_ request: JDBCExplainQueryRequest) throws -> JDBCExplainQueryResponse {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.explainQuery(request)
+        case .clickHouse(let ch):
+            return try ch.explainQuery(request)
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.text(String(decoding: try JSONEncoder().encode(request), as: UTF8.self))
+            var wire = try withTransport(&transport) { try $0.exchange(40, input, seconds: 35) }
+            let replyText = try wire.text(atMost: JDBCGridLimits.replyBytes)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCExplainQueryResponse.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func dumpDatabase(_ request: JDBCDumpDatabaseRequest) throws -> JDBCDumpDatabaseResponse {
+        switch backend {
+        case .sqlite(let sqlite):
+            return try sqlite.dumpDatabase(request)
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 请使用表格导出功能导出 CSV / JSON / SQL。")
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.text(String(decoding: try JSONEncoder().encode(request), as: UTF8.self))
+            var wire = try withTransport(&transport) { try $0.exchange(41, input, seconds: 3600) }
+            let replyText = try wire.text(atMost: 65_536)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCDumpDatabaseResponse.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
+        }
+    }
+
+    public func diffSchemas(_ request: JDBCDiffSchemasRequest) throws -> JDBCDiffSchemasResponse {
+        switch backend {
+        case .sqlite:
+            throw JDBCError(localizing: "跨环境 Schema 结构对比与同步支持关系型服务器引擎（MySQL / MariaDB / PostgreSQL / SQL Server / Oracle / 达梦 / 人大金仓）。")
+        case .clickHouse:
+            throw JDBCError(localizing: "ClickHouse 暂不支持自动 Schema Diff 迁移脚本生成。")
+        case .plugin(var transport):
+            var input = JDBCWire()
+            input.text(String(decoding: try JSONEncoder().encode(request), as: UTF8.self))
+            var wire = try withTransport(&transport) { try $0.exchange(42, input, seconds: 90) }
+            let replyText = try wire.text(atMost: JDBCGridLimits.replyBytes)
+            try wire.end()
+            guard let parsed = try? JSONDecoder().decode(JDBCDiffSchemasResponse.self, from: Data(replyText.utf8)) else {
+                throw JDBCWire.invalid
+            }
+            return parsed
         }
     }
 
@@ -497,9 +824,9 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
 
     private func insertPayload(object: UInt32, values: [JDBCInsertValue]) throws -> JDBCWire {
         guard values.count <= 128, Set(values.map(\.column)).count == values.count,
-              values.allSatisfy({ (0..<128).contains($0.column) && validTableValue($0.value ?? "") }),
-              values.reduce(0, { $0 + ($1.value?.utf8.count ?? 0) }) <= 240 * 1024 else {
-            throw JDBCError(localizing: "新增数据超出大小上限。每个字段最多 4096 字节。")
+              values.allSatisfy({ (0..<128).contains($0.column) && validInsertCellValue($0.value ?? "") }),
+              values.reduce(0, { $0 + ($1.value?.utf8.count ?? 0) }) <= JDBCGridLimits.cellBytes else {
+            throw JDBCError(localizing: "新增数据超出大小上限。")
         }
         var input = JDBCWire()
         input.integer(object)
@@ -526,8 +853,12 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
         value.utf8.count <= 4096 && !value.utf8.contains(0)
     }
 
+    private func validInsertCellValue(_ value: String) -> Bool {
+        value.utf8.count <= JDBCGridLimits.cellBytes
+    }
+
     private func validBatchCellValue(_ value: String) -> Bool {
-        value.utf8.count <= 65_536 && !value.utf8.contains(0)
+        value.utf8.count <= 4 * 1024 * 1024 && !value.utf8.contains(0)
     }
 
     private func batchEditPayload(snapshot: UInt32, edits: [JDBCCellEdit]) throws -> JDBCWire {
@@ -620,19 +951,19 @@ public actor JDBCSession: ObjectTreeSession, QuerySession, ObjectDetailSession, 
         releaseHook = nil
     }
 
-    private func decode(_ wire: JDBCWire) throws -> TabularResult {
+    private func decode(_ wire: JDBCWire, maxRows: Int = 500) throws -> TabularResult {
         var body = wire
         let truncated = try body.boolean()
         let updated: Int64 = try body.integer()
         var columns: [String] = []
         for _ in 0..<(try body.count(atMost: 128)) { columns.append(try body.text()) }
         var rows: [[TabularCell]] = []
-        for _ in 0..<(try body.count(atMost: 500)) {
+        for _ in 0..<(try body.count(atMost: max(maxRows, 500))) {
             var row: [TabularCell] = []
             for _ in columns {
                 guard let kind = TabularCell.Kind(rawValue: try body.integer()) else { throw JDBCWire.invalid }
                 let value = try body.text(atMost: JDBCGridLimits.cellBytes)
-                guard (kind != .oversized && kind != .null) || value.isEmpty else { throw JDBCWire.invalid }
+                guard kind != .null || value.isEmpty else { throw JDBCWire.invalid }
                 row.append(.init(kind: kind, value: value))
             }
             rows.append(row)

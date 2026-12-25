@@ -65,11 +65,21 @@ pub struct FS_RDPOptions {
 
 struct Options {
     host: String,
+    server_name: Option<String>,
     port: u16,
     user: String,
     domain: Option<String>,
     password: String,
     trust: Trust,
+}
+
+impl Options {
+    pub(crate) fn tls_server_name(&self) -> &str {
+        self.server_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.host)
+    }
 }
 
 #[repr(C)]
@@ -83,7 +93,7 @@ pub struct FS_RDPInput {
     delta: i16,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Input {
     Move(u16, u16),
     Button(u16, u16, u8, bool),
@@ -92,6 +102,11 @@ enum Input {
     Unicode(u16, bool),
     ReleaseAll,
     Shortcut(u16),
+    Resize {
+        width: u16,
+        height: u16,
+        scale: u16,
+    },
 }
 
 impl FS_RDPInput {
@@ -104,7 +119,27 @@ impl FS_RDPInput {
             y,
             delta,
         } = self;
-        if flags > 1 || x >= MAX_WIDTH || y >= MAX_HEIGHT {
+        if flags > 1 {
+            return None;
+        }
+        if kind == 8 {
+            if !(320..=MAX_WIDTH).contains(&x) || !(240..=MAX_HEIGHT).contains(&y) {
+                return None;
+            }
+            let scale = if code == 0 {
+                100
+            } else if (100..=500).contains(&code) {
+                code
+            } else {
+                return None;
+            };
+            return Some(Input::Resize {
+                width: x & !1,
+                height: y & !1,
+                scale,
+            });
+        }
+        if x >= MAX_WIDTH || y >= MAX_HEIGHT {
             return None;
         }
         let on = flags == 1;
@@ -287,11 +322,43 @@ unsafe fn text(pointer: *const c_char, limit: usize) -> Option<String> {
         .flatten()
 }
 
+fn normalize_tls_server_name(raw: String) -> Option<Option<String>> {
+    if raw.is_empty() {
+        return Some(None);
+    }
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let cleaned = raw
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&raw)
+        .to_owned();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(Some(cleaned))
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn fs_rdp_open(options: *const FS_RDPOptions) -> *mut RdpSession {
+    unsafe { fs_rdp_open_with_sni(options, ptr::null()) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fs_rdp_open_with_sni(
+    options: *const FS_RDPOptions,
+    tls_server_name: *const c_char,
+) -> *mut RdpSession {
     catch_unwind(AssertUnwindSafe(|| {
         let options = unsafe { options.as_ref() }?;
         let host = unsafe { text(options.host, 1024) }?;
+        let server_name = if tls_server_name.is_null() {
+            None
+        } else {
+            let raw_sni = unsafe { text(tls_server_name, 1024) }?;
+            normalize_tls_server_name(raw_sni)?
+        };
         let user = unsafe { text(options.user, 512) }?;
         let domain = unsafe { text(options.domain, 512) }?;
         let password = unsafe { text(options.password, 4096) }?;
@@ -313,6 +380,7 @@ pub unsafe extern "C" fn fs_rdp_open(options: *const FS_RDPOptions) -> *mut RdpS
         };
         let options = Options {
             host,
+            server_name,
             port: options.port,
             user,
             domain: (!domain.is_empty()).then_some(domain),
@@ -452,20 +520,34 @@ pub unsafe extern "C" fn fs_rdp_confirm_fingerprint(
     1
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn fs_rdp_input(session: *const RdpSession, input: FS_RDPInput) {
-    let (Some(session), Some(input)) = (unsafe { session.as_ref() }, input.validated()) else {
-        return;
-    };
+fn enqueue_input(session: &RdpSession, input: Input) -> bool {
+    if *session.shared.cancel.borrow() {
+        return false;
+    }
     let mut state = session.shared.state();
     if !matches!(state.phase, Phase::Active) {
-        return;
+        return false;
     }
-    // Collapse only adjacent moves, preserving key, click and wheel ordering. If admission
-    // overflows, reset the remote held-state rather than lose an arbitrary key-up.
-    if let (Input::Move(..), Some(back @ Input::Move(..))) = (input, state.input.back_mut()) {
+    if matches!(input, Input::Resize { .. }) {
+        if let Some(existing) = state
+            .input
+            .iter_mut()
+            .find(|queued| matches!(queued, Input::Resize { .. }))
+        {
+            *existing = input;
+        } else if state.input.len() == INPUT_CAPACITY {
+            state.input.clear();
+            state.input.push_back(Input::ReleaseAll);
+            state.input.push_back(input);
+        } else {
+            state.input.push_back(input);
+        }
+    } else if let (Input::Move(..), Some(back @ Input::Move(..))) = (input, state.input.back_mut())
+    {
+        // Collapse only adjacent moves, preserving key, click and wheel ordering.
         *back = input;
     } else if matches!(input, Input::ReleaseAll) || state.input.len() == INPUT_CAPACITY {
+        // If admission overflows, reset the remote held-state rather than lose an arbitrary key-up.
         state.input.clear();
         state.input.push_back(Input::ReleaseAll);
     } else {
@@ -473,6 +555,36 @@ pub unsafe extern "C" fn fs_rdp_input(session: *const RdpSession, input: FS_RDPI
     }
     drop(state);
     session.shared.wake_input.notify_one();
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fs_rdp_input(session: *const RdpSession, input: FS_RDPInput) {
+    let (Some(session), Some(input)) = (unsafe { session.as_ref() }, input.validated()) else {
+        return;
+    };
+    let _ = enqueue_input(session, input);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fs_rdp_request_resolution(
+    session: *const RdpSession,
+    width: u16,
+    height: u16,
+    scale: u16,
+) -> i32 {
+    let input = FS_RDPInput {
+        kind: 8,
+        flags: 0,
+        code: scale,
+        x: width,
+        y: height,
+        delta: 0,
+    };
+    let (Some(session), Some(validated)) = (unsafe { session.as_ref() }, input.validated()) else {
+        return 0;
+    };
+    i32::from(enqueue_input(session, validated))
 }
 
 fn active_clipboard(session: &RdpSession) -> bool {

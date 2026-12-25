@@ -10,8 +10,11 @@ pub(super) const LIST: i32 = 13;
 pub(super) const INSPECT: i32 = 14;
 pub(super) const START: i32 = 15;
 pub(super) const STOP: i32 = 16;
+pub(super) const RESTART: i32 = 21;
+pub(super) const STATS: i32 = 22;
 const PAGE: usize = 20;
 const LIMIT: usize = 500;
+const STATS_LIMIT: usize = 50;
 const END: &str = "FASTSHELL_DOCKER_END";
 // Ignore Docker contexts and DOCKER_HOST so that labels are only interpreted on the SSH host.
 // Only fixed Unix sockets are used; rootless uses the authenticated user's numeric UID.
@@ -27,7 +30,9 @@ run_docker() { command docker --host "unix://$socket" "$@"; }
 const ROW: &str = r#"[{{json .ID}},{{json .Names}},{{json .State}},{{json .RunningFor}},{{json .Status}}]"#;
 const DETAIL: &str = r#"{"id":{{json .Id}},"state":{{json .State.Status}},"published":{{json .NetworkSettings.Ports}},"configured":{{json .HostConfig.PortBindings}},"workingDirectory":{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},"files":{{json (index .Config.Labels "com.docker.compose.project.config_files")}}}"#;
 
-pub(super) fn is_operation(operation: i32) -> bool { (PROBE..=STOP).contains(&operation) }
+pub(super) fn is_operation(operation: i32) -> bool {
+    matches!(operation, PROBE..=STOP | RESTART | STATS)
+}
 
 pub(super) fn command(tool: &SshTool) -> Option<String> {
     let (operation, path, other) = (tool.operation, tool.path.as_str(), tool.other.as_str());
@@ -52,10 +57,11 @@ exit 1
                 // The success marker distinguishes an empty list from an upstream Docker CLI error.
                 format!("{{ run_docker container ls --all --last {last} --no-trunc --format '{ROW}' && printf '%s\\n' '{END}'; }} | awk 'NR >= {first} || $0 == \"{END}\"'")
             }
-            INSPECT | START | STOP => {
+            INSPECT | START | STOP | RESTART => {
                 if !valid_id(path) { return None; }
                 match operation {
                     INSPECT => format!("run_docker container inspect --format '{DETAIL}' -- {path}"),
+                    RESTART => format!("run_docker container restart -- {path} >/dev/null || exit 1\nprintf 'ok\\n'"),
                     START | STOP => {
                         let (allowed, action) = if operation == START { ("created|exited", "start") }
                             else { ("running|restarting", "stop") };
@@ -69,10 +75,34 @@ printf 'ok\n'
                     _ => unreachable!(),
                 }
             }
+            STATS => {
+                if !path.is_empty() { return None; }
+                format!(r#"
+ids=$(run_docker container ls --quiet | head -n {STATS_LIMIT}) || exit 1
+[ -z "$ids" ] && exit 0
+run_docker container stats --no-stream --format '{{{{json .}}}}' -- $ids
+"#)
+            }
             _ => return None,
         }
     };
     socket_command(other, &body)
+}
+
+pub(super) fn trim_stats_lines(bytes: Vec<u8>) -> Result<Vec<u8>, i32> {
+    if bytes.len() <= crate::MIN_BATCH {
+        return Ok(bytes);
+    }
+    let mut keep = 0;
+    let mut rows = 0;
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        if rows >= STATS_LIMIT || keep + line.len() > crate::MIN_BATCH {
+            break;
+        }
+        keep += line.len();
+        rows += 1;
+    }
+    Ok(bytes[..keep].to_vec())
 }
 
 fn socket_command(socket: &str, body: &str) -> Option<String> {
@@ -89,7 +119,9 @@ fn stream_command(container: &str, socket: &str, interactive: bool) -> Option<St
         return None;
     }
     let body = if interactive {
-        format!("exec docker --host \"unix://$socket\" container exec -it -- {container} /bin/sh -i")
+        format!(
+            "exec docker --host \"unix://$socket\" container exec -it -- {container} /bin/sh -c 'if [ -x /bin/bash ]; then exec /bin/bash -i; else exec /bin/sh -i; fi'"
+        )
     } else {
         // With no PTY, an idle CLI can survive a channel close until it next
         // writes. Keep stdin open and stop the follower on EOF or hangup.

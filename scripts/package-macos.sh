@@ -32,9 +32,12 @@ validate "$app"
 scratch=$(mktemp -d "$dir/.fastshell-package.XXXXXX")
 mounted=0
 cleanup() {
+    local lsreg="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
     if (( mounted )); then
+        [[ ! -x "$lsreg" ]] || "$lsreg" -u "$scratch/mount/FastShell.app" >/dev/null 2>&1 || true
         hdiutil detach "$scratch/mount" -quiet || return
     fi
+    [[ ! -x "$lsreg" ]] || "$lsreg" -u "$scratch/stage/FastShell.app" >/dev/null 2>&1 || true
     rm -rf "$scratch"
 }
 trap cleanup EXIT

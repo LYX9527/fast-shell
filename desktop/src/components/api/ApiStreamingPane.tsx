@@ -9,7 +9,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { Backend } from "../../api";
+import { Backend, isTauriRuntime } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
   ApiCollectionModel,
@@ -75,6 +75,7 @@ export const ApiStreamingPane: React.FC<ApiStreamingPaneProps> = ({
 
   const wsRef = useRef<WebSocket | null>(null);
   const sseStreamIdRef = useRef<string | null>(null);
+  const nativeWsStreamRef = useRef<boolean>(false);
   const isActive = phase === "connecting" || phase === "connected";
 
   const pushEntry = (entry: Omit<StreamLogEntry, "id">) => {
@@ -95,8 +96,14 @@ export const ApiStreamingPane: React.FC<ApiStreamingPaneProps> = ({
     }
     if (sseStreamIdRef.current) {
       const sid = sseStreamIdRef.current;
+      const wasWs = nativeWsStreamRef.current;
       sseStreamIdRef.current = null;
-      void Backend.apiSseDisconnect(sid).catch(() => {});
+      nativeWsStreamRef.current = false;
+      if (wasWs) {
+        void Backend.apiWsDisconnect(sid).catch(() => {});
+      } else {
+        void Backend.apiSseDisconnect(sid).catch(() => {});
+      }
     }
   };
 
@@ -111,9 +118,11 @@ export const ApiStreamingPane: React.FC<ApiStreamingPaneProps> = ({
           direction: "sys",
           timestampMs: ev.timestampMs || Date.now(),
           byteSize: 0,
-          text: t("SSE 流已建立连接"),
+          text: nativeWsStreamRef.current
+            ? t("已连接")
+            : t("SSE 流已建立连接"),
         });
-      } else if (ev.kind === "event") {
+      } else if (ev.kind === "event" || ev.kind === "message") {
         pushEntry({
           direction: "in",
           timestampMs: ev.timestampMs || Date.now(),
@@ -157,6 +166,41 @@ export const ApiStreamingPane: React.FC<ApiStreamingPaneProps> = ({
     let resolvedUrl = buildFinalApiUrl(request, vars);
     if (!resolvedUrl) return;
 
+    const hdrs: [string, string][] = request.headers
+      .filter((h) => h.enabled && h.key.trim())
+      .map((h) => [
+        substituteApiVars(h.key.trim(), vars),
+        substituteApiVars(h.value, vars),
+      ]);
+    const effectiveAuth =
+      request.auth.kind === "inherit"
+        ? resolveInheritedAuth(request.id, collections).auth
+        : request.auth;
+    if (
+      effectiveAuth.kind !== "none" &&
+      effectiveAuth.kind !== "inherit" &&
+      effectiveAuth.secretId
+    ) {
+      const secret = await Backend.getApiSecret(effectiveAuth.secretId);
+      if (secret) {
+        if (effectiveAuth.kind === "bearer")
+          hdrs.push(["Authorization", `Bearer ${secret}`]);
+        else if (effectiveAuth.kind === "basic")
+          hdrs.push([
+            "Authorization",
+            `Basic ${btoa(`${effectiveAuth.username}:${secret}`)}`,
+          ]);
+        else if (effectiveAuth.kind === "apiKey") {
+          const kName = effectiveAuth.key || "X-API-Key";
+          if (effectiveAuth.inQuery)
+            resolvedUrl +=
+              (resolvedUrl.includes("?") ? "&" : "?") +
+              `${encodeURIComponent(kName)}=${encodeURIComponent(secret)}`;
+          else hdrs.push([kName, secret]);
+        }
+      }
+    }
+
     if (mode === "ws") {
       const lower = resolvedUrl.toLowerCase();
       if (!lower.startsWith("ws://") && !lower.startsWith("wss://")) {
@@ -164,12 +208,37 @@ export const ApiStreamingPane: React.FC<ApiStreamingPaneProps> = ({
         setPhase("error");
         return;
       }
+      const protos = subprotocol
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      if (isTauriRuntime()) {
+        const sid = `ws-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        sseStreamIdRef.current = sid;
+        nativeWsStreamRef.current = true;
+        setPhase("connecting");
+        try {
+          await Backend.apiWsConnect({
+            streamId: sid,
+            url: resolvedUrl,
+            headers: hdrs,
+            subprotocols: protos,
+            caPem: request.caPem || "",
+            insecureSkipVerify: Boolean(request.insecureSkipVerify),
+            sshTunnelProfileId: request.sshTunnelProfileId || null,
+          });
+        } catch (err) {
+          sseStreamIdRef.current = null;
+          nativeWsStreamRef.current = false;
+          setPhase("error");
+          setErrorMsg(String(err));
+        }
+        return;
+      }
+
       setPhase("connecting");
       try {
-        const protos = subprotocol
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
         const ws =
           protos.length > 0
             ? new WebSocket(resolvedUrl, protos)
@@ -233,38 +302,17 @@ export const ApiStreamingPane: React.FC<ApiStreamingPaneProps> = ({
       setPhase("error");
       return;
     }
-    const hdrs: [string, string][] = request.headers
-      .filter((h) => h.enabled && h.key.trim())
-      .map((h) => [
-        substituteApiVars(h.key.trim(), vars),
-        substituteApiVars(h.value, vars),
-      ]);
-    const effectiveAuth =
-      request.auth.kind === "inherit"
-        ? resolveInheritedAuth(request.id, collections).auth
-        : request.auth;
-    if (effectiveAuth.kind !== "none" && effectiveAuth.kind !== "inherit" && effectiveAuth.secretId) {
-      const secret = await Backend.getApiSecret(effectiveAuth.secretId);
-      if (secret) {
-        if (effectiveAuth.kind === "bearer") hdrs.push(["Authorization", `Bearer ${secret}`]);
-        else if (effectiveAuth.kind === "basic")
-          hdrs.push(["Authorization", `Basic ${btoa(`${effectiveAuth.username}:${secret}`)}`]);
-        else if (effectiveAuth.kind === "apiKey") {
-          const kName = effectiveAuth.key || "X-API-Key";
-          if (effectiveAuth.inQuery)
-            resolvedUrl +=
-              (resolvedUrl.includes("?") ? "&" : "?") +
-              `${encodeURIComponent(kName)}=${encodeURIComponent(secret)}`;
-          else hdrs.push([kName, secret]);
-        }
-      }
-    }
 
     const sid = `sse-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     sseStreamIdRef.current = sid;
+    nativeWsStreamRef.current = false;
     setPhase("connecting");
     try {
-      await Backend.apiSseConnect(sid, resolvedUrl, hdrs);
+      await Backend.apiSseConnect(sid, resolvedUrl, hdrs, {
+        insecureSkipVerify: Boolean(request.insecureSkipVerify),
+        sshTunnelProfileId: request.sshTunnelProfileId || null,
+        caPem: request.caPem || null,
+      });
     } catch (err) {
       sseStreamIdRef.current = null;
       setPhase("error");
@@ -273,7 +321,7 @@ export const ApiStreamingPane: React.FC<ApiStreamingPaneProps> = ({
   };
 
   const sendWsMessage = () => {
-    if (mode !== "ws" || phase !== "connected" || !wsRef.current || !composerDraft) return;
+    if (mode !== "ws" || phase !== "connected" || !composerDraft) return;
     if (composerFormat === "JSON") {
       const chk = formatJsonLossless(composerDraft);
       if (!chk.ok) {
@@ -282,7 +330,15 @@ export const ApiStreamingPane: React.FC<ApiStreamingPaneProps> = ({
       }
     }
     setComposerErr(null);
-    wsRef.current.send(composerDraft);
+    if (nativeWsStreamRef.current && sseStreamIdRef.current) {
+      void Backend.apiWsSend(sseStreamIdRef.current, composerDraft, "utf8").catch(
+        (err) => setErrorMsg(String(err))
+      );
+    } else if (wsRef.current) {
+      wsRef.current.send(composerDraft);
+    } else {
+      return;
+    }
     pushEntry({
       direction: "out",
       timestampMs: Date.now(),

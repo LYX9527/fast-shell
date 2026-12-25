@@ -72,13 +72,25 @@ export const SERVER_ICON_PRESETS: {
 ];
 
 export function defaultIconForProfile(
-  kind: ConnectionProfile["kind"] | "plugins" | "dockerExec"
+  kind:
+    | ConnectionProfile["kind"]
+    | "plugins"
+    | "dockerExec"
+    | "logStream"
+    | "fileSql"
 ): ServerIconPreset {
   switch (kind) {
     case "dockerExec":
+    case "kubernetes":
       return "container";
     case "database":
+    case "mongodb":
+    case "fileSql":
       return "database";
+    case "s3":
+      return "hardDrive";
+    case "logStream":
+      return "activity";
     case "redis":
     case "kafka":
     case "mqtt":
@@ -210,13 +222,23 @@ export const ServerIconPicker: React.FC<{
 
   useLayoutEffect(() => {
     if (!open || !btnRef.current) return;
-    const rect = btnRef.current.getBoundingClientRect();
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 360));
-    const top =
-      rect.bottom + 320 <= window.innerHeight
-        ? rect.bottom + 4
-        : Math.max(8, rect.top - 318);
-    setPos({ left, top });
+    const update = () => {
+      if (!btnRef.current) return;
+      const rect = btnRef.current.getBoundingClientRect();
+      const trayRect = trayRef.current?.getBoundingClientRect();
+      const w = trayRect && trayRect.width > 0 ? trayRect.width : 348;
+      const h = trayRect && trayRect.height > 0 ? trayRect.height : 318;
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - w - 8));
+      const spaceBelow = window.innerHeight - rect.bottom - 12;
+      const openBelow = spaceBelow >= h || spaceBelow >= rect.top - 12;
+      const top = openBelow
+        ? Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - h - 8))
+        : Math.max(8, rect.top - h - 4);
+      setPos({ left, top });
+    };
+    update();
+    const raf = requestAnimationFrame(update);
+    return () => cancelAnimationFrame(raf);
   }, [open]);
 
   useEffect(() => {

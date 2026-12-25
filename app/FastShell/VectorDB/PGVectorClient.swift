@@ -14,8 +14,13 @@ actor PGVectorClient: VectorDBClient {
         self.profile = profile
         self.password = secret
         self.transportFactory = transportFactory ?? { prof, _ in
-            try await connectPGWireTransport(host: prof.host, port: prof.port,
-                                             scheme: prof.scheme, trustedCA: prof.trustedCA)
+            if let localPort = prof.runtimeTunnelLocalPort, localPort > 0 {
+                return try await connectPGWireTransport(host: "127.0.0.1", port: localPort,
+                                                        scheme: prof.scheme, trustedCA: prof.trustedCA,
+                                                        tlsServerName: prof.host)
+            }
+            return try await connectPGWireTransport(host: prof.host, port: prof.port,
+                                                    scheme: prof.scheme, trustedCA: prof.trustedCA)
         }
     }
 

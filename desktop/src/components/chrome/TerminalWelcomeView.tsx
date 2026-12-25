@@ -18,6 +18,7 @@ export const TerminalWelcomeView: React.FC<{
   paneTitle: string;
   savedProfiles: ConnectionProfile[];
   groups: ConnectionGroup[];
+  recentProfileIds?: string[];
   recentTitle?: string | null;
   onReopenRecent?: () => void;
   onNewConnection: () => void;
@@ -30,6 +31,7 @@ export const TerminalWelcomeView: React.FC<{
   paneTitle,
   savedProfiles,
   groups,
+  recentProfileIds = [],
   recentTitle,
   onReopenRecent,
   onNewConnection,
@@ -38,10 +40,23 @@ export const TerminalWelcomeView: React.FC<{
   onConnectProfile,
 }) => {
   const { t, platform } = useI18n();
-  const sshProfiles = useMemo(
-    () => savedProfiles.filter((p) => p.kind === "ssh"),
-    [savedProfiles]
-  );
+  const recentProfiles = useMemo(() => {
+    const byId = new Map(savedProfiles.map((p) => [p.id, p]));
+    const out: ConnectionProfile[] = [];
+    for (const id of recentProfileIds) {
+      const hit = byId.get(id);
+      if (hit) out.push(hit);
+    }
+    return out;
+  }, [savedProfiles, recentProfileIds]);
+
+  const fallbackProfiles = useMemo(() => {
+    const ssh = savedProfiles.filter((p) => p.kind === "ssh");
+    return ssh.length > 0 ? ssh.slice(0, 3) : savedProfiles.slice(0, 3);
+  }, [savedProfiles]);
+
+  const featuredProfiles =
+    recentProfiles.length > 0 ? recentProfiles.slice(0, 5) : fallbackProfiles;
   const groupNameMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const c of buildGroupChoices(groups)) {
@@ -246,7 +261,7 @@ export const TerminalWelcomeView: React.FC<{
           </button>
         </div>
 
-        {sshProfiles.length > 0 ? (
+        {featuredProfiles.length > 0 ? (
           <div
             style={{
               width: "100%",
@@ -264,9 +279,11 @@ export const TerminalWelcomeView: React.FC<{
                 paddingBottom: 3,
               }}
             >
-              {t("已保存的 SSH 连接")}
+              {recentProfiles.length > 0
+                ? t("wb.recentConnections")
+                : t("wb.savedConnections")}
             </div>
-            {sshProfiles.slice(0, 3).map((prof) => {
+            {featuredProfiles.map((prof) => {
               const gName =
                 (prof.groupId && groupNameMap.get(prof.groupId)) ||
                 prof.group ||

@@ -9,8 +9,9 @@ protocol PGWireTransport: Sendable {
 }
 
 func connectPGWireTransport(host: String, port: UInt16, scheme: VectorDBProfile.Scheme,
-                            trustedCA: Data?) async throws -> any PGWireTransport {
-    let transport = try NWPGWireTransport(host: host, port: port, scheme: scheme, trustedCA: trustedCA)
+                            trustedCA: Data?, tlsServerName: String? = nil) async throws -> any PGWireTransport {
+    let transport = try NWPGWireTransport(host: host, port: port, scheme: scheme,
+                                          trustedCA: trustedCA, tlsServerName: tlsServerName)
     try await transport.connect()
     return transport
 }
@@ -72,7 +73,8 @@ private actor NWPGWireTransport: PGWireTransport {
     private var buffer = Data()
     private var closed = false
 
-    init(host: String, port: UInt16, scheme: VectorDBProfile.Scheme, trustedCA: Data?) throws {
+    init(host: String, port: UInt16, scheme: VectorDBProfile.Scheme, trustedCA: Data?,
+         tlsServerName: String? = nil) throws {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             throw VectorDBError(WorkbenchLocalization.string("无效的 PostgreSQL 端口：\(port)。"))
         }
@@ -89,14 +91,19 @@ private actor NWPGWireTransport: PGWireTransport {
             sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
             let caData = trustedCA
             let insecure = scheme == .httpsInsecure
-            let expectedHost = host
+            let expectedHost = (tlsServerName?.isEmpty == false ? tlsServerName! : host)
+            let cleanSNI = expectedHost.hasPrefix("[") && expectedHost.hasSuffix("]")
+                ? String(expectedHost.dropFirst().dropLast()) : expectedHost
+            if IPv4Address(cleanSNI) == nil && IPv6Address(cleanSNI) == nil {
+                sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, cleanSNI)
+            }
             sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, secTrust, complete in
                 if insecure {
                     complete(true)
                     return
                 }
                 let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
-                let policy = SecPolicyCreateSSL(true, expectedHost as CFString)
+                let policy = SecPolicyCreateSSL(true, cleanSNI as CFString)
                 SecTrustSetPolicies(trust, policy)
                 if let caData {
                     guard let cert = SecCertificateCreateWithData(nil, caData as CFData) else {

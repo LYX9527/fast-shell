@@ -1,16 +1,22 @@
-import React from "react";
+import React, { useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpToLine,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ClipboardPaste,
   Copy,
   Edit3,
+  Eye,
   Filter,
   MessageSquare,
+  Minus,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Table as TableIcon,
   Trash2,
   X,
@@ -23,7 +29,7 @@ import type {
   DbTablePage,
 } from "../../types";
 import { WorkbenchDropdown, WorkbenchMenuButton } from "../WorkbenchChrome";
-import type { InlineRowDraftState, TableMaintAction } from "./dbUtils";
+import type { TableMaintAction } from "./dbUtils";
 
 export interface DatabaseTableToolbarProps {
   activeObject: DbObjectEntry;
@@ -31,9 +37,13 @@ export interface DatabaseTableToolbarProps {
   selectedCellCount: number;
   showFilterBar: boolean;
   setShowFilterBar: React.Dispatch<React.SetStateAction<boolean>>;
-  openBatchEditModal: () => void;
+  readOnlyLocked?: boolean;
+  showValueInspector?: boolean;
+  onToggleValueInspector?: () => void;
+  onOpenDesignTable?: () => void;
+  onOpenExportTable?: () => void;
+  onOpenImportTable?: () => void;
   copySelectionToClipboard: (includeHeader?: boolean) => Promise<void>;
-  openPasteFromClipboardModal: () => Promise<void>;
   openTableMaint: (
     action: TableMaintAction,
     rawTarget?: string,
@@ -44,17 +54,21 @@ export interface DatabaseTableToolbarProps {
 
 export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
   activeObject,
-  tablePage,
   selectedCellCount,
   showFilterBar,
   setShowFilterBar,
-  openBatchEditModal,
+  readOnlyLocked = false,
+  showValueInspector = false,
+  onToggleValueInspector,
+  onOpenDesignTable,
+  onOpenExportTable,
+  onOpenImportTable,
   copySelectionToClipboard,
-  openPasteFromClipboardModal,
   openTableMaint,
   loadActiveTablePage,
 }) => {
   const { t } = useI18n();
+  const isView = activeObject.objectType.toUpperCase().includes("VIEW");
 
   return (
     <div
@@ -64,17 +78,6 @@ export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
       <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
         <TableIcon size={13} color="var(--fs-accent)" />
         <strong style={{ fontSize: 12 }}>{activeObject.name}</strong>
-
-        {selectedCellCount > 1 && tablePage && tablePage.snapshotId !== 0 && (
-          <button
-            type="button"
-            className="fs-btn fs-btn-primary compact"
-            onClick={openBatchEditModal}
-          >
-            <Edit3 size={11} />
-            <span>{t("db.batchEditCells", selectedCellCount)}</span>
-          </button>
-        )}
 
         {selectedCellCount > 0 && (
           <button
@@ -86,64 +89,100 @@ export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
             <span>{t("db.copySelectedTsv")}</span>
           </button>
         )}
-
-        {tablePage?.canInsert && (
-          <button
-            type="button"
-            className="fs-btn compact"
-            onClick={() => void openPasteFromClipboardModal()}
-          >
-            <ClipboardPaste size={11} />
-            <span>{t("db.pasteRows")}</span>
-          </button>
-        )}
       </div>
 
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <WorkbenchMenuButton
-          ariaLabel={t("表结构与维护")}
-          align="right"
-          className="fs-btn compact"
-          items={[
-            {
-              label: t("新增字段…"),
-              icon: <Plus size={11} />,
-              onClick: () => openTableMaint("addColumn"),
-            },
-            {
-              label: t("修改表备注…"),
-              icon: <MessageSquare size={11} />,
-              separatorBefore: true,
-              onClick: () => openTableMaint("commentTable"),
-            },
-            {
-              label: t("重命名表…"),
-              icon: <Edit3 size={11} />,
-              onClick: () => openTableMaint("renameTable"),
-            },
-            {
-              label: t("复制数据表…"),
-              icon: <Copy size={11} />,
-              onClick: () => openTableMaint("duplicateTable"),
-            },
-            {
-              label: t("清空表数据…"),
-              icon: <AlertTriangle size={11} />,
-              danger: true,
-              separatorBefore: true,
-              onClick: () => openTableMaint("truncateTable"),
-            },
-            {
-              label: t("删除表…"),
-              icon: <Trash2 size={11} />,
-              danger: true,
-              onClick: () => openTableMaint("dropTable"),
-            },
-          ]}
-        >
-          <span>{t("表维护")}</span>
-          <ChevronDown size={10} />
-        </WorkbenchMenuButton>
+        {!isView && onOpenDesignTable && (
+          <button
+            type="button"
+            className="fs-btn compact"
+            onClick={onOpenDesignTable}
+          >
+            <SlidersHorizontal size={11} />
+            <span>{t("db.designTable")}</span>
+          </button>
+        )}
+
+        {!isView && onOpenImportTable && (
+          <button
+            type="button"
+            className="fs-btn compact"
+            disabled={readOnlyLocked}
+            onClick={onOpenImportTable}
+          >
+            <ArrowUpToLine size={11} />
+            <span>{t("db.importDataBtn")}</span>
+          </button>
+        )}
+
+        {onOpenExportTable && (
+          <button
+            type="button"
+            className="fs-btn compact"
+            onClick={onOpenExportTable}
+          >
+            <ArrowDownToLine size={11} />
+            <span>{t("db.exportDataBtn")}</span>
+          </button>
+        )}
+
+        {!isView && (
+          <WorkbenchMenuButton
+            ariaLabel={t("表结构与维护")}
+            align="right"
+            className="fs-btn compact"
+            disabled={readOnlyLocked}
+            items={[
+              ...(onOpenDesignTable
+                ? [
+                    {
+                      label: t("db.designTableMenu"),
+                      icon: <SlidersHorizontal size={11} />,
+                      onClick: onOpenDesignTable,
+                    },
+                  ]
+                : []),
+              {
+                label: t("新增字段…"),
+                icon: <Plus size={11} />,
+                separatorBefore: Boolean(onOpenDesignTable),
+                onClick: () => openTableMaint("addColumn"),
+              },
+              {
+                label: t("修改表备注…"),
+                icon: <MessageSquare size={11} />,
+                separatorBefore: true,
+                onClick: () => openTableMaint("commentTable"),
+              },
+              {
+                label: t("重命名表…"),
+                icon: <Edit3 size={11} />,
+                onClick: () => openTableMaint("renameTable"),
+              },
+              {
+                label: t("复制数据表…"),
+                icon: <Copy size={11} />,
+                onClick: () => openTableMaint("duplicateTable"),
+              },
+              {
+                label: t("清空表数据…"),
+                icon: <AlertTriangle size={11} />,
+                danger: true,
+                separatorBefore: true,
+                onClick: () => openTableMaint("truncateTable"),
+              },
+              {
+                label: t("删除表…"),
+                icon: <Trash2 size={11} />,
+                danger: true,
+                onClick: () => openTableMaint("dropTable"),
+              },
+            ]}
+          >
+            <span>{t("表维护")}</span>
+            <ChevronDown size={10} />
+          </WorkbenchMenuButton>
+        )}
 
         <button
           type="button"
@@ -152,6 +191,18 @@ export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
         >
           <Filter size={11} /> {t("db.filterAndSort")}
         </button>
+
+        {onToggleValueInspector && (
+          <button
+            type="button"
+            className={`fs-btn compact ${
+              showValueInspector ? "fs-btn-primary" : ""
+            }`}
+            onClick={onToggleValueInspector}
+          >
+            <Eye size={11} /> {t("db.valueInspector")}
+          </button>
+        )}
 
         <button
           type="button"
@@ -279,6 +330,7 @@ export const DatabaseRulesEditor: React.FC<DatabaseRulesEditorProps> = ({
               { value: 4, label: ">" },
               { value: 5, label: ">=" },
               { value: 6, label: "LIKE %…%" },
+              { value: 12, label: t("db.opNotLike") },
               { value: 7, label: t("开头为") },
               { value: 8, label: t("结尾为") },
               { value: 9, label: t("为空 (NULL)") },
@@ -290,7 +342,7 @@ export const DatabaseRulesEditor: React.FC<DatabaseRulesEditorProps> = ({
               next[idx] = { ...f, op };
               setFilters(next);
             }}
-            style={{ width: 124 }}
+            style={{ width: 146 }}
           />
           {f.op !== 9 && f.op !== 10 && (
             <input
@@ -417,14 +469,15 @@ export interface DatabaseTableFooterProps {
   pageSize: number;
   setPageOffset: (offset: number) => void;
   setPageSize: (size: number) => void;
-  showExecutedSql: boolean;
-  setShowExecutedSql: React.Dispatch<React.SetStateAction<boolean>>;
-  selectedCellCount: number;
+  busy: boolean;
+  hasPendingInlineChanges: boolean;
+  hasInlineInsert: boolean;
   selectedRowIndices: number[];
   onStartInsertRowDraft: () => void;
-  setInlineRowDraft: (next: InlineRowDraftState | null) => void;
-  openBatchEditModal: () => void;
-  openPasteFromClipboardModal: () => Promise<void>;
+  onRequestDeleteRows: () => void;
+  onCommitInlineChanges: () => void;
+  onDiscardInlineChanges: () => void;
+  onRefresh: () => void;
 }
 
 export const DatabaseTableFooter: React.FC<DatabaseTableFooterProps> = ({
@@ -433,165 +486,279 @@ export const DatabaseTableFooter: React.FC<DatabaseTableFooterProps> = ({
   pageSize,
   setPageOffset,
   setPageSize,
-  showExecutedSql,
-  setShowExecutedSql,
-  selectedCellCount,
+  busy,
+  hasPendingInlineChanges,
+  hasInlineInsert,
   selectedRowIndices,
   onStartInsertRowDraft,
-  setInlineRowDraft,
-  openBatchEditModal,
-  openPasteFromClipboardModal,
+  onRequestDeleteRows,
+  onCommitInlineChanges,
+  onDiscardInlineChanges,
+  onRefresh,
 }) => {
   const { t } = useI18n();
+  const sqlRef = useRef<HTMLElement | null>(null);
+  const [sqlTipRect, setSqlTipRect] = useState<{
+    left: number;
+    bottom: number;
+  } | null>(null);
+
+  const canDeleteExisting =
+    !busy &&
+    Boolean(tablePage && tablePage.snapshotId !== 0) &&
+    selectedRowIndices.length > 0;
+  const canDelete = canDeleteExisting || (!busy && hasInlineInsert);
 
   return (
-    <>
-      {tablePage?.executedSql && (
+    <div
+      className="fs-pane-bar"
+      style={{
+        height: 34,
+        minHeight: 34,
+        padding: "0 9px",
+        borderTop: "1px solid var(--fs-track)",
+        gap: 8,
+      }}
+    >
+      {/* Navicat Left Action Group: +  -  |  ✓  ✕  ↻ */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 4,
+          flexShrink: 0,
+        }}
+      >
+        <button
+          type="button"
+          className="fs-btn-icon sm"
+          disabled={busy || !tablePage?.canInsert || hasInlineInsert}
+          title={`${t("db.insertRow")} (Ctrl+N)`}
+          onClick={onStartInsertRowDraft}
+        >
+          <Plus size={14} />
+        </button>
+
+        <button
+          type="button"
+          className="fs-btn-icon sm"
+          disabled={!canDelete}
+          title={t("db.deleteRows")}
+          onClick={onRequestDeleteRows}
+        >
+          <Minus size={14} />
+        </button>
+
         <div
           style={{
-            padding: "4px 9px",
-            borderTop: "1px solid var(--fs-track)",
-            background: "var(--fs-listing)",
-            fontSize: 11,
-            color: "var(--fs-muted)",
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            cursor: "pointer",
+            width: 1,
+            height: 14,
+            background: "var(--fs-track)",
+            margin: "0 3px",
           }}
-          onClick={() => setShowExecutedSql((v) => !v)}
+        />
+
+        <button
+          type="button"
+          className="fs-btn-icon sm"
+          disabled={busy || !hasPendingInlineChanges}
+          title={`${t("db.saveChanges")} (Enter / Ctrl+S)`}
+          style={
+            hasPendingInlineChanges
+              ? {
+                  color: "var(--fs-good)",
+                  background: "rgba(115, 218, 202, 0.14)",
+                }
+              : undefined
+          }
+          onClick={onCommitInlineChanges}
         >
-          <strong style={{ whiteSpace: "nowrap", flexShrink: 0 }}>
-            {showExecutedSql ? "▾" : "▸"} {t("db.executedSql")}
-          </strong>
-          <code
-            style={{
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: showExecutedSql ? "pre-wrap" : "nowrap",
-              color: "var(--fs-dim)",
-            }}
-          >
-            {tablePage.executedSql}
-          </code>
-        </div>
-      )}
+          <Check size={14} strokeWidth={2.4} />
+        </button>
 
+        <button
+          type="button"
+          className="fs-btn-icon sm"
+          disabled={busy || !hasPendingInlineChanges}
+          title={`${t("db.discardChanges")} (Esc)`}
+          style={
+            hasPendingInlineChanges
+              ? {
+                  color: "var(--fs-error)",
+                  background: "rgba(235, 87, 87, 0.14)",
+                }
+              : undefined
+          }
+          onClick={onDiscardInlineChanges}
+        >
+          <X size={14} strokeWidth={2.2} />
+        </button>
+
+        <button
+          type="button"
+          className="fs-btn-icon sm"
+          disabled={busy || hasPendingInlineChanges}
+          title={t("db.refresh")}
+          onClick={onRefresh}
+        >
+          <RefreshCw size={12} />
+        </button>
+      </div>
+
+      {/* Left-aligned Executed SQL with full-SQL hover preview */}
       <div
-        className="fs-pane-bar"
-        style={{ height: 36, minHeight: 36, padding: "0 9px" }}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+        }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <button
-            type="button"
-            className="fs-btn-icon sm"
-            disabled={!tablePage?.canInsert}
-            title={t("db.insertRow")}
-            onClick={onStartInsertRowDraft}
-          >
-            <Plus size={14} />
-          </button>
-          <button
-            type="button"
-            className="fs-btn-icon sm"
-            disabled={
-              !tablePage ||
-              tablePage.snapshotId === 0 ||
-              selectedRowIndices.length === 0
-            }
-            title={t("db.deleteRows")}
-            onClick={() => {
-              if (selectedRowIndices.length === 0) return;
-              setInlineRowDraft({
-                kind: "delete",
-                rowIndices: selectedRowIndices,
-                previewSql: null,
-              });
-            }}
-          >
-            <Trash2 size={13} />
-          </button>
-
-          {tablePage?.canInsert && (
-            <button
-              type="button"
-              className="fs-btn compact"
-              onClick={() => void openPasteFromClipboardModal()}
+        {tablePage?.executedSql && (
+          <>
+            <div
+              style={{
+                width: 1,
+                height: 14,
+                background: "var(--fs-track)",
+                flexShrink: 0,
+              }}
+            />
+            <code
+              ref={sqlRef}
+              className="fs-mono"
+              title={tablePage.executedSql}
+              onMouseEnter={() => {
+                const el = sqlRef.current;
+                if (!el) return;
+                const r = el.getBoundingClientRect();
+                setSqlTipRect({
+                  left: Math.max(8, Math.min(r.left, window.innerWidth - 520)),
+                  bottom: Math.max(8, window.innerHeight - r.top + 6),
+                });
+              }}
+              onMouseLeave={() => setSqlTipRect(null)}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                textAlign: "left",
+                fontSize: 10.5,
+                color: sqlTipRect ? "var(--fs-ink)" : "var(--fs-muted)",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                padding: "3px 0",
+              }}
             >
-              <ClipboardPaste size={11} />
-              <span>{t("db.pasteRows")}</span>
-            </button>
-          )}
+              {tablePage.executedSql}
+            </code>
+          </>
+        )}
+      </div>
 
-          {selectedCellCount > 1 &&
-            tablePage &&
-            tablePage.snapshotId !== 0 && (
-              <button
-                type="button"
-                className="fs-btn fs-btn-primary compact"
-                onClick={openBatchEditModal}
-              >
-                <Edit3 size={11} />
-                <span>{t("db.batchEditCells", selectedCellCount)}</span>
-              </button>
-            )}
-
-          {tablePage && (
+      {/* Right Record Range + Pagination */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 7,
+          flexShrink: 0,
+        }}
+      >
+        {tablePage && (
+          <>
+            <div
+              style={{
+                width: 1,
+                height: 14,
+                background: "var(--fs-track)",
+                flexShrink: 0,
+              }}
+            />
             <span
               className="fs-mono"
               style={{
                 color: "var(--fs-muted)",
                 fontSize: 11,
-                marginLeft: 4,
+                whiteSpace: "nowrap",
               }}
             >
               {tablePage.rows.length === 0
-                ? `0 ${t("行")}`
+                ? t("db.zeroRecords")
                 : t(
                     "db.rowsRange",
                     pageOffset + 1,
                     pageOffset + tablePage.rows.length
                   )}
             </span>
-          )}
-        </div>
+          </>
+        )}
 
-        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-          <span style={{ color: "var(--fs-muted)", fontSize: 11 }}>
-            {t("db.perPage")}
-          </span>
-          <WorkbenchDropdown
-            compact
-            value={pageSize}
-            choices={[
-              { value: 50, label: "50" },
-              { value: 100, label: "100" },
-              { value: 200, label: "200" },
-            ]}
-            onChange={(nextSize) => {
-              setPageSize(nextSize);
-              setPageOffset(0);
-            }}
-            style={{ width: 74 }}
-          />
-          <button
-            type="button"
-            className="fs-btn-icon sm"
-            disabled={pageOffset === 0}
-            onClick={() => setPageOffset(Math.max(0, pageOffset - pageSize))}
-          >
-            <ChevronLeft size={14} />
-          </button>
-          <button
-            type="button"
-            className="fs-btn-icon sm"
-            disabled={!tablePage?.more}
-            onClick={() => setPageOffset(pageOffset + pageSize)}
-          >
-            <ChevronRight size={14} />
-          </button>
-        </div>
+        <span style={{ color: "var(--fs-muted)", fontSize: 11 }}>
+          {t("db.perPage")}
+        </span>
+        <WorkbenchDropdown
+          compact
+          value={pageSize}
+          choices={[
+            { value: 50, label: "50" },
+            { value: 100, label: "100" },
+            { value: 200, label: "200" },
+          ]}
+          onChange={(nextSize) => {
+            if (hasPendingInlineChanges) return;
+            setPageSize(nextSize);
+            setPageOffset(0);
+          }}
+          style={{ width: 74 }}
+        />
+        <button
+          type="button"
+          className="fs-btn-icon sm"
+          disabled={busy || hasPendingInlineChanges || pageOffset === 0}
+          onClick={() => setPageOffset(Math.max(0, pageOffset - pageSize))}
+        >
+          <ChevronLeft size={14} />
+        </button>
+        <button
+          type="button"
+          className="fs-btn-icon sm"
+          disabled={busy || hasPendingInlineChanges || !tablePage?.more}
+          onClick={() => setPageOffset(pageOffset + pageSize)}
+        >
+          <ChevronRight size={14} />
+        </button>
       </div>
-    </>
+
+      {sqlTipRect &&
+        tablePage?.executedSql &&
+        createPortal(
+          <div
+            className="fs-mono"
+            style={{
+              position: "fixed",
+              left: sqlTipRect.left,
+              bottom: sqlTipRect.bottom,
+              maxWidth: "min(680px, calc(100vw - 24px))",
+              zIndex: 900,
+              padding: "8px 11px",
+              borderRadius: 6,
+              background: "var(--fs-popup)",
+              border: "1px solid var(--fs-edge)",
+              boxShadow: "0 8px 24px rgba(0, 0, 0, 0.36)",
+              color: "var(--fs-ink)",
+              fontSize: 11,
+              lineHeight: 1.45,
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+              pointerEvents: "none",
+            }}
+          >
+            {tablePage.executedSql}
+          </div>,
+          document.body
+        )}
+    </div>
   );
 };

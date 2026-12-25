@@ -1,9 +1,23 @@
-import React from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { Cable, Monitor, RadioTower, SquareTerminal } from "lucide-react";
+import {
+  Cable,
+  ChevronDown,
+  KeyRound,
+  Monitor,
+  RadioTower,
+  RefreshCw,
+  SquareTerminal,
+} from "lucide-react";
+import { Backend, isTauriRuntime } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ServerIconPreset } from "../../types";
-import { ServerIconPicker, WorkbenchDropdown } from "../WorkbenchChrome";
+import { SshKeyVaultModal } from "../terminal/SshKeyVaultModal";
+import {
+  ServerIconPicker,
+  WorkbenchDropdown,
+  WorkbenchMenuButton,
+} from "../WorkbenchChrome";
 import { ConnectionModalFooter } from "./ConnectionModalFooter";
 import {
   type ConnectionFormSharedProps,
@@ -32,6 +46,7 @@ export const SshFormSection: React.FC<ConnectionFormSharedProps> = (shared) => {
     onSwitchKind,
   } = shared;
   const { t, platform } = useI18n();
+  const [showKeyVault, setShowKeyVault] = useState(false);
   const switchKindBtn = renderSwitchKindButton(
     initial,
     busy,
@@ -189,6 +204,14 @@ export const SshFormSection: React.FC<ConnectionFormSharedProps> = (shared) => {
                 >
                   {draft.filePath ? t("更换文件…") : t("选择文件…")}
                 </button>
+                <button
+                  type="button"
+                  className="fs-btn compact"
+                  onClick={() => setShowKeyVault(true)}
+                >
+                  <KeyRound size={11} />
+                  <span>{t("sshVault.openBtn")}</span>
+                </button>
                 <span
                   style={{
                     fontSize: 12,
@@ -250,6 +273,17 @@ export const SshFormSection: React.FC<ConnectionFormSharedProps> = (shared) => {
 
         <ConnectionModalFooter shared={shared} t={t} />
       </div>
+
+      <SshKeyVaultModal
+        open={showKeyVault}
+        onSelectPrivateKey={(privateKeyPath) =>
+          setDraft({ ...draft, filePath: privateKeyPath })
+        }
+        onClose={() => setShowKeyVault(false)}
+        onStatusMessage={(msg) =>
+          shared.setFeedback({ ok: true, text: msg })
+        }
+      />
     </div>
   );
 };
@@ -272,9 +306,32 @@ export const ExternalConnectionFormSection: React.FC<
     feedback,
     groupChoices,
     sshJumpChoices,
+    sshTunnelChoices,
     onSwitchKind,
   } = shared;
   const { t, platform } = useI18n();
+  const [serialPorts, setSerialPorts] = useState<string[]>([]);
+  const [loadingPorts, setLoadingPorts] = useState(false);
+
+  const refreshSerialPorts = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    setLoadingPorts(true);
+    try {
+      const list = await Backend.listSerialPorts();
+      setSerialPorts(Array.isArray(list) ? list : []);
+    } catch {
+      setSerialPorts([]);
+    } finally {
+      setLoadingPorts(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (draft.kind === "serial") {
+      void refreshSerialPorts();
+    }
+  }, [draft.kind, refreshSerialPorts]);
+
   const switchKindBtn = renderSwitchKindButton(
     initial,
     busy,
@@ -381,16 +438,62 @@ export const ExternalConnectionFormSection: React.FC<
           {draft.kind === "serial" ? (
             <>
               <span>{t("串口设备")}</span>
-              <input
-                className="fs-input fs-mono"
-                placeholder={
-                  platform === "macos" ? "/dev/cu.usbserial-…" : "COM3"
-                }
-                value={draft.filePath}
-                onChange={(e) =>
-                  setDraft({ ...draft, filePath: e.target.value })
-                }
-              />
+              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <input
+                  className="fs-input fs-mono"
+                  style={{ flex: 1 }}
+                  placeholder={
+                    platform === "macos" ? "/dev/cu.usbserial-…" : "COM3"
+                  }
+                  value={draft.filePath}
+                  onChange={(e) =>
+                    setDraft({ ...draft, filePath: e.target.value })
+                  }
+                />
+                <WorkbenchMenuButton
+                  ariaLabel={t("serial.selectDetectedPort")}
+                  align="right"
+                  className="fs-btn compact"
+                  style={{ height: 28, padding: "0 7px" }}
+                  items={
+                    serialPorts.length > 0
+                      ? serialPorts.map((portPath) => ({
+                          label: portPath,
+                          checked: draft.filePath === portPath,
+                          onClick: () => {
+                            const autoPickEmpty =
+                              !initial &&
+                              (!draft.name.trim() ||
+                                serialPorts.includes(draft.name.trim()));
+                            setDraft({
+                              ...draft,
+                              filePath: portPath,
+                              name: autoPickEmpty ? portPath : draft.name,
+                            });
+                          },
+                        }))
+                      : [
+                          {
+                            label: t("serial.noPortsFound"),
+                            disabled: true,
+                            onClick: () => {},
+                          },
+                        ]
+                  }
+                >
+                  <ChevronDown size={12} />
+                </WorkbenchMenuButton>
+                <button
+                  type="button"
+                  className="fs-btn-icon sm"
+                  style={{ width: 28, height: 28 }}
+                  title={t("serial.refreshPorts")}
+                  disabled={loadingPorts}
+                  onClick={() => void refreshSerialPorts()}
+                >
+                  <RefreshCw size={12} />
+                </button>
+              </div>
 
               <span>{t("波特率")}</span>
               <WorkbenchDropdown
@@ -446,6 +549,19 @@ export const ExternalConnectionFormSection: React.FC<
             </>
           ) : (
             <>
+              {(draft.kind === "vnc" || draft.kind === "telnet") && (
+                <>
+                  <span>{t("conn.sshTunnelLabel")}</span>
+                  <WorkbenchDropdown
+                    value={draft.sshTunnelProfileId || ""}
+                    choices={sshTunnelChoices}
+                    onChange={(v) =>
+                      setDraft({ ...draft, sshTunnelProfileId: v })
+                    }
+                  />
+                </>
+              )}
+
               <span>{t("主机")}</span>
               <input
                 className="fs-input fs-mono"

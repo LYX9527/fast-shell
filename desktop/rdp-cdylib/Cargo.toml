@@ -12,7 +12,7 @@ path = "../../core/crates/rdp/src/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-ironrdp = { version = "=0.16.0", default-features = false, features = ["cliprdr", "connector", "core", "graphics", "input", "pdu", "session", "svc"] }
+ironrdp = { version = "=0.16.0", default-features = false, features = ["cliprdr", "connector", "core", "displaycontrol", "dvc", "graphics", "input", "pdu", "session", "svc"] }
 ironrdp-tokio = { version = "=0.9.0", default-features = false }
 libc = "=0.2.186"
 ring = "=0.17.14"

@@ -48,28 +48,38 @@ final class VNCSession {
 
     private let host: String
     private let port: UInt16
+    private let tlsServerName: String?
     private let password: String?
     let requiresTLS: Bool
-    var endpoint: String { host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)" }
+    @ObservationIgnored nonisolated(unsafe) private var tunnelRelease: (@Sendable () -> Void)?
+    var endpoint: String {
+        let displayHost = tlsServerName ?? host
+        return displayHost.contains(":") ? "[\(displayHost)]:\(port)" : "\(displayHost):\(port)"
+    }
     private(set) var phase: Phase = .idle
     private(set) var frame: CGImage?
     private(set) var input: VNCInput?
+    var clipboardSyncEnabled: Bool = false
     @ObservationIgnored private var connection: NWConnection?
     @ObservationIgnored private var worker: Task<Void, Never>?
 
     /// The workspace owns this reference. Hiding the workbench releases input but
     /// does not end the session. Pass nil only for explicitly passwordless profiles.
-    init(host: String, port: UInt16, password: String?, requiresTLS: Bool) {
+    init(host: String, port: UInt16, password: String?, requiresTLS: Bool,
+         tlsServerName: String? = nil, tunnelRelease: (@Sendable () -> Void)? = nil) {
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         self.host = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
         self.port = port
         self.password = password
         self.requiresTLS = requiresTLS
+        self.tlsServerName = tlsServerName
+        self.tunnelRelease = tunnelRelease
     }
 
     deinit {
         worker?.cancel()
         connection?.cancel()
+        tunnelRelease?()
     }
 
     func connect() {
@@ -81,7 +91,7 @@ final class VNCSession {
         }
         let requiresTLS = requiresTLS
         let connection = RFBTransport.connection(host: host, port: port, requiresTLS: requiresTLS,
-                                                 hasPassword: password != nil)
+                                                 hasPassword: password != nil, tlsServerName: tlsServerName)
         self.connection = connection
         let client = RFBClient(connection: connection, requiresTLS: requiresTLS)
         phase = .connecting
@@ -96,6 +106,11 @@ final class VNCSession {
                     case .frame(let image):
                         self.input?.resize(width: image.width, height: image.height)
                         self.frame = image
+                    case .serverCutText(let text):
+                        if self.clipboardSyncEnabled, !text.isEmpty {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                        }
                     }
                 }
             } catch {
@@ -104,6 +119,12 @@ final class VNCSession {
                 self.phase = .failed(error as? RFBFailure ?? .transport)
             }
         }
+    }
+
+    func sendLocalClipboard() {
+        guard clipboardSyncEnabled, case .connected = phase,
+              let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        input?.sendCutText(text)
     }
 
     func disconnect() {
@@ -118,6 +139,9 @@ final class VNCSession {
         worker = nil
         input = nil
         frame = nil
+        let release = tunnelRelease
+        tunnelRelease = nil
+        release?()
         phase = .idle
     }
 }
@@ -125,12 +149,14 @@ final class VNCSession {
 // MARK: - RFB transport
 
 private enum RFBTransport {
-    static func connection(host: String, port: NWEndpoint.Port, requiresTLS: Bool, hasPassword: Bool) -> NWConnection {
+    static func connection(host: String, port: NWEndpoint.Port, requiresTLS: Bool, hasPassword: Bool,
+                           tlsServerName: String? = nil) -> NWConnection {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         let parameters = NWParameters(tls: nil, tcp: tcp)
         if requiresTLS {
-            let expectedHost = host.hasSuffix(".") ? String(host.dropLast()) : host
+            let verifyBase = (tlsServerName?.isEmpty == false ? tlsServerName! : host)
+            let expectedHost = verifyBase.hasSuffix(".") ? String(verifyBase.dropLast()) : verifyBase
             let tls = NWProtocolTLS.Options()
             let options = tls.securityProtocolOptions
             sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
@@ -306,10 +332,11 @@ extension Data {
 }
 
 private actor RFBClient {
-    enum Event: Sendable { case ready, frame(CGImage) }
+    enum Event: Sendable { case ready, frame(CGImage), serverCutText(String) }
 
     private let connection: NWConnection
     private let requiresTLS: Bool
+    private let zrle = VNCZRLEDecoder()
     private var buffer = Data()
     private var offset = 0
     private var endOfStream = false
@@ -357,11 +384,17 @@ private actor RFBClient {
                         try await request(display, incremental: fullRefreshDeadline == nil)
                     case 2: // Bell (not surfaced).
                         break
-                    case 3: // ServerCutText: drain bounded bytes; never bridge to the pasteboard.
+                    case 3: // ServerCutText: bounded read; bridged only when user opts in on VNCSession.
                         let cut = try await header(7)
                         let length = Int(cut.rfb32(3))
                         guard length <= RFBLimit.cutText else { throw RFBFailure.limit }
-                        try await discard(length)
+                        let textBytes = try await read(length)
+                        let decoded = String(data: textBytes, encoding: .utf8)
+                            ?? String(data: textBytes, encoding: .isoLatin1)
+                            ?? ""
+                        if !decoded.isEmpty {
+                            await event(.serverCutText(decoded))
+                        }
                     default:
                         // A color-map message is not valid with the requested true-color format.
                         throw RFBFailure.protocolViolation
@@ -475,8 +508,9 @@ private actor RFBClient {
     private func configure() async throws {
         // Little-endian 32 bpp / 24 depth true color, B G R unused on the wire.
         try await send(Data([0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]))
-        var encodings = Data([2, 0, 0, 3])
+        var encodings = Data([2, 0, 0, 4])
         encodings.rfbAppend(Int32(1))    // CopyRect
+        encodings.rfbAppend(Int32(16))   // ZRLE (RFC 6143 §7.7.6)
         encodings.rfbAppend(Int32(0))    // Raw
         encodings.rfbAppend(Int32(-223)) // DesktopSize
         try await send(encodings)
@@ -519,6 +553,15 @@ private actor RFBClient {
             case 1:
                 let source = try await header(4)
                 try display.copy(to: rect, fromX: source.rfb16(0), fromY: source.rfb16(2))
+            case 16:
+                let lenHeader = try await header(4)
+                let compressedLen = Int(lenHeader.rfb32(0))
+                guard compressedLen >= 0, compressedLen <= RFBLimit.updateBytes else {
+                    throw RFBFailure.limit
+                }
+                let compressed = try await read(compressedLen)
+                let decodedPixels = try zrle.decodeRectangle(compressed: compressed, width: rect.width, height: rect.height)
+                display.write(decodedPixels, in: rect, row: 0, rows: rect.height)
             default:
                 throw RFBFailure.protocolViolation
             }

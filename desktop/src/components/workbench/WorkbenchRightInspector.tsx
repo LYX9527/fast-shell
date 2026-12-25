@@ -24,6 +24,8 @@ const SECRET_REVEAL_TIMEOUT_MS = 30_000;
 
 export interface WorkbenchRightInspectorProps {
   effectiveShowInspector: boolean;
+  isOverlayMode?: boolean;
+  onCloseOverlay?: () => void;
   inspectorWidth: number;
   onChangeInspectorWidth: (width: number) => void;
   focusedTab?: WorkspaceTab;
@@ -54,6 +56,8 @@ export interface WorkbenchRightInspectorProps {
 
 export const WorkbenchRightInspector: React.FC<WorkbenchRightInspectorProps> = ({
   effectiveShowInspector,
+  isOverlayMode = false,
+  onCloseOverlay,
   inspectorWidth,
   onChangeInspectorWidth,
   focusedTab,
@@ -207,7 +211,19 @@ export const WorkbenchRightInspector: React.FC<WorkbenchRightInspectorProps> = (
 
   return (
     <>
-      {effectiveShowInspector && (
+      {effectiveShowInspector && isOverlayMode && (
+        <div
+          onClick={onCloseOverlay}
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 88,
+            background: "rgba(0, 0, 0, 0.28)",
+          }}
+        />
+      )}
+
+      {effectiveShowInspector && !isOverlayMode && (
         <div
           className="fs-pane-divider"
           onDoubleClick={() => onChangeInspectorWidth(271)}
@@ -243,7 +259,18 @@ export const WorkbenchRightInspector: React.FC<WorkbenchRightInspectorProps> = (
         }}
         style={
           effectiveShowInspector
-            ? { width: inspectorWidth }
+            ? isOverlayMode
+              ? {
+                  position: "absolute",
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: Math.min(inspectorWidth, 320),
+                  zIndex: 90,
+                  boxShadow: "-10px 0 28px rgba(0, 0, 0, 0.45)",
+                  borderLeft: "1px solid var(--fs-track)",
+                }
+              : { width: inspectorWidth }
             : {
                 width: 0,
                 minWidth: 0,
@@ -256,6 +283,9 @@ export const WorkbenchRightInspector: React.FC<WorkbenchRightInspectorProps> = (
         {!focusedTab ||
         focusedTab.kind === "localTerminal" ||
         focusedTab.kind === "ssh" ||
+        focusedTab.kind === "mosh" ||
+        focusedTab.kind === "telnet" ||
+        focusedTab.kind === "serial" ||
         focusedTab.kind === "dockerExec" ? (
           <TerminalInspectorPane
             activeTab={focusedTab}

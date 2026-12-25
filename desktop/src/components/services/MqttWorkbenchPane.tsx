@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Radio, RotateCcw } from "lucide-react";
-import { callBackend, onBackendEvent } from "../../api";
+import { Backend, callBackend, onBackendEvent } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile } from "../../types";
 import {
@@ -8,12 +8,18 @@ import {
   SyntaxCodeEditor,
   WorkbenchCheckbox,
   WorkbenchDropdown,
+  WorkbenchSwitch,
 } from "../WorkbenchChrome";
 import {
   MqttHistoryPanel,
   type MqttLoggedMessage,
   type MqttPayloadEncoding,
 } from "./MqttHistoryPanel";
+import {
+  MqttTopicHierarchyAndSparkline,
+  type MqttUserPropRow,
+  MqttUserPropertiesEditor,
+} from "./MqttTopicTreeAndSparkline";
 import {
   bytesToBase64,
   ServicePageHeader,
@@ -94,8 +100,54 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
   const [pubRetain, setPubRetain] = useState(false);
   const [pubPayload, setPubPayload] = useState("");
   const [pubError, setPubError] = useState<string | null>(null);
+  const [userProps, setUserProps] = useState<MqttUserPropRow[]>([]);
+  const [selectedTreePrefix, setSelectedTreePrefix] = useState("");
+  const [periodicEnabled, setPeriodicEnabled] = useState(false);
+  const [periodicSec, setPeriodicSec] = useState("5");
 
   const [messages, setMessages] = useState<MqttLoggedMessage[]>([]);
+
+  useEffect(() => {
+    let unlistenDisc: (() => void) | null = null;
+    void Backend.onMqttDisconnected((ev) => {
+      if (sessionId != null && ev.sessionId === sessionId) {
+        setSessionId(null);
+        setActiveFilters(new Set());
+        setPeriodicEnabled(false);
+        onStatusMessage(
+          ev.reason
+            ? `MQTT Disconnected: ${ev.reason}`
+            : t("common.disconnected")
+        );
+      }
+    }).then((u) => {
+      unlistenDisc = u;
+    });
+    useEffect(() => {
+    if (!periodicEnabled || !sessionId || !pubTopic.trim()) return;
+    const ms = Math.max(1000, (Number(periodicSec) || 5) * 1000);
+    const id = window.setInterval(() => {
+      void handlePublish();
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [periodicEnabled, periodicSec, sessionId, pubTopic, pubPayload]);
+
+  const visibleMessages = useMemo(
+    () =>
+      selectedTreePrefix
+        ? messages.filter(
+            (m) =>
+              m.topic === selectedTreePrefix ||
+              m.topic.startsWith(`${selectedTreePrefix}/`)
+          )
+        : messages,
+    [messages, selectedTreePrefix]
+  );
+
+  return () => {
+      unlistenDisc?.();
+    };
+  }, [sessionId, onStatusMessage, t]);
 
   useEffect(() => {
     setSubscriptions(loadPersistedSubscriptions(profile.id));
@@ -134,7 +186,28 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
     }).then((u) => {
       unlisten = u;
     });
-    return () => {
+    useEffect(() => {
+    if (!periodicEnabled || !sessionId || !pubTopic.trim()) return;
+    const ms = Math.max(1000, (Number(periodicSec) || 5) * 1000);
+    const id = window.setInterval(() => {
+      void handlePublish();
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [periodicEnabled, periodicSec, sessionId, pubTopic, pubPayload]);
+
+  const visibleMessages = useMemo(
+    () =>
+      selectedTreePrefix
+        ? messages.filter(
+            (m) =>
+              m.topic === selectedTreePrefix ||
+              m.topic.startsWith(`${selectedTreePrefix}/`)
+          )
+        : messages,
+    [messages, selectedTreePrefix]
+  );
+
+  return () => {
       if (unlisten) unlisten();
     };
   }, [sessionId]);
@@ -223,6 +296,9 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
             : null,
         qos: qosNum,
         retain: pubRetain,
+        userProperties: userProps
+          .filter((r) => r.key.trim())
+          .map((r) => [r.key.trim(), r.value]),
       });
       setMessages((prev) => [
         {
@@ -241,6 +317,27 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
       setPubError(String(e));
     }
   };
+
+  useEffect(() => {
+    if (!periodicEnabled || !sessionId || !pubTopic.trim()) return;
+    const ms = Math.max(1000, (Number(periodicSec) || 5) * 1000);
+    const id = window.setInterval(() => {
+      void handlePublish();
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [periodicEnabled, periodicSec, sessionId, pubTopic, pubPayload]);
+
+  const visibleMessages = useMemo(
+    () =>
+      selectedTreePrefix
+        ? messages.filter(
+            (m) =>
+              m.topic === selectedTreePrefix ||
+              m.topic.startsWith(`${selectedTreePrefix}/`)
+          )
+        : messages,
+    [messages, selectedTreePrefix]
+  );
 
   return (
     <div
@@ -415,7 +512,19 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
               </div>
             )}
 
-            <div>
+            <MqttUserPropertiesEditor
+              rows={userProps}
+              onChange={setUserProps}
+            />
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
               <button
                 className="fs-btn fs-btn-primary"
                 disabled={!sessionId || !pubTopic.trim()}
@@ -423,6 +532,20 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
               >
                 {t("发布")}
               </button>
+              <WorkbenchSwitch
+                checked={periodicEnabled}
+                disabled={!sessionId || !pubTopic.trim()}
+                onChange={setPeriodicEnabled}
+                label={t("mqtt.periodicTimer")}
+              />
+              <input
+                className="fs-input fs-mono"
+                style={{ width: 64, height: 26 }}
+                value={periodicSec}
+                onChange={(e) => setPeriodicSec(e.target.value)}
+                title="Seconds"
+              />
+              <span style={{ fontSize: 11, color: "var(--fs-muted)" }}>s</span>
             </div>
           </div>
 
@@ -561,9 +684,15 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
 
         <div className="fs-rule" />
 
+        <MqttTopicHierarchyAndSparkline
+          messages={messages}
+          selectedTopicPrefix={selectedTreePrefix}
+          onSelectTopicPrefix={setSelectedTreePrefix}
+        />
+
         <MqttHistoryPanel
           connected={sessionId !== null}
-          messages={messages}
+          messages={visibleMessages}
           onClearMessages={() => setMessages([])}
           onStatusMessage={onStatusMessage}
         />

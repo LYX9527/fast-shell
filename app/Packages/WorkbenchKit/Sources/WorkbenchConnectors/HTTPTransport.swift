@@ -30,9 +30,30 @@ public enum HTTPTransport {
 
     public struct ClientIdentity: Sendable {
         fileprivate let credential: URLCredential
+        fileprivate let secIdentity: SecIdentityBox
 
         public init(_ identity: SecIdentity, certificates: [SecCertificate]? = nil) {
             credential = URLCredential(identity: identity, certificates: certificates, persistence: .none)
+            secIdentity = SecIdentityBox(identity)
+        }
+    }
+
+    public struct TimingBreakdown: Equatable, Sendable {
+        public let dnsMs: Double?
+        public let tcpMs: Double?
+        public let tlsMs: Double?
+        public let ttfbMs: Double?
+        public let downloadMs: Double?
+        public let totalMs: Double
+
+        public init(dnsMs: Double? = nil, tcpMs: Double? = nil, tlsMs: Double? = nil,
+                    ttfbMs: Double? = nil, downloadMs: Double? = nil, totalMs: Double) {
+            self.dnsMs = dnsMs
+            self.tcpMs = tcpMs
+            self.tlsMs = tlsMs
+            self.ttfbMs = ttfbMs
+            self.downloadMs = downloadMs
+            self.totalMs = totalMs
         }
     }
 
@@ -48,17 +69,29 @@ public enum HTTPTransport {
         /// URLSession may combine repeated response fields. These are not raw wire headers.
         public let headers: [Header]
         public let elapsed: TimeInterval
+        public let timing: TimingBreakdown
         public let expectedContentLength: Int64?
         public let textEncodingName: String?
         public let body: Data
         /// Also true when the body is exactly the hard limit: the transport does not read past it.
         public let reachedDownloadLimit: Bool
         public let redirectWasBlocked: Bool
+        public let routedViaSSHTunnel: Bool
 
         /// Number of decoded bytes retained, not the size of the response on the wire.
         public var receivedBytes: Int { body.count }
         public var previewData: Data { Data(body.prefix(HTTPTransport.maxPreviewBytes)) }
         public var previewIsTruncated: Bool { reachedDownloadLimit || receivedBytes > HTTPTransport.maxPreviewBytes }
+    }
+
+    private static func decodeCAPEMToDER(_ pem: String) throws -> Data {
+        let trimmed = pem.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lines = trimmed.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("-----") }.joined()
+        guard !lines.isEmpty, let der = Data(base64Encoded: lines),
+              SecCertificateCreateWithData(nil, der as CFData) != nil else {
+            throw APIProblem(localized: "自定义 CA PEM 格式无效，请粘贴有效的 X.509 CA 证书。")
+        }
+        return der
     }
 
     static func send(_ operation: HTTPOperation, cookieSession: CookieSession? = nil,
@@ -70,6 +103,12 @@ public enum HTTPTransport {
         if clientIdentity != nil, url.scheme?.lowercased() != "https" {
             throw APIProblem(localized: "客户端证书只能用于 HTTPS 请求。")
         }
+        let customCADER: Data? = if let pem = operation.customCAPEM?.trimmingCharacters(in: .whitespacesAndNewlines), !pem.isEmpty {
+            try decodeCAPEMToDER(pem)
+        } else {
+            nil
+        }
+
         let config = URLSessionConfiguration.ephemeral
         config.tlsMinimumSupportedProtocolVersion = .TLSv12
         let storage = cookieSession?.storage
@@ -83,9 +122,32 @@ public enum HTTPTransport {
         var request = operation.urlRequest
         request.httpShouldHandleCookies = storage != nil
 
+        if let localPort = operation.tunnelLocalPort, localPort > 0 {
+            config.protocolClasses = [HTTPTunnelURLProtocol.self]
+            let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+            URLProtocol.setProperty(NSNumber(value: localPort), forKey: HTTPTunnelURLProtocol.tunnelPortProperty, in: mutable)
+            if operation.insecureSkipTLSVerify {
+                URLProtocol.setProperty(true, forKey: HTTPTunnelURLProtocol.insecureTLSProperty, in: mutable)
+            }
+            if let customCADER {
+                URLProtocol.setProperty(customCADER, forKey: HTTPTunnelURLProtocol.customCADERProperty, in: mutable)
+            }
+            if let clientIdentity {
+                URLProtocol.setProperty(clientIdentity.secIdentity, forKey: HTTPTunnelURLProtocol.identityProperty, in: mutable)
+            }
+            request = mutable as URLRequest
+        }
+
         let (results, completion) = AsyncThrowingStream<Response, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let receiver = Receiver(request: request, followsRedirects: operation.followsRedirects,
-                                clientIdentity: clientIdentity, completion: completion)
+        let receiver = Receiver(
+            request: request,
+            followsRedirects: operation.followsRedirects,
+            clientIdentity: clientIdentity,
+            insecureSkipTLSVerify: operation.insecureSkipTLSVerify,
+            customCADER: customCADER,
+            routedViaSSHTunnel: operation.tunnelLocalPort != nil,
+            completion: completion
+        )
         // nil creates a serial delegate queue. Each session owns exactly one request.
         let session = URLSession(configuration: config, delegate: receiver, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -130,10 +192,15 @@ public enum HTTPTransport {
         let original: URLRequest
         let followsRedirects: Bool
         let clientIdentity: ClientIdentity?
+        let insecureSkipTLSVerify: Bool
+        let customCADER: Data?
+        let routedViaSSHTunnel: Bool
         let completion: AsyncThrowingStream<Response, Error>.Continuation
         let started = ProcessInfo.processInfo.systemUptime
         let origin: Origin?
         var response: HTTPURLResponse?
+        var firstByteTime: TimeInterval?
+        var collectedMetrics: URLSessionTaskTransactionMetrics?
         var body = Data()
         var reachedLimit = false
         var rejectedResponse = false
@@ -141,10 +208,14 @@ public enum HTTPTransport {
         var redirects = 0
 
         init(request: URLRequest, followsRedirects: Bool, clientIdentity: ClientIdentity?,
+             insecureSkipTLSVerify: Bool, customCADER: Data?, routedViaSSHTunnel: Bool,
              completion: AsyncThrowingStream<Response, Error>.Continuation) {
             self.original = request
             self.followsRedirects = followsRedirects
             self.clientIdentity = clientIdentity
+            self.insecureSkipTLSVerify = insecureSkipTLSVerify
+            self.customCADER = customCADER
+            self.routedViaSSHTunnel = routedViaSSHTunnel
             self.completion = completion
             self.origin = request.url.flatMap(Origin.init)
         }
@@ -176,10 +247,31 @@ public enum HTTPTransport {
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
                         completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-            // TLS trust always uses the system policy. Never fall back to stored HTTP credentials.
             let space = challenge.protectionSpace
             switch space.authenticationMethod {
             case NSURLAuthenticationMethodServerTrust:
+                if let trust = space.serverTrust {
+                    if insecureSkipTLSVerify {
+                        completionHandler(.useCredential, URLCredential(trust: trust))
+                        return
+                    }
+                    if let customCADER {
+                        guard let caCert = SecCertificateCreateWithData(nil, customCADER as CFData) else {
+                            completionHandler(.cancelAuthenticationChallenge, nil)
+                            return
+                        }
+                        let policy = SecPolicyCreateSSL(true, space.host as CFString)
+                        SecTrustSetPolicies(trust, policy)
+                        SecTrustSetAnchorCertificates(trust, [caCert] as CFArray)
+                        SecTrustSetAnchorCertificatesOnly(trust, true)
+                        if SecTrustEvaluateWithError(trust, nil) {
+                            completionHandler(.useCredential, URLCredential(trust: trust))
+                        } else {
+                            completionHandler(.cancelAuthenticationChallenge, nil)
+                        }
+                        return
+                    }
+                }
                 completionHandler(.performDefaultHandling, nil)
             case NSURLAuthenticationMethodClientCertificate:
                 if let clientIdentity, challenge.previousFailureCount == 0, !space.isProxy(),
@@ -195,9 +287,16 @@ public enum HTTPTransport {
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+            if firstByteTime == nil { firstByteTime = ProcessInfo.processInfo.systemUptime }
             self.response = response as? HTTPURLResponse
             rejectedResponse = self.response == nil
             completionHandler(rejectedResponse ? .cancel : .allow)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+            if let last = metrics.transactionMetrics.last {
+                collectedMetrics = last
+            }
         }
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -225,12 +324,42 @@ public enum HTTPTransport {
             }
             let headers = response.allHeaderFields.map { Header(name: String(describing: $0.key), value: String(describing: $0.value)) }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            let finishedAt = ProcessInfo.processInfo.systemUptime
+            let totalSec = max(0, finishedAt - started)
+            let timing = Self.makeTiming(metrics: collectedMetrics, started: started,
+                                         firstByte: firstByteTime, finished: finishedAt, totalSec: totalSec)
             completion.yield(Response(statusCode: response.statusCode, headers: headers,
-                                      elapsed: ProcessInfo.processInfo.systemUptime - started,
+                                      elapsed: totalSec, timing: timing,
                                       expectedContentLength: response.expectedContentLength >= 0 ? response.expectedContentLength : nil,
                                       textEncodingName: response.textEncodingName, body: body,
-                                      reachedDownloadLimit: reachedLimit, redirectWasBlocked: redirectWasBlocked))
+                                      reachedDownloadLimit: reachedLimit, redirectWasBlocked: redirectWasBlocked,
+                                      routedViaSSHTunnel: routedViaSSHTunnel))
             completion.finish()
+        }
+
+        private static func makeTiming(metrics: URLSessionTaskTransactionMetrics?, started: TimeInterval,
+                                       firstByte: TimeInterval?, finished: TimeInterval,
+                                       totalSec: TimeInterval) -> TimingBreakdown {
+            func ms(_ a: Date?, _ b: Date?) -> Double? {
+                guard let a, let b else { return nil }
+                let diff = b.timeIntervalSince(a) * 1000
+                return diff >= 0 ? diff : nil
+            }
+            let totalMs = totalSec * 1000
+            if let m = metrics {
+                let dns = ms(m.domainLookupStartDate, m.domainLookupEndDate)
+                let tcpFull = ms(m.connectStartDate, m.connectEndDate)
+                let tls = ms(m.secureConnectionStartDate, m.secureConnectionEndDate)
+                let tcp = if let tcpFull, let tls { max(0, tcpFull - tls) } else { tcpFull }
+                let ttfb = ms(m.requestEndDate ?? m.requestStartDate, m.responseStartDate)
+                    ?? firstByte.map { max(0, ($0 - started) * 1000) }
+                let dl = ms(m.responseStartDate, m.responseEndDate)
+                    ?? firstByte.map { max(0, (finished - $0) * 1000) }
+                return TimingBreakdown(dnsMs: dns, tcpMs: tcp, tlsMs: tls, ttfbMs: ttfb, downloadMs: dl, totalMs: totalMs)
+            }
+            let ttfb = firstByte.map { max(0, ($0 - started) * 1000) }
+            let dl = firstByte.map { max(0, (finished - $0) * 1000) }
+            return TimingBreakdown(dnsMs: nil, tcpMs: nil, tlsMs: nil, ttfbMs: ttfb, downloadMs: dl, totalMs: totalMs)
         }
 
         private static func sanitized(_ error: Error) -> Error {

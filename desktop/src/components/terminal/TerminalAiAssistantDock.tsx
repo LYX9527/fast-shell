@@ -20,6 +20,8 @@ import type {
   WorkspaceTab,
 } from "../../types";
 import { WorkbenchSegmented, WorkbenchSwitch } from "../WorkbenchChrome";
+import { parseAiProfilesStore } from "../chrome/preferences/preferencesData";
+import { workbenchSplitContextStore } from "../workbench/envContextHelpers";
 import {
   type AiApprovalMode,
   type AssistantTurn,
@@ -59,6 +61,7 @@ export const TerminalAiAssistantDock: React.FC<TerminalAiAssistantDockProps> = (
   const [turns, setTurns] = useState<AssistantTurn[]>([]);
   const [prompt, setPrompt] = useState("");
   const [includeExcerpt, setIncludeExcerpt] = useState(true);
+  const [includeSplitContext, setIncludeSplitContext] = useState(false);
   const [approvalMode, setApprovalMode] = useState<AiApprovalMode>("ask");
   const [busy, setBusy] = useState(false);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
@@ -167,7 +170,18 @@ export const TerminalAiAssistantDock: React.FC<TerminalAiAssistantDockProps> = (
     setPrompt("");
     setBusy(true);
 
-    const excerpt = includeExcerpt ? getTerminalExcerpt() : "";
+    const localExcerpt = includeExcerpt ? getTerminalExcerpt() : "";
+    const crossPaneDigest = includeSplitContext
+      ? workbenchSplitContextStore.buildRedactedCrossStackDigest(tab.id)
+      : "";
+    const excerpt = [
+      localExcerpt,
+      crossPaneDigest
+        ? `[Cross-Pane Split Troubleshooting Context (Redacted)]\n${crossPaneDigest}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n===\n\n");
     const turnId = `turn-${Date.now()}`;
     const { systemPrompt, userPrompt } = buildTerminalAiPrompts({
       lang,
@@ -182,8 +196,18 @@ export const TerminalAiAssistantDock: React.FC<TerminalAiAssistantDockProps> = (
 
     try {
       let rawReply = "";
+      const resolvedProvider =
+        settings.aiProvider ||
+        (() => {
+          const store = parseAiProfilesStore(settings);
+          return (
+            store.profiles.find((p) => p.id === store.preferredId)?.provider ||
+            store.profiles[0]?.provider
+          );
+        })();
       try {
         rawReply = await Backend.aiAssistantChat({
+          provider: resolvedProvider,
           endpoint: settings.aiEndpoint,
           model: settings.aiModel,
           systemPrompt,
@@ -620,6 +644,13 @@ export const TerminalAiAssistantDock: React.FC<TerminalAiAssistantDockProps> = (
           checked={includeExcerpt}
           onChange={setIncludeExcerpt}
           label={<span style={{ fontSize: 11 }}>{t("附带最近终端输出")}</span>}
+        />
+        <WorkbenchSwitch
+          checked={includeSplitContext}
+          onChange={setIncludeSplitContext}
+          label={
+            <span style={{ fontSize: 11 }}>{t("ai.includeSplitContext")}</span>
+          }
         />
 
         <div style={{ display: "flex", gap: 6 }}>

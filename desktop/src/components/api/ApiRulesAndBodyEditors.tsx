@@ -1,5 +1,7 @@
 import React, { useState } from "react";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { ArrowRight, Plus, Trash2 } from "lucide-react";
+import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
   ApiAssertionRule,
@@ -7,21 +9,27 @@ import type {
   ApiExtractionRule,
   ApiFieldRow,
   ApiRequestModel,
+  ConnectionProfile,
 } from "../../types";
 import {
   formatJsonLossless,
   SyntaxCodeEditor,
   WorkbenchCheckbox,
+  WorkbenchDisclosure,
   WorkbenchDropdown,
 } from "../WorkbenchChrome";
+import { K8sTunnelSelectorCard } from "../k8s/K8sTunnelSelectorCard";
 import type { ApiRequestSection } from "./apiModels";
 
 export interface ApiRulesAndBodyEditorsProps {
   section: Extract<ApiRequestSection, "body" | "rules" | "options">;
   request: ApiRequestModel;
+  sshProfiles?: ConnectionProfile[];
+  allProfiles?: ConnectionProfile[];
   bodyFormatErr: string | null;
   onSetBodyFormatErr: (err: string | null) => void;
   onUpdateRequest: (next: ApiRequestModel) => void;
+  onToast?: (msg: string) => void;
   renderFormTable: (
     rows: ApiFieldRow[],
     files: boolean,
@@ -32,13 +40,19 @@ export interface ApiRulesAndBodyEditorsProps {
 export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
   section,
   request,
+  sshProfiles = [],
+  allProfiles = [],
   bodyFormatErr,
   onSetBodyFormatErr,
   onUpdateRequest,
+  onToast,
   renderFormTable,
 }) => {
   const { t } = useI18n();
   const [gqlVarsFormatErr, setGqlVarsFormatErr] = useState<string | null>(null);
+  const [caDisclosureOpen, setCaDisclosureOpen] = useState<boolean>(
+    Boolean(request.caPem?.trim())
+  );
 
   if (section === "body") {
     const isTextXml =
@@ -291,10 +305,22 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
               rule.kind === "headerContains" || rule.kind === "headerEquals";
             const needsJsonPath =
               rule.kind === "jsonPathEquals" || rule.kind === "jsonPathExists";
+            const isSqlAssert =
+              rule.kind === "sqlEquals" || rule.kind === "sqlContains";
+            const isRedisAssert =
+              rule.kind === "redisExists" || rule.kind === "redisEquals";
+            const dbProfiles = allProfiles.filter((p) => p.kind === "database");
+            const redisProfiles = allProfiles.filter((p) => p.kind === "redis");
+
             return (
               <div
                 key={rule.id}
-                style={{ display: "flex", alignItems: "center", gap: 6 }}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  flexWrap: "wrap",
+                }}
               >
                 <WorkbenchCheckbox
                   checked={rule.enabled}
@@ -302,12 +328,19 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
                 />
                 <WorkbenchDropdown
                   ariaLabel={t("断言类型")}
-                  width={162}
+                  width={168}
                   value={rule.kind}
                   onChange={(kind) => {
                     const k = kind as ApiAssertionRule["kind"];
+                    const defaultProfId =
+                      k === "sqlEquals" || k === "sqlContains"
+                        ? dbProfiles[0]?.id || ""
+                        : k === "redisExists" || k === "redisEquals"
+                        ? redisProfiles[0]?.id || ""
+                        : rule.profileId;
                     patchRule(idx, {
                       kind: k,
+                      profileId: defaultProfId,
                       expected:
                         k === "status"
                           ? "200"
@@ -324,14 +357,44 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
                     { value: "jsonPathExists", label: t("JSON 路径存在") },
                     { value: "headerContains", label: t("响应头包含") },
                     { value: "headerEquals", label: t("响应头等于") },
+                    {
+                      value: "sqlEquals",
+                      label: t("api.assertSqlEquals"),
+                      separatorBefore: true,
+                    },
+                    { value: "sqlContains", label: t("api.assertSqlContains") },
+                    { value: "redisExists", label: t("api.assertRedisExists") },
+                    { value: "redisEquals", label: t("api.assertRedisEquals") },
                   ]}
                 />
-                {(needsHeaderName || needsJsonPath) && (
+                {(isSqlAssert || isRedisAssert) && (
+                  <WorkbenchDropdown
+                    width={150}
+                    placeholder={t("api.pickAssertConn")}
+                    value={rule.profileId || ""}
+                    onChange={(profileId) => patchRule(idx, { profileId })}
+                    choices={(isSqlAssert ? dbProfiles : redisProfiles).map(
+                      (p) => ({ value: p.id, label: p.name })
+                    )}
+                  />
+                )}
+                {(needsHeaderName ||
+                  needsJsonPath ||
+                  isSqlAssert ||
+                  isRedisAssert) && (
                   <input
                     className="fs-input fs-mono"
-                    style={{ width: 150 }}
+                    style={{
+                      width: isSqlAssert ? 220 : 155,
+                    }}
                     placeholder={
-                      needsHeaderName ? "Content-Type" : "users.0.id"
+                      isSqlAssert
+                        ? "SELECT status FROM orders WHERE id = 1"
+                        : isRedisAssert
+                        ? "order:1"
+                        : needsHeaderName
+                        ? "Content-Type"
+                        : "users.0.id"
                     }
                     value={rule.target}
                     onChange={(e) =>
@@ -339,23 +402,24 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
                     }
                   />
                 )}
-                {rule.kind !== "jsonPathExists" && (
-                  <input
-                    className="fs-input fs-mono"
-                    style={{ flex: 1 }}
-                    placeholder={
-                      rule.kind === "maxDurationMs"
-                        ? "1000"
-                        : rule.kind === "status"
-                        ? "200"
-                        : t("期望值")
-                    }
-                    value={rule.expected}
-                    onChange={(e) =>
-                      patchRule(idx, { expected: e.target.value })
-                    }
-                  />
-                )}
+                {rule.kind !== "jsonPathExists" &&
+                  rule.kind !== "redisExists" && (
+                    <input
+                      className="fs-input fs-mono"
+                      style={{ flex: 1, minWidth: 96 }}
+                      placeholder={
+                        rule.kind === "maxDurationMs"
+                          ? "1000"
+                          : rule.kind === "status"
+                          ? "200"
+                          : t("期望值")
+                      }
+                      value={rule.expected}
+                      onChange={(e) =>
+                        patchRule(idx, { expected: e.target.value })
+                      }
+                    />
+                  )}
                 <button
                   className="fs-btn-icon sm"
                   onClick={() =>
@@ -490,7 +554,7 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
         display: "flex",
         flexDirection: "column",
         gap: 10,
-        maxWidth: 380,
+        maxWidth: 460,
       }}
     >
       <div className="fs-form-grid">
@@ -509,7 +573,42 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
             label: `${s} ${t("秒")}`,
           }))}
         />
+
+        <span>{t("api.routeViaSsh")}</span>
+        <WorkbenchDropdown
+          ariaLabel={t("api.routeViaSsh")}
+          value={request.sshTunnelProfileId || ""}
+          onChange={(val) =>
+            onUpdateRequest({
+              ...request,
+              sshTunnelProfileId: val || undefined,
+            })
+          }
+          choices={[
+            { value: "", label: t("不使用（直连）") },
+            ...sshProfiles.map((sp) => ({
+              value: sp.id,
+              label: `${sp.name} (${sp.user ? `${sp.user}@` : ""}${sp.host})`,
+            })),
+          ]}
+        />
       </div>
+
+      {request.sshTunnelProfileId && (
+        <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
+          {t("api.routeViaSshHint")}
+        </div>
+      )}
+
+      <K8sTunnelSelectorCard
+        spec={request.k8sTunnelSpec || null}
+        k8sProfiles={allProfiles.filter((p) => p.kind === "kubernetes")}
+        defaultRemotePort={8080}
+        onChange={(k8sTunnelSpec) =>
+          onUpdateRequest({ ...request, k8sTunnelSpec })
+        }
+      />
+
       <WorkbenchCheckbox
         checked={request.followsRedirects}
         onChange={(followsRedirects) =>
@@ -517,6 +616,110 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
         }
         label={t("跟随同源重定向")}
       />
+
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <WorkbenchCheckbox
+          checked={Boolean(request.keepCookies)}
+          onChange={(keepCookies) =>
+            onUpdateRequest({
+              ...request,
+              keepCookies,
+              cookieSessionId:
+                request.cookieSessionId || `ck-${request.id}`,
+            })
+          }
+          label={t("api.keepCookies")}
+        />
+        {request.keepCookies && (
+          <button
+            type="button"
+            className="fs-btn compact"
+            onClick={async () => {
+              await Backend.apiClearCookieJar(
+                request.cookieSessionId || request.id
+              ).catch(() => {});
+              onToast?.(t("api.cookiesClearedToast"));
+            }}
+          >
+            {t("api.clearCookies")}
+          </button>
+        )}
+      </div>
+
+      <WorkbenchCheckbox
+        checked={Boolean(request.insecureSkipVerify)}
+        onChange={(insecureSkipVerify) =>
+          onUpdateRequest({ ...request, insecureSkipVerify })
+        }
+        label={t("api.insecureSkipVerify")}
+      />
+
+      {request.insecureSkipVerify && (
+        <div style={{ fontSize: 11, color: "var(--fs-warning)" }}>
+          {t("api.insecureSkipVerifyWarn")}
+        </div>
+      )}
+
+      <WorkbenchDisclosure
+        open={caDisclosureOpen || Boolean(request.caPem?.trim())}
+        onToggle={() => setCaDisclosureOpen((v) => !v)}
+        title={t("api.customCaPem")}
+      >
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+            paddingTop: 4,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <button
+              type="button"
+              className="fs-btn compact"
+              onClick={async () => {
+                const picked = await openFileDialog({
+                  multiple: false,
+                  filters: [
+                    { name: "CA Certificate", extensions: ["pem", "crt", "cer"] },
+                  ],
+                });
+                if (typeof picked === "string" && picked) {
+                  const pem = await Backend.readLocalTextFile(picked);
+                  onUpdateRequest({ ...request, caPem: pem });
+                  setCaDisclosureOpen(true);
+                }
+              }}
+            >
+              {t("api.importPemFile")}
+            </button>
+            {request.caPem && (
+              <button
+                type="button"
+                className="fs-btn compact"
+                onClick={() => onUpdateRequest({ ...request, caPem: "" })}
+              >
+                {t("清除")}
+              </button>
+            )}
+          </div>
+          <textarea
+            className="fs-input fs-mono"
+            rows={4}
+            style={{
+              height: "auto",
+              padding: "6px 8px",
+              resize: "vertical",
+              fontSize: 11,
+            }}
+            placeholder={t("api.customCaPemPlaceholder")}
+            value={request.caPem || ""}
+            onChange={(e) =>
+              onUpdateRequest({ ...request, caPem: e.target.value })
+            }
+          />
+        </div>
+      </WorkbenchDisclosure>
     </div>
   );
 };

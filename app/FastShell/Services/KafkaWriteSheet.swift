@@ -33,6 +33,7 @@ struct KafkaWriteSheet: View {
     @State private var valueNull = false
     @State private var value = ""
     @State private var valueEncoding = KafkaInputEncoding.utf8
+    @State private var customHeaders: [KafkaProducerHeader] = []
     @State private var pending: KafkaWrite?
     @State private var validation: String?
 
@@ -87,6 +88,38 @@ struct KafkaWriteSheet: View {
                 .frame(maxWidth: 200)
             input(localized("键"), null: $keyNull, text: $key, format: $keyEncoding)
             input(localized("值"), null: $valueNull, text: $value, format: $valueEncoding)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    KafkaWorkbenchChrome.heading(localized("自定义消息头 (Headers)"))
+                    Spacer()
+                    WorkbenchAction("+ 添加消息头", compact: true) {
+                        customHeaders.append(KafkaProducerHeader())
+                    }
+                }
+                if !customHeaders.isEmpty {
+                    ForEach($customHeaders) { $hdr in
+                        HStack(spacing: 6) {
+                            WorkbenchField(label: localized("Header Key"), text: $hdr.key, placeholder: "Header Key")
+                                .frame(width: 145)
+                            WorkbenchField(label: localized("Header Value"), text: $hdr.value, placeholder: "Header Value")
+                            WorkbenchDropdown("编码", selection: $hdr.encoding, choices: [
+                                ("utf-8", "UTF-8"),
+                                ("base64", "Base64"),
+                                ("hex", "Hex"),
+                                ("null", "null")
+                            ])
+                            .frame(width: 82)
+                            Button {
+                                let hid = hdr.id
+                                customHeaders.removeAll { $0.id == hid }
+                            } label: {
+                                Image(systemName: "minus.circle").foregroundStyle(PanelPalette.muted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
             KafkaWorkbenchChrome.hint(localized("null 不等于零字节。向压缩主题发布带键的 null 值可能写入墓碑消息。"))
         }
     }
@@ -95,7 +128,7 @@ struct KafkaWriteSheet: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 KafkaWorkbenchChrome.heading(label)
-                Toggle("\(label)为 null", isOn: null).toggleStyle(.checkbox)
+                WorkbenchTogglePill(verbatim: "\(label)\(localized("为 null"))", isOn: null)
                 Spacer()
                 if !null.wrappedValue {
                     WorkbenchDropdown(localized("\(label)的输入格式"), selection: format,
@@ -126,8 +159,7 @@ struct KafkaWriteSheet: View {
                 Spacer()
                 WorkbenchAction("取消", compact: true, shortcut: .cancelAction) { dismiss() }
                 if draft.kind.destructive {
-                    Button("确认\(localized(request.kind.title))", role: .destructive) { submit(request) }
-                        .buttonStyle(.bordered).controlSize(.small)
+                    WorkbenchAction("确认\(localized(request.kind.title))", destructive: true, compact: true) { submit(request) }
                 } else {
                     WorkbenchAction("确认\(localized(request.kind.title))", primary: true, compact: true) { submit(request) }
                 }
@@ -138,6 +170,8 @@ struct KafkaWriteSheet: View {
     private func prepare() {
         validation = nil
         switch draft.kind {
+        case .resetOffsets, .alterConfigs, .createPartitions:
+            return
         case .create:
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard (1...249).contains(name.utf8.count), name != ".", name != "..",
@@ -166,10 +200,25 @@ struct KafkaWriteSheet: View {
             let partitionDescription = partition.isEmpty ? localized("由生产者选择分区") : localized("分区 \(partition)")
             let keySize = keyNull ? "null" : localized("\(keyBytes.count) 字节")
             let valueSize = valueNull ? "null" : localized("\(valueBytes.count) 字节")
+            let validHeaders = customHeaders.filter { !$0.key.trimmingCharacters(in: .whitespaces).isEmpty }
+            let headersJSON: String?
+            if validHeaders.isEmpty {
+                headersJSON = nil
+            } else {
+                struct WireHdr: Encodable { let key: String; let value: String?; let encoding: String }
+                let wireItems = validHeaders.map { h in
+                    WireHdr(key: h.key.trimmingCharacters(in: .whitespaces), value: h.encoding == "null" ? nil : h.value, encoding: h.encoding)
+                }
+                guard let encoded = try? JSONEncoder().encode(wireItems) else {
+                    validation = localized("消息头序列化失败。")
+                    return
+                }
+                headersJSON = String(decoding: encoded, as: UTF8.self)
+            }
             pending = makeWrite(target: draft.name,
-                                summary: localized("\(partitionDescription)，键 \(keySize)，值 \(valueSize)；目标主题"),
+                                summary: localized("\(partitionDescription)，键 \(keySize)，值 \(valueSize)\(validHeaders.isEmpty ? "" : "，\(validHeaders.count) 个 Header")；目标主题"),
                                 mutation: .publish(draft.name, partition: partition, key: keyNull ? nil : keyBytes,
-                                                   value: valueNull ? nil : valueBytes))
+                                                   value: valueNull ? nil : valueBytes, headersJSON: headersJSON))
         case .deleteTopic, .deleteGroup: break
         }
     }

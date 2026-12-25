@@ -20,7 +20,14 @@ struct TerminalOutputFilter {
     private var discardedC2 = false
     private var directoryPayload: [UInt8] = []
     private var directoryOverflow = false
+    var allowOsc52Write = false
     private(set) var remoteDirectory: String?
+    private var pendingOsc52Text: String?
+
+    mutating func takePendingOsc52Clipboard() -> String? {
+        defer { pendingOsc52Text = nil }
+        return pendingOsc52Text
+    }
 
     mutating func process(_ input: [UInt8]) -> [UInt8] {
         var output: [UInt8] = []
@@ -57,6 +64,10 @@ struct TerminalOutputFilter {
                         if c1Terminator && discardedC2 { dropPayloadSuffix(0xc2) }
                         if directoryPayload.starts(with: [0x37, 0x3b]) {
                             remoteDirectory = directoryOverflow ? nil : Self.decodeDirectory(directoryPayload.dropFirst(2))
+                        } else if allowOsc52Write, !directoryOverflow, directoryPayload.starts(with: [0x35, 0x32, 0x3b]) {
+                            if let decoded = Self.decodeSafeOsc52Write(directoryPayload.dropFirst(3)) {
+                                pendingOsc52Text = decoded
+                            }
                         } else if !directoryOverflow, Self.isSemanticMarker(directoryPayload) {
                             // Only bounded, option-free prompt markers reach the renderer. In
                             // particular, do not permit remote prompt mouse/cursor directives.
@@ -82,18 +93,40 @@ struct TerminalOutputFilter {
     }
 
     private mutating func captureDirectoryByte(_ byte: UInt8) {
-        // OSC 7 can carry a bounded path. Option-free OSC 133 is much shorter.
+        // OSC 7 can carry a bounded path; OSC 52 write (when opted in) is capped at 64 KiB; OSC 133 is <= 12 bytes.
         guard !directoryOverflow else { return }
         let count = directoryPayload.count
         if count == 0 {
-            directoryOverflow = byte != 0x37 && byte != 0x31
+            let allow5 = allowOsc52Write && byte == 0x35
+            directoryOverflow = byte != 0x37 && byte != 0x31 && !allow5
         } else if directoryPayload.first == 0x37 {
             directoryOverflow = count == 1 ? byte != 0x3b : count >= 4098
+        } else if directoryPayload.first == 0x35 {
+            if count == 1 { directoryOverflow = byte != 0x32 }
+            else if count == 2 { directoryOverflow = byte != 0x3b }
+            else { directoryOverflow = count >= 88_000 }
         } else {
             let prefix: [UInt8] = [0x31, 0x33, 0x33, 0x3b]
             directoryOverflow = count >= 12 || (count < prefix.count && byte != prefix[count])
         }
         if !directoryOverflow { directoryPayload.append(byte) }
+    }
+
+    private static func decodeSafeOsc52Write(_ payload: ArraySlice<UInt8>) -> String? {
+        guard let semi = payload.firstIndex(of: 0x3b) else { return nil }
+        let b64Slice = payload[payload.index(after: semi)...]
+        // Never respond to OSC 52 `?` clipboard read queries — write-only!
+        guard !b64Slice.isEmpty, !(b64Slice.count == 1 && b64Slice.first == 0x3f) else { return nil }
+        let cleaned = String(decoding: b64Slice, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned != "?",
+              let decodedData = Data(base64Encoded: cleaned, options: [.ignoreUnknownCharacters]),
+              decodedData.count <= 64 * 1024,
+              let text = String(data: decodedData, encoding: .utf8),
+              !text.isEmpty else {
+            return nil
+        }
+        return text
     }
 
     private static func isSemanticMarker(_ bytes: [UInt8]) -> Bool {
@@ -217,6 +250,17 @@ enum TerminalCommandText {
                 switch $0.properties.generalCategory {
                 case .control, .privateUse, .lineSeparator, .paragraphSeparator: false
                 default: true
+                }
+            }
+    }
+
+    static func acceptsMultiline(_ text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.utf8.count <= 16_384
+            && text.unicodeScalars.allSatisfy { scalar in
+                if scalar.value == 10 || scalar.value == 13 || scalar.value == 9 { return true }
+                switch scalar.properties.generalCategory {
+                case .control, .privateUse, .lineSeparator, .paragraphSeparator: return false
+                default: return true
                 }
             }
     }

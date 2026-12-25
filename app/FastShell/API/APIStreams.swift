@@ -1,5 +1,8 @@
 import Foundation
+import Network
+import Security
 import SwiftUI
+import WorkbenchConnectors
 
 private enum APIStreamKind: CaseIterable, Sendable {
     case webSocket, sse
@@ -82,14 +85,19 @@ private enum APIStreamEndpoint {
     }
 }
 
-private final class APIStreamDelegate: NSObject, URLSessionWebSocketDelegate {
+private final class APIStreamDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private let webSocketOpened: @Sendable () -> Void
+    private let insecureSkipTLSVerify: Bool
+    private let customCADER: Data?
 
-    init(webSocketOpened: @escaping @Sendable () -> Void) {
+    init(insecureSkipTLSVerify: Bool = false, customCADER: Data? = nil,
+         webSocketOpened: @escaping @Sendable () -> Void) {
+        self.insecureSkipTLSVerify = insecureSkipTLSVerify
+        self.customCADER = customCADER
         self.webSocketOpened = webSocketOpened
     }
 
-    static func configuration() -> URLSessionConfiguration {
+    static func configuration(tunnelLocalPort: UInt16? = nil) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.tlsMinimumSupportedProtocolVersion = .TLSv12
         config.httpShouldSetCookies = false
@@ -98,12 +106,45 @@ private final class APIStreamDelegate: NSObject, URLSessionWebSocketDelegate {
         config.urlCredentialStorage = nil
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        if let tunnelLocalPort, tunnelLocalPort > 0 {
+            HTTPTunnelSessionBuilder.configure(config)
+        }
         return config
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        if insecureSkipTLSVerify {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        if let customCADER {
+            guard let cert = SecCertificateCreateWithData(nil, customCADER as CFData) else {
+                completionHandler(.cancelAuthenticationChallenge, nil)
+                return
+            }
+            let policy = SecPolicyCreateSSL(true, challenge.protectionSpace.host as CFString)
+            SecTrustSetPolicies(trust, policy)
+            SecTrustSetAnchorCertificates(trust, [cert] as CFArray)
+            SecTrustSetAnchorCertificatesOnly(trust, true)
+            if SecTrustEvaluateWithError(trust, nil) {
+                completionHandler(.useCredential, URLCredential(trust: trust))
+            } else {
+                completionHandler(.cancelAuthenticationChallenge, nil)
+            }
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocolName: String?) {
@@ -224,13 +265,18 @@ private final class APIStreamsModel {
     @ObservationIgnored private var attemptID: UUID?
     @ObservationIgnored private var session: URLSession?
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
+    @ObservationIgnored private var nwWebSocket: NWConnection?
+    @ObservationIgnored private var tunnelLease: SSHTunnelBroker.Lease?
     @ObservationIgnored private var reader: Task<Void, Never>?
     @ObservationIgnored private var writer: Task<Void, Never>?
+    var inheritContext = true
 
     deinit {
         reader?.cancel()
         writer?.cancel()
+        nwWebSocket?.cancel()
         session?.invalidateAndCancel()
+        tunnelLease?.release()
     }
 
     var canSend: Bool { kind == .webSocket && phase == .connected && !sending && !draft.isEmpty }
@@ -266,96 +312,339 @@ private final class APIStreamsModel {
         inputError = nil
     }
 
-    func connect() {
+    func connect(apiSession: APISession? = nil, library: APILibrary? = nil) {
         guard !phase.active else { return }
         inputError = nil
-        let url: URL
-        do { url = try APIStreamEndpoint.parse(address, as: kind) } catch {
-            inputError = APIStreamFailure.safeMessage(for: error)
-            return
-        }
         clearHistory()
         phase = .connecting
         let id = UUID()
         attemptID = id
-        let delegate = APIStreamDelegate { [weak self] in
+
+        let reqSnapshot = inheritContext ? apiSession?.request : nil
+        let envSnapshot = inheritContext ? (apiSession?.environmentID.flatMap { library?.environment($0) }) : nil
+        let inheritedAuth = inheritContext ? (reqSnapshot.flatMap { library?.request($0.id)?.1 } ?? APIAuth()) : APIAuth()
+        let rawAddress = address
+
+        reader = Task { @MainActor [weak self] in
+            guard let self, self.attemptID == id else { return }
+            do {
+                let envVars = try envSnapshot?.resolved() ?? [:]
+                let expandedAddress = try APITransport.expandTemplate(rawAddress, environment: envVars, limit: APIStreamLimit.urlBytes)
+                var url = try APIStreamEndpoint.parse(expandedAddress, as: self.kind)
+
+                var extraHeaders: [(String, String)] = []
+                if let req = reqSnapshot {
+                    for h in req.headers where h.enabled && !h.isEmpty && h.suppressesHeader != true {
+                        let k = try APITransport.expandTemplate(h.key.trimmingCharacters(in: .whitespaces), environment: envVars, limit: 4096)
+                        let v = try APITransport.expandTemplate(h.value, environment: envVars, limit: 8192)
+                        if APITransport.isToken(k), APITransport.isHeaderValue(v), !APITransport.isManagedHeader(k) {
+                            extraHeaders.append((k, v))
+                        }
+                    }
+                    var auth = req.auth
+                    if auth.kind == .inherit { auth = inheritedAuth.kind == .inherit ? APIAuth() : inheritedAuth }
+                    if [.basic, .bearer, .apiKey].contains(auth.kind),
+                       let secret = try auth.secretID.flatMap(APISecrets.read), !secret.isEmpty {
+                        switch auth.kind {
+                        case .basic:
+                            let u = try APITransport.expandTemplate(auth.username, environment: envVars, limit: 1024)
+                            let token = Data("\(u):\(secret)".utf8).base64EncodedString()
+                            if !extraHeaders.contains(where: { $0.0.caseInsensitiveCompare("Authorization") == .orderedSame }) {
+                                extraHeaders.append(("Authorization", "Basic \(token)"))
+                            }
+                        case .bearer:
+                            if !extraHeaders.contains(where: { $0.0.caseInsensitiveCompare("Authorization") == .orderedSame }) {
+                                extraHeaders.append(("Authorization", "Bearer \(secret)"))
+                            }
+                        case .apiKey:
+                            let keyName = try APITransport.expandTemplate(auth.key, environment: envVars, limit: 1024)
+                            if !keyName.isEmpty {
+                                if auth.inQuery, var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                                    var items = comps.queryItems ?? []
+                                    items.append(URLQueryItem(name: keyName, value: secret))
+                                    comps.queryItems = items
+                                    if let updated = comps.url { url = updated }
+                                } else if !extraHeaders.contains(where: { $0.0.caseInsensitiveCompare(keyName) == .orderedSame }) {
+                                    extraHeaders.append((keyName, secret))
+                                }
+                            }
+                        default: break
+                        }
+                    }
+                }
+
+                let insecure = reqSnapshot?.insecureSkipTLSVerify ?? false
+                var customCADER: Data?
+                if let pem = reqSnapshot?.customCAPEM?.trimmingCharacters(in: .whitespacesAndNewlines), !pem.isEmpty {
+                    let body = pem.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("-----") }.joined()
+                    guard let der = Data(base64Encoded: body), SecCertificateCreateWithData(nil, der as CFData) != nil else {
+                        throw APIStreamFailure.invalidURL
+                    }
+                    customCADER = der
+                }
+
+                let sshID = reqSnapshot?.sshProfileID ?? envSnapshot?.sshProfileID
+                var localTunnelPort: UInt16?
+                if let sshID, let targetHost = url.host, !targetHost.isEmpty {
+                    let isSecure = url.scheme == "wss" || url.scheme == "https"
+                    let remotePort = UInt16(exactly: url.port ?? (isSecure ? 443 : 80)) ?? (isSecure ? 443 : 80)
+                    let lease = try await SSHTunnelBroker.shared.acquire(
+                        sshProfileID: sshID,
+                        remoteHost: targetHost,
+                        remotePort: remotePort,
+                        label: "Stream · \(targetHost):\(remotePort)"
+                    )
+                    guard self.attemptID == id, !Task.isCancelled else { lease.release(); return }
+                    self.tunnelLease = lease
+                    localTunnelPort = lease.localPort
+                }
+
+                switch self.kind {
+                case .webSocket:
+                    if let localTunnelPort {
+                        self.startTunneledWebSocket(id: id, originalURL: url, localPort: localTunnelPort,
+                                                    headers: extraHeaders, insecure: insecure, customCADER: customCADER)
+                    } else {
+                        self.startURLSessionWebSocket(id: id, url: url, headers: extraHeaders,
+                                                      insecure: insecure, customCADER: customCADER)
+                    }
+                case .sse:
+                    self.startSSE(id: id, url: url, headers: extraHeaders, localTunnelPort: localTunnelPort,
+                                  insecure: insecure, customCADER: customCADER)
+                }
+            } catch {
+                self.finish(id, as: .failed((error as? APIProblem)?.resource ?? APIStreamFailure.safeMessage(for: error)))
+            }
+        }
+    }
+
+    private func startURLSessionWebSocket(id: UUID, url: URL, headers: [(String, String)],
+                                          insecure: Bool, customCADER: Data?) {
+        let delegate = APIStreamDelegate(insecureSkipTLSVerify: insecure, customCADER: customCADER) { [weak self] in
             Task { @MainActor [weak self] in self?.opened(id) }
         }
         let session = URLSession(configuration: APIStreamDelegate.configuration(), delegate: delegate, delegateQueue: nil)
         self.session = session
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         request.httpShouldHandleCookies = false
-        switch kind {
-        case .webSocket:
-            let socket = session.webSocketTask(with: request)
-            socket.maximumMessageSize = APIStreamLimit.messageBytes
-            self.socket = socket
-            socket.resume()
-            reader = Task.detached { [weak self] in
-                do {
-                    while !Task.isCancelled {
-                        let entry: APIStreamEntry
-                        switch try await socket.receive() {
-                        case let .string(text):
-                            guard text.utf8.count <= APIStreamLimit.messageBytes else { throw APIStreamFailure.messageLimit }
-                            entry = APIStreamEntry(kind: .received, text: text)
-                        case let .data(bytes):
-                            guard bytes.count <= APIStreamLimit.messageBytes else { throw APIStreamFailure.messageLimit }
-                            entry = APIStreamEntry(kind: .received, text: "", binaryByteCount: bytes.count)
-                        @unknown default:
-                            throw APIStreamFailure.unsupportedMessage
-                        }
-                        await self?.received(entry, id: id)
+        for (k, v) in headers { request.addValue(v, forHTTPHeaderField: k) }
+        let socket = session.webSocketTask(with: request)
+        socket.maximumMessageSize = APIStreamLimit.messageBytes
+        self.socket = socket
+        socket.resume()
+        reader = Task.detached { [weak self] in
+            do {
+                while !Task.isCancelled {
+                    let entry: APIStreamEntry
+                    switch try await socket.receive() {
+                    case let .string(text):
+                        guard text.utf8.count <= APIStreamLimit.messageBytes else { throw APIStreamFailure.messageLimit }
+                        entry = APIStreamEntry(kind: .received, text: text)
+                    case let .data(bytes):
+                        guard bytes.count <= APIStreamLimit.messageBytes else { throw APIStreamFailure.messageLimit }
+                        entry = APIStreamEntry(kind: .received, text: "", binaryByteCount: bytes.count)
+                    @unknown default:
+                        throw APIStreamFailure.unsupportedMessage
                     }
-                } catch {
-                    let result: Phase
-                    if let response = socket.response as? HTTPURLResponse, (300...399).contains(response.statusCode) {
-                        result = .failed(APIStreamFailure.redirect.message)
-                    } else if socket.closeCode == .normalClosure || socket.closeCode == .goingAway {
-                        result = .ended
-                    } else if socket.closeCode == .messageTooBig || (error as? URLError)?.code == .dataLengthExceedsMaximum {
-                        result = .failed(APIStreamFailure.messageLimit.message)
-                    } else {
-                        result = .failed(APIStreamFailure.safeMessage(for: error))
-                    }
-                    await self?.finish(id, as: result)
+                    await self?.received(entry, id: id)
                 }
+            } catch {
+                let result: Phase
+                if let response = socket.response as? HTTPURLResponse, (300...399).contains(response.statusCode) {
+                    result = .failed(APIStreamFailure.redirect.message)
+                } else if socket.closeCode == .normalClosure || socket.closeCode == .goingAway {
+                    result = .ended
+                } else if socket.closeCode == .messageTooBig || (error as? URLError)?.code == .dataLengthExceedsMaximum {
+                    result = .failed(APIStreamFailure.messageLimit.message)
+                } else {
+                    result = .failed(APIStreamFailure.safeMessage(for: error))
+                }
+                await self?.finish(id, as: result)
             }
-        case .sse:
-            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-            reader = Task.detached { [weak self, request] in
-                do {
-                    let (bytes, response) = try await session.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse else { throw APIStreamFailure.unexpectedResponse }
-                    guard !(300...399).contains(http.statusCode) else { throw APIStreamFailure.redirect }
-                    guard http.statusCode == 200 else { throw APIStreamFailure.httpStatus(http.statusCode) }
-                    guard http.mimeType?.lowercased() == "text/event-stream" else { throw APIStreamFailure.wrongContentType }
-                    await self?.opened(id)
-                    var parser = APIStreamEventParser()
-                    var untilCancellationCheck = 4096
-                    for try await byte in bytes {
-                        untilCancellationCheck -= 1
-                        if untilCancellationCheck == 0 {
-                            try Task.checkCancellation()
-                            untilCancellationCheck = 4096
-                        }
-                        guard let event = try parser.consume(byte) else { continue }
-                        // Await delivery before reading again; there is no queue of pending UI events.
-                        await self?.received(APIStreamEntry(kind: .event, text: event.data,
-                                                           eventName: event.name, eventID: event.id), id: id)
-                    }
-                    await self?.finish(id, as: .ended)
-                } catch {
-                    await self?.finish(id, as: .failed(APIStreamFailure.safeMessage(for: error)))
+        }
+    }
+
+    private func startTunneledWebSocket(id: UUID, originalURL: URL, localPort: UInt16,
+                                        headers: [(String, String)], insecure: Bool, customCADER: Data?) {
+        let isSecure = originalURL.scheme?.lowercased() == "wss"
+        let host = originalURL.host ?? "127.0.0.1"
+        let defaultPort = isSecure ? 443 : 80
+        let hostHeader = if let p = originalURL.port, p != defaultPort { "\(host):\(p)" } else { host }
+        var pathAndQuery = originalURL.path.isEmpty ? "/" : originalURL.path
+        if let q = originalURL.query, !q.isEmpty { pathAndQuery += "?" + q }
+        let wsScheme = isSecure ? "wss" : "ws"
+        guard let localWSURL = URL(string: "\(wsScheme)://127.0.0.1:\(localPort)\(pathAndQuery)") else {
+            finish(id, as: .failed(APIStreamFailure.invalidURL.message))
+            return
+        }
+
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let queue = DispatchQueue(label: "com.fastshell.api.ws-tunnel", qos: .userInitiated)
+        let params: NWParameters
+        if isSecure {
+            let tls = NWProtocolTLS.Options()
+            let sec = tls.securityProtocolOptions
+            sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
+            let sni = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+            if IPv4Address(sni) == nil && IPv6Address(sni) == nil {
+                sec_protocol_options_set_tls_server_name(sec, sni)
+            }
+            sec_protocol_options_set_verify_block(sec, { _, peer, complete in
+                if insecure { complete(true); return }
+                let trust = sec_trust_copy_ref(peer).takeRetainedValue()
+                let policy = SecPolicyCreateSSL(true, sni as CFString)
+                guard SecTrustSetPolicies(trust, policy) == errSecSuccess else { complete(false); return }
+                if let customCADER {
+                    guard let cert = SecCertificateCreateWithData(nil, customCADER as CFData),
+                          SecTrustSetAnchorCertificates(trust, [cert] as CFArray) == errSecSuccess,
+                          SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess else { complete(false); return }
+                }
+                complete(SecTrustEvaluateWithError(trust, nil))
+            }, queue)
+            params = NWParameters(tls: tls, tcp: tcp)
+        } else {
+            params = NWParameters(tls: nil, tcp: tcp)
+        }
+
+        let wsOpts = NWProtocolWebSocket.Options(.version13)
+        wsOpts.autoReplyPing = true
+        wsOpts.maximumMessageSize = APIStreamLimit.messageBytes
+        var allHeaders = headers
+        if !allHeaders.contains(where: { $0.0.caseInsensitiveCompare("Host") == .orderedSame }) {
+            allHeaders.insert(("Host", hostHeader), at: 0)
+        }
+        wsOpts.setAdditionalHeaders(allHeaders)
+        params.defaultProtocolStack.applicationProtocols.insert(wsOpts, at: 0)
+
+        let conn = NWConnection(to: .url(localWSURL), using: params)
+        self.nwWebSocket = conn
+        conn.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready:
+                Task { @MainActor [weak self] in
+                    self?.opened(id)
+                    self?.pumpNWWebSocket(conn, id: id)
+                }
+            case .failed:
+                Task { @MainActor [weak self] in
+                    self?.finish(id, as: .failed(APIStreamFailure.safeMessage(for: URLError(.cannotConnectToHost))))
+                }
+            case .waiting(.tls):
+                conn.cancel()
+                Task { @MainActor [weak self] in
+                    self?.finish(id, as: .failed(APIStreamFailure.safeMessage(for: URLError(.serverCertificateUntrusted))))
+                }
+            default: break
+            }
+        }
+        conn.start(queue: queue)
+    }
+
+    private func pumpNWWebSocket(_ conn: NWConnection, id: UUID) {
+        conn.receiveMessage { [weak self] data, context, _, error in
+            if error != nil {
+                Task { @MainActor [weak self] in self?.finish(id, as: .ended) }
+                return
+            }
+            let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            switch meta?.opcode {
+            case .text?:
+                let str = String(decoding: data ?? Data(), as: UTF8.self)
+                Task { @MainActor [weak self] in
+                    guard let self, self.attemptID == id else { return }
+                    self.received(APIStreamEntry(kind: .received, text: str), id: id)
+                    self.pumpNWWebSocket(conn, id: id)
+                }
+            case .binary?:
+                let count = data?.count ?? 0
+                Task { @MainActor [weak self] in
+                    guard let self, self.attemptID == id else { return }
+                    self.received(APIStreamEntry(kind: .received, text: "", binaryByteCount: count), id: id)
+                    self.pumpNWWebSocket(conn, id: id)
+                }
+            case .close?:
+                Task { @MainActor [weak self] in self?.finish(id, as: .ended) }
+            default:
+                Task { @MainActor [weak self] in
+                    guard let self, self.attemptID == id else { return }
+                    self.pumpNWWebSocket(conn, id: id)
                 }
             }
         }
     }
 
+    private func startSSE(id: UUID, url: URL, headers: [(String, String)], localTunnelPort: UInt16?,
+                          insecure: Bool, customCADER: Data?) {
+        let delegate = APIStreamDelegate(insecureSkipTLSVerify: insecure, customCADER: customCADER) { [weak self] in
+            Task { @MainActor [weak self] in self?.opened(id) }
+        }
+        let session = URLSession(configuration: APIStreamDelegate.configuration(tunnelLocalPort: localTunnelPort),
+                                 delegate: delegate, delegateQueue: nil)
+        self.session = session
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        request.httpShouldHandleCookies = false
+        for (k, v) in headers { request.addValue(v, forHTTPHeaderField: k) }
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        if let localTunnelPort {
+            request = HTTPTunnelSessionBuilder.decorate(
+                request,
+                tunnelLocalPort: localTunnelPort,
+                insecureSkipTLSVerify: insecure,
+                customCADER: customCADER
+            )
+        }
+        reader = Task.detached { [weak self, request] in
+            do {
+                let (bytes, response) = try await session.bytes(for: request)
+                guard let http = response as? HTTPURLResponse else { throw APIStreamFailure.unexpectedResponse }
+                guard !(300...399).contains(http.statusCode) else { throw APIStreamFailure.redirect }
+                guard http.statusCode == 200 else { throw APIStreamFailure.httpStatus(http.statusCode) }
+                guard http.mimeType?.lowercased() == "text/event-stream" else { throw APIStreamFailure.wrongContentType }
+                await self?.opened(id)
+                var parser = APIStreamEventParser()
+                var untilCancellationCheck = 4096
+                for try await byte in bytes {
+                    untilCancellationCheck -= 1
+                    if untilCancellationCheck == 0 {
+                        try Task.checkCancellation()
+                        untilCancellationCheck = 4096
+                    }
+                    guard let event = try parser.consume(byte) else { continue }
+                    await self?.received(APIStreamEntry(kind: .event, text: event.data,
+                                                       eventName: event.name, eventID: event.id), id: id)
+                }
+                await self?.finish(id, as: .ended)
+            } catch {
+                await self?.finish(id, as: .failed(APIStreamFailure.safeMessage(for: error)))
+            }
+        }
+    }
+
     func send() {
-        guard canSend, let socket, let id = attemptID else { return }
+        guard canSend, let id = attemptID else { return }
         let text = draft
+        if let nwConn = nwWebSocket {
+            sending = true
+            inputError = nil
+            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+            let ctx = NWConnection.ContentContext(identifier: "ws-text", metadata: [meta])
+            nwConn.send(content: Data(text.utf8), contentContext: ctx, isComplete: true, completion: .contentProcessed { [weak self] error in
+                Task { @MainActor [weak self] in
+                    guard let self, self.attemptID == id else { return }
+                    if let error {
+                        self.finish(id, as: .failed(APIStreamFailure.safeMessage(for: error)))
+                    } else {
+                        self.append(APIStreamEntry(kind: .sent, text: text))
+                        self.draft = ""
+                        self.sending = false
+                    }
+                }
+            })
+            return
+        }
+        guard let socket else { return }
         sending = true
         inputError = nil
         writer = Task { [weak self] in
@@ -375,6 +664,7 @@ private final class APIStreamsModel {
     func disconnect() {
         guard let id = attemptID else { return }
         socket?.cancel(with: .goingAway, reason: nil)
+        nwWebSocket?.cancel()
         finish(id, as: .idle)
     }
 
@@ -407,10 +697,15 @@ private final class APIStreamsModel {
         attemptID = nil
         reader?.cancel()
         writer?.cancel()
+        nwWebSocket?.cancel()
         session?.invalidateAndCancel()
+        let lease = tunnelLease
+        tunnelLease = nil
+        lease?.release()
         reader = nil
         writer = nil
         socket = nil
+        nwWebSocket = nil
         session = nil
         sending = false
         inputError = nil
@@ -421,6 +716,8 @@ private final class APIStreamsModel {
 /// Mount inside the API workbench. Only an explicit connection action opens a network request.
 struct APIStreamsPage: View {
     @APIViewLocalization private var localized
+    var apiSession: APISession? = nil
+    var library: APILibrary? = nil
     @State private var model = APIStreamsModel()
 
     var body: some View {
@@ -431,9 +728,10 @@ struct APIStreamsPage: View {
                                   choices: APIStreamKind.allCases.map { ($0, localized($0.title)) })
                     .frame(width: 112).disabled(model.phase.active)
                 WorkbenchField(label: localized("流地址"), text: Binding(get: { model.address }, set: { model.setAddress($0) }),
-                               placeholder: model.kind.placeholder, icon: "link", onSubmit: model.connect)
+                               placeholder: model.kind.placeholder, icon: "link",
+                               onSubmit: { model.connect(apiSession: apiSession, library: library) })
                     .disabled(model.phase.active)
-                WorkbenchAction("连接", primary: true, action: model.connect)
+                WorkbenchAction("连接", primary: true) { model.connect(apiSession: apiSession, library: library) }
                     .disabled(model.phase.active || model.address.isEmpty)
                 WorkbenchAction("断开", action: model.disconnect).disabled(!model.phase.active)
             }
@@ -441,6 +739,9 @@ struct APIStreamsPage: View {
                 Circle().fill(statusColor).frame(width: 6, height: 6).accessibilityHidden(true)
                 Text(model.phase.title).fontWeight(.semibold).foregroundStyle(statusColor)
                     .accessibilityLabel("连接状态：\(localized(model.phase.title))")
+                WorkbenchTogglePill(title: "继承当前环境变量、请求头、认证与 SSH 隧道", isOn: $model.inheritContext)
+                    .disabled(model.phase.active)
+                    .padding(.leading, 8)
                 Spacer(minLength: 4)
                 Text("记录仅保留在内存，不自动重连").foregroundStyle(PanelPalette.muted)
             }.font(.system(size: 11))

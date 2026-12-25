@@ -6,6 +6,7 @@ import WorkbenchCore
     private let store: VectorDBProfiles
     @Published private(set) var profiles: [VectorDBProfile] = []
     @Published private(set) var loadingFailure: String?
+    @Published private(set) var isLoaded = false
     private var loaded = false
 
     init(store: VectorDBProfiles = VectorDBProfiles()) {
@@ -17,6 +18,7 @@ import WorkbenchCore
         loaded = true
         do { profiles = try await store.load() }
         catch { loadingFailure = WorkbenchLocalization.string("无法读取已保存的向量数据库连接，未覆盖本地目录。") }
+        isLoaded = true
     }
 
     func test(_ profile: VectorDBProfile, enteredSecret: String, savedProfile: VectorDBProfile? = nil) async throws {
@@ -32,6 +34,15 @@ import WorkbenchCore
             loadingFailure = nil
         } catch let error as VectorDBError { throw error }
         catch { throw VectorDBError(WorkbenchLocalization.string("无法保存向量数据库连接。请检查本地连接目录是否可写。")) }
+    }
+
+    func importConnections(_ additions: [VectorDBProfile]) async throws {
+        guard !additions.isEmpty else { return }
+        do {
+            profiles = try await store.append(additions)
+            loadingFailure = nil
+        } catch let error as VectorDBError { throw error }
+        catch { throw VectorDBError(WorkbenchLocalization.string("未能写入本机向量数据库连接。没有导入任何条目。")) }
     }
 
     func hasSecret(for profile: VectorDBProfile) async throws -> Bool {
@@ -122,11 +133,11 @@ struct VectorDBDocument: Identifiable {
     @Published private(set) var documents: [VectorDBDocument] = []
     @Published private(set) var activeDocumentID: UUID?
     @Published private(set) var inspectedCollection: VectorCollectionKey?
-    @Published private(set) var collectionDetails: [VectorCollectionKey: VectorCollectionDetail] = [:]
+    @Published var collectionDetails: [VectorCollectionKey: VectorCollectionDetail] = [:]
     @Published private(set) var selectedEntity: VectorEntityRow?
     @Published private(set) var operation: LocalizedStringResource?
     @Published private(set) var failure: String?
-    @Published private(set) var notice: String?
+    @Published var notice: String?
 
     private weak var catalog: VectorDBWorkbenchModel?
     private var client: VectorConnectorSession?
@@ -690,12 +701,43 @@ struct VectorDBDocument: Identifiable {
         }
     }
 
-    private func update(_ id: UUID, _ mutate: (inout VectorDBDocument.Content) -> Void) {
+    var activeClient: VectorConnectorSession? { client }
+
+    func presentDirectSearchResult(database: String, request: VectorSearchRequest, result: VectorQueryResult) {
+        if let activeID = activeDocumentID,
+           let activeDoc = documents.first(where: { $0.id == activeID && $0.database == database }),
+           case .search = activeDoc.content {
+            update(activeID) { content in
+                guard case var .search(updated) = content else { return }
+                updated.request = request
+                updated.result = result
+                updated.selectedRows = []
+                content = .search(updated)
+            }
+            selectedEntity = nil
+            return
+        }
+        guard documents.count < documentLimit else {
+            failure = WorkbenchLocalization.string("请先关闭一个标签（最多 \(documentLimit) 个）。")
+            return
+        }
+        searchNumber += 1
+        var searchDoc = VectorSearchDocument(number: searchNumber, request: request)
+        searchDoc.result = result
+        let doc = VectorDBDocument(database: database, content: .search(searchDoc))
+        documents.append(doc)
+        activeDocumentID = doc.id
+        activeDatabase = database
+        inspectedCollection = VectorCollectionKey(database: database, name: request.collection)
+        selectedEntity = nil
+    }
+
+    func update(_ id: UUID, _ mutate: (inout VectorDBDocument.Content) -> Void) {
         guard let index = documents.firstIndex(where: { $0.id == id }) else { return }
         mutate(&documents[index].content)
     }
 
-    private func work(_ label: LocalizedStringResource, perform: @escaping @MainActor () async throws -> Void) {
+    func work(_ label: LocalizedStringResource, perform: @escaping @MainActor () async throws -> Void) {
         guard operation == nil else { return }
         operation = label
         failure = nil

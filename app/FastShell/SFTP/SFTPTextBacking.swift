@@ -6,7 +6,7 @@ import Foundation
 /// one short segment and small metadata for the segments the user has changed.
 struct SFTPTextBacking: Sendable {
     static let probeSize = 64 * 1024
-    static let segmentSize = 24 * 1024
+    static let segmentSize = 2 * 1024 * 1024
     private static let ioSize = 128 * 1024
 
     struct Segment: Sendable {

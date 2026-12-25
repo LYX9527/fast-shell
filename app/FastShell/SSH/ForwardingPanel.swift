@@ -22,8 +22,8 @@ struct ForwardingPanel: View {
             HStack(spacing: 4) {
                 Text("SSH 端口转发").font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Button { editor = ForwardDraft() } label: { Label("新增", systemImage: "plus") }
-                    .controlSize(.small).disabled(!connected)
+                WorkbenchAction("＋ 新增", compact: true) { editor = ForwardDraft() }
+                    .disabled(!connected)
             }
             if connected {
                 if rules.isEmpty { Text("没有运行中的转发").foregroundStyle(PanelPalette.muted) }
@@ -52,7 +52,8 @@ struct ForwardingPanel: View {
         .sheet(item: $editor) { draft in
             ForwardEditor(draft: draft, target: profile.name, start: { settings, mode in
                 try model.startForward(session, ipv6: settings.ipv6, localPort: settings.localPort,
-                                       remotePort: settings.remotePort, label: settings.name.isEmpty ? nil : settings.name, mode: mode)
+                                       remoteHost: settings.host, remotePort: settings.remotePort,
+                                       label: settings.name.isEmpty ? nil : settings.name, mode: mode)
             }, save: { settings in
                 try await model.store.saveForwardPreset(settings, for: profile.id)
             })
@@ -60,12 +61,15 @@ struct ForwardingPanel: View {
         .onChange(of: editor?.id) { _, value in
             if value == nil { Task { await reloadPresets() } }
         }
-        .alert("删除转发模板？", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
-               presenting: deletion) { preset in
-            Button("删除", role: .destructive) { Task { await remove(preset) } }
-            Button("取消", role: .cancel) {}
-        } message: { preset in
-            Text("删除「\(preset.name)」不会停止已运行的转发。")
+        .workbenchConfirm(
+            item: $deletion,
+            title: { _ in WorkbenchLocalization.string("删除转发模板？") },
+            message: { preset in WorkbenchLocalization.string("删除「\(preset.name)」不会停止已运行的转发。") },
+            confirmTitle: { _ in WorkbenchLocalization.string("删除") },
+            cancelTitle: WorkbenchLocalization.string("取消"),
+            destructive: true
+        ) { preset in
+            Task { await remove(preset) }
         }
     }
 
@@ -84,10 +88,8 @@ struct ForwardingPanel: View {
                         .accessibilityLabel("在浏览器打开 \(rule.localAddress)")
                 }
                 HStack(spacing: 6) {
-                    Text("目标").foregroundStyle(PanelPalette.muted)
-                    Text(verbatim: profile.name).lineLimit(1).help(profile.name)
+                    address("目标", rule.targetAddress)
                     Spacer(minLength: 0)
-                    address("远端端口", String(rule.remotePort)).fixedSize()
                 }
             case .remote:
                 if rule.remotePort > 0 { address("远端监听", rule.remoteAddress) }
@@ -145,7 +147,22 @@ struct ForwardingPanel: View {
     private func presetRow(_ preset: ForwardPreset) -> some View {
         HStack(spacing: 5) {
             Text(verbatim: preset.name).lineLimit(1).help(preset.name)
+            if preset.autoStart {
+                Text("自动")
+                    .font(.system(size: 9, weight: .semibold))
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .foregroundStyle(PanelPalette.accent)
+                    .background(PanelPalette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 3))
+            }
             Spacer(minLength: 0)
+            WorkbenchAction("启动", compact: true) {
+                do {
+                    _ = try model.startForward(session, ipv6: preset.ipv6, localPort: preset.localPort,
+                                               remoteHost: preset.host, remotePort: preset.remotePort,
+                                               label: preset.name, mode: .local)
+                    feedback = nil
+                } catch { feedback = error.localizedDescription }
+            }.disabled(!connected)
             WorkbenchAction("填入", compact: true) { editor = ForwardDraft(preset) }.disabled(!connected)
                 .accessibilityLabel("填入模板 \(preset.name)")
             Button { deletion = preset } label: { Image(systemName: "trash") }
@@ -187,8 +204,9 @@ private struct ForwardDraft: Identifiable {
     var mode: ForwardMode = .local
     var ipv6 = false
     var localPort = ""
+    var remoteHost = ForwardPreset.sessionHost
     var remotePort = ""
-    private(set) var usedCustomHost = false
+    var autoStart = false
 
     init() {}
     init(_ preset: ForwardPreset) {
@@ -196,8 +214,10 @@ private struct ForwardDraft: Identifiable {
         name = preset.name
         ipv6 = preset.ipv6
         localPort = preset.localPort == 0 ? "" : String(preset.localPort)
+        let trimmedHost = preset.host.trimmingCharacters(in: .whitespaces)
+        remoteHost = trimmedHost.isEmpty ? ForwardPreset.sessionHost : trimmedHost
         remotePort = String(preset.remotePort)
-        usedCustomHost = preset.host.lowercased() != ForwardPreset.sessionHost
+        autoStart = preset.autoStart
     }
 
     var validated: ForwardPreset? {
@@ -206,17 +226,26 @@ private struct ForwardDraft: Identifiable {
         guard let local = localText.isEmpty ? 0 : Self.port(localText),
               mode != .remote || local > 0 else { return nil }
         let remote: UInt16
+        let targetHost: String
         switch mode {
-        case .dynamic: remote = 0
+        case .dynamic:
+            remote = 0
+            targetHost = ForwardPreset.sessionHost
         case .remote:
             guard let port = remoteText.isEmpty ? 0 : Self.port(remoteText) else { return nil }
             remote = port
+            targetHost = ForwardPreset.sessionHost
         case .local:
             guard let port = Self.port(remoteText), port > 0 else { return nil }
             remote = port
+            let trimmedHost = remoteHost.trimmingCharacters(in: .whitespaces)
+            let rawHost = trimmedHost.isEmpty ? ForwardPreset.sessionHost : trimmedHost
+            guard let normalized = ProfileDraft.normalizedHost(rawHost) else { return nil }
+            targetHost = normalized
         }
         return ForwardPreset(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines), ipv6: ipv6,
-                             localPort: local, host: ForwardPreset.sessionHost, remotePort: remote)
+                             localPort: local, host: targetHost, remotePort: remote,
+                             autoStart: mode == .local && autoStart)
     }
 
     private static func port(_ text: String) -> UInt16? {
@@ -239,11 +268,14 @@ private struct ForwardEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("SSH 端口转发").font(.headline)
-            Picker("转发类型", selection: $draft.mode) {
-                Text("本地 (-L)").tag(ForwardMode.local)
-                Text("远端 (-R)").tag(ForwardMode.remote)
-                Text("动态 (-D)").tag(ForwardMode.dynamic)
-            }.pickerStyle(.segmented).disabled(busy)
+            WorkbenchSegmentedTabs(
+                selection: $draft.mode,
+                items: [
+                    (ForwardMode.local, WorkbenchLocalization.string("本地 (-L)", locale: locale)),
+                    (ForwardMode.remote, WorkbenchLocalization.string("远端 (-R)", locale: locale)),
+                    (ForwardMode.dynamic, WorkbenchLocalization.string("动态 (-D)", locale: locale))
+                ]
+            ).disabled(busy)
             Label {
                 Text("目标：\(target)").lineLimit(1).help(target)
             } icon: {
@@ -251,6 +283,14 @@ private struct ForwardEditor: View {
             }
             .font(.system(size: 12)).foregroundStyle(PanelPalette.muted)
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                if draft.mode == .local {
+                    GridRow {
+                        Text("目标主机")
+                        WorkbenchField(label: WorkbenchLocalization.string("目标主机", locale: locale),
+                                       text: $draft.remoteHost,
+                                       placeholder: "127.0.0.1 / rds.vpc.internal")
+                    }
+                }
                 if draft.mode != .dynamic {
                     GridRow {
                         Text(draft.mode == .remote ? "远端监听端口" as LocalizedStringKey : "远端端口")
@@ -279,13 +319,12 @@ private struct ForwardEditor: View {
                         WorkbenchField(label: WorkbenchLocalization.string("模板名称", locale: locale), text: $draft.name,
                                        placeholder: WorkbenchLocalization.string("可选，仅保存模板时需要", locale: locale))
                     }
+                    GridRow {
+                        Text("自动启动")
+                        WorkbenchCheckbox("连接 SSH 后自动启动", isOn: $draft.autoStart)
+                    }
                 }
             }.font(.system(size: 12)).disabled(busy)
-            if draft.usedCustomHost {
-                Text("此旧模板只填入端口设置，不沿用原目标地址。")
-                    .font(.system(size: 11)).foregroundStyle(PanelPalette.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             Label(safetyNote, systemImage: "info.circle")
                 .font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)
             if let errorText {
@@ -324,8 +363,38 @@ private struct ForwardEditor: View {
                 catch { errorText = error.localizedDescription }
             }
         } else {
-            do { _ = try start(settings, draft.mode); dismiss() }
-            catch { errorText = error.localizedDescription }
+            do {
+                _ = try start(settings, draft.mode)
+                if draft.mode == .local && settings.autoStart {
+                    var persisted = settings
+                    if persisted.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let hostLabel = persisted.host.isEmpty ? ForwardPreset.sessionHost : persisted.host
+                        persisted = ForwardPreset(
+                            id: settings.id,
+                            name: "\(hostLabel):\(persisted.remotePort)",
+                            ipv6: persisted.ipv6,
+                            localPort: persisted.localPort,
+                            host: persisted.host,
+                            remotePort: persisted.remotePort,
+                            autoStart: true
+                        )
+                    }
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do {
+                            try await save(persisted)
+                            dismiss()
+                        } catch {
+                            errorText = error.localizedDescription
+                        }
+                    }
+                } else {
+                    dismiss()
+                }
+            } catch {
+                errorText = error.localizedDescription
+            }
         }
     }
 }

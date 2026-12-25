@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
@@ -13,20 +13,31 @@ import type {
   DbUserAccount,
 } from "../../types";
 import type { DropdownChoice } from "../WorkbenchChrome";
-import { CatalogAdminModal } from "./CatalogAdminModal";
-import { CreateTableDesignerModal } from "./CreateTableDesignerModal";
-import { BatchEditCellsModal, PasteRowsModal } from "./DatabaseBatchModals";
-import { BatchSetNullConfirmModal } from "./DatabaseCellEditorPopover";
-import { DatabaseGridContextMenu } from "./DatabaseGridMenus";
+import {
+  resolveProfileEnvTier,
+  workbenchSplitContextStore,
+} from "../workbench/envContextHelpers";
+import {
+  DatabaseErrorBanner,
+  parseDatabaseError,
+} from "./DatabaseErrorBanner";
+import type { DbExportWizardTarget } from "./DatabaseExportImportModal";
 import {
   DatabaseDisconnectedView,
   DatabaseHeaderAndTabs,
 } from "./DatabaseHeaderAndTabs";
 import { DatabaseSqlQueryView } from "./DatabaseSqlQueryView";
-import { DatabaseTableGridView } from "./DatabaseTableGridView";
+import {
+  DatabaseTableGridView,
+  type ForeignKeyJumpTarget,
+} from "./DatabaseTableGridView";
 import { DatabaseUsersView } from "./DatabaseUsersView";
-import { TableMaintenanceModal } from "./TableMaintenanceModal";
-import { UserAccountAdminModal } from "./UserAccountAdminModal";
+import {
+  DatabaseValueInspectorDrawer,
+  type InspectedCellTarget,
+} from "./DatabaseValueInspectorDrawer";
+import { DatabaseWorkbenchModals } from "./DatabaseWorkbenchModals";
+import { TableStructureDesignerView } from "./TableStructureDesignerView";
 import {
   type ActiveCellEditState,
   buildInitialTableDraft,
@@ -35,15 +46,20 @@ import {
   type DatabaseSubDoc,
   type DbAdminModalState,
   type DbUserModalState,
-  formatTsvCell,
   type InlineRowDraftState,
+  type StagedGridBatchEditState,
   type TableMaintModalState,
 } from "./dbUtils";
+import { useDatabaseGridMutations } from "./useDatabaseGridMutations";
 import { useDatabaseSessionAndActions } from "./useDatabaseSessionAndActions";
 
 export const DatabasePane: React.FC<DatabasePaneProps> = ({
+  tabId,
   profile,
+  allProfiles = [],
+  envTier,
   plugins,
+  onOpenNetDiag,
   externalSwitchDatabase,
   externalOpenObject,
   externalAction,
@@ -54,18 +70,47 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
   onStatusMessage,
 }) => {
   const { t } = useI18n();
+  const resolvedEnvTier = envTier || resolveProfileEnvTier(profile);
+  const isProd = resolvedEnvTier === "prod";
+
   const [session, setSession] = useState<DbSessionSummary | null>(null);
+  const [clientReadOnly, setClientReadOnly] = useState<boolean>(
+    () =>
+      isProd ||
+      (profile.engine.toLowerCase() === "sqlite" &&
+        profile.options?.readWrite !== "true")
+  );
+  const [showProdUnlockConfirm, setShowProdUnlockConfirm] = useState(false);
+
+  // Value Inspector Drawer & Modals (Export, Import, Saved Queries, History, Sessions)
+  const [showValueInspector, setShowValueInspector] = useState(false);
+  const [inspectedCell, setInspectedCell] =
+    useState<InspectedCellTarget | null>(null);
+  const [exportTarget, setExportTarget] =
+    useState<DbExportWizardTarget | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [showSavedQueriesModal, setShowSavedQueriesModal] = useState(false);
+  const [showQueryHistoryModal, setShowQueryHistoryModal] = useState(false);
+  const [showProcessMonitorModal, setShowProcessMonitorModal] = useState(false);
+  const [showDumpModal, setShowDumpModal] = useState(false);
+  const [showSchemaDiffModal, setShowSchemaDiffModal] = useState(false);
+  const [showTopRunSqlFileModal, setShowTopRunSqlFileModal] = useState(false);
+  const skipNextAutoTableLoadRef = useRef(false);
+  const [fkByColumn, setFkByColumn] = useState<
+    Record<string, ForeignKeyJumpTarget>
+  >({});
   const [connecting, setConnecting] = useState(false);
   const [installingPlugin, setInstallingPlugin] = useState(false);
   const [enteredPassword, setEnteredPassword] = useState("");
   const [hasSavedPassword, setHasSavedPassword] = useState(false);
   const [connError, setConnError] = useState<string | null>(null);
+  const [activeError, setActiveError] = useState<string | null>(null);
   const [databases, setDatabases] = useState<string[]>([]);
   const [objects, setObjects] = useState<DbObjectEntry[]>([]);
   const [lastInspectedObject, setLastInspectedObject] =
     useState<DbObjectEntry | null>(null);
 
-  // Sub-document tabs (starts empty like macOS JDBCWorkspace emptyWorkbench)
+  // Sub-document tabs
   const [docs, setDocs] = useState<DatabaseSubDoc[]>([]);
   const [activeDocId, setActiveDocId] = useState<string>("");
 
@@ -73,65 +118,50 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
   const [tablePage, setTablePage] = useState<DbTablePage | null>(null);
   const [tableColumns, setTableColumns] = useState<DbColumnInfo[]>([]);
   const [pageLoading, setPageLoading] = useState(false);
+  const [mutationBusy, setMutationBusy] = useState(false);
   const [pageOffset, setPageOffset] = useState(0);
   const [pageSize, setPageSize] = useState(100);
   const [showFilterBar, setShowFilterBar] = useState(false);
   const [filters, setFilters] = useState<DbFilterRule[]>([]);
   const [sorts, setSorts] = useState<DbSortRule[]>([]);
   const [matchAny, setMatchAny] = useState(false);
-  const [showExecutedSql, setShowExecutedSql] = useState(false);
 
-  // Rectangular cell range selection & inline/popover editor
+  // Rectangular cell range selection, Navicat inline multi-cell staging & single-cell editor
   const [selBox, setSelBox] = useState<CellSelectionBox | null>(null);
   const [isDraggingSel, setIsDraggingSel] = useState(false);
   const [inlineEdit, setInlineEdit] = useState<ActiveCellEditState | null>(
     null
   );
+  const [stagedBatchEdit, setStagedBatchEdit] =
+    useState<StagedGridBatchEditState | null>(null);
   const [gridCtxMenu, setGridCtxMenu] = useState<{
     x: number;
     y: number;
     r?: number;
     c?: number;
   } | null>(null);
-  const [showSetNullConfirmModal, setShowSetNullConfirmModal] = useState(false);
 
-  // 1:1 Inline Row Draft Bar (`新增一行` / `删除所选 N 行`)
+  // Navicat Inline New Row (`+`) & Direct Delete Confirmation
   const [inlineRowDraft, setInlineRowDraft] =
     useState<InlineRowDraftState | null>(null);
+  const [activeInsertCol, setActiveInsertCol] = useState(0);
+  const [deleteConfirmRows, setDeleteConfirmRows] = useState<number[] | null>(
+    null
+  );
 
-  // MODAL 1: Unified Multi-Cell Batch Edit (`DatabaseBatchEditSheet`, width: 500px)
-  const [showBatchModal, setShowBatchModal] = useState(false);
-  const [batchValue, setBatchValue] = useState("");
-  const [batchIsNull, setBatchIsNull] = useState(false);
-  const [batchPreviewSql, setBatchPreviewSql] = useState("");
-  const [batchError, setBatchError] = useState<string | null>(null);
-
-  // MODAL 2: Cross-Table Multi-Row TSV Paste (`DatabasePasteRowsSheet`, width: 620px)
-  const [showPasteModal, setShowPasteModal] = useState(false);
-  const [pasteMode, setPasteMode] = useState<
-    "insertRows" | "overwriteSelection"
-  >("insertRows");
-  const [pasteRawText, setPasteRawText] = useState("");
-  const [showPasteTextEditor, setShowPasteTextEditor] = useState(false);
-  const [pasteHasHeader, setPasteHasHeader] = useState(true);
-  const [pasteTreatNullToken, setPasteTreatNullToken] = useState(true);
-  const [pasteOmitAutoPk, setPasteOmitAutoPk] = useState(true);
-  const [pastePreviewSql, setPastePreviewSql] = useState("");
-  const [pasteError, setPasteError] = useState<string | null>(null);
-
-  // MODAL 3: Visual Create Table Designer (`CreateTableDesignerDialog`, width: 740px)
+  // Visual Create Table Designer (`CreateTableDesignerModal`)
   const [showCreateTableModal, setShowCreateTableModal] = useState(false);
   const [tableDraft, setTableDraft] = useState<CreateTableDraft>(() =>
     buildInitialTableDraft(profile.engine)
   );
   const [createTableError, setCreateTableError] = useState<string | null>(null);
 
-  // MODAL 4: Database Catalog Create / Edit / Drop (`DatabaseCatalogSheetView`, width: 480px)
+  // Database Catalog Create / Edit / Drop (`CatalogAdminModal`)
   const [dbAdminModal, setDbAdminModal] = useState<DbAdminModalState | null>(
     null
   );
 
-  // MODAL 5: Column Alter & Table Maintenance (`QuickColumnAlterDialog` / `TableMaintenanceDialog`, width: 480px)
+  // Column Alter & Table Maintenance (`TableMaintenanceModal`)
   const [tableMaintModal, setTableMaintModal] =
     useState<TableMaintModalState | null>(null);
 
@@ -144,7 +174,7 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
   >({});
   const [queryRunning, setQueryRunning] = useState(false);
 
-  // Master-Detail User & Privilege Management (`DatabaseUsersBrowser`) + User Modals
+  // User & Privilege Management
   const [users, setUsers] = useState<DbUserAccount[]>([]);
   const [selectedUserKey, setSelectedUserKey] = useState<string>("");
   const [userSearch, setUserSearch] = useState("");
@@ -160,12 +190,97 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     [docs, activeDocId]
   );
 
+  const reportDbError = useCallback(
+    (err: unknown) => {
+      const { message, disconnected } = parseDatabaseError(err);
+      if (disconnected) {
+        if (session) {
+          void Backend.dbDisconnect(session.sessionId).catch(() => {});
+        }
+        setSession(null);
+        setDatabases([]);
+        setObjects([]);
+        setTablePage(null);
+        setTableColumns([]);
+        setStagedBatchEdit(null);
+        setInlineEdit(null);
+        setInlineRowDraft(null);
+        setDeleteConfirmRows(null);
+        setActiveError(null);
+        setConnError(message);
+        onSessionChanged(null, [], [], undefined);
+        onSelectObjectForInspector(null, null);
+        onStatusMessage(message);
+      } else {
+        setActiveError(message);
+        onStatusMessage(message);
+      }
+    },
+    [session, onSessionChanged, onSelectObjectForInspector, onStatusMessage]
+  );
+
+  const applyImmediateTableFilter = useCallback(
+    async (
+      targetObject: DbObjectEntry,
+      nextFilters: DbFilterRule[],
+      nextMatchAny: boolean
+    ) => {
+      if (!session) return;
+      setShowFilterBar(true);
+      setMatchAny(nextMatchAny);
+      setFilters(nextFilters);
+      setPageOffset(0);
+      setPageLoading(true);
+      try {
+        const [page, cols] = await Promise.all([
+          Backend.dbFetchTableData({
+            sessionId: session.sessionId,
+            handle: targetObject.handle,
+            offset: 0,
+            limit: pageSize,
+            matchAny: nextMatchAny,
+            filters: nextFilters,
+            sorts: [],
+          }),
+          Backend.dbGetColumns(session.sessionId, targetObject.handle).catch(
+            () => []
+          ),
+        ]);
+        setTablePage(page);
+        setTableColumns(cols);
+        setSelBox(null);
+        setInlineEdit(null);
+        setStagedBatchEdit(null);
+        setInlineRowDraft(null);
+        setActiveError(null);
+        setLastInspectedObject(targetObject);
+        onSelectObjectForInspector(session.sessionId, targetObject);
+      } catch (err) {
+        reportDbError(err);
+      } finally {
+        setPageLoading(false);
+      }
+    },
+    [session, pageSize, onSelectObjectForInspector, reportDbError]
+  );
+
+  const handleCancelQuery = useCallback(async () => {
+    if (!session) return;
+    try {
+      await Backend.dbCancelQuery(session.sessionId);
+      onStatusMessage(t("db.queryCancelled"));
+    } catch (err) {
+      reportDbError(err);
+    }
+  }, [session, onStatusMessage, reportDbError, t]);
+
   const {
     connectSession,
     reloadCatalog,
     openCreateTableSheet,
     openUsersDoc,
     openNewQueryDoc,
+    openDesignTableDoc,
     openTableMaint,
   } = useDatabaseSessionAndActions({
     profile,
@@ -181,6 +296,7 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     setDatabases,
     objects,
     setObjects,
+    tablePage,
     tableColumns,
     lastInspectedObject,
     setLastInspectedObject,
@@ -191,8 +307,10 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     setSqlByDoc,
     setPageOffset,
     setShowFilterBar,
+    setMatchAny,
     setFilters,
     setSorts,
+    applyImmediateTableFilter,
     setInlineRowDraft,
     setCreateTableError,
     setTableDraft,
@@ -204,8 +322,121 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     externalAction,
     onSessionChanged,
     onSelectObjectForInspector,
+    onDbError: reportDbError,
     onStatusMessage,
   });
+
+  useEffect(() => {
+    if (!session) return;
+    if (isProd) {
+      setClientReadOnly(true);
+    } else if (session.engine === "sqlite") {
+      setClientReadOnly(Boolean(session.readOnly));
+    }
+  }, [session?.sessionId, isProd]);
+
+  const applyClientReadOnlyToggle = useCallback(
+    async (nextReadOnly: boolean) => {
+      setClientReadOnly(nextReadOnly);
+      if (nextReadOnly) {
+        setInlineEdit(null);
+        setStagedBatchEdit(null);
+        setInlineRowDraft(null);
+      }
+      if (session && session.engine === "sqlite") {
+        try {
+          const updated = await Backend.dbToggleSqliteWritable(
+            session.sessionId,
+            !nextReadOnly
+          );
+          setSession(updated);
+        } catch (err) {
+          reportDbError(err);
+        }
+      }
+    },
+    [session, reportDbError]
+  );
+
+  const handleToggleClientReadOnly = useCallback(() => {
+    if (clientReadOnly && isProd) {
+      setShowProdUnlockConfirm(true);
+      return;
+    }
+    void applyClientReadOnlyToggle(!clientReadOnly);
+  }, [clientReadOnly, isProd, applyClientReadOnlyToggle]);
+
+  useEffect(() => {
+    if (
+      !session ||
+      !activeDoc ||
+      activeDoc.kind !== "table" ||
+      !activeDoc.object
+    ) {
+      setFkByColumn({});
+      return;
+    }
+    const targetObj = activeDoc.object;
+    let cancelled = false;
+    void Backend.dbGetTableStructure({
+      sessionId: session.sessionId,
+      handle: targetObj.handle,
+      schema: targetObj.schema || "",
+      table: targetObj.name,
+    })
+      .then((st) => {
+        if (cancelled) return;
+        const nextMap: Record<string, ForeignKeyJumpTarget> = {};
+        for (const fk of st.foreignKeys || []) {
+          const cols = fk.columns || [];
+          const refCols = fk.refColumns || fk.referencedColumns || [];
+          const refTable = fk.refTable || fk.referencedTable || "";
+          const refSchema =
+            fk.refSchema || fk.referencedSchema || targetObj.schema || "";
+          if (cols.length > 0 && refTable && refCols.length > 0) {
+            cols.forEach((colName, idx) => {
+              const targetSpec: ForeignKeyJumpTarget = {
+                refSchema,
+                refTable,
+                refColumn: refCols[idx] || refCols[0],
+                columns: cols,
+                refColumns: refCols,
+              };
+              nextMap[colName] = targetSpec;
+              nextMap[colName.toLowerCase()] = targetSpec;
+            });
+          }
+        }
+        setFkByColumn(nextMap);
+        workbenchSplitContextStore.recordDbSchema({
+          tabId: tabId || profile.id,
+          engine,
+          database: session.database,
+          tableName: targetObj.name,
+          columnsSummary: (st.columns || [])
+            .map((c) => `${c.name} ${c.dataType}`)
+            .join(", "),
+          ddlExcerpt: st.ddl || "",
+          updatedAt: Date.now(),
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setFkByColumn({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    session?.sessionId,
+    session?.database,
+    activeDoc?.id,
+    activeDoc?.kind,
+    activeDoc?.object?.handle,
+    activeDoc?.object?.name,
+    engine,
+    profile.id,
+    tabId,
+  ]);
 
   const loadActiveTablePage = async () => {
     if (
@@ -235,18 +466,25 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
       setTableColumns(cols);
       setSelBox(null);
       setInlineEdit(null);
+      setStagedBatchEdit(null);
       setInlineRowDraft(null);
+      setActiveError(null);
       setLastInspectedObject(activeDoc.object);
       onSelectObjectForInspector(session.sessionId, activeDoc.object);
     } catch (err) {
-      onStatusMessage(String(err));
+      reportDbError(err);
     } finally {
       setPageLoading(false);
     }
   };
 
   useEffect(() => {
+    setActiveError(null);
     if (activeDoc?.kind === "table") {
+      if (skipNextAutoTableLoadRef.current) {
+        skipNextAutoTableLoadRef.current = false;
+        return;
+      }
       void loadActiveTablePage();
     } else if (activeDoc?.kind === "users" && session) {
       void Backend.dbListUsers(session.sessionId)
@@ -256,7 +494,7 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
             setSelectedUserKey(`${list[0].username}@${list[0].host}`);
           }
         })
-        .catch((e) => onStatusMessage(String(e)));
+        .catch((e) => reportDbError(e));
     } else {
       onSelectObjectForInspector(session?.sessionId ?? null, null);
     }
@@ -269,115 +507,57 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     pageSize,
   ]);
 
-  const normalizedBox = useMemo(() => {
-    if (!selBox) return null;
-    return {
-      minR: Math.min(selBox.r1, selBox.r2),
-      maxR: Math.max(selBox.r1, selBox.r2),
-      minC: Math.min(selBox.c1, selBox.c2),
-      maxC: Math.max(selBox.c1, selBox.c2),
-    };
-  }, [selBox]);
-
-  const selectedCellCoords = useMemo(() => {
-    if (!normalizedBox || !tablePage) return [];
-    const list: { r: number; c: number }[] = [];
-    for (let r = normalizedBox.minR; r <= normalizedBox.maxR; r++) {
-      if (r >= tablePage.rows.length) continue;
-      for (let c = normalizedBox.minC; c <= normalizedBox.maxC; c++) {
-        if (c >= tablePage.columns.length) continue;
-        list.push({ r, c });
-      }
-    }
-    return list;
-  }, [normalizedBox, tablePage]);
-
-  const selectedColumnNames = useMemo(() => {
-    if (!tablePage || selectedCellCoords.length === 0) return [];
-    const idxs = Array.from(new Set(selectedCellCoords.map((x) => x.c))).sort(
-      (a, b) => a - b
-    );
-    return idxs.map((i) => tablePage.columns[i] || `col_${i}`);
-  }, [tablePage, selectedCellCoords]);
-
-  const selectedRowIndices = useMemo(() => {
-    if (!normalizedBox || !tablePage) return [];
-    const out: number[] = [];
-    for (let r = normalizedBox.minR; r <= normalizedBox.maxR; r++) {
-      if (r < tablePage.rows.length) out.push(r);
-    }
-    return out;
-  }, [normalizedBox, tablePage]);
-
-  const copySingleCell = async (r: number, c: number) => {
-    if (!tablePage) return;
-    const cell = tablePage.rows[r]?.[c];
-    await navigator.clipboard.writeText(
-      !cell || cell.kind === 2 ? "NULL" : cell.value
-    );
-    onStatusMessage(t("common.copied"));
-  };
-
-  const copySelectionToClipboard = async (includeHeader = false) => {
-    if (!normalizedBox || !tablePage) return;
-    const lines: string[] = [];
-    if (includeHeader) {
-      const hdrs: string[] = [];
-      for (let c = normalizedBox.minC; c <= normalizedBox.maxC; c++) {
-        hdrs.push(formatTsvCell(tablePage.columns[c] ?? ""));
-      }
-      lines.push(hdrs.join("\t"));
-    }
-    for (let r = normalizedBox.minR; r <= normalizedBox.maxR; r++) {
-      const row = tablePage.rows[r];
-      if (!row) continue;
-      const cells: string[] = [];
-      for (let c = normalizedBox.minC; c <= normalizedBox.maxC; c++) {
-        const cell = row[c];
-        cells.push(!cell || cell.kind === 2 ? "" : formatTsvCell(cell.value));
-      }
-      lines.push(cells.join("\t"));
-    }
-    await navigator.clipboard.writeText(lines.join("\n"));
-    onStatusMessage(t("common.copied"));
-  };
-
-  const openBatchEditModal = () => {
-    setBatchValue("");
-    setBatchIsNull(false);
-    setBatchPreviewSql("");
-    setBatchError(null);
-    setShowBatchModal(true);
-  };
-
-  const openPasteFromClipboardModal = async () => {
-    const clip = await navigator.clipboard.readText().catch(() => "");
-    setPasteRawText(clip);
-    setShowPasteTextEditor(!clip.trim());
-    setPastePreviewSql("");
-    setPasteError(null);
-    setShowPasteModal(true);
-  };
-
-  const startInsertRowDraft = () => {
-    if (!tablePage) return;
-    const fields: Record<
-      number,
-      { mode: "default" | "value" | "null"; val: string }
-    > = {};
-    tablePage.columns.forEach((_, idx) => {
-      const flags = tablePage.insertColumnFlags[idx] ?? 7;
-      fields[idx] = {
-        mode: (flags & 4) !== 0 ? "default" : "value",
-        val: "",
-      };
-    });
-    setInlineRowDraft({
-      kind: "insert",
-      fields,
-      previewSql: null,
-    });
-  };
+  const {
+    extractRowPkTuple,
+    handleJumpForeignKey,
+    normalizedBox,
+    selectedCellCoords,
+    selectedRowIndices,
+    hasPendingInlineChanges,
+    stageSelectionEdit,
+    commitInlineChanges,
+    discardInlineChanges,
+    executeConfirmedDelete,
+    copySingleCell,
+    copySelectionToClipboard,
+    copySelectionAsJson,
+    copySelectionAsSqlInsert,
+    copySelectionAsSqlUpdate,
+    handleSmartPaste,
+    startInsertRowDraft,
+    updateInsertField,
+  } = useDatabaseGridMutations({
+    profileId: profile.id,
+    engine,
+    session,
+    activeDoc,
+    objects,
+    tablePage,
+    tableColumns,
+    clientReadOnly,
+    mutationBusy,
+    setMutationBusy,
+    selBox,
+    setSelBox,
+    inlineEdit,
+    setInlineEdit,
+    stagedBatchEdit,
+    setStagedBatchEdit,
+    inlineRowDraft,
+    setInlineRowDraft,
+    setActiveInsertCol,
+    setDeleteConfirmRows,
+    setActiveError,
+    setDocs,
+    setActiveDocId,
+    setSorts,
+    skipNextAutoTableLoadRef,
+    applyImmediateTableFilter,
+    loadActiveTablePage,
+    reportDbError,
+    onStatusMessage,
+    t,
+  });
 
   if (!sqlPluginReady || !session) {
     return (
@@ -429,232 +609,327 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
         setDbAdminModal={setDbAdminModal}
         reloadCatalog={reloadCatalog}
         loadActiveTablePage={loadActiveTablePage}
-        openNewQueryDoc={openNewQueryDoc}
+        sqlBusy={queryRunning || pageLoading}
+        clientReadOnly={clientReadOnly}
+        onToggleClientReadOnly={handleToggleClientReadOnly}
+        onOpenSavedQueries={() => setShowSavedQueriesModal(true)}
+        onOpenQueryHistory={() => setShowQueryHistoryModal(true)}
+        onOpenProcessMonitor={() => setShowProcessMonitorModal(true)}
+        onOpenRunSqlFile={() => setShowTopRunSqlFileModal(true)}
+        onOpenImportWizard={() => setShowImportModal(true)}
+        onOpenDumpDatabase={() => setShowDumpModal(true)}
+        onOpenSchemaDiff={() => setShowSchemaDiffModal(true)}
+        onOpenNetDiag={onOpenNetDiag}
+        onCancelQuery={handleCancelQuery}
+        openNewQueryDoc={() => openNewQueryDoc()}
         openCreateTableSheet={openCreateTableSheet}
         openUsersDoc={openUsersDoc}
         onSessionChanged={onSessionChanged}
         onOpenPluginCenter={onOpenPluginCenter}
+        onDbError={reportDbError}
         onStatusMessage={onStatusMessage}
       />
 
-      {activeDoc?.kind === "table" && activeDoc.object && (
-        <DatabaseTableGridView
-          session={session}
-          activeObject={activeDoc.object}
-          tablePage={tablePage}
-          tableColumns={tableColumns}
-          pageLoading={pageLoading}
-          pageOffset={pageOffset}
-          pageSize={pageSize}
-          setPageOffset={setPageOffset}
-          setPageSize={setPageSize}
-          showFilterBar={showFilterBar}
-          setShowFilterBar={setShowFilterBar}
-          filters={filters}
-          setFilters={setFilters}
-          sorts={sorts}
-          setSorts={setSorts}
-          matchAny={matchAny}
-          setMatchAny={setMatchAny}
-          showExecutedSql={showExecutedSql}
-          setShowExecutedSql={setShowExecutedSql}
-          selBox={selBox}
-          setSelBox={setSelBox}
-          normalizedBox={normalizedBox}
-          isDraggingSel={isDraggingSel}
-          setIsDraggingSel={setIsDraggingSel}
-          inlineEdit={inlineEdit}
-          setInlineEdit={setInlineEdit}
-          setGridCtxMenu={setGridCtxMenu}
-          inlineRowDraft={inlineRowDraft}
-          setInlineRowDraft={setInlineRowDraft}
-          selectedCellCoords={selectedCellCoords}
-          selectedRowIndices={selectedRowIndices}
-          copySelectionToClipboard={copySelectionToClipboard}
-          openBatchEditModal={openBatchEditModal}
-          openPasteFromClipboardModal={openPasteFromClipboardModal}
-          onStartInsertRowDraft={startInsertRowDraft}
-          openTableMaint={openTableMaint}
-          loadActiveTablePage={loadActiveTablePage}
-          onStatusMessage={onStatusMessage}
-        />
-      )}
+      <DatabaseErrorBanner
+        message={activeError}
+        onDismiss={() => setActiveError(null)}
+        onStatusMessage={onStatusMessage}
+      />
 
-      {activeDoc?.kind === "query" && (
-        <DatabaseSqlQueryView
-          profileName={profile.name}
-          session={session}
-          activeDoc={activeDoc}
-          objects={objects}
-          sqlByDoc={sqlByDoc}
-          setSqlByDoc={setSqlByDoc}
-          queryResultByDoc={queryResultByDoc}
-          setQueryResultByDoc={setQueryResultByDoc}
-          queryRunning={queryRunning}
-          setQueryRunning={setQueryRunning}
-          onStatusMessage={onStatusMessage}
-        />
-      )}
-
-      {activeDoc?.kind === "users" && (
-        <DatabaseUsersView
-          session={session}
-          engine={engine}
-          users={users}
-          setUsers={setUsers}
-          selectedUserKey={selectedUserKey}
-          setSelectedUserKey={setSelectedUserKey}
-          userSearch={userSearch}
-          setUserSearch={setUserSearch}
-          setUserModal={setUserModal}
-        />
-      )}
-
-      {gridCtxMenu && tablePage && (
-        <DatabaseGridContextMenu
-          gridCtxMenu={gridCtxMenu}
-          tablePage={tablePage}
-          selectedCellCoords={selectedCellCoords}
-          selectedRowIndices={selectedRowIndices}
-          onEditSingleCell={(r, c, expandPopover) => {
-            const cell = tablePage.rows[r]?.[c];
-            if (!cell) return;
-            setInlineEdit({
-              r,
-              c,
-              val: cell.kind === 2 ? "" : cell.value,
-              isNull: cell.kind === 2,
-              expanded: expandPopover,
-              saving: false,
-              error: null,
-              anchorRect: {
-                left: gridCtxMenu.x,
-                top: gridCtxMenu.y,
-                width: 120,
-                height: 24,
-              },
-            });
+      <div style={{ display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}>
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
           }}
-          openBatchEditModal={openBatchEditModal}
-          openBatchSetNullConfirm={() => setShowSetNullConfirmModal(true)}
-          copySingleCell={copySingleCell}
-          copySelectionToClipboard={copySelectionToClipboard}
-          openPasteFromClipboardModal={openPasteFromClipboardModal}
-          onStartInsertRowDraft={startInsertRowDraft}
-          setInlineRowDraft={setInlineRowDraft}
-          setGridCtxMenu={setGridCtxMenu}
-        />
-      )}
+        >
+          {activeDoc?.kind === "table" && activeDoc.object && (
+            <DatabaseTableGridView
+              session={session}
+              activeObject={activeDoc.object}
+              tablePage={tablePage}
+              tableColumns={tableColumns}
+              pageLoading={pageLoading}
+              mutationBusy={mutationBusy}
+              readOnlyLocked={clientReadOnly}
+              fkByColumn={fkByColumn}
+              onJumpForeignKey={(fk, rIdx) =>
+                void handleJumpForeignKey(fk, rIdx)
+              }
+              showValueInspector={showValueInspector}
+              onToggleValueInspector={() =>
+                setShowValueInspector((prev) => !prev)
+              }
+              onInspectCell={(r, c) => {
+                if (!tablePage) return;
+                const cell = tablePage.rows[r]?.[c];
+                if (!cell) return;
+                const colName = tablePage.columns[c] ?? "";
+                const meta = tableColumns.find((col) => col.name === colName);
+                const { pkColumns, pkValues } = extractRowPkTuple(r);
+                setInspectedCell({
+                  source: "table",
+                  rowIndex: r,
+                  rowDisplayNum: pageOffset + r + 1,
+                  colIndex: c,
+                  colName,
+                  dataType: meta?.dataType,
+                  cell,
+                  editable:
+                    tablePage.snapshotId !== 0 &&
+                    Boolean(tablePage.editableCells[r]?.[c]),
+                  profileId: profile.id,
+                  sessionId: session.sessionId,
+                  database: session.database || "",
+                  schema: activeDoc.object?.schema || "",
+                  tableName: activeDoc.object?.name || "",
+                  pkColumns,
+                  pkValues,
+                });
+              }}
+              onOpenDesignTable={() =>
+                openDesignTableDoc(
+                  activeDoc.object
+                    ? activeDoc.object.schema
+                      ? `${activeDoc.object.schema}.${activeDoc.object.name}`
+                      : activeDoc.object.name
+                    : undefined
+                )
+              }
+              onOpenExportTable={() => {
+                if (!activeDoc.object) return;
+                setExportTarget({
+                  kind: "table",
+                  schema: activeDoc.object.schema || "",
+                  tableName: activeDoc.object.name,
+                });
+              }}
+              onOpenImportTable={() => setShowImportModal(true)}
+              pageOffset={pageOffset}
+              pageSize={pageSize}
+              setPageOffset={setPageOffset}
+              setPageSize={setPageSize}
+              showFilterBar={showFilterBar}
+              setShowFilterBar={setShowFilterBar}
+              filters={filters}
+              setFilters={setFilters}
+              sorts={sorts}
+              setSorts={setSorts}
+              matchAny={matchAny}
+              setMatchAny={setMatchAny}
+              selBox={selBox}
+              setSelBox={setSelBox}
+              normalizedBox={normalizedBox}
+              isDraggingSel={isDraggingSel}
+              setIsDraggingSel={setIsDraggingSel}
+              inlineEdit={inlineEdit}
+              setInlineEdit={setInlineEdit}
+              stagedBatchEdit={stagedBatchEdit}
+              onStageSelectionEdit={stageSelectionEdit}
+              hasPendingInlineChanges={hasPendingInlineChanges}
+              onCommitInlineChanges={commitInlineChanges}
+              onDiscardInlineChanges={discardInlineChanges}
+              setGridCtxMenu={setGridCtxMenu}
+              inlineRowDraft={inlineRowDraft}
+              activeInsertCol={activeInsertCol}
+              setActiveInsertCol={setActiveInsertCol}
+              onUpdateInsertField={updateInsertField}
+              selectedCellCoords={selectedCellCoords}
+              selectedRowIndices={selectedRowIndices}
+              copySelectionToClipboard={copySelectionToClipboard}
+              handleSmartPaste={handleSmartPaste}
+              onStartInsertRowDraft={startInsertRowDraft}
+              onRequestDeleteRows={() => {
+                if (clientReadOnly) {
+                  setActiveError(t("db.readOnlyInterceptMsg"));
+                  return;
+                }
+                if (inlineRowDraft?.kind === "insert") {
+                  setInlineRowDraft(null);
+                } else if (selectedRowIndices.length > 0) {
+                  setDeleteConfirmRows(selectedRowIndices);
+                }
+              }}
+              openTableMaint={openTableMaint}
+              loadActiveTablePage={loadActiveTablePage}
+              onDbError={reportDbError}
+              onStatusMessage={onStatusMessage}
+            />
+          )}
 
-      {showSetNullConfirmModal && tablePage && (
-        <BatchSetNullConfirmModal
-          open={showSetNullConfirmModal}
-          onClose={() => setShowSetNullConfirmModal(false)}
-          session={session}
-          tablePage={tablePage}
-          selectedCellCoords={selectedCellCoords}
-          selectedColumnNames={selectedColumnNames}
-          loadActiveTablePage={loadActiveTablePage}
-          onStatusMessage={onStatusMessage}
-        />
-      )}
+          {activeDoc?.kind === "query" && (
+            <DatabaseSqlQueryView
+              tabId={tabId}
+              profileId={profile.id}
+              profileName={profile.name}
+              isProd={isProd}
+              readOnlyLocked={clientReadOnly}
+              session={session}
+              activeDoc={activeDoc}
+              objects={objects}
+              sqlByDoc={sqlByDoc}
+              setSqlByDoc={setSqlByDoc}
+              queryResultByDoc={queryResultByDoc}
+              setQueryResultByDoc={setQueryResultByDoc}
+              queryRunning={queryRunning}
+              setQueryRunning={setQueryRunning}
+              showValueInspector={showValueInspector}
+              onToggleValueInspector={() =>
+                setShowValueInspector((prev) => !prev)
+              }
+              onInspectCell={(target) => setInspectedCell(target)}
+              onRequestExportSql={(target) => setExportTarget(target)}
+              onRenameQueryDoc={(docId, nextTitle, savedId) => {
+                setDocs((prev) =>
+                  prev.map((d) =>
+                    d.id === docId
+                      ? { ...d, title: nextTitle, savedQueryId: savedId }
+                      : d
+                  )
+                );
+              }}
+              onReloadCatalog={() => reloadCatalog(session.sessionId)}
+              onDbError={reportDbError}
+              onStatusMessage={onStatusMessage}
+            />
+          )}
 
-      {showBatchModal && tablePage && (
-        <BatchEditCellsModal
-          session={session}
-          tablePage={tablePage}
-          selectedCellCoords={selectedCellCoords}
-          selectedColumnNames={selectedColumnNames}
-          batchValue={batchValue}
-          setBatchValue={setBatchValue}
-          batchIsNull={batchIsNull}
-          setBatchIsNull={setBatchIsNull}
-          batchPreviewSql={batchPreviewSql}
-          setBatchPreviewSql={setBatchPreviewSql}
-          batchError={batchError}
-          setBatchError={setBatchError}
-          setShowBatchModal={setShowBatchModal}
-          loadActiveTablePage={loadActiveTablePage}
-        />
-      )}
+          {activeDoc?.kind === "design" && activeDoc.object && (
+            <TableStructureDesignerView
+              session={session}
+              engine={engine}
+              targetObject={activeDoc.object}
+              allObjects={objects}
+              readOnlyLocked={clientReadOnly}
+              openTableMaint={openTableMaint}
+              onDbError={reportDbError}
+              onStatusMessage={onStatusMessage}
+            />
+          )}
 
-      {showPasteModal && activeDoc?.object && tablePage && (
-        <PasteRowsModal
-          session={session}
-          activeObject={activeDoc.object}
-          tablePage={tablePage}
-          selBox={selBox}
-          normalizedBox={normalizedBox}
-          pasteMode={pasteMode}
-          setPasteMode={setPasteMode}
-          pasteRawText={pasteRawText}
-          setPasteRawText={setPasteRawText}
-          showPasteTextEditor={showPasteTextEditor}
-          setShowPasteTextEditor={setShowPasteTextEditor}
-          pasteHasHeader={pasteHasHeader}
-          setPasteHasHeader={setPasteHasHeader}
-          pasteTreatNullToken={pasteTreatNullToken}
-          setPasteTreatNullToken={setPasteTreatNullToken}
-          pasteOmitAutoPk={pasteOmitAutoPk}
-          setPasteOmitAutoPk={setPasteOmitAutoPk}
-          pastePreviewSql={pastePreviewSql}
-          setPastePreviewSql={setPastePreviewSql}
-          pasteError={pasteError}
-          setPasteError={setPasteError}
-          setShowPasteModal={setShowPasteModal}
-          loadActiveTablePage={loadActiveTablePage}
-        />
-      )}
+          {activeDoc?.kind === "users" && (
+            <DatabaseUsersView
+              session={session}
+              engine={engine}
+              users={users}
+              setUsers={setUsers}
+              selectedUserKey={selectedUserKey}
+              setSelectedUserKey={setSelectedUserKey}
+              userSearch={userSearch}
+              setUserSearch={setUserSearch}
+              setUserModal={setUserModal}
+            />
+          )}
+        </div>
 
-      {showCreateTableModal && (
-        <CreateTableDesignerModal
-          session={session}
-          engine={engine}
-          tableDraft={tableDraft}
-          setTableDraft={setTableDraft}
-          createTableError={createTableError}
-          setCreateTableError={setCreateTableError}
-          setShowCreateTableModal={setShowCreateTableModal}
-          reloadCatalog={reloadCatalog}
-          onStatusMessage={onStatusMessage}
-        />
-      )}
+        {(activeDoc?.kind === "table" || activeDoc?.kind === "query") && (
+          <DatabaseValueInspectorDrawer
+            open={showValueInspector}
+            target={inspectedCell}
+            readOnlyLocked={clientReadOnly}
+            saving={mutationBusy}
+            onClose={() => setShowValueInspector(false)}
+            onSaveCell={async (rowIndex, colIndex, value, isNull) => {
+              if (!session || !tablePage || clientReadOnly) return;
+              setMutationBusy(true);
+              try {
+                await Backend.dbMutateCell({
+                  sessionId: session.sessionId,
+                  snapshotId: tablePage.snapshotId,
+                  rowIndex,
+                  colIndex,
+                  isNull,
+                  value: isNull ? "" : value,
+                  apply: true,
+                });
+                onStatusMessage(t("db.savedCellsCount", 1));
+                await loadActiveTablePage();
+              } catch (err) {
+                reportDbError(err);
+              } finally {
+                setMutationBusy(false);
+              }
+            }}
+            onStatusMessage={onStatusMessage}
+          />
+        )}
+      </div>
 
-      {dbAdminModal && (
-        <CatalogAdminModal
-          session={session}
-          engine={engine}
-          dbAdminModal={dbAdminModal}
-          setDbAdminModal={setDbAdminModal}
-          reloadCatalog={reloadCatalog}
-        />
-      )}
-
-      {tableMaintModal && (
-        <TableMaintenanceModal
-          session={session}
-          engine={engine}
-          activeDoc={activeDoc}
-          objects={objects}
-          tableMaintModal={tableMaintModal}
-          setTableMaintModal={setTableMaintModal}
-          reloadCatalog={reloadCatalog}
-          loadActiveTablePage={loadActiveTablePage}
-          onSelectObjectForInspector={onSelectObjectForInspector}
-        />
-      )}
-
-      {userModal && (
-        <UserAccountAdminModal
-          session={session}
-          engine={engine}
-          dbChoices={dbChoices}
-          userModal={userModal}
-          setUserModal={setUserModal}
-          setUsers={setUsers}
-          onStatusMessage={onStatusMessage}
-        />
-      )}
+      <DatabaseWorkbenchModals
+        tabId={tabId}
+        profile={profile}
+        allProfiles={allProfiles}
+        isProd={isProd}
+        clientReadOnly={clientReadOnly}
+        session={session}
+        engine={engine}
+        dbChoices={dbChoices}
+        objects={objects}
+        activeDoc={activeDoc}
+        setDocs={setDocs}
+        setSqlByDoc={setSqlByDoc}
+        tablePage={tablePage}
+        gridCtxMenu={gridCtxMenu}
+        setGridCtxMenu={setGridCtxMenu}
+        hasPendingInlineChanges={hasPendingInlineChanges}
+        selectedCellCoords={selectedCellCoords}
+        selectedRowIndices={selectedRowIndices}
+        setStagedBatchEdit={setStagedBatchEdit}
+        setInlineEdit={setInlineEdit}
+        stageSelectionEdit={stageSelectionEdit}
+        commitInlineChanges={commitInlineChanges}
+        discardInlineChanges={discardInlineChanges}
+        copySingleCell={copySingleCell}
+        copySelectionToClipboard={copySelectionToClipboard}
+        copySelectionAsJson={copySelectionAsJson}
+        copySelectionAsSqlInsert={copySelectionAsSqlInsert}
+        copySelectionAsSqlUpdate={copySelectionAsSqlUpdate}
+        handleSmartPaste={handleSmartPaste}
+        startInsertRowDraft={startInsertRowDraft}
+        deleteConfirmRows={deleteConfirmRows}
+        setDeleteConfirmRows={setDeleteConfirmRows}
+        executeConfirmedDelete={executeConfirmedDelete}
+        showCreateTableModal={showCreateTableModal}
+        setShowCreateTableModal={setShowCreateTableModal}
+        tableDraft={tableDraft}
+        setTableDraft={setTableDraft}
+        createTableError={createTableError}
+        setCreateTableError={setCreateTableError}
+        dbAdminModal={dbAdminModal}
+        setDbAdminModal={setDbAdminModal}
+        tableMaintModal={tableMaintModal}
+        setTableMaintModal={setTableMaintModal}
+        userModal={userModal}
+        setUserModal={setUserModal}
+        setUsers={setUsers}
+        exportTarget={exportTarget}
+        setExportTarget={setExportTarget}
+        showImportModal={showImportModal}
+        setShowImportModal={setShowImportModal}
+        showSavedQueriesModal={showSavedQueriesModal}
+        setShowSavedQueriesModal={setShowSavedQueriesModal}
+        showQueryHistoryModal={showQueryHistoryModal}
+        setShowQueryHistoryModal={setShowQueryHistoryModal}
+        showProcessMonitorModal={showProcessMonitorModal}
+        setShowProcessMonitorModal={setShowProcessMonitorModal}
+        showDumpModal={showDumpModal}
+        setShowDumpModal={setShowDumpModal}
+        showSchemaDiffModal={showSchemaDiffModal}
+        setShowSchemaDiffModal={setShowSchemaDiffModal}
+        showTopRunSqlFileModal={showTopRunSqlFileModal}
+        setShowTopRunSqlFileModal={setShowTopRunSqlFileModal}
+        showProdUnlockConfirm={showProdUnlockConfirm}
+        setShowProdUnlockConfirm={setShowProdUnlockConfirm}
+        applyClientReadOnlyToggle={applyClientReadOnlyToggle}
+        openNewQueryDoc={openNewQueryDoc}
+        reloadCatalog={reloadCatalog}
+        loadActiveTablePage={loadActiveTablePage}
+        onSelectObjectForInspector={onSelectObjectForInspector}
+        onStatusMessage={onStatusMessage}
+      />
     </div>
   );
 };

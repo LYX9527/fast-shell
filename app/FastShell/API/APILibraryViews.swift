@@ -8,6 +8,7 @@ struct APILibrarySidebar: View {
     @APIViewLocalization private var localized
     let library: APILibrary
     let activeID: UUID
+    var isActiveDirty: Bool = false
     let open: (APIRequest) -> Void
     let export: (APICollection) -> Void
     let run: (APICollection) -> Void
@@ -37,13 +38,33 @@ struct APILibrarySidebar: View {
                 WorkbenchAction("集合", primary: !history, compact: true) { history = false }
                 WorkbenchAction("历史", primary: history, compact: true) { history = true }
                 Spacer(minLength: 0)
-                if !history { WorkbenchAction("＋", compact: true) { edit = .init(name: "") }.accessibilityLabel("新建 API 集合") }
-                else {
+                if !history {
+                    WorkbenchAction("＋", compact: true) { open(APIRequest()) }
+                        .help("新建 API 请求")
+                        .accessibilityLabel("新建 API 请求")
+                    WorkbenchAction("新建组", systemImage: "folder.badge.plus", compact: true) { edit = .init(name: "") }
+                        .help("新建 API 集合")
+                        .accessibilityLabel("新建 API 集合")
+                } else {
                     WorkbenchAction("清空", compact: true) { clearingHistory = true }.disabled(library.history.isEmpty)
                 }
             }
             WorkbenchField(label: localized("搜索 API"), text: $query, placeholder: localized(history ? "搜索方法或主机" : "搜索请求"), icon: "magnifyingglass")
             if let failure = library.failure { Text(failure).foregroundStyle(PanelPalette.warning) }
+            if let failure {
+                HStack(spacing: 5) {
+                    Text(failure).font(.system(size: 10.5)).foregroundStyle(PanelPalette.error).lineLimit(2)
+                    Spacer(minLength: 0)
+                    WorkbenchAction("关闭", compact: true) { self.failure = nil }
+                }
+            }
+            if unavailableHistory {
+                HStack(spacing: 5) {
+                    Text("此记录只保留请求摘要，本机没有可恢复的草稿。").font(.system(size: 10.5)).foregroundStyle(PanelPalette.warning).lineLimit(2)
+                    Spacer(minLength: 0)
+                    WorkbenchAction("知道了", compact: true) { unavailableHistory = false }
+                }
+            }
             if history { historyContents }
             else {
                 ScrollView {
@@ -59,24 +80,38 @@ struct APILibrarySidebar: View {
             }
         }.padding(7).background(PanelPalette.surface)
         .sheet(item: $edit) { value in APICollectionSheet(library: library, value: value) }
-        .confirmationDialog(Text(pendingRemove?.title ?? "确定删除此已保存请求？"),
-                            isPresented: Binding(get: { pendingRemove != nil }, set: { if !$0 { pendingRemove = nil } }),
-                            titleVisibility: .visible, presenting: pendingRemove) { removal in
-            Button("删除", role: .destructive) { remove(removal) }
-            Button("取消", role: .cancel) {}
-        } message: { removal in
-            if case .group = removal { Text("将删除此组内的所有已保存请求和子文件夹。已打开的标签和 API 历史不会被清除。") }
+        .sheet(isPresented: Binding(get: { pendingRemove != nil }, set: { if !$0 { pendingRemove = nil } })) {
+            if let removal = pendingRemove {
+                WorkbenchConfirmSheet(
+                    title: localized(removal.title),
+                    message: {
+                        if case .group = removal {
+                            return localized("将删除此组内的所有已保存请求和子文件夹。已打开的标签和 API 历史不会被清除。")
+                        }
+                        return localized("删除后无法从本地集合恢复该请求。")
+                    }(),
+                    confirmTitle: localized("删除"),
+                    destructive: true,
+                    onConfirm: {
+                        pendingRemove = nil
+                        remove(removal)
+                    },
+                    onCancel: { pendingRemove = nil }
+                )
+            }
         }
-        .confirmationDialog("清空本地 API 历史？", isPresented: $clearingHistory) {
-            Button("清空", role: .destructive) { attempt { try library.clearHistory() } }
-        }
-        .alert("API 集合", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-            Button("好", role: .cancel) { failure = nil }
-        } message: { Text(failure ?? "") }
-        .alert("无法恢复此历史请求", isPresented: $unavailableHistory) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text("此记录只保留请求摘要。本机没有可恢复的近期草稿或已保存请求。")
+        .sheet(isPresented: $clearingHistory) {
+            WorkbenchConfirmSheet(
+                title: localized("清空本地 API 历史？"),
+                message: localized("将清除所有本地请求摘要与近期内存草稿。"),
+                confirmTitle: localized("清空"),
+                destructive: true,
+                onConfirm: {
+                    clearingHistory = false
+                    attempt { try library.clearHistory() }
+                },
+                onCancel: { clearingHistory = false }
+            )
         }
         .onChange(of: history) { query = ""; historyPage = 0 }
         .onChange(of: query) { historyPage = 0 }
@@ -172,15 +207,16 @@ struct APILibrarySidebar: View {
     }
 
     private func requestRow(_ request: APIRequest, depth: Int) -> some View {
-        Button { open(request) } label: {
+        let isActive = activeID == request.id
+        return Button { open(request) } label: {
             HStack(spacing: 4) {
                 Text(verbatim: request.method).font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .foregroundStyle(PanelPalette.accent).lineLimit(1).frame(width: 35, alignment: .leading)
-                Text(verbatim: request.name).lineLimit(1)
+                Text(verbatim: (isActive && isActiveDirty) ? "* \(request.name)" : request.name).lineLimit(1)
                 Spacer(minLength: 0)
-            }.padding(4).background(activeID == request.id ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 4))
+            }.padding(4).background(isActive ? PanelPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 4))
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(activeID == request.id ? .isSelected : [])
+        }.buttonStyle(.plain).accessibilityAddTraits(isActive ? .isSelected : [])
             .workbenchContextMenu(request.name) {
                 [WorkbenchPopupItem(localized("打开请求"), icon: "arrow.up.right.square") { open(request) },
                  WorkbenchPopupItem(localized("删除已保存请求…"), icon: "trash", destructive: true) { pendingRemove = .request(request) }]
@@ -265,7 +301,7 @@ struct APIPasteSheet: View {
                         .foregroundStyle(PanelPalette.warning).fixedSize(horizontal: false, vertical: true)
                 }
                 if isCurl, let request = requests.first, !request.headers.isEmpty {
-                    Toggle("显示 \(request.headers.count) 条请求头的原始值", isOn: $revealHeaders).toggleStyle(.checkbox)
+                    WorkbenchTogglePill(title: "显示 \(request.headers.count) 条请求头的原始值", isOn: $revealHeaders)
                     Text("请求头已保留在草稿中，其中可能包含凭据。请在发送或复制前检查。")
                         .foregroundStyle(PanelPalette.muted)
                 }
@@ -458,22 +494,39 @@ struct APIEnvironmentSheet: View {
     @State private var draft = APIEnvironment(name: "")
     @State private var pendingSecrets: [UUID: String] = [:]
     @State private var failure: String?
+    @ObservedObject private var tunnelBroker = SSHTunnelBroker.shared
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        APISheetFrame(title: "API 环境", note: "用 {{变量}} 引用值。勾选密钥后，值只写入钥匙串；留空保留已有密钥。", width: 545) {
+        APISheetFrame(title: "API 环境", note: "用 {{变量}} 引用值（内置动态变量：{{$timestamp}}、{{$isoTimestamp}}、{{$uuid}}、{{$randomInt}}）。勾选密钥后，值只写入钥匙串。", width: 560) {
             WorkbenchDropdown(localized("编辑环境"), selection: $selected,
                               choices: [(nil, localized("新建环境"))] + library.environments.map { (Optional($0.id), $0.name) })
-            WorkbenchField(label: localized("环境名称"), text: $draft.name, placeholder: localized("例如 本机"))
+            HStack(spacing: 8) {
+                WorkbenchField(label: localized("环境名称"), text: $draft.name, placeholder: localized("例如 生产 / 开发"))
+                EnvironmentTierDropdown(selection: $draft.environmentTier, allowInheritLabel: false)
+                    .frame(width: 170)
+            }
+            HStack(spacing: 8) {
+                Text("默认 SSH 隧道").foregroundStyle(PanelPalette.muted)
+                WorkbenchDropdown(
+                    localized("默认 SSH 隧道"),
+                    selection: $draft.sshProfileID,
+                    choices: tunnelBroker.sshChoices(
+                        noneLabel: localized("不使用（直连）"),
+                        currentID: draft.sshProfileID,
+                        missingLabel: localized("绑定的 SSH 主机不存在")
+                    )
+                )
+            }
             ScrollView {
                 VStack(spacing: 5) {
                     ForEach($draft.variables) { $item in
                         HStack(spacing: 5) {
-                            Toggle("启用", isOn: $item.enabled).labelsHidden().toggleStyle(.checkbox)
+                            WorkbenchCheckToggleButton(isOn: $item.enabled, accessibilityLabel: "启用")
                             WorkbenchField(label: localized("变量名"), text: $item.key, placeholder: "base_url")
                             if item.secret {
                                 WorkbenchField(label: localized("密钥值"), text: Binding(get: { pendingSecrets[item.id] ?? "" }, set: { pendingSecrets[item.id] = $0 }), placeholder: localized("留空不更换"), secure: true)
                             } else { WorkbenchField(label: localized("变量值"), text: $item.value, placeholder: localized("变量值")) }
-                            Toggle("密钥", isOn: $item.secret).toggleStyle(.checkbox)
+                            WorkbenchTogglePill(title: "密钥", isOn: $item.secret)
                                 .onChange(of: item.secret) { _, enabling in if enabling { pendingSecrets[item.id] = item.value }; item.value = "" }
                             Button { draft.variables.removeAll { $0.id == item.id } } label: { Image(systemName: "xmark.circle") }
                                 .buttonStyle(.plain).accessibilityLabel("移除变量")
@@ -498,7 +551,10 @@ struct APIEnvironmentSheet: View {
                     try library.saveEnvironment(draft); active = draft.id; dismiss()
                 } catch { failure = APISession.message(error, locale: localized.locale) }
             }.disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }.onAppear { selected = active; reload(selected) }.onChange(of: selected) { _, id in reload(id) }
+        }.onAppear {
+            Task { await tunnelBroker.refreshSSHProfiles() }
+            selected = active; reload(selected)
+        }.onChange(of: selected) { _, id in reload(id) }
     }
     private func reload(_ id: UUID?) { draft = library.environment(id) ?? .init(name: ""); pendingSecrets = [:]; failure = nil }
 }

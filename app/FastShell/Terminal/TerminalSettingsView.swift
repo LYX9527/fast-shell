@@ -26,7 +26,7 @@ struct TerminalSettingsView: View {
     }
 
     enum Section: String, CaseIterable {
-        case general, terminal, shortcuts, ai, diagnostics, configuration, updates
+        case general, terminal, shortcuts, ai, cloudSync, diagnostics, configuration, updates
 
         var title: LocalizedStringResource {
             switch self {
@@ -34,6 +34,7 @@ struct TerminalSettingsView: View {
             case .terminal: "终端外观"
             case .shortcuts: "快捷键"
             case .ai: "AI"
+            case .cloudSync: "云同步 (E2EE Sync)"
             case .diagnostics: "诊断"
             case .configuration: "配置文件"
             case .updates: "软件更新"
@@ -43,6 +44,7 @@ struct TerminalSettingsView: View {
         var navigationTitle: LocalizedStringResource {
             switch self {
             case .configuration: "配置"
+            case .cloudSync: "云同步"
             default: title
             }
         }
@@ -53,6 +55,7 @@ struct TerminalSettingsView: View {
             case .terminal: "terminal"
             case .shortcuts: "keyboard"
             case .ai: "sparkles"
+            case .cloudSync: "lock.icloud"
             case .diagnostics: "doc.text.magnifyingglass"
             case .configuration: "doc.text"
             case .updates: "arrow.clockwise.circle"
@@ -102,7 +105,7 @@ struct TerminalSettingsView: View {
                             .padding(.horizontal, Self.contentInset).padding(.vertical, 16)
                     }
                     .id(section)
-                    if section != .updates && section != .ai && section != .diagnostics { footer }
+                    if section != .updates && section != .ai && section != .cloudSync && section != .diagnostics { footer }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -120,15 +123,20 @@ struct TerminalSettingsView: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "itermcolors") ?? .propertyList]) {
             importPreset($0)
         }
-        .confirmationDialog("放弃未存储的设置？", isPresented: $confirmReload, titleVisibility: .visible) {
-            Button("放弃并重新载入", role: .destructive, action: reload)
-            Button("取消", role: .cancel) {}
-        }
-        .alert("无法完成终端设置操作", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
-            Button("好", role: .cancel) { actionError = nil }
-        } message: {
-            Text(verbatim: actionError ?? "")
-        }
+        .workbenchConfirm(
+            title: WorkbenchLocalization.string("放弃未存储的设置？"),
+            isPresented: $confirmReload,
+            message: WorkbenchLocalization.string("放弃当前未保存的修改并重新载入磁盘上的设置。"),
+            confirmTitle: WorkbenchLocalization.string("放弃并重新载入"),
+            cancelTitle: WorkbenchLocalization.string("取消"),
+            destructive: true,
+            onConfirm: reload
+        )
+        .workbenchNotice(
+            title: WorkbenchLocalization.string("无法完成终端设置操作"),
+            message: $actionError,
+            dismissTitle: WorkbenchLocalization.string("好")
+        )
     }
 
     private var sidebar: some View {
@@ -186,6 +194,7 @@ struct TerminalSettingsView: View {
                 PanelRule()
                 TerminalAssistantHistoryManagement()
             }
+        case .cloudSync: CloudSyncSettingsView()
         case .diagnostics: DiagnosticsSettingsView()
         case .configuration: configuration
         case .updates: SoftwareUpdateView(updater: updater)
@@ -208,6 +217,23 @@ struct TerminalSettingsView: View {
             }
             if let path = draft.shellPath, !installedShells.contains(path) {
                 note("所选 Shell 在此 Mac 上不可用。请改用系统默认或选择其他 Shell。", symbol: "exclamationmark.triangle")
+            }
+            PanelRule()
+            Text("终端交互与肌肉记忆").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+            row("选中即自动复制 (Copy on Select)", hint: "鼠标拖拽选中文本后自动写入系统剪贴板。", controlWidth: 64) {
+                HStack { Spacer(); WorkbenchSwitch("", isOn: $draft.copyOnSelect) }
+            }
+            row("右键直接粘贴 / 复制", hint: "开启后：有选区时右键复制，无选区时右键直接粘贴（按住 Shift 右键仍可打开上下文菜单）。", controlWidth: 64) {
+                HStack { Spacer(); WorkbenchSwitch("", isOn: $draft.rightClickPaste) }
+            }
+            row("允许安全 OSC 52 剪贴板写入", hint: "允许远端 tmux / Neovim 通过 OSC 52 向本机剪贴板单向写入文本（始终禁止远端读取剪贴板）。", controlWidth: 64) {
+                HStack { Spacer(); WorkbenchSwitch("", isOn: $draft.allowOsc52Clipboard) }
+            }
+            row("日志关键字与 IP 自动高亮", hint: "对未带 ANSI 颜色的纯文本输出高亮 ERROR / WARN 与 IPv4 地址（全屏 TUI 自动跳过）。", controlWidth: 64) {
+                HStack { Spacer(); WorkbenchSwitch("", isOn: $draft.keywordHighlighting) }
+            }
+            row("SSH 意外断线自动原位重连", hint: "网络闪断时在当前终端标签内自动重连，保留上方历史输出。", controlWidth: 64) {
+                HStack { Spacer(); WorkbenchSwitch("", isOn: $draft.autoReconnectSSH) }
             }
         }
     }
@@ -261,6 +287,14 @@ struct TerminalSettingsView: View {
                 WorkbenchField(label: label("滚动历史行数"), text: $scrollbackText)
             }
             note("滚动历史上限仅对新终端生效。设为 0 将禁用滚动历史。")
+            PanelRule()
+            Text("光标样式").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+            WorkbenchDropdown(
+                label("光标样式"),
+                selection: $draft.cursorStyle,
+                choices: TerminalCursorPreset.allCases.map { ($0, label($0.title)) }
+            )
+            note("立即应用到所有终端；按住 ⌘ 点击终端中的 HTTP/HTTPS 链接可在浏览器打开。")
         }
     }
 

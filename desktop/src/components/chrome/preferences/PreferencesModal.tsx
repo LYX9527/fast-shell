@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  Cloud,
   FileSearch,
   FileText,
+  KeyRound,
   Keyboard,
   RefreshCw,
   ShieldAlert,
@@ -17,6 +19,10 @@ import type {
   WorkbenchSettings,
 } from "../../../types";
 import { CommandAuditSettingsSection } from "./AuditAndDiagSheets";
+import {
+  CloudSyncSettingsSection,
+  SecuritySshVaultSettingsSection,
+} from "./CloudSyncSettingsSection";
 import {
   DiagnosticsSettingsSection,
   SoftwareUpdateSettingsSection,
@@ -176,6 +182,18 @@ export const PreferencesModal: React.FC<{
       navTitle: t("快捷键"),
       headerTitle: t("快捷键"),
       icon: <Keyboard size={12} />,
+    },
+    {
+      id: "security",
+      navTitle: t("sshVault.title"),
+      headerTitle: t("sshVault.title"),
+      icon: <KeyRound size={12} />,
+    },
+    {
+      id: "sync",
+      navTitle: t("sync.navTitle"),
+      headerTitle: t("sync.headerTitle"),
+      icon: <Cloud size={12} />,
     },
     {
       id: "ai",
@@ -415,6 +433,10 @@ export const PreferencesModal: React.FC<{
                 setRecordingKey={setRecordingKey}
               />
             )}
+
+            {section === "security" && <SecuritySshVaultSettingsSection />}
+
+            {section === "sync" && <CloudSyncSettingsSection />}
 
             {section === "ai" && (
               <AiSettingsSection

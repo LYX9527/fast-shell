@@ -51,21 +51,24 @@ public struct JDBCError: LocalizedError, Sendable {
     private let message: String?
     public let localizationResource: LocalizedStringResource?
     public let requiresEditRefresh: Bool
+    public let isConnectionLost: Bool
 
     public var errorDescription: String? {
         localizationResource.map { String(localized: $0) } ?? message
     }
 
-    public init(_ message: String, requiresEditRefresh: Bool = false) {
+    public init(_ message: String, requiresEditRefresh: Bool = false, isConnectionLost: Bool = false) {
         self.message = message
         self.localizationResource = nil
         self.requiresEditRefresh = requiresEditRefresh
+        self.isConnectionLost = isConnectionLost
     }
 
-    public init(localizing resource: LocalizedStringResource, requiresEditRefresh: Bool = false) {
+    public init(localizing resource: LocalizedStringResource, requiresEditRefresh: Bool = false, isConnectionLost: Bool = false) {
         self.message = nil
         self.localizationResource = resource
         self.requiresEditRefresh = requiresEditRefresh
+        self.isConnectionLost = isConnectionLost
     }
 }
 
@@ -103,15 +106,17 @@ public struct JDBCConnection: Sendable {
     public let tls: JDBCTLS
     public let trustedCA: Data?
     public let tlsServerName: String?
+    public let socks5Proxy: String?
     public let readWrite: Bool
     public let onClose: (@Sendable () -> Void)?
 
     public init(launch: JDBCLaunch, engine: JDBCEngine, host: String, port: UInt16, database: String,
                 user: String, tls: JDBCTLS, trustedCA: Data?, tlsServerName: String? = nil,
-                readWrite: Bool = false, onClose: (@Sendable () -> Void)? = nil) {
+                socks5Proxy: String? = nil, readWrite: Bool = false, onClose: (@Sendable () -> Void)? = nil) {
         (self.launch, self.engine, self.host, self.port) = (launch, engine, host, port)
         (self.database, self.user, self.tls, self.trustedCA) = (database, user, tls, trustedCA)
         self.tlsServerName = tlsServerName
+        self.socks5Proxy = socks5Proxy
         self.readWrite = readWrite
         self.onClose = onClose
     }

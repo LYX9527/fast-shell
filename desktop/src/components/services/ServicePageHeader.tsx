@@ -221,13 +221,32 @@ export interface KafkaTopicConfigItem {
   sensitive?: boolean;
 }
 
+export interface KafkaRecordHeaderItem {
+  key: string;
+  valueBase64?: string;
+  valueUtf8: string;
+}
+
 export interface KafkaRecordItem {
   partition: number;
   offset: number;
   timestampMs: number;
   key?: string;
   value?: string;
-  headers: string;
+  keyBase64?: string | null;
+  valueBase64?: string | null;
+  decodedJson?: string | null;
+  schemaId?: number | null;
+  schemaFormat?: string | null;
+  headers?: KafkaRecordHeaderItem[] | string;
+}
+
+export function formatKafkaHeadersSearchText(
+  headers?: KafkaRecordHeaderItem[] | string
+): string {
+  if (!headers) return "";
+  if (typeof headers === "string") return headers;
+  return headers.map((h) => `${h.key}: ${h.valueUtf8}`).join("\n");
 }
 
 export interface KafkaMsgFilterState {
@@ -260,6 +279,7 @@ export interface KafkaWriteDraftState {
   valueNull: boolean;
   value: string;
   valueEncoding: KafkaWriteEncoding;
+  headers?: { key: string; value: string; encoding: string }[];
   pendingSummary: string | null;
   validation: string | null;
 }
@@ -294,6 +314,9 @@ export interface RedisKeyDetail {
   ttl: number;
   pttlMs?: number | null;
   stringValue?: string | null;
+  rawBase64?: string | null;
+  decompressedText?: string | null;
+  compressionFormat?: string | null;
   entries: [string, string][];
   nextCursor?: string | null;
 }

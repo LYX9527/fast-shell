@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import FastShellCore
 import Foundation
+import WorkbenchConnectors
 
 extension WorkspaceModel {
     private func ensureBridge() -> CoreBridge? {
@@ -126,6 +127,28 @@ extension WorkspaceModel {
 
     func openRestoredRoute(_ route: [ConnectionProfile], title: String, in window: UUID, replacing: UInt64) {
         openRoute(route, title: title, in: window, replacing: replacing, skipSavedPasswordHop: nil)
+    }
+
+    func startSSHRouteForTunnel(_ route: [ConnectionProfile], title: String, in window: UUID) throws -> UInt64 {
+        guard controlsEnabled, windows[window] != nil else {
+            throw JDBCError(localizing: "SSH 工作区不可用，无法建立数据库隧道。")
+        }
+        guard let bridge = ensureBridge() else {
+            throw JDBCError(localizing: "SSH 引擎未就绪，无法建立数据库隧道。")
+        }
+        let initialSize = preferredTerminalSize(in: window)
+        do {
+            let connector = try WorkbenchConnectorCatalog.require(SSHTerminalConnector.self)
+            let session = try connector.connect((bridge, route, initialSize), credential: ())
+            addTab(session, title: title, in: window, destination: nil, route: route,
+                   replacing: nil, skipSavedPasswordHop: nil)
+            return session.id
+        } catch {
+            if (error as? TerminalAdmissionError)?.status == FS_LIMIT {
+                throw JDBCError(localizing: "SSH 会话已达上限，请先关闭一个标签后重试。")
+            }
+            throw JDBCError(localizing: "无法启动 SSH 隧道会话。")
+        }
     }
 
     private func openRoute(_ route: [ConnectionProfile], title: String, in window: UUID, destination: TabDestination? = nil,
@@ -283,17 +306,66 @@ extension WorkspaceModel {
         openMosh(profile, in: tab.windowID, replacing: tab.id, skipSavedPasswordHop: useSavedPassword ? nil : tab.hop)
     }
 
-    func openNativeTerminal(_ profile: ExternalConnectionProfile, in window: UUID) {
-        guard controlsEnabled, var layout = windows[window] else { return }
+    func openNativeTerminal(_ profile: ExternalConnectionProfile, in window: UUID, replacing: UInt64? = nil) {
+        guard controlsEnabled, windows[window] != nil else { return }
+        if profile.kind == .telnet, let sshID = profile.sshProfileID {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let lease = try await SSHTunnelBroker.shared.acquire(
+                        sshProfileID: sshID,
+                        remoteHost: profile.host,
+                        remotePort: profile.port,
+                        label: "Telnet · \(profile.name)"
+                    )
+                    guard self.controlsEnabled, self.windows[window] != nil else {
+                        lease.release()
+                        return
+                    }
+                    self.startNativeTerminalSession(profile, in: window, replacing: replacing,
+                                                    tunneledPort: lease.localPort,
+                                                    tunnelRelease: { lease.release() })
+                } catch {
+                    self.windowNotices[window] = error.localizedDescription
+                }
+            }
+            return
+        }
+        startNativeTerminalSession(profile, in: window, replacing: replacing, tunneledPort: nil, tunnelRelease: nil)
+    }
+
+    private func startNativeTerminalSession(_ profile: ExternalConnectionProfile, in window: UUID,
+                                            replacing: UInt64?, tunneledPort: UInt16?,
+                                            tunnelRelease: (@Sendable () -> Void)?) {
+        guard controlsEnabled, var layout = windows[window] else { tunnelRelease?(); return }
         let endpoint: NativeTerminalConnection.Endpoint
         switch profile.kind {
-        case .telnet: endpoint = .telnet(host: profile.host, port: profile.port)
-        case .serial: endpoint = .serial(devicePath: profile.device, baudRate: profile.baud, settings: profile.serialSettings ?? SerialSettings())
-        case .vnc, .mosh: return
+        case .telnet:
+            endpoint = .telnet(host: tunneledPort != nil ? "127.0.0.1" : profile.host,
+                               port: tunneledPort ?? profile.port)
+        case .serial:
+            endpoint = .serial(devicePath: profile.device, baudRate: profile.baud,
+                               settings: profile.serialSettings ?? SerialSettings())
+        case .vnc, .mosh:
+            tunnelRelease?()
+            return
         }
         let id = allocateAppTabID()
         let surface = TerminalSurface(remoteAddress: profile.kind == .telnet ? profile.address : nil)
         surface.view.acceptsShellInput = false
+        final class OnceRelease: @unchecked Sendable {
+            private let lock = NSLock()
+            private var action: (@Sendable () -> Void)?
+            init(_ action: (@Sendable () -> Void)?) { self.action = action }
+            func fire() {
+                let block = lock.withLock { () -> (@Sendable () -> Void)? in
+                    defer { action = nil }
+                    return action
+                }
+                block?()
+            }
+        }
+        let releaseBox = OnceRelease(tunnelRelease)
         let connection = NativeTerminalConnection(endpoint: endpoint, onData: { [weak surface] bytes in
             surface?.feed(bytes)
         }, onReady: { [weak self] in
@@ -301,8 +373,10 @@ extension WorkspaceModel {
             tabs[index].phase = .active
             tabs[index].surface.view.acceptsShellInput = true
         }, onFailure: { [weak self] failure in
+            releaseBox.fire()
             self?.endNativeTerminal(id, phase: .blocked(failure.localizedDescription))
         }, onEnd: { [weak self] in
+            releaseBox.fire()
             self?.endNativeTerminal(id, phase: .exited(0, 0))
         })
         surface.onInput = { [weak connection] in connection?.send($0) }
@@ -312,11 +386,20 @@ extension WorkspaceModel {
         tab.shellOpened = true
         tab.externalProfile = profile
         tab.nativeConnection = connection
-        let pane = layout.focused
-        layout[tabsIn: pane].append(id)
-        layout[pane] = id
-        layout.selectContent(.terminal, in: pane)
-        tabs.append(tab)
+        if let replacing,
+           let pane = layout.pane(containing: replacing),
+           let slot = layout[tabsIn: pane].firstIndex(of: replacing),
+           let index = tabs.firstIndex(where: { $0.id == replacing && $0.windowID == window }) {
+            layout[tabsIn: pane][slot] = id
+            if layout[pane] == replacing { layout[pane] = id }
+            tabs[index] = tab
+        } else {
+            let pane = layout.focused
+            layout[tabsIn: pane].append(id)
+            layout[pane] = id
+            layout.selectContent(.terminal, in: pane)
+            tabs.append(tab)
+        }
         windows[window] = layout
         updateNotice(in: window, for: id)
         connection.start()
@@ -405,7 +488,7 @@ extension WorkspaceModel {
     /// Single explicit operation against the exact live IDs approved by the user.
     /// Do not queue: delayed input could land at a different shell prompt.
     func dispatchTerminalText(_ text: String, to ids: Set<UInt64>, in window: UUID, submit: Bool) -> Int {
-        guard controlsEnabled, TerminalCommandText.accepts(text) else { return 0 }
+        guard controlsEnabled, TerminalCommandText.acceptsMultiline(text) else { return 0 }
         var accepted = 0
         for tab in tabs where tab.windowID == window && ids.contains(tab.id) {
             guard tab.phase.allowsInput, tab.shellOpened, tab.supportsCommandInsertion, !submit || tab.profile != nil,
@@ -417,7 +500,45 @@ extension WorkspaceModel {
         return accepted
     }
 
+    func isLiveBroadcasting(_ sessionID: UInt64, in windowID: UUID) -> Bool {
+        guard let set = liveBroadcastTargets[windowID], set.count >= 2 else { return false }
+        return set.contains(sessionID)
+    }
+
+    func liveBroadcastHasProdTarget(in windowID: UUID, groups: [ConnectionGroup]) -> Bool {
+        guard let set = liveBroadcastTargets[windowID], set.count >= 2 else { return false }
+        return tabs.contains { tab in
+            guard tab.windowID == windowID, set.contains(tab.id), let profile = tab.profile else { return false }
+            return EnvironmentContextStore.shared.effectiveTier(connectionID: profile.id, groupID: profile.groupID, groups: groups) == .prod
+        }
+    }
+
+    func setLiveBroadcastTargets(_ targets: Set<UInt64>, in windowID: UUID) {
+        let valid = Set(tabs.filter { $0.windowID == windowID && $0.phase.allowsInput && $0.shellOpened }.map(\.id))
+        let filtered = targets.intersection(valid)
+        if filtered.count < 2 {
+            liveBroadcastTargets.removeValue(forKey: windowID)
+        } else {
+            liveBroadcastTargets[windowID] = filtered
+        }
+    }
+
+    func sendUserText(_ text: String, to id: UInt64) {
+        send(Array(text.utf8), to: id)
+    }
+
     private func send(_ bytes: [UInt8], to id: UInt64) {
+        sendSingle(bytes, to: id)
+        if let sourceTab = tabs.first(where: { $0.id == id }),
+           let broadcastSet = liveBroadcastTargets[sourceTab.windowID],
+           broadcastSet.count >= 2, broadcastSet.contains(id) {
+            for peerID in broadcastSet where peerID != id {
+                sendSingle(bytes, to: peerID)
+            }
+        }
+    }
+
+    private func sendSingle(_ bytes: [UInt8], to id: UInt64) {
         guard controlsEnabled, !bytes.isEmpty, let terminal = terminalSessions[id],
               tabs.first(where: { $0.id == id })?.phase.allowsInput == true else { return }
         if let existing = pending[id] {
@@ -430,11 +551,38 @@ extension WorkspaceModel {
         }
         guard bytes.count <= inputLimit else { noticeFor(id, WorkbenchLocalization.string("输入过长，未发送。")); return }
         switch (try? terminal.performOperation(.init(bytes: bytes))) ?? FS_CLOSED {
-        case FS_OK: noticeFor(id, nil)
+        case FS_OK:
+            noticeFor(id, nil)
+            if bytes.contains(0x0d) || bytes.contains(0x0a) {
+                schedulePostEnterCwdProbe(for: id)
+            }
         case FS_WOULD_BLOCK:
             pending[id] = bytes
             noticeFor(id, WorkbenchLocalization.string("终端暂不可写，已暂存这段输入。"))
         default: noticeFor(id, WorkbenchLocalization.string("终端不再接收输入，本次输入未发送。"))
+        }
+    }
+
+    private func schedulePostEnterCwdProbe(for sessionID: UInt64) {
+        guard let tab = tabs.first(where: { $0.id == sessionID }),
+              tab.profile != nil, tab.phase == .active, tab.shellOpened,
+              !tab.surface.isAlternateBuffer else { return }
+        Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+            guard let self,
+                  self.hasRemoteSession(sessionID),
+                  let currentTab = self.tabs.first(where: { $0.id == sessionID }),
+                  !currentTab.surface.isAlternateBuffer else { return }
+            guard let bytes = try? await self.sshTool(sessionID, operation: Int32(FS_SSH_CWD_PROBE)) else { return }
+            let text = String(decoding: bytes, as: UTF8.self)
+            guard text.hasPrefix("fastshell-cwd-v1\n") else { return }
+            let path = text.dropFirst("fastshell-cwd-v1\n".count)
+                .split(separator: "\n", maxSplits: 1)
+                .first
+                .map(String.init) ?? ""
+            if path.hasPrefix("/") {
+                currentTab.surface.reportProbedDirectory(path)
+            }
         }
     }
 
@@ -474,6 +622,10 @@ extension WorkspaceModel {
                 tabs[index].shellOpened = true
                 surface.view.acceptsShellInput = true
                 persistSuccessfulPassword(for: event.session)
+                if let connectedProfile = tabs[index].profile {
+                    startAutoForwardPresets(for: event.session, profileID: connectedProfile.id)
+                    schedulePostEnterCwdProbe(for: event.session)
+                }
             case FS_EVENT_SSH_CHALLENGE: receiveChallenge(event, index: index)
             case FS_EVENT_SSH_TOOL_RESULT: finishTool(event)
             case FS_EVENT_SSH_TOOL_PROGRESS: reportToolProgress(event)
@@ -550,11 +702,26 @@ extension WorkspaceModel {
         tab.surface.view.acceptsShellInput = false
         if reconnectOnInput {
             tab.surface.view.onReconnectFromInput = { [weak self] in self?.reconnectFromInput(id) }
+            if TerminalSettingsStore.shared.current.autoReconnectSSH {
+                tab.surface.injectLocalVisualBookmark(WorkbenchLocalization.string("SSH 连接意外中断，正在自动原位重连…"))
+                Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+                    guard let self,
+                          let current = self.tabs.first(where: { $0.id == id }),
+                          current.canReconnectFromInput else { return }
+                    self.reconnect(id)
+                }
+            }
         } else {
             tab.surface.view.onReconnectFromInput = nil
         }
         tabs[index].challenge = nil
         tabs[index].phase = phase
+        if var bset = liveBroadcastTargets[tab.windowID] {
+            bset.remove(id)
+            if bset.count < 2 { liveBroadcastTargets.removeValue(forKey: tab.windowID) }
+            else { liveBroadcastTargets[tab.windowID] = bset }
+        }
         clearTools(id)
         pendingPasswords.removeValue(forKey: id)
         if pending.removeValue(forKey: id) != nil { noticeFor(id, WorkbenchLocalization.string("会话结束，未发送的输入已丢弃。")) }
@@ -570,6 +737,26 @@ extension WorkspaceModel {
             for logs in dockerLogWindows.values { logs.engineStopped() }
             for i in tabs.indices where tabs[i].phase.canStop { end(i, phase: .failed(FS_FAILURE_INTERNAL)) }
             engineNotice = WorkbenchLocalization.string("终端核心已停止（\(status)）。请重新打开 FastShell。")
+        }
+    }
+
+    private func startAutoForwardPresets(for session: UInt64, profileID: UUID) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let presets = try? await store.forwardPresets(for: profileID) else { return }
+            let autoPresets = presets.filter(\.autoStart)
+            guard !autoPresets.isEmpty, hasRemoteSession(session) else { return }
+            let existing = liveForwards[session] ?? []
+            for preset in autoPresets {
+                let alreadyRunning = existing.contains {
+                    $0.mode == .local && $0.remoteHost == preset.host && $0.remotePort == preset.remotePort
+                        && (preset.localPort == 0 || $0.localPort == preset.localPort)
+                }
+                guard !alreadyRunning else { continue }
+                _ = try? startForward(session, ipv6: preset.ipv6, localPort: preset.localPort,
+                                      remoteHost: preset.host, remotePort: preset.remotePort,
+                                      label: preset.name, mode: .local)
+            }
         }
     }
 }

@@ -9,6 +9,14 @@ use ironrdp::{
         ClientConnector, ClientConnectorState, ConnectorErrorKind, Credentials, Sequence,
     },
     core::{decode, WriteBuf},
+    displaycontrol::{
+        client::DisplayControlClient,
+        pdu::{
+            DeviceScaleFactor, DisplayControlMonitorLayout, DisplayControlPdu, MonitorLayoutEntry,
+            MonitorOrientation,
+        },
+    },
+    dvc::{encode_dvc_messages, DrdynvcClient},
     graphics::image_processing::PixelFormat,
     input::{Database, MouseButton, MousePosition, Operation, Scancode},
     pdu::{
@@ -27,6 +35,7 @@ use ironrdp::{
         Action,
     },
     session::{fast_path::ProcessorBuilder, image::DecodedImage, ActiveStage, ActiveStageOutput},
+    svc::{ChannelFlags, SvcProcessorMessages},
 };
 use ironrdp_tokio::{FramedWrite, TokioFramed};
 use std::{
@@ -58,6 +67,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(20);
 const CERTIFICATE_TIMEOUT: Duration = Duration::from_secs(120);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(150);
+const RESIZE_DEBOUNCE: Duration = Duration::from_millis(250);
 // Coalesce bursts of bitmap updates, but let a 60 Hz display receive a new frame each refresh.
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
@@ -307,8 +317,11 @@ async fn negotiate(
         alternate_shell: String::new(),
         work_dir: String::new(),
     };
+    let drdynvc = DrdynvcClient::new()
+        .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     let mut connector = ClientConnector::new(config, address)
-        .with_static_channel(clipboard::Channel::new(Arc::clone(&shared.clipboard)));
+        .with_static_channel(clipboard::Channel::new(Arc::clone(&shared.clipboard)))
+        .with_static_channel(drdynvc);
     let upgrade = ironrdp_tokio::connect_begin(&mut wire, &mut connector)
         .await
         .map_err(|_| Phase::Protocol)?;
@@ -323,8 +336,10 @@ async fn negotiate(
     }
 
     shared.phase(Phase::Verifying);
-    // Strict mode verifies the original profile host, not a name supplied by the peer.
-    let server_name = ServerName::try_from(options.host.clone()).map_err(|_| Phase::Certificate)?;
+    // Strict mode verifies the original profile host (or explicit tunnel SNI override),
+    // never a name supplied by the peer.
+    let server_name =
+        ServerName::try_from(options.tls_server_name().to_owned()).map_err(|_| Phase::Certificate)?;
     let tls = TlsConnector::from(Arc::new(trust_configuration(&options.trust)?));
     let stream = tls.connect(server_name, stream).await.map_err(|error| {
         if error.kind() == std::io::ErrorKind::InvalidData {
@@ -369,6 +384,7 @@ async fn connect(
     }
 
     // Install credentials only after verifying the peer on this very socket.
+    let credssp_server_name = options.tls_server_name().to_owned();
     let activation_config = connector.config.clone();
     connector.config.credentials = Credentials::UsernamePassword {
         username: options.user,
@@ -388,7 +404,7 @@ async fn connect(
             connector,
             &mut framed,
             &mut NoKdc,
-            options.host.into(),
+            credssp_server_name.into(),
             public_key,
             None,
         ),
@@ -437,12 +453,18 @@ async fn active(
     let clipboard_id = result
         .static_channels
         .get_channel_id_by_type::<clipboard::Channel>();
+    let drdynvc_id = result
+        .static_channels
+        .get_channel_id_by_type::<DrdynvcClient>();
     let mut clipboard_limit = Some(clipboard::ChunkLimit::default());
     let mut clipboard_clock = time::interval(Duration::from_secs(1));
     clipboard_clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut image = DecodedImage::new(PixelFormat::RgbA32, width, height);
     let mut stage = ActiveStage::new(result);
     let mut input = InputState::default();
+    let mut pending_resize: Option<(u16, u16, u16)> = None;
+    let mut last_resize_at: Option<time::Instant> = None;
+    let mut last_applied_layout: Option<(u16, u16, u16)> = Some((width, height, 100));
     let mut clock = time::interval(FRAME_INTERVAL);
     clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut dirty = false;
@@ -471,12 +493,26 @@ async fn active(
             packet = wire.read_pdu() => {
                 let Ok((action, data)) = packet else { return Phase::Disconnected; };
                 if action == Action::X224 {
-                    match classify_active_x224(&data, channels.0, clipboard_id) {
+                    match classify_active_x224(&data, channels.0, clipboard_id, drdynvc_id) {
                         ActiveX224Disposition::Disconnect => return Phase::Disconnected,
                         ActiveX224Disposition::Ignore => continue,
                         ActiveX224Disposition::DirectDemandActive => {
                             direct_demand_active = Some(data.to_vec());
                             Ok(Vec::new())
+                        }
+                        ActiveX224Disposition::Drdynvc => {
+                            let Ok(mut out) = stage.process(&mut image, action, &data) else {
+                                continue;
+                            };
+                            if let Some(resize_frame) = take_ready_resize_frame(
+                                &mut stage,
+                                &mut pending_resize,
+                                &mut last_resize_at,
+                                &mut last_applied_layout,
+                            ) {
+                                out.push(ActiveStageOutput::ResponseFrame(resize_frame));
+                            }
+                            Ok(out)
                         }
                         ActiveX224Disposition::Clipboard(user_data) => {
                             if !clipboard_limit
@@ -517,18 +553,50 @@ async fn active(
             }
             _ = shared.wake_clipboard.notified(), if clipboard_id.is_some() => clipboard_outputs(&mut stage),
             _ = clipboard_clock.tick(), if clipboard_id.is_some() => clipboard_outputs(&mut stage),
+            _ = time::sleep_until(
+                last_resize_at.map_or_else(time::Instant::now, |t| t + RESIZE_DEBOUNCE)
+            ), if pending_resize.is_some() && display_control_ready(&mut stage) => {
+                match take_ready_resize_frame(
+                    &mut stage,
+                    &mut pending_resize,
+                    &mut last_resize_at,
+                    &mut last_applied_layout,
+                ) {
+                    Some(frame) => Ok(vec![ActiveStageOutput::ResponseFrame(frame)]),
+                    None => continue,
+                }
+            }
             event = next_input(shared) => {
-                let events = input.events(event, width, height);
-                let write = write_input(&mut stage, &mut image, &mut wire, channels, &events);
-                let result = tokio::select! {
-                    biased;
-                    _ = cancel.changed() => return Phase::Disconnected,
-                    result = time::timeout(WRITE_TIMEOUT, write) => result,
-                };
-                match result {
-                    Ok(Ok(())) => continue,
-                    Ok(Err(phase)) => return phase,
-                    Err(_) => return Phase::Timeout,
+                if let Input::Resize {
+                    width: req_w,
+                    height: req_h,
+                    scale: req_scale,
+                } = event
+                {
+                    pending_resize = Some((req_w, req_h, req_scale));
+                    if let Some(frame) = take_ready_resize_frame(
+                        &mut stage,
+                        &mut pending_resize,
+                        &mut last_resize_at,
+                        &mut last_applied_layout,
+                    ) {
+                        Ok(vec![ActiveStageOutput::ResponseFrame(frame)])
+                    } else {
+                        continue;
+                    }
+                } else {
+                    let events = input.events(event, width, height);
+                    let write = write_input(&mut stage, &mut image, &mut wire, channels, &events);
+                    let result = tokio::select! {
+                        biased;
+                        _ = cancel.changed() => return Phase::Disconnected,
+                        result = time::timeout(WRITE_TIMEOUT, write) => result,
+                    };
+                    match result {
+                        Ok(Ok(())) => continue,
+                        Ok(Err(phase)) => return phase,
+                        Err(_) => return Phase::Timeout,
+                    }
                 }
             }
             _ = clock.tick(), if dirty => {
@@ -570,6 +638,7 @@ async fn active(
                     activation.1.as_deref(),
                     channels,
                     clipboard_id,
+                    drdynvc_id,
                     &mut clipboard_limit,
                     &mut stage,
                     &mut image,
@@ -608,6 +677,8 @@ async fn active(
             shared.activate(width, height);
             dirty = true;
         }
+        let current_scale = last_applied_layout.map_or(100, |(_, _, s)| s);
+        last_applied_layout = Some((width, height, current_scale));
         stage.set_share_id(share_id);
         stage.set_enable_server_pointer(enable_server_pointer);
         stage.set_fastpath_processor(
@@ -629,6 +700,7 @@ enum ActiveX224Disposition<'a> {
     Ignore,
     DirectDemandActive,
     Clipboard(&'a [u8]),
+    Drdynvc,
     ProcessIo,
 }
 
@@ -657,6 +729,7 @@ fn classify_active_x224<'a>(
     frame: &'a [u8],
     io_channel_id: u16,
     clipboard_id: Option<u16>,
+    drdynvc_id: Option<u16>,
 ) -> ActiveX224Disposition<'a> {
     let Ok(mcs) = decode::<X224<McsMessage<'a>>>(frame) else {
         return ActiveX224Disposition::ProcessIo;
@@ -670,6 +743,9 @@ fn classify_active_x224<'a>(
                     std::borrow::Cow::Owned(_) => &[],
                 };
                 return ActiveX224Disposition::Clipboard(user_data);
+            }
+            if Some(ind.channel_id) == drdynvc_id {
+                return ActiveX224Disposition::Drdynvc;
             }
             if ind.channel_id != io_channel_id {
                 // Ignore packets on unjoined / auxiliary MCS channels injected by bastion proxies.
@@ -733,6 +809,71 @@ async fn decline_multitransport(
     Ok(())
 }
 
+fn display_control_ready(stage: &mut ActiveStage) -> bool {
+    stage
+        .get_dvc::<DisplayControlClient>()
+        .is_some_and(|dvc| {
+            dvc.is_open()
+                && dvc
+                    .channel_processor_downcast_ref::<DisplayControlClient>()
+                    .is_some_and(DisplayControlClient::ready)
+        })
+}
+
+fn take_ready_resize_frame(
+    stage: &mut ActiveStage,
+    pending_resize: &mut Option<(u16, u16, u16)>,
+    last_resize_at: &mut Option<time::Instant>,
+    last_applied_layout: &mut Option<(u16, u16, u16)>,
+) -> Option<Vec<u8>> {
+    let (req_w, req_h, req_scale) = (*pending_resize)?;
+    if !display_control_ready(stage) {
+        return None;
+    }
+    if last_resize_at.is_some_and(|t| t.elapsed() < RESIZE_DEBOUNCE) {
+        return None;
+    }
+    *pending_resize = None;
+    if *last_applied_layout == Some((req_w, req_h, req_scale)) {
+        return None;
+    }
+
+    let channel_id = stage.get_dvc::<DisplayControlClient>()?.channel_id()?;
+    let (adj_w, adj_h) = MonitorLayoutEntry::adjust_display_size(u32::from(req_w), u32::from(req_h));
+    let adj_h = adj_h & !1;
+    let phys_w = (adj_w * 2540 / (96 * u32::from(req_scale))).clamp(10, 10_000);
+    let phys_h = (adj_h * 2540 / (96 * u32::from(req_scale))).clamp(10, 10_000);
+    let orientation = if adj_w >= adj_h {
+        MonitorOrientation::Landscape
+    } else {
+        MonitorOrientation::Portrait
+    };
+    let device_scale = if req_scale >= 180 {
+        DeviceScaleFactor::Scale180Percent
+    } else if req_scale >= 140 {
+        DeviceScaleFactor::Scale140Percent
+    } else {
+        DeviceScaleFactor::Scale100Percent
+    };
+    let entry = MonitorLayoutEntry::new_primary(adj_w, adj_h)
+        .ok()?
+        .with_orientation(orientation)
+        .with_desktop_scale_factor(u32::from(req_scale))
+        .ok()?
+        .with_device_scale_factor(device_scale)
+        .with_physical_dimensions(phys_w, phys_h)
+        .ok()?;
+    let pdu: DisplayControlPdu = DisplayControlMonitorLayout::new(&[entry]).ok()?.into();
+    let svc_messages = encode_dvc_messages(channel_id, vec![Box::new(pdu)], ChannelFlags::empty()).ok()?;
+    let frame = stage
+        .process_svc_processor_messages(SvcProcessorMessages::<DrdynvcClient>::new(svc_messages))
+        .ok()?;
+
+    *last_resize_at = Some(time::Instant::now());
+    *last_applied_layout = Some((req_w, req_h, req_scale));
+    Some(frame)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn reactivate(
     wire: &mut Framed,
@@ -740,6 +881,7 @@ async fn reactivate(
     initial_demand_active: Option<&[u8]>,
     channels: (u16, u16),
     clipboard_id: Option<u16>,
+    drdynvc_id: Option<u16>,
     clipboard_limit: &mut Option<clipboard::ChunkLimit>,
     stage: &mut ActiveStage,
     image: &mut DecodedImage,
@@ -797,6 +939,13 @@ async fn reactivate(
                     let mut dummy_dirty = false;
                     let _ = write_outputs(wire, channels, clip_out, &mut dummy_dirty).await;
                 }
+            }
+            continue;
+        }
+        if Some(ind.channel_id) == drdynvc_id {
+            if let Ok(dvc_out) = stage.process(image, Action::X224, &frame_vec) {
+                let mut dummy_dirty = false;
+                let _ = write_outputs(wire, channels, dvc_out, &mut dummy_dirty).await;
             }
             continue;
         }
@@ -1050,6 +1199,7 @@ impl InputState {
                     )
                     .into_vec()
             }
+            Input::Resize { .. } => Vec::new(),
         }
     }
 }

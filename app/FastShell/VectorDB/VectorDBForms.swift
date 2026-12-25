@@ -48,7 +48,7 @@ struct VectorCreateCollectionSheet: View {
                                    placeholder: engine == .weaviate ? WorkbenchLocalization.string("例如 Article（首字母需大写）", locale: locale) : WorkbenchLocalization.string("例如 documents", locale: locale),
                                    autofocus: true)
                 }
-                if engine != .weaviate {
+                if engine != .weaviate && engine != .chroma && engine != .pinecone {
                     row("向量维度") { WorkbenchField(label: WorkbenchLocalization.string("维度", locale: locale), text: $dimension, placeholder: WorkbenchLocalization.string("例如 1536 / 768 / 1024", locale: locale)) }
                 }
                 row("距离度量") {
@@ -62,9 +62,9 @@ struct VectorCreateCollectionSheet: View {
                     row("向量字段") { WorkbenchField(label: WorkbenchLocalization.string("向量字段名", locale: locale), text: $vectorField, placeholder: engine == .pgvector ? "embedding" : "vector") }
                     row(nil) {
                         HStack(spacing: 14) {
-                            Toggle("自动生成主键 (AutoID)", isOn: $autoID).toggleStyle(.checkbox)
+                            WorkbenchCheckbox("自动生成主键 (AutoID)", isOn: $autoID, compact: true)
                             if engine == .milvus {
-                                Toggle("启用动态字段", isOn: $dynamicField).toggleStyle(.checkbox)
+                                WorkbenchCheckbox("启用动态字段", isOn: $dynamicField, compact: true)
                             }
                         }
                     }
@@ -104,7 +104,7 @@ struct VectorCreateCollectionSheet: View {
     private func submit() {
         error = nil
         let dim: Int
-        if engine == .weaviate {
+        if engine == .weaviate || engine == .chroma || engine == .pinecone {
             dim = 0
         } else {
             guard let parsed = Int(dimension.trimmingCharacters(in: .whitespaces)), (1...32_768).contains(parsed) else {
@@ -214,6 +214,20 @@ struct VectorInsertEntitySheet: View {
     }
 
     private static func templateJSON(for detail: VectorCollectionDetail?, engine: VectorDBEngine, randomVector: Bool = false) -> String {
+        if engine == .chroma {
+            let dim = detail?.vectorFields.first?.dimension ?? 4
+            let vecStr = randomVector
+                ? VectorInputParser.randomVector(dimension: dim)
+                : "[\(Array(repeating: "0.1", count: min(dim, 4)).joined(separator: ", "))]"
+            return "[\n  {\n    \"id\": \"doc-1\",\n    \"document\": \"sample text\",\n    \"metadata\": { \"source\": \"manual\" },\n    \"embedding\": \(vecStr)\n  }\n]"
+        }
+        if engine == .pinecone {
+            let dim = detail?.vectorFields.first?.dimension ?? 4
+            let vecStr = randomVector
+                ? VectorInputParser.randomVector(dimension: dim)
+                : "[\(Array(repeating: "0.1", count: min(dim, 4)).joined(separator: ", "))]"
+            return "[\n  {\n    \"id\": \"vec-1\",\n    \"values\": \(vecStr),\n    \"metadata\": { \"text\": \"sample\" }\n  }\n]"
+        }
         if engine == .elasticsearch {
             let firstVec = detail?.vectorFields.first
             let vecName = firstVec?.name ?? "embedding"

@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 struct KafkaRecordInspector: View {
     @Environment(\.locale) private var locale
+    @EnvironmentObject private var workspace: WorkspaceModel
 
     private func localized(_ resource: LocalizedStringResource) -> String {
         WorkbenchLocalization.string(resource, locale: locale)
@@ -13,24 +14,150 @@ struct KafkaRecordInspector: View {
     let session: KafkaWorkbenchSession
     let record: KafkaRecord
     let valuePreviewHeight: CGFloat
+    var onReplay: (() -> Void)? = nil
     @State private var keyFormat = KafkaPayload.automatic
     @State private var valueFormat = KafkaPayload.automatic
     @State private var copyNote: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            KafkaWorkbenchChrome.heading(localized("分区 \(record.id.partition) / 偏移量 \(record.id.offset)"))
-                .monospacedDigit()
+        let smartCandidate = record.decodedJSON
+            ?? record.decompressedValue
+            ?? record.value.flatMap { String(data: $0, encoding: .utf8) }
+            ?? record.key.flatMap { String(data: $0, encoding: .utf8) }
+            ?? ""
+        let smartItems = smartCandidate.isEmpty ? [] : workspace.crossPaneEntityActions(rawText: smartCandidate, sourceKind: .kafka, locale: locale)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                KafkaWorkbenchChrome.heading(localized("分区 \(record.id.partition) / 偏移量 \(record.id.offset)"))
+                    .monospacedDigit()
+                if let comp = record.compression, !comp.isEmpty {
+                    Text(verbatim: comp.uppercased())
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(PanelPalette.warning)
+                        .padding(.horizontal, 6).padding(.vertical, 1.5)
+                        .background(PanelPalette.warning.opacity(0.16), in: Capsule())
+                }
+                Spacer()
+                if let onReplay {
+                    WorkbenchAction("重发 / 转发至 Topic (DLQ Replay)", primary: true, compact: true, action: onReplay)
+                }
+                if !smartItems.isEmpty {
+                    WorkbenchMenuButton(label: localized("跨栈联动跳转…"), items: { smartItems }) {
+                        HStack(spacing: 5) {
+                            Text("跨栈联动跳转…").font(.system(size: 11, weight: .medium))
+                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(PanelPalette.accent)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 23)
+                        .background(PanelPalette.action, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(PanelPalette.muted.opacity(0.25)).allowsHitTesting(false) }
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                }
+            }
             KafkaWorkbenchChrome.hint(localized("时间：\(record.timestamp?.formatted(date: .numeric, time: .standard) ?? localized("未知"))"))
+            if let decoded = record.decodedJSON, !decoded.isEmpty {
+                decodedSchemaPayloadSection(decoded)
+            }
+            if let decomp = record.decompressedValue, !decomp.isEmpty, record.decodedJSON == nil {
+                decompressedPayloadSection(decomp, compression: record.compression ?? "GZIP")
+            }
             payload(localized("键"), bytes: record.key, format: $keyFormat, maxPreviewHeight: 142)
             payload(localized("值"), bytes: record.value, format: $valueFormat, maxPreviewHeight: valuePreviewHeight)
             if let copyNote {
                 Label(copyNote, systemImage: "info.circle").foregroundStyle(PanelPalette.accent)
             }
-            KafkaWorkbenchChrome.heading(localized("消息头"))
-            if record.headers.isEmpty { KafkaWorkbenchChrome.hint(localized("没有消息头。")) }
-            else { block(record.headers, height: 119) }
+            headersSection
             schemaInspector
+        }
+    }
+
+    @ViewBuilder
+    private func decompressedPayloadSection(_ decompressed: String, compression: String) -> some View {
+        let prettyJSON = KafkaPayloadJSON.format(Data(decompressed.utf8))
+        let display = prettyJSON ?? decompressed
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                KafkaWorkbenchChrome.heading(localized("\(compression.uppercased()) 解压后消息体"))
+                Text(verbatim: compression.uppercased())
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(PanelPalette.warning)
+                    .padding(.horizontal, 6).padding(.vertical, 1.5)
+                    .background(PanelPalette.warning.opacity(0.15), in: Capsule())
+                Spacer()
+                WorkbenchAction("复制解压内容", compact: true) {
+                    KafkaSelectablePreview.copyPlainText(display)
+                    copyNote = localized("已复制 \(compression.uppercased()) 解压后的消息体。")
+                }
+            }
+            if prettyJSON != nil {
+                jsonBlock(display, height: valuePreviewHeight)
+            } else {
+                block(display, height: valuePreviewHeight)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func decodedSchemaPayloadSection(_ decoded: String) -> some View {
+        let pretty = KafkaPayloadJSON.format(Data(decoded.utf8)) ?? decoded
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                KafkaWorkbenchChrome.heading(localized("Avro / Protobuf 反序列化 JSON"))
+                if let fmt = record.schemaFormat {
+                    Text(verbatim: fmt)
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(PanelPalette.good)
+                        .padding(.horizontal, 6).padding(.vertical, 1.5)
+                        .background(PanelPalette.good.opacity(0.15), in: Capsule())
+                }
+                if let sid = record.decodedSchemaID {
+                    KafkaWorkbenchChrome.hint("Schema #\(sid)")
+                }
+                Spacer()
+                WorkbenchAction("复制 JSON", compact: true) {
+                    KafkaSelectablePreview.copyPlainText(pretty)
+                    copyNote = localized("已复制反序列化 JSON。")
+                }
+            }
+            jsonBlock(pretty, height: valuePreviewHeight)
+        }
+    }
+
+    @ViewBuilder
+    private var headersSection: some View {
+        KafkaWorkbenchChrome.heading(localized("消息头 (\(record.headersList.count))"))
+        if !record.headersList.isEmpty {
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(Array(record.headersList.enumerated()), id: \.offset) { idx, hdr in
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(verbatim: hdr.key)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(PanelPalette.accent)
+                            .frame(width: 140, alignment: .leading)
+                            .textSelection(.enabled)
+                        Text(verbatim: hdr.isNull == true ? "null" : (hdr.valueUtf8.isEmpty ? "(empty)" : hdr.valueUtf8))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(hdr.isNull == true ? PanelPalette.muted : PanelPalette.ink)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                        WorkbenchAction("复制", compact: true) {
+                            KafkaSelectablePreview.copyPlainText(hdr.valueUtf8)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(idx.isMultiple(of: 2) ? PanelPalette.listing : PanelPalette.surface)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(PanelPalette.track) }
+        } else if record.headers.isEmpty {
+            KafkaWorkbenchChrome.hint(localized("没有消息头。"))
+        } else {
+            block(record.headers, height: 119)
         }
     }
 

@@ -7,6 +7,7 @@ import type {
   ApiCollectionModel,
   ApiFieldRow,
   ApiRequestModel,
+  ConnectionProfile,
 } from "../../types";
 import { WorkbenchCheckbox, WorkbenchDropdown } from "../WorkbenchChrome";
 import { type ApiRequestSection, resolveInheritedAuth } from "./apiModels";
@@ -345,6 +346,8 @@ export const ApiRequestSectionEditors: React.FC<{
   section: ApiRequestSection;
   request: ApiRequestModel;
   collections: ApiCollectionModel[];
+  sshProfiles?: ConnectionProfile[];
+  allProfiles?: ConnectionProfile[];
   automaticHeaders: [string, string][];
   showAutoHeaders: boolean;
   onToggleAutoHeaders: () => void;
@@ -353,10 +356,13 @@ export const ApiRequestSectionEditors: React.FC<{
   onUpdateRequest: (next: ApiRequestModel) => void;
   onOpenRequestCredential: () => void;
   onOpenOAuthModal: () => void;
+  onToast?: (msg: string) => void;
 }> = ({
   section,
   request,
   collections,
+  sshProfiles,
+  allProfiles,
   automaticHeaders,
   showAutoHeaders,
   onToggleAutoHeaders,
@@ -365,6 +371,7 @@ export const ApiRequestSectionEditors: React.FC<{
   onUpdateRequest,
   onOpenRequestCredential,
   onOpenOAuthModal,
+  onToast,
 }) => {
   const { t } = useI18n();
 
@@ -515,9 +522,12 @@ export const ApiRequestSectionEditors: React.FC<{
     <ApiRulesAndBodyEditors
       section={section}
       request={request}
+      sshProfiles={sshProfiles}
+      allProfiles={allProfiles}
       bodyFormatErr={bodyFormatErr}
       onSetBodyFormatErr={onSetBodyFormatErr}
       onUpdateRequest={onUpdateRequest}
+      onToast={onToast}
       renderFormTable={(rows, files, onChangeRows) => (
         <ApiFieldTable
           title={t("表单字段")}

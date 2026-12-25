@@ -16,7 +16,7 @@ struct SavedWorkspacesPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("工作区").font(.title3.weight(.semibold))
-            note(WorkbenchLocalization.string("保存窗口、分栏、标签顺序和最近打开的 SFTP 目录。不保存终端输出、凭据或运行中的任务。"))
+            note(WorkbenchLocalization.string("保存窗口、分屏布局比例、全模块标签顺序及最近打开的 SFTP 目录。不保存终端输出、凭据或运行中的任务。"))
             HStack(spacing: 8) {
                 WorkbenchField(label: WorkbenchLocalization.string("工作区名称"), text: $name, placeholder: WorkbenchLocalization.string("例如：生产环境"))
                 WorkbenchAction("保存当前布局") { save() }.disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -44,11 +44,15 @@ struct SavedWorkspacesPanel: View {
             .background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
             .interactiveDismissDisabled(busy)
             .task { await reload() }
-            .alert("删除工作区？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
-                Button("删除", role: .destructive) { delete(item) }
-                Button("取消", role: .cancel) {}
-            } message: { item in
-                Text("仅移除「\(item.name)」的保存布局，不关闭任何终端。")
+            .workbenchConfirm(
+                item: $deleting,
+                title: { _ in WorkbenchLocalization.string("删除工作区？") },
+                message: { item in WorkbenchLocalization.string("仅移除「\(item.name)」的保存布局，不关闭任何终端。") },
+                confirmTitle: { _ in WorkbenchLocalization.string("删除") },
+                cancelTitle: WorkbenchLocalization.string("取消"),
+                destructive: true
+            ) { item in
+                delete(item)
             }
     }
 
@@ -56,9 +60,11 @@ struct SavedWorkspacesPanel: View {
         let tabCount = item.windows.reduce(0) { $0 + $1.entries.count }
         let isSelected = selected == item.id
         let hasGrid = item.windows.contains { $0.grid != nil }
+        let hasVertical = item.windows.contains { $0.vertical == true }
+        let icon = hasGrid ? "rectangle.split.2x2" : (hasVertical ? "rectangle.split.1x2" : "rectangle.split.2x1")
         return Button { selected = item.id } label: {
             HStack(spacing: 8) {
-                Image(systemName: hasGrid ? "rectangle.split.2x2" : "rectangle.split.2x1").foregroundStyle(PanelPalette.accent)
+                Image(systemName: icon).foregroundStyle(PanelPalette.accent)
                 Text(verbatim: item.name).lineLimit(1)
                 Spacer(minLength: 8)
                 note(WorkbenchLocalization.string("\(item.windows.count) 窗口 · \(tabCount) 标签"))
@@ -98,7 +104,11 @@ struct SavedWorkspacesPanel: View {
         message = nil
         Task {
             defer { busy = false }
-            do { try await store.deleteWorkspace(item.id); await reload() }
+            do {
+                try await store.deleteWorkspace(item.id)
+                ConnectionMetadataStore.shared.recordTombstone(kind: "workspace", id: item.id.uuidString)
+                await reload()
+            }
             catch { message = WorkbenchLocalization.string("未能删除工作区。") }
         }
     }

@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, Braces, Maximize2 } from "lucide-react";
+import { AlertCircle, Braces, Clock, Maximize2 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
@@ -61,6 +61,9 @@ export const DatabaseCellEditorPopover: React.FC<
   const [formatErr, setFormatErr] = useState<string | null>(null);
 
   const isJsonLike = looksLikeJsonColumnOrValue(colInfo, inlineEdit.val);
+  const isDateLike = Boolean(
+    colInfo && /date|time|timestamp/i.test(colInfo.dataType)
+  );
 
   useLayoutEffect(() => {
     if (!inlineEdit.expanded) {
@@ -419,6 +422,27 @@ export const DatabaseCellEditorPopover: React.FC<
                 >
                   {inlineEdit.isNull ? t("输入文本") : t("db.setNull")}
                 </button>
+                {isDateLike && (
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    disabled={Boolean(inlineEdit.saving)}
+                    onClick={() => {
+                      const nowStr = new Date()
+                        .toISOString()
+                        .replace("T", " ")
+                        .slice(0, 19);
+                      setInlineEdit((prev) =>
+                        prev
+                          ? { ...prev, isNull: false, val: nowStr, error: null }
+                          : prev
+                      );
+                    }}
+                  >
+                    <Clock size={11} />
+                    <span>{t("db.setNowBtn")}</span>
+                  </button>
+                )}
                 {isJsonLike && !inlineEdit.isNull && (
                   <button
                     type="button"

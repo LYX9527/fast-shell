@@ -18,7 +18,21 @@ struct VNCWorkbench: View {
                 Text(verbatim: session.endpoint)
                     .font(.system(.caption, design: .monospaced)).foregroundStyle(PanelPalette.muted)
                     .lineLimit(1).truncationMode(.middle).help(session.endpoint)
+                Text("ZRLE")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(PanelPalette.accent)
+                    .padding(.horizontal, 5).padding(.vertical, 1.5)
+                    .background(PanelPalette.selected, in: RoundedRectangle(cornerRadius: 4))
                 Spacer(minLength: 0)
+                WorkbenchCheckbox("剪贴板同步", isOn: Binding(
+                    get: { session.clipboardSyncEnabled },
+                    set: { session.clipboardSyncEnabled = $0 }
+                ), compact: true)
+                if case .connected = session.phase, session.clipboardSyncEnabled {
+                    WorkbenchAction("发送剪贴板", compact: true) {
+                        session.sendLocalClipboard()
+                    }
+                }
                 switch session.phase {
                 case .idle:
                     WorkbenchAction("连接", primary: true, compact: true) { session.connect() }

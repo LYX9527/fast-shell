@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum AIProvider: String, CaseIterable, Codable, Sendable {
@@ -11,7 +12,7 @@ enum AIProvider: String, CaseIterable, Codable, Sendable {
 
     var icon: String { "AIProvider-" + rawValue }
 
-    static let anthropicAPIVersion = "2026-10-21"
+    static let anthropicAPIVersion = "2023-06-01"
 
     var standardName: String? {
         switch self {
@@ -84,6 +85,39 @@ enum AIEndpoint {
         !input.isEmpty && input.utf8.count <= 8192 && input.utf8.allSatisfy { (33...126).contains($0) }
     }
 
+    static func allowsPlainHTTP(host: String) -> Bool {
+        var bare = host.lowercased()
+        if bare.hasPrefix("[") && bare.hasSuffix("]") {
+            bare = String(bare.dropFirst().dropLast())
+        }
+        if bare.hasSuffix(".") {
+            bare.removeLast()
+        }
+        guard !bare.isEmpty else { return false }
+        if bare == "::1" || bare == "localhost" { return true }
+        if bare.hasSuffix(".local"), bare.count > 6 {
+            let prefix = bare.dropLast(6)
+            let labels = prefix.split(separator: ".", omittingEmptySubsequences: false)
+            if !labels.isEmpty && labels.allSatisfy({ label in
+                (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
+                    && label.utf8.allSatisfy { (48...57).contains($0) || (97...122).contains($0) || $0 == 45 }
+            }) {
+                return true
+            }
+        }
+        var addr4 = in_addr()
+        if bare.utf8.allSatisfy({ (48...57).contains($0) || $0 == 46 }),
+           bare.withCString({ inet_pton(AF_INET, $0, &addr4) }) == 1 {
+            let ip = UInt32(bigEndian: addr4.s_addr)
+            // Loopback 127.0.0.0/8 and RFC1918 private LAN ranges (10/8, 172.16/12, 192.168/16).
+            if (ip & 0xFF00_0000) == 0x7F00_0000 { return true }
+            if (ip & 0xFF00_0000) == 0x0A00_0000 { return true }
+            if (ip & 0xFFF0_0000) == 0xAC10_0000 { return true }
+            if (ip & 0xFFFF_0000) == 0xC0A8_0000 { return true }
+        }
+        return false
+    }
+
     static func validated(_ input: String) -> URL? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= 2048, isSafeLabel(text, max: 2048),
@@ -91,7 +125,7 @@ enum AIEndpoint {
               let host = parts.host?.lowercased(), !host.isEmpty,
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
               parts.port.map({ (1...65535).contains($0) }) ?? true,
-              scheme == "https" || (scheme == "http" && (host == "127.0.0.1" || host == "[::1]" || host == "::1")),
+              scheme == "https" || (scheme == "http" && allowsPlainHTTP(host: host)),
               parts.percentEncodedPath.utf8.allSatisfy({ byte in
                   switch byte { case 45...47, 48...57, 65...90, 95, 97...122, 126: true; default: false }
               }),

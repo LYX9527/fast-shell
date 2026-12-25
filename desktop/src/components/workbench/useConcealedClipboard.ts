@@ -4,13 +4,41 @@ import { Backend, isTauriRuntime } from "../../api";
 
 const CONCEALED_CLIPBOARD_CLEAR_MS = 45_000;
 
-async function writeClipboardSafe(value: string): Promise<void> {
+async function writeConcealedSecretSafe(value: string): Promise<void> {
   if (isTauriRuntime()) {
-    await writeText(value);
-    return;
+    try {
+      await Backend.copyConcealedSecret(value);
+      return;
+    } catch {
+      try {
+        await writeText(value);
+        return;
+      } catch {
+        // fall through to navigator.clipboard
+      }
+    }
   }
   if (typeof navigator !== "undefined" && navigator.clipboard) {
     await navigator.clipboard.writeText(value);
+  }
+}
+
+async function clearClipboardSafe(): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await Backend.copyConcealedSecret("");
+      return;
+    } catch {
+      try {
+        await writeText("");
+        return;
+      } catch {
+        // fall through
+      }
+    }
+  }
+  if (typeof navigator !== "undefined" && navigator.clipboard) {
+    await navigator.clipboard.writeText("");
   }
 }
 
@@ -60,7 +88,7 @@ export function useConcealedClipboard(params: {
     async (secret: string, toastMessage?: string) => {
       if (!secret) return;
       clearScheduledTimer();
-      await writeClipboardSafe(secret);
+      await writeConcealedSecretSafe(secret);
       lastSecretRef.current = secret;
 
       timerRef.current = setTimeout(() => {
@@ -69,7 +97,7 @@ export function useConcealedClipboard(params: {
         if (!expected) return;
         void readClipboardSafe().then((current) => {
           if (current === expected) {
-            void writeClipboardSafe("");
+            void clearClipboardSafe();
           }
           if (lastSecretRef.current === expected) {
             lastSecretRef.current = null;

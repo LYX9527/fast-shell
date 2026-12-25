@@ -1,6 +1,15 @@
 import AppKit
 import SwiftUI
 
+/// Detects Swift structured concurrency `CancellationError` or cancelled URL/task errors so
+/// switching tabs or closing sheets while a request is in flight never surfaces as a user-facing error.
+nonisolated func isWorkbenchCancellation(_ error: Error) -> Bool {
+    if error is CancellationError || Task.isCancelled { return true }
+    if let urlErr = error as? URLError, urlErr.code == .cancelled { return true }
+    let ns = error as NSError
+    return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+}
+
 struct WorkbenchButton: ButtonStyle {
     var ink: Color
     var fill: Color = .clear
@@ -141,26 +150,30 @@ struct WorkbenchControlChrome: ViewModifier {
 
 struct WorkbenchAction: View {
     private let title: WorkbenchDisplayText
+    let systemImage: String?
     let primary: Bool
+    let destructive: Bool
     let compact: Bool
     let shortcut: KeyboardShortcut?
     let action: @MainActor () -> Void
     @FocusState private var focused: Bool
 
-    init(_ title: LocalizedStringResource, primary: Bool = false, compact: Bool = false,
+    init(_ title: LocalizedStringResource, systemImage: String? = nil, primary: Bool = false, destructive: Bool = false, compact: Bool = false,
          shortcut: KeyboardShortcut? = nil, action: @escaping @MainActor () -> Void) {
-        self.init(.resource(title), primary: primary, compact: compact, shortcut: shortcut, action: action)
+        self.init(.resource(title), systemImage: systemImage, primary: primary, destructive: destructive, compact: compact, shortcut: shortcut, action: action)
     }
 
-    init(verbatim title: String, primary: Bool = false, compact: Bool = false,
+    init(verbatim title: String, systemImage: String? = nil, primary: Bool = false, destructive: Bool = false, compact: Bool = false,
          shortcut: KeyboardShortcut? = nil, action: @escaping @MainActor () -> Void) {
-        self.init(.verbatim(title), primary: primary, compact: compact, shortcut: shortcut, action: action)
+        self.init(.verbatim(title), systemImage: systemImage, primary: primary, destructive: destructive, compact: compact, shortcut: shortcut, action: action)
     }
 
-    private init(_ title: WorkbenchDisplayText, primary: Bool, compact: Bool,
+    private init(_ title: WorkbenchDisplayText, systemImage: String?, primary: Bool, destructive: Bool, compact: Bool,
                  shortcut: KeyboardShortcut?, action: @escaping @MainActor () -> Void) {
         self.title = title
+        self.systemImage = systemImage
         self.primary = primary
+        self.destructive = destructive
         self.compact = compact
         self.shortcut = shortcut
         self.action = action
@@ -168,11 +181,19 @@ struct WorkbenchAction: View {
 
     var body: some View {
         Button(action: action) {
-            title.text.font(.system(size: compact ? 11 : 12, weight: primary ? .semibold : .medium))
-                .padding(.horizontal, compact ? 8 : 12)
-                .frame(minWidth: compact ? 0 : 58, minHeight: compact ? 23 : 28)
+            HStack(spacing: 5) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: compact ? 10 : 11, weight: (primary || destructive) ? .semibold : .medium))
+                        .accessibilityHidden(true)
+                }
+                title.text.font(.system(size: compact ? 11 : 12, weight: (primary || destructive) ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, compact ? 8 : 12)
+            .frame(minWidth: compact ? 0 : 58, minHeight: compact ? 23 : 28)
         }
-        .buttonStyle(WorkbenchActionStyle(primary: primary, focused: focused))
+        .buttonStyle(WorkbenchActionStyle(primary: primary, destructive: destructive, focused: focused))
         .focused($focused).focusEffectDisabled()
         .keyboardShortcut(shortcut)
     }
@@ -180,23 +201,114 @@ struct WorkbenchAction: View {
 
 private struct WorkbenchActionStyle: ButtonStyle {
     let primary: Bool
+    let destructive: Bool
     let focused: Bool
     @Environment(\.isEnabled) private var enabled
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 5)
-        let fill = primary ? PanelPalette.primaryAction : PanelPalette.action
-        let highlight = primary ? PanelPalette.primaryActionHover : PanelPalette.actionHover
-        let border = primary ? PanelPalette.accent.opacity(0.6) : PanelPalette.muted.opacity(0.25)
+        let fill: Color = destructive
+            ? PanelPalette.error.opacity(0.16)
+            : (primary ? PanelPalette.primaryAction : PanelPalette.action)
+        let highlight: Color = destructive
+            ? PanelPalette.error.opacity(0.26)
+            : (primary ? PanelPalette.primaryActionHover : PanelPalette.actionHover)
+        let border: Color = destructive
+            ? PanelPalette.error.opacity(0.55)
+            : (primary ? PanelPalette.accent.opacity(0.6) : PanelPalette.muted.opacity(0.25))
         configuration.label
-            .foregroundStyle(PanelPalette.ink)
+            .foregroundStyle(destructive ? PanelPalette.error : PanelPalette.ink)
             .background(enabled && hovering ? highlight : fill, in: shape)
             .overlay { shape.fill(.black.opacity(configuration.isPressed ? 0.18 : 0)).allowsHitTesting(false) }
             .overlay { shape.strokeBorder(focused && enabled ? PanelPalette.accent : border).allowsHitTesting(false) }
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : 0.52)
             .onHover { hovering = $0 }
+    }
+}
+
+/// Custom system-themed segmented tab bar replacing macOS native blue `.pickerStyle(.segmented)`.
+struct WorkbenchSegmentedTabs<Value: Hashable>: View {
+    @Binding var selection: Value
+    let items: [(Value, String)]
+    var expand: Bool = true
+    @Environment(\.isEnabled) private var enabled
+
+    init(selection: Binding<Value>, items: [(Value, String)], expand: Bool = true) {
+        self._selection = selection
+        self.items = items
+        self.expand = expand
+    }
+
+    init(selection: Binding<Value>, items: [Value], expand: Bool = true, label: (Value) -> String) {
+        self._selection = selection
+        self.items = items.map { ($0, label($0)) }
+        self.expand = expand
+    }
+
+    init(selection: Binding<Value>, options: [Value], expand: Bool = true, label: (Value) -> String) {
+        self._selection = selection
+        self.items = options.map { ($0, label($0)) }
+        self.expand = expand
+    }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                Segment(
+                    title: item.1,
+                    selected: selection == item.0,
+                    expand: expand,
+                    enabled: enabled
+                ) {
+                    selection = item.0
+                }
+            }
+        }
+        .padding(2.5)
+        .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 6))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(PanelPalette.track)
+                .allowsHitTesting(false)
+        }
+        .opacity(enabled ? 1 : 0.55)
+    }
+
+    private struct Segment: View {
+        let title: String
+        let selected: Bool
+        let expand: Bool
+        let enabled: Bool
+        let action: () -> Void
+        @State private var hovering = false
+
+        var body: some View {
+            Button(action: action) {
+                Text(verbatim: title)
+                    .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: expand ? .infinity : nil, minHeight: 22)
+                    .foregroundStyle(selected ? PanelPalette.ink : (hovering && enabled ? PanelPalette.ink : PanelPalette.muted))
+                    .background(
+                        selected ? PanelPalette.primaryAction : (hovering && enabled ? PanelPalette.hover : .clear),
+                        in: RoundedRectangle(cornerRadius: 4.5)
+                    )
+                    .overlay {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 4.5)
+                                .strokeBorder(PanelPalette.accent.opacity(0.6))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
     }
 }
 
@@ -211,5 +323,156 @@ struct WorkbenchFormActions<Actions: View>: View {
                 actions()
             }
         }
+    }
+}
+
+/// Custom system-themed animated purple-copper pill switch replacing `.toggleStyle(.switch)`.
+struct WorkbenchSwitch: View {
+    private let title: WorkbenchDisplayText?
+    @Binding var isOn: Bool
+    var compact: Bool = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    init(_ title: LocalizedStringResource, isOn: Binding<Bool>, compact: Bool = false) {
+        self.title = .resource(title)
+        self._isOn = isOn
+        self.compact = compact
+    }
+
+    init(verbatim title: String, isOn: Binding<Bool>, compact: Bool = false) {
+        self.title = .verbatim(title)
+        self._isOn = isOn
+        self.compact = compact
+    }
+
+    init(isOn: Binding<Bool>, compact: Bool = false) {
+        self.title = nil
+        self._isOn = isOn
+        self.compact = compact
+    }
+
+    var body: some View {
+        let trackWidth: CGFloat = compact ? 28 : 34
+        let trackHeight: CGFloat = compact ? 16 : 19
+        let knobSize: CGFloat = compact ? 12 : 14.5
+        let travel = (trackWidth - knobSize) / 2 - 2
+
+        Button {
+            withAnimation(WorkbenchMotion.inlineChange(reduceMotion: reduceMotion)) {
+                isOn.toggle()
+            }
+        } label: {
+            HStack(spacing: 7) {
+                ZStack {
+                    Capsule()
+                        .fill(
+                            isOn
+                                ? LinearGradient(
+                                    colors: [PanelPalette.accent, PanelPalette.copper],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                                : LinearGradient(
+                                    colors: [hovering && enabled ? PanelPalette.hover : PanelPalette.listing],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                        )
+                        .frame(width: trackWidth, height: trackHeight)
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(isOn ? PanelPalette.copper.opacity(0.65) : PanelPalette.edge.opacity(0.6), lineWidth: 1)
+                        }
+                    Circle()
+                        .fill(Color.white)
+                        .shadow(color: .black.opacity(0.22), radius: 1.2, y: 0.6)
+                        .frame(width: knobSize, height: knobSize)
+                        .offset(x: isOn ? travel : -travel)
+                }
+                if let title {
+                    title.text
+                        .font(.system(size: compact ? 11 : 12, weight: .medium))
+                        .foregroundStyle(PanelPalette.ink)
+                        .lineLimit(2)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.52)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(isOn ? Text("已开启") : Text("已关闭"))
+    }
+}
+
+/// Custom rounded-square checkmark control replacing native `.toggleStyle(.checkbox)`.
+struct WorkbenchCheckbox: View {
+    private let title: WorkbenchDisplayText?
+    @Binding var isOn: Bool
+    var compact: Bool = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    init(_ title: LocalizedStringResource, isOn: Binding<Bool>, compact: Bool = false) {
+        self.title = .resource(title)
+        self._isOn = isOn
+        self.compact = compact
+    }
+
+    init(verbatim title: String, isOn: Binding<Bool>, compact: Bool = false) {
+        self.title = .verbatim(title)
+        self._isOn = isOn
+        self.compact = compact
+    }
+
+    init(isOn: Binding<Bool>, compact: Bool = false) {
+        self.title = nil
+        self._isOn = isOn
+        self.compact = compact
+    }
+
+    var body: some View {
+        let boxSize: CGFloat = compact ? 14 : 15.5
+        Button {
+            withAnimation(WorkbenchMotion.inlineChange(reduceMotion: reduceMotion)) {
+                isOn.toggle()
+            }
+        } label: {
+            HStack(spacing: title == nil ? 0 : 7) {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(isOn ? PanelPalette.accent : (hovering && enabled ? PanelPalette.hover : PanelPalette.field))
+                    .frame(width: boxSize, height: boxSize)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 4)
+                            .strokeBorder(
+                                isOn ? PanelPalette.accent : (hovering && enabled ? PanelPalette.accent.opacity(0.75) : PanelPalette.edge),
+                                lineWidth: 1.1
+                            )
+                    }
+                    .overlay {
+                        if isOn {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: compact ? 8.5 : 9.5, weight: .bold))
+                                .foregroundStyle(Color.white)
+                        }
+                    }
+                if let title {
+                    title.text
+                        .font(.system(size: compact ? 11 : 12))
+                        .foregroundStyle(PanelPalette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.5)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityValue(isOn ? Text("已勾选") : Text("未勾选"))
     }
 }

@@ -4,6 +4,8 @@ export const VDB_ENGINE_TITLES: Record<string, string> = {
   weaviate: "Weaviate",
   pgvector: "pgvector",
   elasticsearch: "Elasticsearch",
+  chroma: "Chroma",
+  pinecone: "Pinecone",
 };
 
 export const VDB_METRIC_CHOICES: Record<
@@ -34,6 +36,16 @@ export const VDB_METRIC_CHOICES: Record<
     { value: "cosine", label: "cosine" },
     { value: "l2-squared", label: "l2-squared" },
     { value: "dot", label: "dot" },
+  ],
+  chroma: [
+    { value: "cosine", label: "cosine" },
+    { value: "l2", label: "l2" },
+    { value: "ip", label: "ip" },
+  ],
+  pinecone: [
+    { value: "cosine", label: "cosine" },
+    { value: "euclidean", label: "euclidean" },
+    { value: "dotproduct", label: "dotproduct" },
   ],
 };
 
@@ -125,6 +137,12 @@ export function buildVectorTemplateJson(
   }
   if (engineKey === "weaviate") {
     return `{\n  "properties": {\n    "text": "sample"\n  },\n  "vector": ${vecStr}\n}`;
+  }
+  if (engineKey === "chroma") {
+    return `[\n  {\n    "id": "doc-1",\n    "embedding": ${vecStr},\n    "document": "sample",\n    "metadata": {\n      "source": "fastshell"\n    }\n  }\n]`;
+  }
+  if (engineKey === "pinecone") {
+    return `[\n  {\n    "id": "vec-1",\n    "values": ${vecStr},\n    "metadata": {\n      "text": "sample"\n    }\n  }\n]`;
   }
   const vf = vectorField || "vector";
   return `[\n  {\n    "${vf}": ${vecStr},\n    "text": "sample"\n  }\n]`;
@@ -339,6 +357,38 @@ export function parseDescribePayload(
         type: Array.isArray(po.dataType) ? po.dataType.join(" | ") : "text",
       });
     }
+  } else if (engineKey === "chroma") {
+    primaryField = "id";
+    vectorField = "embedding";
+    if (typeof raw.dimension === "number") dimension = raw.dimension;
+    if (typeof raw.count === "number") count = raw.count;
+    const meta = (raw.metadata as Record<string, unknown>) || {};
+    distance = String(meta["hnsw:space"] || raw.distance || "cosine");
+    fields.push(
+      { name: "id", type: "string", pk: true },
+      { name: "embedding", type: "FloatVector", dimension },
+      { name: "document", type: "string" },
+      { name: "metadata", type: "json" }
+    );
+    indexes.push({ field: "embedding", indexType: "HNSW", metricType: distance });
+  } else if (engineKey === "pinecone") {
+    primaryField = "id";
+    vectorField = "values";
+    if (typeof raw.dimension === "number") dimension = raw.dimension;
+    if (typeof raw.totalVectorCount === "number") count = raw.totalVectorCount;
+    else if (typeof raw.count === "number") count = raw.count;
+    distance = String(raw.metric || raw.distance || "cosine");
+    status = String(raw.status || "Ready");
+    fields.push(
+      { name: "id", type: "string", pk: true },
+      { name: "values", type: "FloatVector", dimension },
+      { name: "metadata", type: "json" }
+    );
+    indexes.push({
+      field: "values",
+      indexType: "Serverless/Pod",
+      metricType: distance,
+    });
   }
 
   return {
@@ -432,6 +482,38 @@ export function buildExecutedRequestPreview(
     }
     return JSON.stringify(
       { endpoint: `GET /v1/objects?class=${colName}&limit=${limit}` },
+      null,
+      2
+    );
+  }
+  if (engineKey === "chroma") {
+    return JSON.stringify(
+      {
+        endpoint:
+          vec.length > 0
+            ? `POST /api/v1/collections/${colName}/query`
+            : `POST /api/v1/collections/${colName}/get`,
+        body:
+          vec.length > 0
+            ? { query_embeddings: [vec], n_results: limit, where: parsedFilter }
+            : { limit, where: parsedFilter },
+      },
+      null,
+      2
+    );
+  }
+  if (engineKey === "pinecone") {
+    return JSON.stringify(
+      {
+        endpoint: "POST /query",
+        body: {
+          namespace: colName === "default" ? "" : colName,
+          vector: vec,
+          topK: limit,
+          includeMetadata: true,
+          ...(parsedFilter ? { filter: parsedFilter } : {}),
+        },
+      },
       null,
       2
     );

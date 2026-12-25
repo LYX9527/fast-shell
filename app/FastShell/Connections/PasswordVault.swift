@@ -56,6 +56,14 @@ struct PrivateKeyCredential: Sendable {
               let bytes = try? file.read(upToCount: maximumBytes + 1), bytes.count == Int(info.st_size) else {
             throw ProfileValidation(message: WorkbenchLocalization.string("请选择可读取的私钥文件（不超过 64 KiB，不支持符号链接）。"))
         }
+        if PuTTYPPKDecoder.isPPK(bytes) {
+            do {
+                let pem = try PuTTYPPKDecoder.convertToOpenSSHPEM(bytes, passphrase: passphrase)
+                return Self(key: pem, passphrase: Data())
+            } catch {
+                throw ProfileValidation(message: error.localizedDescription)
+            }
+        }
         return Self(key: bytes, passphrase: secret)
     }
 }

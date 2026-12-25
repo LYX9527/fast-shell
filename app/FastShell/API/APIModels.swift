@@ -164,6 +164,36 @@ struct APIField: Codable, Identifiable, Equatable, Sendable {
     var isCredentialHeader: Bool? = nil
 
     var isEmpty: Bool { key.isEmpty && value.isEmpty && filePath == nil }
+
+    init(id: UUID = UUID(), enabled: Bool = true, key: String = "", value: String = "",
+         secret: Bool = false, filePath: String? = nil, note: String? = nil,
+         suppressesHeader: Bool? = nil, usesLiteralHeaderValue: Bool? = nil,
+         isCredentialHeader: Bool? = nil) {
+        self.id = id
+        self.enabled = enabled
+        self.key = key
+        self.value = value
+        self.secret = secret
+        self.filePath = filePath
+        self.note = note
+        self.suppressesHeader = suppressesHeader
+        self.usesLiteralHeaderValue = usesLiteralHeaderValue
+        self.isCredentialHeader = isCredentialHeader
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        key = try c.decodeIfPresent(String.self, forKey: .key) ?? ""
+        value = try c.decodeIfPresent(String.self, forKey: .value) ?? ""
+        secret = try c.decodeIfPresent(Bool.self, forKey: .secret) ?? false
+        filePath = try c.decodeIfPresent(String.self, forKey: .filePath)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        suppressesHeader = try c.decodeIfPresent(Bool.self, forKey: .suppressesHeader)
+        usesLiteralHeaderValue = try c.decodeIfPresent(Bool.self, forKey: .usesLiteralHeaderValue)
+        isCredentialHeader = try c.decodeIfPresent(Bool.self, forKey: .isCredentialHeader)
+    }
 }
 
 enum APIAuthKind: String, CaseIterable, Codable, Sendable {
@@ -178,6 +208,24 @@ struct APIAuth: Codable, Equatable, Sendable {
     var key = ""
     var inQuery = false
     var secretID: UUID? = nil
+
+    init(kind: APIAuthKind = .none, username: String = "", key: String = "",
+         inQuery: Bool = false, secretID: UUID? = nil) {
+        self.kind = kind
+        self.username = username
+        self.key = key
+        self.inQuery = inQuery
+        self.secretID = secretID
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(APIAuthKind.self, forKey: .kind) ?? .none
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        key = try c.decodeIfPresent(String.self, forKey: .key) ?? ""
+        inQuery = try c.decodeIfPresent(Bool.self, forKey: .inQuery) ?? false
+        secretID = try c.decodeIfPresent(UUID.self, forKey: .secretID)
+    }
 }
 
 enum APIBodyKind: String, CaseIterable, Codable, Sendable {
@@ -203,9 +251,98 @@ struct APIRequest: Codable, Identifiable, Equatable, Sendable {
     var graphQLVariables = "{}"
     var assertions: [APIAssertion] = []
     var extractions: [APIExtraction] = []
+    var crossStackAssertions: [APICrossStackAssertion] = []
     var environmentID: UUID? = nil
+    var sshProfileID: UUID? = nil
+    var k8sTunnel: K8sTunnelTarget? = nil
+    var preRequestAuth: APIPreRequestAuthConfig? = nil
+    var grpcConfig: GRPCRequestConfig? = nil
+    var protocolModeRaw: String? = nil
+    var insecureSkipTLSVerify: Bool = false
+    var customCAPEM: String? = nil
     /// Non-nil for Postman imports. Declared API key names are redaction hints, not active authentication.
     var postmanCredentialKeys: Set<String>? = nil
+
+    init(id: UUID = UUID(),
+         name: String = WorkbenchLocalization.string("未命名请求"),
+         method: String = "GET",
+         url: String = "",
+         query: [APIField] = [],
+         headers: [APIField] = [],
+         auth: APIAuth = .init(kind: .inherit),
+         bodyKind: APIBodyKind = .none,
+         body: String = "",
+         form: [APIField] = [],
+         timeout: Double = 30,
+         followsRedirects: Bool = false,
+         graphQLVariables: String = "{}",
+         assertions: [APIAssertion] = [],
+         extractions: [APIExtraction] = [],
+         crossStackAssertions: [APICrossStackAssertion] = [],
+         environmentID: UUID? = nil,
+         sshProfileID: UUID? = nil,
+         k8sTunnel: K8sTunnelTarget? = nil,
+         preRequestAuth: APIPreRequestAuthConfig? = nil,
+         grpcConfig: GRPCRequestConfig? = nil,
+         protocolModeRaw: String? = nil,
+         insecureSkipTLSVerify: Bool = false,
+         customCAPEM: String? = nil,
+         postmanCredentialKeys: Set<String>? = nil) {
+        self.id = id
+        self.name = name
+        self.method = method
+        self.url = url
+        self.query = query
+        self.headers = headers
+        self.auth = auth
+        self.bodyKind = bodyKind
+        self.body = body
+        self.form = form
+        self.timeout = timeout
+        self.followsRedirects = followsRedirects
+        self.graphQLVariables = graphQLVariables
+        self.assertions = assertions
+        self.extractions = extractions
+        self.crossStackAssertions = crossStackAssertions
+        self.environmentID = environmentID
+        self.sshProfileID = sshProfileID
+        self.k8sTunnel = k8sTunnel
+        self.preRequestAuth = preRequestAuth
+        self.grpcConfig = grpcConfig
+        self.protocolModeRaw = protocolModeRaw
+        self.insecureSkipTLSVerify = insecureSkipTLSVerify
+        self.customCAPEM = customCAPEM
+        self.postmanCredentialKeys = postmanCredentialKeys
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? WorkbenchLocalization.string("未命名请求")
+        method = try c.decodeIfPresent(String.self, forKey: .method) ?? "GET"
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        query = try c.decodeIfPresent([APIField].self, forKey: .query) ?? []
+        headers = try c.decodeIfPresent([APIField].self, forKey: .headers) ?? []
+        auth = try c.decodeIfPresent(APIAuth.self, forKey: .auth) ?? .init(kind: .inherit)
+        bodyKind = try c.decodeIfPresent(APIBodyKind.self, forKey: .bodyKind) ?? .none
+        body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        form = try c.decodeIfPresent([APIField].self, forKey: .form) ?? []
+        timeout = try c.decodeIfPresent(Double.self, forKey: .timeout) ?? 30
+        followsRedirects = try c.decodeIfPresent(Bool.self, forKey: .followsRedirects) ?? false
+        graphQLVariables = try c.decodeIfPresent(String.self, forKey: .graphQLVariables) ?? "{}"
+        assertions = try c.decodeIfPresent([APIAssertion].self, forKey: .assertions) ?? []
+        extractions = try c.decodeIfPresent([APIExtraction].self, forKey: .extractions) ?? []
+        crossStackAssertions = try c.decodeIfPresent([APICrossStackAssertion].self, forKey: .crossStackAssertions) ?? []
+        environmentID = try c.decodeIfPresent(UUID.self, forKey: .environmentID)
+        sshProfileID = try c.decodeIfPresent(UUID.self, forKey: .sshProfileID)
+        k8sTunnel = try c.decodeIfPresent(K8sTunnelTarget.self, forKey: .k8sTunnel)
+        preRequestAuth = try c.decodeIfPresent(APIPreRequestAuthConfig.self, forKey: .preRequestAuth)
+        grpcConfig = try c.decodeIfPresent(GRPCRequestConfig.self, forKey: .grpcConfig)
+        protocolModeRaw = try c.decodeIfPresent(String.self, forKey: .protocolModeRaw)
+        insecureSkipTLSVerify = try c.decodeIfPresent(Bool.self, forKey: .insecureSkipTLSVerify) ?? false
+        customCAPEM = try c.decodeIfPresent(String.self, forKey: .customCAPEM)
+        postmanCredentialKeys = try c.decodeIfPresent(Set<String>.self, forKey: .postmanCredentialKeys)
+    }
 
     func asHTTP() throws -> Self {
         guard bodyKind == .graphQL else { return self }
@@ -227,6 +364,24 @@ struct APICollection: Codable, Identifiable, Equatable, Sendable {
     var requests: [APIRequest] = []
     var folders: [APICollection] = []
     var auth: APIAuth = .init()
+
+    init(id: UUID = UUID(), name: String, requests: [APIRequest] = [],
+         folders: [APICollection] = [], auth: APIAuth = .init()) {
+        self.id = id
+        self.name = name
+        self.requests = requests
+        self.folders = folders
+        self.auth = auth
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        requests = try c.decodeIfPresent([APIRequest].self, forKey: .requests) ?? []
+        folders = try c.decodeIfPresent([APICollection].self, forKey: .folders) ?? []
+        auth = try c.decodeIfPresent(APIAuth.self, forKey: .auth) ?? .init()
+    }
 
     func flattened(inherited: APIAuth = .init()) -> [(APIRequest, APIAuth)] {
         let effective = auth.kind == .inherit ? inherited : auth
@@ -290,6 +445,26 @@ struct APIEnvironment: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
     var name: String
     var variables: [APIField] = []
+    var sshProfileID: UUID? = nil
+    var environmentTier: EnvironmentTier? = nil
+
+    init(id: UUID = UUID(), name: String, variables: [APIField] = [],
+         sshProfileID: UUID? = nil, environmentTier: EnvironmentTier? = nil) {
+        self.id = id
+        self.name = name
+        self.variables = variables
+        self.sshProfileID = sshProfileID
+        self.environmentTier = environmentTier
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        variables = try c.decodeIfPresent([APIField].self, forKey: .variables) ?? []
+        sshProfileID = try c.decodeIfPresent(UUID.self, forKey: .sshProfileID)
+        environmentTier = try c.decodeIfPresent(EnvironmentTier.self, forKey: .environmentTier)
+    }
 
     func resolved() throws -> [String: String] {
         var result: [String: String] = [:]
@@ -343,6 +518,20 @@ private struct APIArchive: Codable {
         .init(name: WorkbenchLocalization.string("生产")),
     ]
     var history: [APIHistoryEntry] = []
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        collections = try c.decodeIfPresent([APICollection].self, forKey: .collections) ?? [.init(name: WorkbenchLocalization.string("我的请求"))]
+        environments = try c.decodeIfPresent([APIEnvironment].self, forKey: .environments) ?? [
+            .init(name: WorkbenchLocalization.string("开发")),
+            .init(name: WorkbenchLocalization.string("测试")),
+            .init(name: WorkbenchLocalization.string("生产")),
+        ]
+        history = try c.decodeIfPresent([APIHistoryEntry].self, forKey: .history) ?? []
+    }
 }
 
 @MainActor @Observable
@@ -397,6 +586,74 @@ final class APILibrary {
         next.collections.append(Self.storageCopy(collection))
         try persist(next)
     }
+
+    func mergeCollectionIncrementally(existingID: UUID, incoming: APICollection) throws -> (added: Int, updated: Int) {
+        var next = archive
+        guard let idx = next.collections.firstIndex(where: { $0.id == existingID }) else {
+            next.collections.append(Self.storageCopy(incoming))
+            try persist(next)
+            return (incoming.flattened().count, 0)
+        }
+        var target = next.collections[idx]
+        var added = 0
+        var updated = 0
+
+        func mergeKey(for req: APIRequest) -> String {
+            var route = req.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let q = route.firstIndex(of: "?") { route = String(route[..<q]) }
+            if route.hasPrefix("{{") {
+                if let close = route.range(of: "}}") {
+                    route = String(route[close.upperBound...])
+                }
+            } else if let comps = URLComponents(string: route), comps.host != nil {
+                route = comps.path
+            }
+            if !route.hasPrefix("/") { route = "/" + route }
+            let normPath = route
+                .replacingOccurrences(of: #"\{\{[A-Za-z0-9_.-]+\}\}"#, with: "{*}", options: .regularExpression)
+                .replacingOccurrences(of: #"\{[A-Za-z0-9_.-]+\}"#, with: "{*}", options: .regularExpression)
+            return "\(req.method.uppercased()) \(normPath)"
+        }
+
+        func mergeRequestList(_ incomingReqs: [APIRequest], into list: inout [APIRequest]) {
+            for inc in incomingReqs {
+                let key = mergeKey(for: inc)
+                if let hitIdx = list.firstIndex(where: { mergeKey(for: $0) == key }) {
+                    var merged = inc
+                    let old = list[hitIdx]
+                    merged.id = old.id
+                    merged.assertions = old.assertions
+                    merged.extractions = old.extractions
+                    merged.crossStackAssertions = old.crossStackAssertions
+                    merged.preRequestAuth = old.preRequestAuth ?? inc.preRequestAuth
+                    merged.sshProfileID = old.sshProfileID ?? inc.sshProfileID
+                    merged.k8sTunnel = old.k8sTunnel ?? inc.k8sTunnel
+                    if old.auth.kind != .inherit && old.auth.kind != .none {
+                        merged.auth = old.auth
+                    }
+                    list[hitIdx] = Self.storageCopy(merged)
+                    updated += 1
+                } else {
+                    list.append(Self.storageCopy(inc))
+                    added += 1
+                }
+            }
+        }
+
+        mergeRequestList(incoming.requests, into: &target.requests)
+        for incFolder in incoming.folders {
+            if let fIdx = target.folders.firstIndex(where: { $0.name == incFolder.name }) {
+                mergeRequestList(incFolder.requests, into: &target.folders[fIdx].requests)
+            } else {
+                target.folders.append(Self.storageCopy(incFolder))
+                added += incFolder.flattened().count
+            }
+        }
+
+        next.collections[idx] = target
+        try persist(next)
+        return (added, updated)
+    }
     func remove(_ request: UUID) throws {
         var next = archive
         for index in next.collections.indices { next.collections[index].remove(request) }
@@ -415,6 +672,29 @@ final class APILibrary {
         if let index = next.environments.firstIndex(where: { $0.id == safe.id }) { next.environments[index] = safe }
         else { next.environments.append(safe) }
         try persist(next)
+    }
+
+    @discardableResult
+    func applyExtractedVariables(_ extracted: [String: String], to environmentID: UUID) throws -> String? {
+        guard !extracted.isEmpty, var target = environment(environmentID) else { return nil }
+        for key in extracted.keys.sorted() {
+            guard let value = extracted[key] else { continue }
+            if let index = target.variables.firstIndex(where: { $0.enabled && $0.key == key })
+                ?? target.variables.firstIndex(where: { $0.key == key }) {
+                target.variables[index].enabled = true
+                if target.variables[index].secret {
+                    if value.isEmpty { try APISecrets.remove(target.variables[index].id) }
+                    else { try APISecrets.put(value, at: target.variables[index].id) }
+                    target.variables[index].value = ""
+                } else {
+                    target.variables[index].value = value
+                }
+            } else {
+                target.variables.append(APIField(enabled: true, key: key, value: value))
+            }
+        }
+        try saveEnvironment(target)
+        return target.name
     }
     func collection(_ id: UUID) -> APICollection? { collections.lazy.compactMap { $0.collection(id) }.first }
     func saveCollectionDetails(_ changed: APICollection) throws {

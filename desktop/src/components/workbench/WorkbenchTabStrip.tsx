@@ -1,9 +1,18 @@
 import React, { useRef } from "react";
 import { createPortal } from "react-dom";
-import { Columns2, Layers, LayoutGrid, Plus, X, Zap } from "lucide-react";
+import { Columns2, Layers, LayoutGrid, Plus, Rows2, X, Zap } from "lucide-react";
 import { useI18n } from "../../i18n";
-import type { PaneSlot, WorkspaceTab } from "../../types";
+import type {
+  ApiEnvironmentModel,
+  ConnectionGroup,
+  ConnectionProfile,
+  EnvTierKind,
+  PaneSlot,
+  WorkbenchLayoutMode,
+  WorkspaceTab,
+} from "../../types";
 import { defaultIconForProfile, ServerIconBadge } from "../WorkbenchChrome";
+import { ENV_TIER_META, resolveTabEnvTier } from "./envContextHelpers";
 import type { DraggingTabState } from "./useWorkbenchTabsAndSplits";
 import type {
   WorkbenchContextMenuItem,
@@ -14,7 +23,8 @@ export interface WorkbenchTabPillProps {
   tab: WorkspaceTab;
   pane: PaneSlot;
   activeId?: string;
-  layoutMode: "single" | "split" | "grid";
+  envTier?: EnvTierKind;
+  layoutMode: WorkbenchLayoutMode;
   draggingTab: DraggingTabState | null;
   onSetDraggingTab: React.Dispatch<
     React.SetStateAction<DraggingTabState | null>
@@ -24,7 +34,7 @@ export interface WorkbenchTabPillProps {
   onMoveOrSplitTab: (
     tabId: string,
     destPane: PaneSlot,
-    requestedLayout?: "split" | "grid"
+    requestedLayout?: "split" | "splitVertical" | "grid"
   ) => void;
   onReorderTab: (
     dragTabId: string,
@@ -40,6 +50,7 @@ export const WorkbenchTabPill: React.FC<WorkbenchTabPillProps> = ({
   tab,
   pane,
   activeId,
+  envTier = "",
   layoutMode,
   draggingTab,
   onSetDraggingTab,
@@ -101,6 +112,13 @@ export const WorkbenchTabPill: React.FC<WorkbenchTabPillProps> = ({
               : nx < 0.5
               ? "bottomLeft"
               : "bottomRight";
+          return {
+            stageDrop: { pane: destPane, upgradeToGrid: false },
+            reorderOver: null,
+          };
+        }
+        if (layoutMode === "splitVertical") {
+          const destPane: PaneSlot = ny < 0.5 ? "left" : "right";
           return {
             stageDrop: { pane: destPane, upgradeToGrid: false },
             reorderOver: null,
@@ -168,7 +186,11 @@ export const WorkbenchTabPill: React.FC<WorkbenchTabPillProps> = ({
           onMoveOrSplitTab(
             tab.id,
             latestState.stageDrop.pane,
-            latestState.stageDrop.upgradeToGrid ? "grid" : "split"
+            latestState.stageDrop.upgradeToGrid
+              ? "grid"
+              : layoutMode === "splitVertical"
+              ? "splitVertical"
+              : "split"
           );
         }
         setTimeout(() => {
@@ -194,7 +216,9 @@ export const WorkbenchTabPill: React.FC<WorkbenchTabPillProps> = ({
     <div
       data-tab-pill-id={tab.id}
       data-tab-pill-pane={pane}
-      className={`fs-tab ${active ? "active" : ""}`}
+      className={`fs-tab ${active ? "active" : ""} ${
+        envTier === "prod" ? "is-prod-tab" : ""
+      }`}
       title={tab.title}
       style={{
         opacity: draggingTab?.tab.id === tab.id ? 0.55 : 1,
@@ -221,7 +245,30 @@ export const WorkbenchTabPill: React.FC<WorkbenchTabPillProps> = ({
       }}
     >
       {renderIcon()}
-      <span className="fs-tab-label">{tab.title}</span>
+      <span className="fs-tab-label">
+        {tab.title}
+        {tab.apiDirty ? " *" : ""}
+      </span>
+      {tab.secondaryIndex && tab.secondaryIndex > 1 && (
+        <span
+          className="fs-mono"
+          style={{
+            fontSize: 9.5,
+            padding: "0 4px",
+            borderRadius: 4,
+            background: "rgba(243, 156, 117, 0.18)",
+            color: "var(--fs-copper, #F39C75)",
+            fontWeight: 600,
+          }}
+        >
+          #{tab.secondaryIndex}
+        </span>
+      )}
+      {envTier && (
+        <span className={`fs-env-badge ${ENV_TIER_META[envTier].badgeClass}`}>
+          {ENV_TIER_META[envTier].shortLabel}
+        </span>
+      )}
       <span
         className="fs-tab-close"
         onClick={(e) => {
@@ -259,8 +306,11 @@ export const WorkbenchTabDragGhost: React.FC<{
 };
 
 export interface WorkbenchTitleBarTabsProps {
-  layoutMode: "single" | "split" | "grid";
+  layoutMode: WorkbenchLayoutMode;
   tabs: WorkspaceTab[];
+  profiles?: ConnectionProfile[];
+  groups?: ConnectionGroup[];
+  apiEnvironments?: ApiEnvironmentModel[];
   focusedTabId?: string;
   draggingTab: DraggingTabState | null;
   onSetDraggingTab: React.Dispatch<
@@ -271,7 +321,7 @@ export interface WorkbenchTitleBarTabsProps {
   onMoveOrSplitTab: (
     tabId: string,
     destPane: PaneSlot,
-    requestedLayout?: "split" | "grid"
+    requestedLayout?: "split" | "splitVertical" | "grid"
   ) => void;
   onReorderTab: (
     dragTabId: string,
@@ -287,6 +337,9 @@ export interface WorkbenchTitleBarTabsProps {
 export const WorkbenchTitleBarTabs: React.FC<WorkbenchTitleBarTabsProps> = ({
   layoutMode,
   tabs,
+  profiles = [],
+  groups = [],
+  apiEnvironments = [],
   focusedTabId,
   draggingTab,
   onSetDraggingTab,
@@ -309,6 +362,7 @@ export const WorkbenchTitleBarTabs: React.FC<WorkbenchTitleBarTabsProps> = ({
             tab={tab}
             pane="left"
             activeId={focusedTabId}
+            envTier={resolveTabEnvTier(tab, profiles, groups, apiEnvironments)}
             layoutMode={layoutMode}
             draggingTab={draggingTab}
             onSetDraggingTab={onSetDraggingTab}
@@ -346,10 +400,20 @@ export const WorkbenchTitleBarTabs: React.FC<WorkbenchTitleBarTabsProps> = ({
       >
         {layoutMode === "grid" ? (
           <LayoutGrid size={12} />
+        ) : layoutMode === "splitVertical" ? (
+          <Rows2 size={12} />
         ) : (
           <Columns2 size={12} />
         )}
-        {layoutMode === "grid" ? t("wb.splitGrid") : t("wb.splitHorizontal")}
+        {layoutMode === "grid"
+          ? t("layout.grid2x2")
+          : layoutMode === "left1Right2"
+          ? t("layout.left1Right2")
+          : layoutMode === "left2Right1"
+          ? t("layout.left2Right1")
+          : layoutMode === "splitVertical"
+          ? t("layout.splitTb")
+          : t("layout.splitLr")}
       </span>
     </div>
   );

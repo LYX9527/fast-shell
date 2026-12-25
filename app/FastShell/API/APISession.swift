@@ -5,10 +5,18 @@ import WorkbenchConnectors
 @MainActor @Observable
 final class APITabs {
     private(set) var tabs: [UUID: APISession] = [:]
+    var activeEnvironmentID: UUID?
+
     func open(_ request: APIRequest) -> Bool {
-        if tabs[request.id] != nil { return true }
+        if let existing = tabs[request.id] {
+            if let env = existing.environmentID { activeEnvironmentID = env }
+            return true
+        }
         guard tabs.count < 8 else { return false }
-        tabs[request.id] = APISession(request)
+        let session = APISession(request, fallbackEnvironmentID: activeEnvironmentID)
+        if let env = session.environmentID { activeEnvironmentID = env }
+        session.didSelectEnvironment = { [weak self] id in self?.activeEnvironmentID = id }
+        tabs[request.id] = session
         return true
     }
     func close(_ id: UUID) { tabs.removeValue(forKey: id)?.cancel() }
@@ -17,11 +25,45 @@ final class APITabs {
 
 @MainActor @Observable
 final class APISession {
+    struct CompletedExchange: Sendable {
+        let timestamp: Date
+        let method: String
+        let displayRoute: String
+        let statusCode: Int
+        let elapsedMs: Int
+        let routedViaSSHTunnel: Bool
+        let redactedRequestSummary: String
+        let redactedResponsePreview: String
+    }
+
+    static var onHTTPExchangeCompleted: (@MainActor (CompletedExchange) -> Void)?
+    static private(set) var latestFailedExchange: CompletedExchange?
+
     var request: APIRequest
-    var environmentID: UUID?
+    private var baselineRequest: APIRequest
+    var isDirty: Bool { request != baselineRequest }
+    var displayTitle: String { isDirty ? "* \(request.name)" : request.name }
+
+    func markSaved() {
+        baselineRequest = request
+    }
+
+    func replaceBaselineAndRequest(_ updated: APIRequest) {
+        request = updated
+        baselineRequest = updated
+    }
+
+    var environmentID: UUID? {
+        didSet {
+            if environmentID != oldValue { didSelectEnvironment?(environmentID) }
+        }
+    }
+    @ObservationIgnored var didSelectEnvironment: ((UUID?) -> Void)?
     private(set) var response: APITransport.Response?
+    private(set) var responseHistory: [APIResponseHistorySnapshot] = []
     private(set) var verdicts: [APIVerdict] = []
     private(set) var extractedKeys: [String] = []
+    private(set) var updatedEnvironmentName: String?
     var notice: LocalizedStringResource?
     var useCookies = false { didSet { if !useCookies { clearCookies() } } }
     private(set) var clientIdentity: APITransport.ClientIdentity?
@@ -51,9 +93,10 @@ final class APISession {
     private(set) var runRows: [APIRunRow] = []
     @ObservationIgnored private var task: Task<Void, Never>?
     private var generation = UUID()
-    init(_ request: APIRequest) {
+    init(_ request: APIRequest, fallbackEnvironmentID: UUID? = nil) {
         self.request = request
-        environmentID = request.environmentID
+        self.baselineRequest = request
+        environmentID = request.environmentID ?? fallbackEnvironmentID
     }
 
     func cancel() {
@@ -68,19 +111,56 @@ final class APISession {
         let request = request
         let inherited = library.request(request.id)?.1 ?? APIAuth()
         let environment = library.environment(environmentID)
-        response = nil; verdicts = []; extractedKeys = []; notice = nil
+        response = nil; verdicts = []; extractedKeys = []; updatedEnvironmentName = nil; notice = nil
         let id = begin()
         task = Task { [weak self] in
             guard let self else { return }
             defer { finish(id) }
             do {
-                let result = try await execute(request, inherit: inherited, variables: environment?.resolved() ?? [:])
+                var envVars = try environment?.resolved() ?? [:]
+                let effectiveSSH = request.sshProfileID ?? environment?.sshProfileID
+                if let preAuth = request.preRequestAuth, preAuth.mode != .none {
+                    let preVars = try await APIPreRequestTokenCoordinator.shared.resolveVariables(
+                        config: preAuth,
+                        library: library,
+                        baseVariables: envVars,
+                        fallbackSSH: effectiveSSH
+                    )
+                    envVars.merge(preVars) { _, new in new }
+                }
+                let result = try await execute(request, inherit: inherited, variables: envVars, sshProfileID: effectiveSSH)
                 try Task.checkCancellation()
                 guard generation == id else { return }
                 response = result
-                verdicts = Self.check(request, result)
-                do { extractedKeys = try Self.extract(request, result).keys.sorted() }
-                catch { notice = Self.messageResource(error) }
+                let previewText = APIResponseBodyPreview(data: result.previewData, truncated: result.previewIsTruncated, formatsJSON: true).text
+                let snapshot = APIResponseHistorySnapshot(
+                    timestamp: Date(),
+                    statusCode: result.statusCode,
+                    elapsedMs: Int((result.elapsed * 1000).rounded()),
+                    formattedText: previewText
+                )
+                responseHistory.insert(snapshot, at: 0)
+                if responseHistory.count > 12 { responseHistory.removeLast(responseHistory.count - 12) }
+                var allVerdicts = Self.check(request, result)
+                var mergedVars = envVars
+                do {
+                    let extracted = try Self.extract(request, result)
+                    extractedKeys = extracted.keys.sorted()
+                    mergedVars.merge(extracted) { _, new in new }
+                    if !extracted.isEmpty, let envID = environment?.id {
+                        updatedEnvironmentName = try library.applyExtractedVariables(extracted, to: envID)
+                    }
+                } catch { notice = Self.messageResource(error) }
+                if !request.crossStackAssertions.isEmpty {
+                    let crossVerdicts = await APICrossStackContextRegistry.evaluate(
+                        request.crossStackAssertions,
+                        variables: mergedVars
+                    )
+                    guard generation == id else { return }
+                    allVerdicts.append(contentsOf: crossVerdicts)
+                }
+                verdicts = allVerdicts
+                Self.notifyCompletedExchange(request: request, inheritedAuth: inherited, response: result)
                 do { try library.record(request, environmentID: environment?.id, inheritedAuth: inherited, status: result.statusCode) }
                 catch { if notice == nil { notice = "已收到响应，但未能写入本地历史。" } }
             } catch { if generation == id && !Task.isCancelled { notice = Self.messageResource(error) } }
@@ -103,13 +183,24 @@ final class APISession {
                     try Task.checkCancellation()
                     guard generation == id else { return }
                     do {
-                        let result = try await execute(request, inherit: inherited, variables: variables)
+                        let effectiveSSH = request.sshProfileID ?? environment?.sshProfileID
+                        let result = try await execute(request, inherit: inherited, variables: variables, sshProfileID: effectiveSSH)
                         try Task.checkCancellation()
                         guard generation == id else { return }
-                        let checks = Self.check(request, result)
+                        var checks = Self.check(request, result)
+                        let names = (try? Self.extract(request, result)) ?? [:]
+                        var candidateVars = variables
+                        candidateVars.merge(names) { _, new in new }
+                        if !request.crossStackAssertions.isEmpty {
+                            let crossChecks = await APICrossStackContextRegistry.evaluate(
+                                request.crossStackAssertions,
+                                variables: candidateVars
+                            )
+                            checks.append(contentsOf: crossChecks)
+                        }
                         let passed = checks.isEmpty ? (200..<400).contains(result.statusCode) : checks.allSatisfy(\.passed)
-                        let names = try passed ? Self.extract(request, result) : [:]
-                        variables.merge(names) { _, new in new }
+                        if passed { variables = candidateVars }
+                        Self.notifyCompletedExchange(request: request, inheritedAuth: inherited, response: result)
                         runRows.append(.init(name: request.name, caption: "HTTP \(result.statusCode)", passed: passed, verdicts: checks))
                         if !passed { notice = "断言未通过，已停止后续请求。"; break }
                     } catch {
@@ -127,15 +218,83 @@ final class APISession {
         generation = UUID(); running = true; return generation
     }
     private func finish(_ id: UUID) { if generation == id { running = false; task = nil } }
-    private func execute(_ request: APIRequest, inherit: APIAuth, variables: [String: String]) async throws -> APITransport.Response {
+    private func execute(_ request: APIRequest, inherit: APIAuth, variables: [String: String],
+                         sshProfileID: UUID? = nil) async throws -> APITransport.Response {
         var resolved = try request.asHTTP()
         if resolved.auth.kind == .inherit { resolved.auth = inherit.kind == .inherit ? APIAuth() : inherit }
         let secret = try resolved.auth.secretID.flatMap(APISecrets.read)
-        let prepared = try APITransport.prepare(resolved, environment: variables, authSecret: secret)
+        var prepared = try APITransport.prepare(resolved, environment: variables, authSecret: secret)
         if clientIdentity != nil, Origin(prepared.urlRequest.url) != identityOrigin {
             throw APIProblem(localized: "请求来源已改变，请移除客户端证书或重新为此来源选择证书。")
         }
+        var tunnelLease: SSHTunnelBroker.Lease?
+        var k8sLease: K8sTunnelBroker.Lease?
+        defer {
+            tunnelLease?.release()
+            k8sLease?.release()
+        }
+        if let sshID = sshProfileID, let url = prepared.urlRequest.url, let host = url.host, !host.isEmpty {
+            let isHTTPS = url.scheme?.lowercased() == "https"
+            let remotePort = UInt16(exactly: url.port ?? (isHTTPS ? 443 : 80)) ?? (isHTTPS ? 443 : 80)
+            do {
+                let lease = try await SSHTunnelBroker.shared.acquire(
+                    sshProfileID: sshID,
+                    remoteHost: host,
+                    remotePort: remotePort,
+                    label: "API · \(host):\(remotePort)"
+                )
+                tunnelLease = lease
+                prepared.tunnelLocalPort = lease.localPort
+            } catch {
+                throw APIProblem(error.localizedDescription)
+            }
+        } else if let k8sTarget = request.k8sTunnel,
+                  !k8sTarget.targetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let store = APICrossStackContextRegistry.workspace?.store {
+            do {
+                let lease = try await K8sTunnelBroker.shared.acquire(target: k8sTarget, using: store)
+                k8sLease = lease
+                prepared.tunnelLocalPort = lease.localPort
+            } catch {
+                throw APIProblem(error.localizedDescription)
+            }
+        }
         return try await APITransport.send(prepared, cookieSession: useCookies ? cookies : nil, clientIdentity: clientIdentity)
+    }
+
+    private static func notifyCompletedExchange(request: APIRequest, inheritedAuth: APIAuth, response: APITransport.Response) {
+        let route: String
+        if var comps = URLComponents(string: request.url), let host = comps.host {
+            comps.user = nil; comps.password = nil; comps.query = nil; comps.fragment = nil
+            route = comps.path.isEmpty ? host : "\(host)\(comps.path)"
+        } else {
+            route = String(request.url.prefix(120))
+        }
+        let redactedCurl = (try? APIInterchange.copyCurl(request, inheritedAuth: inheritedAuth, preservingHeaders: false))
+            ?? "\(request.method) \(route)"
+        let rawResp = String(decoding: response.previewData.prefix(2048), as: UTF8.self)
+        let redactedResp = redactPotentialSecrets(in: rawResp)
+        let exchange = CompletedExchange(
+            timestamp: Date(),
+            method: request.method,
+            displayRoute: String(route.prefix(140)),
+            statusCode: response.statusCode,
+            elapsedMs: Int((response.elapsed * 1000).rounded()),
+            routedViaSSHTunnel: response.routedViaSSHTunnel,
+            redactedRequestSummary: String(redactedCurl.prefix(1800)),
+            redactedResponsePreview: redactedResp
+        )
+        if response.statusCode >= 400 {
+            latestFailedExchange = exchange
+        }
+        onHTTPExchangeCompleted?(exchange)
+    }
+
+    private static func redactPotentialSecrets(in text: String) -> String {
+        let pattern = #"(?i)("?(?:token|access_token|refresh_token|password|secret|api_key|apikey|authorization)"?\s*:\s*")([^"]+)(")"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "$1[REDACTED]$3")
     }
     private static func check(_ request: APIRequest, _ response: APITransport.Response) -> [APIVerdict] {
         APIAssertions.evaluate(request.assertions, status: response.statusCode,

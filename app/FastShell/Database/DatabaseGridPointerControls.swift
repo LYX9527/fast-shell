@@ -107,18 +107,21 @@ struct DatabaseGridPointer: NSViewRepresentable {
     typealias Handle = (CGPoint, CGPoint?, Int, Bool) -> Void
     let dataBounds: Range<CGFloat>
     let excluded: Range<CGFloat>?
+    var onInteractionEnded: (() -> Void)? = nil
     let handle: Handle
 
     func makeNSView(context: Context) -> Target { Target(frame: .zero) }
     func updateNSView(_ view: Target, context: Context) {
         view.dataBounds = dataBounds
         view.excluded = excluded
+        view.onInteractionEnded = onInteractionEnded
         view.handle = handle
     }
 
     final class Target: NSView {
         var dataBounds: Range<CGFloat> = 0..<0
         var excluded: Range<CGFloat>?
+        var onInteractionEnded: (() -> Void)?
         var handle: Handle?
         private var origin: CGPoint?
         private var extending = false
@@ -154,6 +157,7 @@ struct DatabaseGridPointer: NSViewRepresentable {
             if dragged { mouseDragged(with: event) }
             origin = nil
             dragged = false
+            onInteractionEnded?()
         }
     }
 }

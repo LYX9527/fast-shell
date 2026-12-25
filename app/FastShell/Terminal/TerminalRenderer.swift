@@ -265,9 +265,11 @@ final class WorkbenchFindBar: NSView, TerminalFindBar, NSTextFieldDelegate {
 @MainActor
 final class ShellTerminalView: TerminalView {
     var acceptsShellInput = false
+    var rightClickPasteEnabled = false
     var onReconnectFromInput: (() -> Void)?
     var onNotice: ((String) -> Void)?
     var onClipboard: ((WorkbenchToast) -> Void)?
+    var onEntityActions: ((String) -> [WorkbenchPopupItem])?
     var workbenchClipboard = NSPasteboard.general
     var onFocus: (() -> Void)?
     var onGeometrySync: (() -> Void)?
@@ -500,8 +502,20 @@ final class ShellTerminalView: TerminalView {
 
     override func rightMouseDown(with event: NSEvent) {
         forwardedRightPress = reportsContextClick(event)
-        if forwardedRightPress { super.rightMouseDown(with: event) }
-        else { trackContextClick(event) }
+        if forwardedRightPress {
+            super.rightMouseDown(with: event)
+        } else if rightClickPasteEnabled && !event.modifierFlags.contains(.shift) {
+            if window?.makeFirstResponder(self) == true { onFocus?() }
+            if let selected = getSelection(), !selected.isEmpty {
+                copy(self)
+            } else if acceptsShellInput {
+                paste(self)
+            } else {
+                trackContextClick(event)
+            }
+        } else {
+            trackContextClick(event)
+        }
     }
 
     override func rightMouseUp(with event: NSEvent) {
@@ -538,11 +552,12 @@ final class ShellTerminalView: TerminalView {
     }
 
     private func showContextActions(at location: NSPoint) {
-        let canCopy = getSelection()?.isEmpty == false
+        let selectedText = getSelection() ?? ""
+        let canCopy = !selectedText.isEmpty
         let canPaste = acceptsShellInput && workbenchClipboard.availableType(from: [.string]) != nil
-        guard canCopy || canPaste else { return }
-        terminalPopup.anchor = self
-        terminalPopup.show(title: WorkbenchLocalization.string("终端", language: language), items: [
+        let entityItems = canCopy ? (onEntityActions?(selectedText) ?? []) : []
+        guard canCopy || canPaste || !entityItems.isEmpty else { return }
+        var items: [WorkbenchPopupItem] = [
             WorkbenchPopupItem(WorkbenchLocalization.string("复制", language: language), icon: "doc.on.doc",
                                enabled: canCopy, shortcutHint: "⌘C") { [weak self] in
                 guard let self, self.window != nil, self.getSelection()?.isEmpty == false else { return }
@@ -553,7 +568,10 @@ final class ShellTerminalView: TerminalView {
                 guard let self, self.window != nil else { return }
                 self.paste(self)
             },
-        ], at: location)
+        ]
+        items.append(contentsOf: entityItems)
+        terminalPopup.anchor = self
+        terminalPopup.show(title: WorkbenchLocalization.string("终端", language: language), items: items, at: location)
     }
 
     override func copy(_ sender: Any) {

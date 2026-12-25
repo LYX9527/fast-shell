@@ -40,7 +40,7 @@ extension WorkspaceModel {
             return
         }
         let id = opened.session
-        let viewer = DockerLogsWindow(parent: parent, target: target) { [weak self, weak bridge] streaming in
+        let viewer = DockerLogsWindow(parent: parent, target: target, windowID: windowID, model: self) { [weak self, weak bridge] streaming in
             if streaming { bridge?.close(id) }
             self?.dockerLogWindows.removeValue(forKey: id)
         }
@@ -54,14 +54,22 @@ extension WorkspaceModel {
 final class DockerLogsWindow: NSObject, NSWindowDelegate {
     let parent: UInt64
     let target: DockerChannelTarget
+    let windowID: UUID
+    private weak var model: WorkspaceModel?
     private(set) var window: NSWindow?
-    private let display = DockerLogsDisplay()
+    private let display: DockerLogsDisplay
     private var onClose: ((Bool) -> Void)?
     var streaming: Bool { display.phase.canStop }
 
-    init(parent: UInt64, target: DockerChannelTarget, onClose: @escaping (Bool) -> Void) {
+    init(parent: UInt64, target: DockerChannelTarget, windowID: UUID = WorkspaceModel.primaryWindowID,
+         model: WorkspaceModel? = nil, onClose: @escaping (Bool) -> Void) {
         self.parent = parent
         self.target = target
+        self.windowID = windowID
+        self.model = model
+        self.display = DockerLogsDisplay(entityActions: { [weak model] selected in
+            model?.crossPaneEntityActions(rawText: selected, sourceKind: .docker, in: windowID) ?? []
+        })
         self.onClose = onClose
     }
 
@@ -133,17 +141,66 @@ final class DockerLogsWindow: NSObject, NSWindowDelegate {
     }
 }
 
+@MainActor
+private final class DockerLogMenuBox: NSObject {
+    let action: @MainActor () -> Void
+    init(_ action: @escaping @MainActor () -> Void) { self.action = action }
+    @objc func invoke(_ sender: NSMenuItem) { action() }
+}
+
+private final class DockerLogsTextView: NSTextView {
+    var entityActions: ((String) -> [WorkbenchPopupItem])?
+    private var boxes: [DockerLogMenuBox] = []
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let base = super.menu(for: event)
+        boxes.removeAll()
+        let range = selectedRange()
+        guard let entityActions, range.length > 0,
+              let len = textStorage?.length, NSMaxRange(range) <= len else { return base }
+        let selected = (string as NSString).substring(with: range)
+        let items = entityActions(selected)
+        guard !items.isEmpty else { return base }
+        let menu = base ?? NSMenu()
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        for (i, item) in items.enumerated() {
+            if i > 0 && item.separator { menu.addItem(.separator()) }
+            let box = DockerLogMenuBox(item.action)
+            boxes.append(box)
+            let mi = NSMenuItem(title: item.title, action: #selector(DockerLogMenuBox.invoke(_:)), keyEquivalent: "")
+            mi.target = box
+            mi.isEnabled = item.enabled
+            if let icon = item.icon { mi.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil) }
+            menu.addItem(mi)
+        }
+        return menu
+    }
+}
+
 @MainActor @Observable
 private final class DockerLogsDisplay {
     let scroll: NSScrollView
     let editor: NSTextView
     var phase: LocalPhase = .starting
     private(set) var truncated = false
+    private(set) var matchRanges: [NSRange] = []
+    private(set) var currentMatchIndex: Int = 0
+    var searchQuery: String = "" {
+        didSet { recomputeMatches(jumpToFirst: true) }
+    }
     @ObservationIgnored private var decoder = DockerLogDecoder()
 
-    init() {
-        scroll = NSTextView.scrollableTextView()
-        editor = scroll.documentView as! NSTextView // AppKit's factory installs a text view.
+    init(entityActions: ((String) -> [WorkbenchPopupItem])? = nil) {
+        scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        let tv = DockerLogsTextView(usingTextLayoutManager: false)
+        tv.isVerticallyResizable = true
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        tv.entityActions = entityActions
+        scroll.documentView = tv
+        editor = tv
         scroll.drawsBackground = true
         scroll.backgroundColor = PanelPalette.Native.listing
         scroll.borderType = .noBorder
@@ -180,21 +237,67 @@ private final class DockerLogsDisplay {
             truncated = true
         }
         storage.endEditing()
+        if !searchQuery.isEmpty { recomputeMatches(jumpToFirst: false) }
         if follow { jumpToEnd() }
     }
 
     func jumpToEnd() {
         if let length = editor.textStorage?.length { editor.scrollRangeToVisible(NSRange(location: length, length: 0)) }
     }
+
+    func stepMatch(forward: Bool) {
+        guard !matchRanges.isEmpty else { return }
+        if forward {
+            currentMatchIndex = (currentMatchIndex + 1) % matchRanges.count
+        } else {
+            currentMatchIndex = (currentMatchIndex - 1 + matchRanges.count) % matchRanges.count
+        }
+        revealCurrentMatch()
+    }
+
+    private func recomputeMatches(jumpToFirst: Bool) {
+        let needle = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else {
+            matchRanges = []
+            currentMatchIndex = 0
+            return
+        }
+        let source = editor.string as NSString
+        var found: [NSRange] = []
+        var searchRange = NSRange(location: 0, length: source.length)
+        while searchRange.length > 0 && found.count < 2000 {
+            let hit = source.range(of: needle, options: [.caseInsensitive], range: searchRange)
+            if hit.location == NSNotFound { break }
+            found.append(hit)
+            let nextStart = NSMaxRange(hit)
+            searchRange = NSRange(location: nextStart, length: source.length - nextStart)
+        }
+        matchRanges = found
+        if found.isEmpty {
+            currentMatchIndex = 0
+        } else if jumpToFirst || currentMatchIndex >= found.count {
+            currentMatchIndex = 0
+            revealCurrentMatch()
+        }
+    }
+
+    private func revealCurrentMatch() {
+        guard matchRanges.indices.contains(currentMatchIndex) else { return }
+        let range = matchRanges[currentMatchIndex]
+        editor.setSelectedRange(range)
+        editor.scrollRangeToVisible(range)
+        editor.showFindIndicator(for: range)
+    }
 }
 
 private struct DockerLogsContent: View {
+    @Environment(\.locale) private var locale
     let target: DockerChannelTarget
-    let display: DockerLogsDisplay
+    @Bindable var display: DockerLogsDisplay
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 DockerActionIcon(kind: .logs).foregroundStyle(DockerUI.ink)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: target.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(PanelPalette.ink)
@@ -203,6 +306,22 @@ private struct DockerLogsContent: View {
                         .font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
                 }.lineLimit(1).truncationMode(.middle).help("\(target.host) / \(target.containerID)")
                 Spacer(minLength: 6)
+                WorkbenchField(
+                    label: WorkbenchLocalization.string("搜索日志", locale: locale),
+                    text: $display.searchQuery,
+                    placeholder: WorkbenchLocalization.string("搜索日志关键字…", locale: locale),
+                    icon: "magnifyingglass",
+                    onSubmit: { display.stepMatch(forward: true) }
+                ).frame(width: 190)
+                if !display.searchQuery.isEmpty {
+                    Text(verbatim: display.matchRanges.isEmpty ? "0/0" : "\(display.currentMatchIndex + 1)/\(display.matchRanges.count)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(PanelPalette.muted)
+                    PanelIconButton("chevron.up", "上一处匹配") { display.stepMatch(forward: false) }
+                        .disabled(display.matchRanges.isEmpty)
+                    PanelIconButton("chevron.down", "下一处匹配") { display.stepMatch(forward: true) }
+                        .disabled(display.matchRanges.isEmpty)
+                }
                 WorkbenchAction("跳到最新日志", compact: true) { display.jumpToEnd() }.fixedSize()
             }.padding(.horizontal, 13).frame(height: 46)
             PanelRule()

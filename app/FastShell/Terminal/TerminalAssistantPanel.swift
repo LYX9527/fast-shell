@@ -319,6 +319,7 @@ private struct TerminalAssistantPanel: View {
             if let excerpt = assistant.excerpt { excerptPreview(excerpt) }
             if captureUnavailable { PanelNote("当前接收不到可用的终端片段。", color: PanelPalette.warning) }
             if let target = store.generationTarget() {
+                CrossStackCopilotContextBar(surface: surface, assistant: assistant)
                 Text(verbatim: "\(target.profile.name) · \(target.profile.model)")
                     .foregroundStyle(PanelPalette.muted).lineLimit(1)
                     .help(Text(dataUseHelp))
@@ -563,13 +564,15 @@ private struct TerminalAssistantHistorySheet: View {
         .font(.system(size: 12)).foregroundStyle(PanelPalette.ink).background(PanelPalette.surface)
         .task { reload(prefer: assistant.conversationID) }
         .onChange(of: query) { if selected == nil { selectedID = matches.first?.id } }
-        .confirmationDialog("删除这条对话？", isPresented: Binding(get: { confirmDeletion != nil }, set: {
-            if !$0 { confirmDeletion = nil }
-        }), titleVisibility: .visible, presenting: confirmDeletion) { conversation in
-            Button("删除对话", role: .destructive) { delete(conversation) }
-            Button("取消", role: .cancel) {}
-        } message: { _ in
-            Text("此操作不可撤销，只删除对话历史，不会修改命令审计。")
+        .workbenchConfirm(
+            item: $confirmDeletion,
+            title: { _ in WorkbenchLocalization.string("删除这条对话？") },
+            message: { _ in WorkbenchLocalization.string("此操作不可撤销，只删除对话历史，不会修改命令审计。") },
+            confirmTitle: { _ in WorkbenchLocalization.string("删除对话") },
+            cancelTitle: WorkbenchLocalization.string("取消"),
+            destructive: true
+        ) { conversation in
+            delete(conversation)
         }
     }
 

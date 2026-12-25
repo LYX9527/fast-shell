@@ -139,6 +139,7 @@ fn terminal_command(executable: &Path, account: &Account) -> Command {
         .env("LOGNAME", &account.name)
         .env("PATH", format!("{SYSTEM_PATH}:{COMMON_UTILITY_PATH}"))
         .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor")
         .env("TERM_PROGRAM", "FastShell")
         .env("LANG", locale.as_deref().unwrap_or(default_locale));
     inherit_absolute_path(&mut command, "TMPDIR");

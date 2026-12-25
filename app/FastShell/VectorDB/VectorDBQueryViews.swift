@@ -48,11 +48,18 @@ struct VectorCollectionBrowserView: View {
                                                  jsonText: json, refreshDocumentID: document.id)
             }
         }
-        .alert("删除选中的 \(collection.selectedRows.count) 条记录？", isPresented: $confirmingDelete) {
-            Button("删除", role: .destructive) { session.deleteSelectedRows(in: document.id) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将根据主键从 Collection「\(collection.collection)」中删除所选记录，操作不可撤销。")
+        .sheet(isPresented: $confirmingDelete) {
+            WorkbenchConfirmSheet(
+                title: WorkbenchLocalization.string("删除选中的 \(collection.selectedRows.count) 条记录？", locale: locale),
+                message: WorkbenchLocalization.string("将根据主键从 Collection「\(collection.collection)」中删除所选记录，操作不可撤销。", locale: locale),
+                confirmTitle: WorkbenchLocalization.string("删除", locale: locale),
+                destructive: true,
+                onConfirm: {
+                    confirmingDelete = false
+                    session.deleteSelectedRows(in: document.id)
+                },
+                onCancel: { confirmingDelete = false }
+            )
         }
     }
 
@@ -71,11 +78,22 @@ struct VectorCollectionBrowserView: View {
                     .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
             }
             Spacer(minLength: 4)
+            if let entity = singleSelectedEntity {
+                WorkbenchAction("以此向量搜相似", primary: true, compact: true) {
+                    session.findSimilar(from: entity, in: document.database, collection: collection.collection)
+                }.disabled(session.operation != nil)
+            }
             WorkbenchAction("向量检索", compact: true) {
                 session.createSearch(in: document.database, collection: collection.collection)
             }.disabled(session.operation != nil)
             WorkbenchAction("插入 JSON", compact: true) { inserting = true }
                 .disabled(session.operation != nil)
+            WorkbenchAction("导入 JSONL…", compact: true) {
+                session.importCollectionJSONL(collection: collection.collection, in: document.database, refreshDocumentID: document.id, locale: locale)
+            }.disabled(session.operation != nil)
+            WorkbenchAction("导出 JSONL…", compact: true) {
+                session.exportCollectionJSONL(collection: collection.collection, in: document.database, locale: locale)
+            }.disabled(session.operation != nil)
             if canDelete(collection.selectedRows) {
                 WorkbenchAction("删除选中 (\(collection.selectedRows.count))", compact: true) {
                     confirmingDelete = true
@@ -133,11 +151,10 @@ struct VectorCollectionBrowserView: View {
                 set: { limit in session.updateBrowseRequest(document.id, { $0.limit = limit }) }
             ), choices: [20, 50, 100, 200].map { ($0, WorkbenchLocalization.string("\($0) 条", locale: locale)) })
                 .frame(minWidth: 58, maxWidth: 88)
-            Toggle("向量列", isOn: Binding(
+            WorkbenchTogglePill("向量列", isOn: Binding(
                 get: { collection.request.includeVectors },
                 set: { flag in session.updateBrowseRequest(document.id, { $0.includeVectors = flag }) }
             ))
-            .toggleStyle(.checkbox).font(.system(size: 11)).fixedSize()
             .help("开启后会返回完整向量列，高维向量可能降低传输速度")
             WorkbenchAction("查询", primary: true, compact: true, action: applyFilter)
         }
@@ -173,6 +190,14 @@ struct VectorCollectionBrowserView: View {
         )
     }
 
+    private var singleSelectedEntity: VectorEntityRow? {
+        guard collection.selectedRows.count == 1,
+              let idx = collection.selectedRows.first,
+              let result = collection.result,
+              result.rows.indices.contains(idx) else { return nil }
+        return result.rows[idx]
+    }
+
     private func canDelete(_ rows: [Int]) -> Bool {
         guard session.operation == nil, !rows.isEmpty, detail?.primaryKeyField != nil, let result = collection.result else { return false }
         return rows.allSatisfy { result.rows.indices.contains($0) && result.rows[$0].primaryKeyValue != nil }
@@ -196,10 +221,17 @@ struct VectorCollectionBrowserView: View {
 struct VectorSearchPaneView: View {
     @Environment(\.locale) private var locale
     @ObservedObject var session: VectorDBSessionModel
+    @ObservedObject private var embeddingStore: AIEmbeddingSettingsStore = .shared
+    @ObservedObject private var aiStore: AIServiceStore = .shared
     let document: VectorDBDocument
     let search: VectorSearchDocument
 
     @State private var resizedWidths: [Int: CGFloat] = [:]
+    @State private var semanticQuery = ""
+    @State private var selectedAIServiceID: UUID?
+    @State private var embeddingModel = ""
+    @State private var embeddingBusy = false
+    @State private var embeddingError: String?
 
     private var availableCollections: [String] {
         session.collectionsByDatabase[document.database] ?? []
@@ -281,6 +313,10 @@ struct VectorSearchPaneView: View {
 
             DatabaseRule()
 
+            semanticSearchBar
+
+            DatabaseRule()
+
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text("查询向量（JSON 数组或逗号/空格分隔的浮点数）")
@@ -338,10 +374,10 @@ struct VectorSearchPaneView: View {
                 set: { limit in session.updateSearchRequest(document.id) { $0.limit = limit } }
             ), choices: [5, 10, 20, 50, 100].map { ($0, "\($0)") })
                 .frame(width: 62)
-            Toggle("向量列", isOn: Binding(
+            WorkbenchTogglePill("向量列", isOn: Binding(
                 get: { search.request.includeVectors },
                 set: { flag in session.updateSearchRequest(document.id) { $0.includeVectors = flag } }
-            )).toggleStyle(.checkbox)
+            ))
         }
     }
 
@@ -370,12 +406,120 @@ struct VectorSearchPaneView: View {
         }
     }
 
+    private var selectedSearchResultEntity: VectorEntityRow? {
+        guard let first = search.selectedRows.first,
+              let result = search.result,
+              result.rows.indices.contains(first) else { return nil }
+        return result.rows[first]
+    }
+
     private var resultsArea: some View {
         VectorDBResultViews.search(
             result: search.result,
             resizedWidths: $resizedWidths,
-            onSelectionChange: { rows in session.updateSelectedRows(rows, documentID: document.id) }
+            onSelectionChange: { rows in session.updateSelectedRows(rows, documentID: document.id) },
+            selectedEntity: selectedSearchResultEntity,
+            onFindSimilar: { entity in
+                session.findSimilar(
+                    from: entity,
+                    in: document.database,
+                    collection: search.request.collection,
+                    preferredVectorField: search.request.vectorField
+                )
+            }
         )
+    }
+
+    @ViewBuilder
+    private var semanticSearchBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles").foregroundStyle(PanelPalette.accent)
+                Text("自然语言语义检索（独立 Embedding 转向量搜索）")
+                    .font(.system(size: 11, weight: .semibold))
+                Spacer()
+                if embeddingStore.isConfigured {
+                    Text(verbatim: "\(embeddingStore.configuration.provider.rawValue) · \(embeddingStore.configuration.model)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(PanelPalette.good)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(PanelPalette.good.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                }
+                WorkbenchAction("Embedding 设置…", compact: true) {
+                    TerminalSettingsWindow.show(.shared, section: .ai)
+                }
+                WorkbenchField(
+                    label: WorkbenchLocalization.string("模型覆盖", locale: locale),
+                    text: $embeddingModel,
+                    placeholder: "text-embedding-3-small / bge-m3"
+                )
+                .frame(width: 175)
+                .help("Embedding 模型名（如 text-embedding-3-small / BAAI/bge-m3 / nomic-embed-text）")
+            }
+
+            HStack(spacing: 8) {
+                WorkbenchField(
+                    label: WorkbenchLocalization.string("自然语言查询", locale: locale),
+                    text: $semanticQuery,
+                    placeholder: WorkbenchLocalization.string("输入自然语言问题或关键词，回车自动转为向量并检索…", locale: locale),
+                    icon: "text.magnifyingglass",
+                    onSubmit: runSemanticEmbeddingSearch
+                )
+                if embeddingBusy {
+                    ProgressView().controlSize(.small)
+                }
+                WorkbenchAction("转向量并检索", primary: true, compact: true, action: runSemanticEmbeddingSearch)
+                    .disabled(embeddingBusy || search.request.collection.isEmpty || semanticQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if let embeddingError {
+                Text(verbatim: embeddingError)
+                    .font(.system(size: 11))
+                    .foregroundStyle(PanelPalette.error)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(PanelPalette.surface)
+        .onAppear {
+            if embeddingModel.isEmpty {
+                embeddingModel = VectorEmbeddingService.suggestedEmbeddingModel()
+            }
+        }
+        .onChange(of: embeddingStore.configuration.model) { _, newModel in
+            if !newModel.isEmpty {
+                embeddingModel = newModel
+            }
+        }
+    }
+
+    private func runSemanticEmbeddingSearch() {
+        let q = semanticQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !search.request.collection.isEmpty, !embeddingBusy else { return }
+        embeddingError = nil
+        embeddingBusy = true
+        let targetDim = selectedFieldSchema?.dimension
+        let svcID: UUID? = embeddingStore.isConfigured
+            ? nil
+            : aiStore.profiles.first(where: { $0.provider != .anthropic })?.id
+        let modelName = embeddingModel
+        let docID = document.id
+        Task { @MainActor in
+            defer { embeddingBusy = false }
+            do {
+                let vector = try await VectorEmbeddingService.embedText(
+                    q,
+                    serviceProfileID: svcID,
+                    embeddingModel: modelName,
+                    targetDimensions: targetDim
+                )
+                let formatted = "[" + vector.map { String(format: "%.6f", $0) }.joined(separator: ", ") + "]"
+                session.updateSearchRequest(docID) { $0.vectorText = formatted }
+                session.runSearch(docID)
+            } catch {
+                embeddingError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
     }
 
     @ViewBuilder private var dimensionBadge: some View {

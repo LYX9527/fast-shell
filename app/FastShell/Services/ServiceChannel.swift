@@ -26,8 +26,10 @@ final class ServiceChannel: Sendable {
     private let connection: NWConnection?
     private let webSocket: Bool
 
-    init(host: String, port: UInt16, transport: ServiceTransport, webSocketPath: String, caPEM: String?) {
+    init(host: String, port: UInt16, transport: ServiceTransport, webSocketPath: String, caPEM: String?,
+         tlsServerName: String? = nil) {
         webSocket = transport.webSocket
+        let verifyHost = (tlsServerName?.isEmpty == false ? tlsServerName! : host)
         guard let portValue = NWEndpoint.Port(rawValue: port), port != 0 else { connection = nil; return }
         let endpoint: NWEndpoint
         if webSocket {
@@ -43,6 +45,11 @@ final class ServiceChannel: Sendable {
             let tls = NWProtocolTLS.Options()
             let options = tls.securityProtocolOptions
             sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
+            let sni = verifyHost.hasPrefix("[") && verifyHost.hasSuffix("]")
+                ? String(verifyHost.dropFirst().dropLast()) : verifyHost
+            if IPv4Address(sni) == nil && IPv6Address(sni) == nil {
+                sec_protocol_options_set_tls_server_name(options, sni)
+            }
             if let caPEM {
                 let body = caPEM.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("-----") }.joined()
                 guard let der = Data(base64Encoded: body), SecCertificateCreateWithData(nil, der as CFData) != nil else {
@@ -51,11 +58,18 @@ final class ServiceChannel: Sendable {
                 sec_protocol_options_set_verify_block(options, { _, value, complete in
                     guard let cert = SecCertificateCreateWithData(nil, der as CFData) else { complete(false); return }
                     let trust = sec_trust_copy_ref(value).takeRetainedValue()
-                    let policy = SecPolicyCreateSSL(true, host as CFString)
+                    let policy = SecPolicyCreateSSL(true, sni as CFString)
                     guard SecTrustSetPolicies(trust, policy) == errSecSuccess,
                           SecTrustSetAnchorCertificates(trust, [cert] as CFArray) == errSecSuccess,
                           SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
                           SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess else { complete(false); return }
+                    complete(SecTrustEvaluateWithError(trust, nil))
+                }, Self.trustQueue)
+            } else if tlsServerName != nil {
+                sec_protocol_options_set_verify_block(options, { _, value, complete in
+                    let trust = sec_trust_copy_ref(value).takeRetainedValue()
+                    let policy = SecPolicyCreateSSL(true, sni as CFString)
+                    guard SecTrustSetPolicies(trust, policy) == errSecSuccess else { complete(false); return }
                     complete(SecTrustEvaluateWithError(trust, nil))
                 }, Self.trustQueue)
             }

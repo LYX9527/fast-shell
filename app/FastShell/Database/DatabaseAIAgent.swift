@@ -284,7 +284,7 @@ struct DatabaseAIOutput: Sendable {
         let initialPage = page
         guard !page.tables.isEmpty || page.limited || preferred != nil else { throw DatabaseAIRejection.catalogMiss }
 
-        let maxTables = narrowing.locked || dialect == .postgres || dialect == .mariadb ? 1 : 3
+        let maxTables = narrowing.locked ? 1 : 5
         var aliases: [Int: Int] = [:]
         func alias(_ table: DatabaseAITable) -> Int {
             if let value = aliases[table.id] { return value }

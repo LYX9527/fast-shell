@@ -37,9 +37,9 @@ struct AIServiceSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack(spacing: 8) {
-                Toggle("启用 AI 功能", isOn: Binding(get: { store.enabled }, set: { enabled in
+                WorkbenchTogglePill("启用 AI 功能", isOn: Binding(get: { store.enabled }, set: { enabled in
                     mutate { try store.setEnabled(enabled) }
-                })).toggleStyle(.switch).accessibilityIdentifier("settings-ai-enabled")
+                }), compact: false, icon: "sparkles").accessibilityIdentifier("settings-ai-enabled")
                 Spacer(minLength: 6)
                 addProvider
             }.disabled(store.unreadable)
@@ -49,21 +49,28 @@ struct AIServiceSettingsView: View {
             serviceForm
             if let issue { PanelNote(issue.label, color: PanelPalette.warning) }
             else if let message { PanelNote(message, color: PanelPalette.good) }
+            PanelRule()
+            AIEmbeddingSettingsSection()
         }
         .accessibilityIdentifier("settings-ai-page")
         .onDisappear { cancelRequest(); key = "" }
         .onChange(of: draft.credentialScope) { _, _ in key = ""; clearResults() }
-        .confirmationDialog("移除模型服务内容？", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
-                            titleVisibility: .visible, presenting: confirmation) { item in
-            switch item {
-            case .key:
-                Button("移除 API 密钥", role: .destructive) { removeKey() }
-            case .service:
-                Button("删除模型服务", role: .destructive) { removeService() }
-            }
-            Button("取消", role: .cancel) { confirmation = nil }
-        } message: { item in
-            Text(item == .key ? "密钥会从本机钥匙串移除，服务配置会保留。" : "服务配置和对应的本机 API 密钥都会移除。")
+        .sheet(item: $confirmation) { item in
+            WorkbenchConfirmSheet(
+                title: local("移除模型服务内容？"),
+                message: local(item == .key ? "密钥会从本机钥匙串移除，服务配置会保留。" : "服务配置和对应的本机 API 密钥都会移除。"),
+                confirmTitle: local(item == .key ? "移除 API 密钥" : "删除模型服务"),
+                destructive: true,
+                onConfirm: {
+                    let target = item
+                    confirmation = nil
+                    switch target {
+                    case .key: removeKey()
+                    case .service: removeService()
+                    }
+                },
+                onCancel: { confirmation = nil }
+            )
         }
     }
 
@@ -180,7 +187,7 @@ struct AIServiceSettingsView: View {
             if draft.provider == .compatible {
                 WorkbenchField(label: local("API 基地址"), text: $draft.customBase, placeholder: "https://example.com/v1", icon: "link")
                     .accessibilityIdentifier("settings-ai-base-url")
-                PanelNote("使用 HTTPS。仅数字回环地址可使用 HTTP。请填基地址，不要填模型列表路径。")
+                PanelNote("公网地址须使用 HTTPS；本机回环、localhost、.local 与局域网私有 IP 可使用 HTTP。请填基地址，不要填模型列表路径。")
             } else if let endpoint = draft.endpoint {
                 Text(verbatim: endpoint.absoluteString).font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(PanelPalette.muted).textSelection(.enabled)

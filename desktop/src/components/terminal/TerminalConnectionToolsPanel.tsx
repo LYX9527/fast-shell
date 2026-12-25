@@ -19,6 +19,7 @@ import type {
   ConnectionProfile,
   ForwardRuleInfo,
   ServerMetricsSnapshot,
+  SshAutoForwardRule,
   WorkspaceTab,
 } from "../../types";
 import { defaultIconForProfile, ServerIconBadge } from "../WorkbenchChrome";
@@ -32,6 +33,7 @@ export interface ForwardTemplateItem {
   name: string;
   ipv6: boolean;
   localPort: string;
+  targetHost?: string;
   remotePort: string;
 }
 
@@ -131,6 +133,11 @@ export const TerminalConnectionToolsPanel: React.FC<
       activeTab.kind === "telnet" ||
       activeTab.kind === "serial");
 
+  const isSshInspectorScope =
+    Boolean(previewedProfile ? previewedProfile.kind === "ssh" : !activeTab || activeTab.kind === "ssh");
+  const effectiveTopTab: InspectorTopTab = isSshInspectorScope
+    ? topTab
+    : "details";
   const hostDisplayName = activeProfile?.name || activeTab?.title || "SSH";
 
   return (
@@ -138,7 +145,7 @@ export const TerminalConnectionToolsPanel: React.FC<
       style={{
         display: "flex",
         flexDirection: "column",
-        flex: showSftp ? `0 0 ${Math.round(toolsRatio * 100)}%` : 1,
+        flex: showSftp && isSshInspectorScope ? `0 0 ${Math.round(toolsRatio * 100)}%` : 1,
         minHeight: 165,
         overflow: "hidden",
       }}
@@ -146,31 +153,35 @@ export const TerminalConnectionToolsPanel: React.FC<
       <div className="fs-inspector-hdr" style={{ gap: 2 }}>
         <button
           type="button"
-          className={`fs-inspector-tab ${topTab === "details" ? "copper-active" : ""}`}
+          className={`fs-inspector-tab ${effectiveTopTab === "details" ? "copper-active" : ""}`}
           style={{ padding: "0 6px" }}
           onClick={() => onChangeTopTab("details")}
         >
           <Info size={12} />
-          <span>{t("资源监控")}</span>
+          <span>{isSshInspectorScope ? t("资源监控") : t("term.sessionDetails")}</span>
         </button>
-        <button
-          type="button"
-          className={`fs-inspector-tab ${topTab === "forwards" ? "copper-active" : ""}`}
-          style={{ padding: "0 6px" }}
-          onClick={() => onChangeTopTab("forwards")}
-        >
-          <ArrowLeftRight size={12} />
-          <span>{t("端口转发")}</span>
-        </button>
-        <button
-          type="button"
-          className={`fs-inspector-tab ${topTab === "docker" ? "copper-active" : ""}`}
-          style={{ padding: "0 6px" }}
-          onClick={() => onChangeTopTab("docker")}
-        >
-          <Box size={12} />
-          <span>{t("Docker 容器")}</span>
-        </button>
+        {isSshInspectorScope && (
+          <>
+            <button
+              type="button"
+              className={`fs-inspector-tab ${effectiveTopTab === "forwards" ? "copper-active" : ""}`}
+              style={{ padding: "0 6px" }}
+              onClick={() => onChangeTopTab("forwards")}
+            >
+              <ArrowLeftRight size={12} />
+              <span>{t("端口转发")}</span>
+            </button>
+            <button
+              type="button"
+              className={`fs-inspector-tab ${effectiveTopTab === "docker" ? "copper-active" : ""}`}
+              style={{ padding: "0 6px" }}
+              onClick={() => onChangeTopTab("docker")}
+            >
+              <Box size={12} />
+              <span>{t("Docker 容器")}</span>
+            </button>
+          </>
+        )}
         <div style={{ flex: 1 }} />
         <button
           type="button"
@@ -183,7 +194,7 @@ export const TerminalConnectionToolsPanel: React.FC<
       </div>
 
       <div style={{ flex: 1, overflowY: "auto", padding: 11, fontSize: 11 }}>
-        {topTab === "docker" ? (
+        {effectiveTopTab === "docker" ? (
           <DockerInspectorSection
             isConnectedSsh={isConnectedSsh}
             sshSessionId={sshSessionId}
@@ -191,7 +202,7 @@ export const TerminalConnectionToolsPanel: React.FC<
             onLocateInSftp={onLocateInSftp}
             onToast={onToast}
           />
-        ) : topTab === "details" ? (
+        ) : effectiveTopTab === "details" ? (
           previewedProfile ? (
             <TerminalSavedProfilePreview
               previewedProfile={previewedProfile}
@@ -507,6 +518,74 @@ export const TerminalConnectionToolsPanel: React.FC<
                     );
                   })
                 )}
+
+                {(() => {
+                  let autoRules: SshAutoForwardRule[] = [];
+                  try {
+                    const parsed = JSON.parse(
+                      activeProfile?.options?.autoForwardsJson || "[]"
+                    );
+                    if (Array.isArray(parsed)) autoRules = parsed;
+                  } catch {
+                    autoRules = [];
+                  }
+                  if (autoRules.length === 0 || !activeProfile) return null;
+                  return (
+                    <>
+                      <div className="fs-rule" />
+                      <div style={{ fontSize: 11, fontWeight: 600 }}>
+                        {t("fwd.savedAutoForwards")}
+                      </div>
+                      {autoRules.map((ar) => (
+                        <div
+                          key={ar.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                          }}
+                        >
+                          <span
+                            className="fs-mono"
+                            style={{
+                              flex: 1,
+                              fontSize: 10.5,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {ar.kind === "dynamic"
+                              ? `SOCKS5 :${ar.localPort || "auto"}`
+                              : `:${ar.localPort || "auto"} → ${ar.targetHost}:${ar.targetPort ?? ar.remotePort ?? 0}`}
+                          </span>
+                          <button
+                            type="button"
+                            className="fs-btn-icon sm"
+                            title={t("common.delete")}
+                            onClick={async () => {
+                              const nextList = autoRules.filter(
+                                (x) => x.id !== ar.id
+                              );
+                              await Backend.saveProfile({
+                                ...activeProfile,
+                                options: {
+                                  ...(activeProfile.options || {}),
+                                  autoForwardsJson: JSON.stringify(nextList),
+                                },
+                              });
+                              window.dispatchEvent(
+                                new CustomEvent("fastshell:profiles-mutated")
+                              );
+                            }}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
+                      ))}
+                    </>
+                  );
+                })()}
 
                 {forwardTemplates.length > 0 && (
                   <>

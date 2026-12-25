@@ -1,7 +1,10 @@
 import SwiftUI
+import UniformTypeIdentifiers
+import WorkbenchUI
 
 struct RDPWorkbench: View {
     @Environment(\.locale) private var locale
+    @Environment(\.workbenchToast) private var toasts
 
     private func localized(_ resource: LocalizedStringResource) -> String {
         WorkbenchLocalization.string(resource, locale: locale)
@@ -24,6 +27,9 @@ struct RDPWorkbench: View {
                                        scopeChanged: { session.desktopClipboardScope($0, detached: detached) },
                                        focusOnAttach: detached)
                             .clipped()
+                            .onGeometryChange(for: CGSize.self, of: { $0.size }) { newSize in
+                                session.notifyViewportResized(newSize)
+                            }
                             .overlay {
                                 if !session.hasDesktopImage {
                                     Label("等待远程画面…", systemImage: "display")
@@ -33,8 +39,7 @@ struct RDPWorkbench: View {
                     } else {
                         VStack(spacing: 12) {
                             Label("会话正在独立的全屏窗口中运行", systemImage: "macwindow")
-                            Button("切换到全屏窗口", action: session.showFullScreenWindow)
-                                .buttonStyle(.bordered)
+                            WorkbenchAction("切换到全屏窗口", primary: true, action: session.showFullScreenWindow)
                         }
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -71,15 +76,23 @@ struct RDPWorkbench: View {
                         .accessibilityLabel("未能保存密码")
                 }
                 if detached || !session.isFullScreen {
+                    screenshotMenu
+                    resolutionMenu
                     clipboardMenu
-                    Menu {
-                        Button("Ctrl + Alt + Delete") { session.shortcut(1) }
-                        Button("Windows 键") { session.shortcut(2) }
-                        Button("Windows + R") { session.shortcut(3) }
-                        Button("Alt + Tab") { session.shortcut(4) }
-                    } label: {
-                        Image(systemName: "keyboard").accessibilityLabel("发送 Windows 按键")
-                    }.fixedSize().help("发送 Windows 按键")
+                    WorkbenchMenuButton(label: localized("发送 Windows 按键"), items: {
+                        [
+                            WorkbenchPopupItem("Ctrl + Alt + Delete", icon: "keyboard") { session.shortcut(1) },
+                            WorkbenchPopupItem(localized("Windows 键"), icon: "command") { session.shortcut(2) },
+                            WorkbenchPopupItem("Windows + R", icon: "terminal") { session.shortcut(3) },
+                            WorkbenchPopupItem("Alt + Tab", icon: "rectangle.on.rectangle") { session.shortcut(4) }
+                        ]
+                    }) {
+                        Image(systemName: "keyboard")
+                            .frame(width: 24, height: 24)
+                            .background(PanelPalette.action, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize().help("发送 Windows 按键")
                 }
                 let fullScreenTitle = localized(session.isFullScreen ? "退出远程桌面全屏" : "远程桌面全屏")
                 Button { session.toggleFullScreen() } label: {
@@ -101,17 +114,90 @@ struct RDPWorkbench: View {
         .background(PanelPalette.surface)
     }
 
+    private var screenshotMenu: some View {
+        WorkbenchMenuButton(label: localized("截屏存证"), items: {
+            [
+                WorkbenchPopupItem(localized("保存 PNG 截屏存证…"), icon: "camera.viewfinder") {
+                    if let saved = session.saveScreenshotToDisk(locale: locale) {
+                        toasts?.show(.init(
+                            text: localized("已保存截屏：\(saved.lastPathComponent)"),
+                            icon: "checkmark.circle"
+                        ))
+                    } else {
+                        toasts?.show(.init(
+                            text: localized("未能保存截屏，请等待远程画面就绪后重试。"),
+                            icon: "exclamationmark.circle"
+                        ))
+                    }
+                },
+                WorkbenchPopupItem(localized("复制画面截图到剪贴板"), icon: "doc.on.clipboard") {
+                    if session.copyScreenshotToClipboard() {
+                        toasts?.show(.copied(localized("已复制远程桌面截图")))
+                    } else {
+                        toasts?.show(.init(
+                            text: localized("当前暂无可复制的远程画面帧。"),
+                            icon: "exclamationmark.circle"
+                        ))
+                    }
+                }
+            ]
+        }) {
+            Label("截屏存证", systemImage: "camera")
+                .padding(.horizontal, 7).padding(.vertical, 4)
+                .background(PanelPalette.action, in: RoundedRectangle(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(!session.hasDesktopImage)
+        .help(localized("将当前远程桌面画面保存为 PNG 或复制到剪贴板"))
+    }
+
+    private var resolutionMenu: some View {
+        WorkbenchMenuButton(label: localized("分辨率"), items: {
+            var items: [WorkbenchPopupItem] = [
+                WorkbenchPopupItem(localized("自适应窗口分辨率 (DisplayControl)"), checked: session.autoFitResolution) {
+                    session.autoFitResolution.toggle()
+                },
+                WorkbenchPopupItem("1280 × 720 (HD)", separator: true) { session.requestPresetResolution(width: 1280, height: 720) },
+                WorkbenchPopupItem("1440 × 900") { session.requestPresetResolution(width: 1440, height: 900) },
+                WorkbenchPopupItem("1920 × 1080 (FHD)") { session.requestPresetResolution(width: 1920, height: 1080) },
+                WorkbenchPopupItem("2560 × 1440 (2K)") { session.requestPresetResolution(width: 2560, height: 1440) },
+                WorkbenchPopupItem("3840 × 2160 (4K)") { session.requestPresetResolution(width: 3840, height: 2160) }
+            ]
+            for (idx, pct) in [UInt16(100), 125, 150, 200].enumerated() {
+                items.append(WorkbenchPopupItem("\(localized("远程缩放比例")) \(pct)%", checked: session.remoteScalePercent == pct, separator: idx == 0) {
+                    if let st = session.stats {
+                        session.requestPresetResolution(width: st.width, height: st.height, scale: pct)
+                    } else {
+                        session.remoteScalePercent = pct
+                    }
+                })
+            }
+            return items
+        }) {
+            Label(session.autoFitResolution ? "自适应分辨率" : "分辨率", systemImage: "aspectratio")
+                .padding(.horizontal, 7).padding(.vertical, 4)
+                .background(session.autoFitResolution ? PanelPalette.selected : PanelPalette.action, in: RoundedRectangle(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help("动态调整远程 Windows 桌面分辨率（DisplayControl DVC）")
+    }
+
     private var clipboardMenu: some View {
-        Menu {
-            Text("在 Windows 复制后，回到 Mac 直接粘贴。")
-            Text("在 Mac 复制后，在远程桌面按 ⌘V 或 Ctrl+V 粘贴。")
-            Divider()
-            Text(session.clipboardStatus.caption)
-        } label: {
+        WorkbenchMenuButton(label: localized("远程剪贴板"), items: {
+            [
+                WorkbenchPopupItem(localized("在 Windows 复制后，回到 Mac 直接粘贴。"), enabled: false) {},
+                WorkbenchPopupItem(localized("在 Mac 复制后，在远程桌面按 ⌘V 或 Ctrl+V 粘贴。"), enabled: false) {},
+                WorkbenchPopupItem(WorkbenchLocalization.string(session.clipboardStatus.caption), enabled: false, separator: true) {}
+            ]
+        }) {
             Image(systemName: session.clipboardStatus.icon)
-                .accessibilityLabel("远程剪贴板")
-                .accessibilityValue(Text(session.clipboardStatus.caption))
-        }.fixedSize().help(Text(session.clipboardStatus.caption))
+                .frame(width: 24, height: 24)
+                .background(PanelPalette.action, in: RoundedRectangle(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .fixedSize().help(Text(session.clipboardStatus.caption))
     }
 
     private var metrics: some View {
@@ -152,13 +238,24 @@ struct RDPWorkbench: View {
                 ProgressView().controlSize(.small)
                 WorkbenchAction("取消", shortcut: .cancelAction) { session.cancelConnection() }
             } else {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("连接分辨率预设")
+                        .font(.caption)
+                        .foregroundStyle(PanelPalette.muted)
+                    WorkbenchSegmentedTabs(
+                        selection: $session.preConnectPreset,
+                        items: RDPSessionModel.PreConnectResolutionPreset.allCases.map {
+                            ($0, localized($0.titleResource))
+                        }
+                    )
+                }
+                .frame(maxWidth: 320)
                 WorkbenchField(label: localized("Windows 密码"), text: $password,
                                placeholder: localized(session.hasSavedPassword ? "已保存密码，留空沿用" : "Windows 密码"),
                                secure: true, autofocus: true, onSubmit: connect)
                     .frame(maxWidth: 280)
                 if !password.isEmpty || !session.hasSavedPassword {
-                    Toggle("登录成功后在本机加密保存密码", isOn: $rememberPassword)
-                        .toggleStyle(.checkbox).font(.caption)
+                    WorkbenchTogglePill("登录成功后在本机加密保存密码", isOn: $rememberPassword)
                 }
                 WorkbenchAction(session.phase == .ready ? "连接" : "重新连接", primary: true, action: connect)
                     .disabled((password.isEmpty && !session.hasSavedPassword) || session.isRetiring)

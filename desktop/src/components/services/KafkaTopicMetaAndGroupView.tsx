@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { CheckCircle2, Users } from "lucide-react";
+import { CheckCircle2, Plus, RotateCcw, SlidersHorizontal, Users } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile } from "../../types";
 import type {
@@ -91,6 +91,9 @@ export interface KafkaTopicMetaTabsViewProps {
   partitions: KafkaPartitionInfo[];
   topicConfigs: KafkaTopicConfigItem[];
   records: KafkaRecordItem[];
+  isInternalTopic?: boolean;
+  onOpenExpandPartitions?: () => void;
+  onOpenAlterConfigs?: () => void;
 }
 
 export const KafkaTopicMetaTabsView: React.FC<KafkaTopicMetaTabsViewProps> = ({
@@ -98,6 +101,9 @@ export const KafkaTopicMetaTabsView: React.FC<KafkaTopicMetaTabsViewProps> = ({
   partitions,
   topicConfigs,
   records,
+  isInternalTopic = false,
+  onOpenExpandPartitions,
+  onOpenAlterConfigs,
 }) => {
   const { t } = useI18n();
 
@@ -117,9 +123,28 @@ export const KafkaTopicMetaTabsView: React.FC<KafkaTopicMetaTabsViewProps> = ({
   if (topicPage === "partitions") {
     return (
       <>
-        <div style={{ color: "var(--fs-muted)" }}>
-          {t(
-            "末尾偏移量是下一条消息的位置；与起始偏移量的差值不等于消息数。"
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+          }}
+        >
+          <div style={{ color: "var(--fs-muted)" }}>
+            {t(
+              "末尾偏移量是下一条消息的位置；与起始偏移量的差值不等于消息数。"
+            )}
+          </div>
+          {!isInternalTopic && onOpenExpandPartitions && (
+            <button
+              type="button"
+              className="fs-btn compact"
+              onClick={onOpenExpandPartitions}
+            >
+              <Plus size={11} />
+              <span>{t("kafka.expandPartitions")}</span>
+            </button>
           )}
         </div>
         <table className="fs-grid-table">
@@ -152,26 +177,40 @@ export const KafkaTopicMetaTabsView: React.FC<KafkaTopicMetaTabsViewProps> = ({
 
   if (topicPage === "configs") {
     return (
-      <table className="fs-grid-table">
-        <thead>
-          <tr>
-            <th>{t("名称")}</th>
-            <th>{t("值")}</th>
-            <th>{t("来源")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {topicConfigs.map((cfg) => (
-            <tr key={cfg.name}>
-              <td>{cfg.name}</td>
-              <td>
-                {cfg.sensitive ? t("已隐藏（敏感）") : cfg.value || "—"}
-              </td>
-              <td style={{ color: "var(--fs-muted)" }}>{cfg.source}</td>
+      <>
+        {!isInternalTopic && onOpenAlterConfigs && (
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              className="fs-btn compact"
+              onClick={onOpenAlterConfigs}
+            >
+              <SlidersHorizontal size={11} />
+              <span>{t("kafka.alterConfigs")}</span>
+            </button>
+          </div>
+        )}
+        <table className="fs-grid-table">
+          <thead>
+            <tr>
+              <th>{t("名称")}</th>
+              <th>{t("值")}</th>
+              <th>{t("来源")}</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {topicConfigs.map((cfg) => (
+              <tr key={cfg.name}>
+                <td>{cfg.name}</td>
+                <td>
+                  {cfg.sensitive ? t("已隐藏（敏感）") : cfg.value || "—"}
+                </td>
+                <td style={{ color: "var(--fs-muted)" }}>{cfg.source}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </>
     );
   }
 
@@ -252,11 +291,12 @@ export interface KafkaConsumerGroupDetailViewProps {
   groups: KafkaConsumerGroupItem[];
   selectedGroup: string;
   groupDetail: KafkaGroupDetail | null;
+  onOpenResetOffsets?: () => void;
 }
 
 export const KafkaConsumerGroupDetailView: React.FC<
   KafkaConsumerGroupDetailViewProps
-> = ({ groups, selectedGroup, groupDetail }) => {
+> = ({ groups, selectedGroup, groupDetail, onOpenResetOffsets }) => {
   const { t } = useI18n();
 
   if (!selectedGroup || !groupDetail) {
@@ -269,9 +309,28 @@ export const KafkaConsumerGroupDetailView: React.FC<
 
   return (
     <>
-      <strong className="fs-mono" style={{ fontSize: 13 }}>
-        {selectedGroup}
-      </strong>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <strong className="fs-mono" style={{ fontSize: 13 }}>
+          {selectedGroup}
+        </strong>
+        {onOpenResetOffsets && (
+          <button
+            type="button"
+            className="fs-btn compact"
+            onClick={onOpenResetOffsets}
+          >
+            <RotateCcw size={11} />
+            <span>{t("kafka.resetOffsetsBtn")}</span>
+          </button>
+        )}
+      </div>
       <div
         style={{
           display: "flex",

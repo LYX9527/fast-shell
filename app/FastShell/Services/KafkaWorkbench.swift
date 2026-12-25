@@ -22,6 +22,10 @@ struct KafkaWorkbench: View {
     @State private var offset = "0"
     @State private var maximum = "100"
     @State private var draft: KafkaWriteDraft?
+    @State private var adminSheet: KafkaAdminSheetKind?
+    @State private var showingLocalSchemaSheet = false
+    @State private var showingBackendSearchSheet = false
+    @State private var replayTargetRecord: KafkaRecord?
     @State private var messageListFraction = KafkaMessageSplit.initialFraction
     @State private var messageDividerHovered = false
     @State private var messageDividerDelta: CGFloat = 0
@@ -77,6 +81,22 @@ struct KafkaWorkbench: View {
                 session.write(request)
             }
         }
+        .sheet(item: $adminSheet) { sheet in
+            KafkaAdminSheetView(kind: sheet, session: session)
+        }
+        .sheet(isPresented: $showingLocalSchemaSheet) {
+            KafkaLocalSchemaSheet(session: session)
+        }
+        .sheet(isPresented: $showingBackendSearchSheet) {
+            if let topic = session.selection {
+                KafkaBackendSearchSheet(session: session, topic: topic, partitionChoices: partitionChoices)
+            }
+        }
+        .sheet(item: $replayTargetRecord) { rec in
+            if let topic = session.selection {
+                KafkaReplayRecordSheet(session: session, sourceTopic: topic, record: rec)
+            }
+        }
     }
 
     private var offline: some View {
@@ -129,9 +149,10 @@ struct KafkaWorkbench: View {
 
     private var browser: some View {
         VStack(spacing: 7) {
-            Picker("Kafka 浏览范围", selection: Binding(get: { session.section }, set: { session.show($0) })) {
-                ForEach(KafkaBrowser.allCases, id: \.self) { Text(verbatim: localized($0.title)).tag($0) }
-            }.labelsHidden().pickerStyle(.segmented)
+            WorkbenchSegmentedTabs(
+                selection: Binding(get: { session.section }, set: { session.show($0) }),
+                items: KafkaBrowser.allCases.map { ($0, localized($0.title)) }
+            )
             HStack(spacing: 4) {
                 let filterLabel = localized(session.section.filterTitle)
                 WorkbenchField(label: filterLabel, text: $browseFilter, placeholder: filterLabel, icon: "magnifyingglass")
@@ -270,18 +291,30 @@ struct KafkaWorkbench: View {
 
     private func topicHeader(_ name: String) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 KafkaWorkbenchChrome.heading(name).lineLimit(1).truncationMode(.middle).help(name)
                 Spacer(minLength: 4)
+                WorkbenchAction(
+                    session.localSchema.isActive
+                        ? "本地 Schema (\(session.localSchema.kind.rawValue.uppercased()))"
+                        : "本地 Schema (.proto/.avsc)…",
+                    compact: true
+                ) {
+                    showingLocalSchemaSheet = true
+                }
+                WorkbenchAction("服务端流式检索…", compact: true) {
+                    showingBackendSearchSheet = true
+                }
                 if internalTopic {
                     Label("内部主题", systemImage: "lock").foregroundStyle(PanelPalette.muted)
                 } else {
                     WorkbenchAction("发布消息…", compact: true) { openDraft(.publish) }.disabled(session.writing)
                 }
             }
-            Picker("主题详情", selection: Binding(get: { session.page }, set: { session.showPage($0) })) {
-                ForEach(KafkaTopicPage.allCases, id: \.self) { Text(verbatim: localized($0.title)).tag($0) }
-            }.labelsHidden().pickerStyle(.segmented)
+            WorkbenchSegmentedTabs(
+                selection: Binding(get: { session.page }, set: { session.showPage($0) }),
+                items: KafkaTopicPage.allCases.map { ($0, localized($0.title)) }
+            )
             if session.detailLoading { WorkbenchActivityLine(height: 2) }
         }
     }
@@ -310,7 +343,7 @@ struct KafkaWorkbench: View {
     private var requestPosition: String? {
         switch start {
         case .earliest, .latest: return ""
-        case .time: return String(Int64(since.timeIntervalSince1970 / 60) * 60_000)
+        case .time: return String(Int64(since.timeIntervalSince1970 * 1000))
         case .offset:
             guard let number = Int64(offset.trimmingCharacters(in: .whitespaces)), number >= 0 else { return nil }
             return String(number)
@@ -404,7 +437,7 @@ struct KafkaWorkbench: View {
             .popover(isPresented: $showMessageFilter, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 9) {
                     KafkaWorkbenchChrome.heading(localized("筛选消息"))
-                    Toggle("启用键 / 值筛选", isOn: $messageFilter.enabled)
+                    WorkbenchTogglePill("启用键 / 值筛选", isOn: $messageFilter.enabled)
                     WorkbenchDropdown(localized("匹配方式"), selection: $messageFilter.mode,
                                       choices: KafkaMessageMatch.allCases.map { ($0, localized($0.title)) })
                     WorkbenchField(label: localized("匹配键"), text: $messageFilter.key, placeholder: localized("键（可选）"))
@@ -498,7 +531,12 @@ struct KafkaWorkbench: View {
                 } else if results.filtering && !results.matches.contains(where: { $0.id == selected.id }) {
                     KafkaWorkbenchChrome.hint(localized("当前筛选隐藏了这条消息，详情仍保留。"))
                 }
-                KafkaRecordInspector(session: session, record: selected, valuePreviewHeight: valuePreviewHeight).id(selected.id)
+                KafkaRecordInspector(
+                    session: session,
+                    record: selected,
+                    valuePreviewHeight: valuePreviewHeight,
+                    onReplay: { replayTargetRecord = selected }
+                ).id(selected.id)
             } else {
                 KafkaWorkbenchChrome.hint(localized("从消息列表选择一条记录，即可查看键、值和消息头。"))
             }
@@ -514,7 +552,22 @@ struct KafkaWorkbench: View {
                         HStack(spacing: 9) {
                             Text("P\(record.id.partition) / \(record.id.offset)")
                                 .font(.system(size: 11, weight: .medium, design: .monospaced)).lineLimit(1)
-                            Text(verbatim: preview(record.key ?? record.value)).lineLimit(1).foregroundStyle(PanelPalette.muted)
+                            if let comp = record.compression, !comp.isEmpty {
+                                Text(verbatim: comp.uppercased())
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(PanelPalette.warning)
+                                    .padding(.horizontal, 4).padding(.vertical, 1)
+                                    .background(PanelPalette.warning.opacity(0.14), in: RoundedRectangle(cornerRadius: 3))
+                            }
+                            if let fmt = record.schemaFormat {
+                                Text(verbatim: fmt)
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(PanelPalette.good)
+                                    .padding(.horizontal, 4).padding(.vertical, 1)
+                                    .background(PanelPalette.good.opacity(0.14), in: RoundedRectangle(cornerRadius: 3))
+                            }
+                            Text(verbatim: record.decodedJSON ?? record.decompressedValue ?? preview(record.key ?? record.value))
+                                .lineLimit(1).foregroundStyle(PanelPalette.muted)
                             Spacer(minLength: 0)
                             Text(verbatim: record.timestamp?.formatted(date: .omitted, time: .standard) ?? "—")
                                 .foregroundStyle(PanelPalette.muted).monospacedDigit().lineLimit(1)
@@ -544,7 +597,16 @@ struct KafkaWorkbench: View {
 
     @ViewBuilder private var partitionDetails: some View {
         if let rows = session.partitions {
-            KafkaWorkbenchChrome.hint(localized("末尾偏移量是下一条消息的位置；与起始偏移量的差值不等于消息数。"))
+            HStack {
+                KafkaWorkbenchChrome.hint(localized("末尾偏移量是下一条消息的位置；与起始偏移量的差值不等于消息数。"))
+                Spacer()
+                if !internalTopic, let topic = session.selection {
+                    WorkbenchAction("分区扩容…", compact: true) {
+                        adminSheet = .createPartitions(topic: topic, currentCount: rows.count)
+                    }
+                    .disabled(session.writing)
+                }
+            }
             dataTable([(localized("分区"), 48), (localized("Leader"), 60), (localized("副本"), 90), (localized("ISR"), 80), (localized("起始偏移量"), 105), (localized("末尾偏移量"), 105)],
                       rows: rows.map { row in (0..<6).map { row.text($0) } })
         } else if !session.detailLoading { KafkaWorkbenchChrome.hint(localized("未加载分区。可使用刷新按钮重试。")) }
@@ -552,6 +614,17 @@ struct KafkaWorkbench: View {
 
     @ViewBuilder private var configDetails: some View {
         if let rows = session.configs {
+            if !internalTopic, let topic = session.selection {
+                HStack {
+                    KafkaWorkbenchChrome.hint(localized("可动态覆盖主题级配置项（如保留时长、清理策略等）。"))
+                    Spacer()
+                    WorkbenchAction("修改主题配置…", compact: true) {
+                        let pairs = rows.filter { $0.text(3) != "true" }.map { (key: $0.text(0), value: $0.text(1)) }
+                        adminSheet = .alterConfigs(topic: topic, existing: pairs)
+                    }
+                    .disabled(session.writing)
+                }
+            }
             dataTable([(localized("名称"), 225), (localized("值"), 180), (localized("来源"), 145)], rows: rows.map { row in
                 [row.text(0), row.text(3) == "true" ? localized("已隐藏（敏感）") : row.text(1), row.text(2)]
             })
@@ -559,7 +632,15 @@ struct KafkaWorkbench: View {
     }
 
     @ViewBuilder private func consumerGroupDetails(_ name: String) -> some View {
-        KafkaWorkbenchChrome.heading(name)
+        HStack {
+            KafkaWorkbenchChrome.heading(name)
+            Spacer()
+            WorkbenchAction("重置偏移量…", compact: true) {
+                let offsetTopics = Array(Set((session.groupDetails ?? []).filter { $0.kind == "offset" }.map { $0.text(0) })).sorted()
+                adminSheet = .resetOffsets(group: name, topics: offsetTopics)
+            }
+            .disabled(session.writing)
+        }
         if let state = session.entries.first(where: { $0.text(0) == name })?.text(1), !state.isEmpty {
             Label { Text(verbatim: state) } icon: { Image(systemName: "person.2") }.foregroundStyle(PanelPalette.muted)
         }
@@ -710,6 +791,8 @@ private extension KafkaRecord {
     func matches(_ term: String) -> Bool {
         term.isEmpty || String(id.offset).contains(term) || String(id.partition).contains(term)
             || headers.localizedStandardContains(term)
+            || decodedJSON?.localizedStandardContains(term) == true
+            || decompressedValue?.localizedStandardContains(term) == true
             || timestamp?.formatted(date: .numeric, time: .standard).localizedStandardContains(term) == true
             || [key, value].contains { bytes in
                 bytes.flatMap { String(data: $0, encoding: .utf8) }?.localizedStandardContains(term) == true

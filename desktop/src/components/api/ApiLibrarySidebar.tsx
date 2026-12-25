@@ -3,9 +3,11 @@ import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import {
   ChevronDown,
   ChevronRight,
+  FolderPlus,
   MoreHorizontal,
   Pencil,
   Play,
+  Plus,
   Search,
   Share,
   Trash2,
@@ -17,8 +19,16 @@ import type {
   ApiLibraryState,
   ApiRequestModel,
 } from "../../types";
-import { WorkbenchMenuButton } from "../WorkbenchChrome";
-import type { CollectionModalState, ConfirmRemovalState } from "./apiModels";
+import {
+  WorkbenchFloatingContextMenu,
+  WorkbenchMenuButton,
+} from "../WorkbenchChrome";
+import {
+  type CollectionModalState,
+  type ConfirmRemovalState,
+  createEmptyApiRequest,
+} from "./apiModels";
+import { serializeNestedPostmanCollection } from "./apiOpenApiAndCurlParsers";
 
 export const ApiLibrarySidebar: React.FC<{
   showLibrary: boolean;
@@ -60,25 +70,7 @@ export const ApiLibrarySidebar: React.FC<{
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
     if (out) {
-      const postman = {
-        info: {
-          name: target.name,
-          schema:
-            "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-        },
-        item: target.requests.map((r) => ({
-          name: r.name,
-          request: {
-            method: r.method,
-            header: r.headers
-              .filter((h) => h.enabled)
-              .map((h) => ({ key: h.key, value: "<REDACTED>" })),
-            url: { raw: r.url },
-            body:
-              r.bodyKind !== "none" ? { mode: "raw", raw: r.body } : undefined,
-          },
-        })),
-      };
+      const postman = serializeNestedPostmanCollection(target);
       await Backend.writeLocalTextFile(out, JSON.stringify(postman, null, 2));
       onToast(t("已导出 Postman 集合"));
     }
@@ -278,25 +270,36 @@ export const ApiLibrarySidebar: React.FC<{
             </button>
             <div style={{ flex: 1 }} />
             {libraryMode === "collections" ? (
-              <button
-                className="fs-btn compact"
-                title={t("新建 API 集合")}
-                onClick={() =>
-                  onOpenCollectionModal({
-                    name: "",
-                    subfolder: "",
-                    auth: {
-                      kind: "none",
-                      username: "",
-                      key: "X-API-Key",
-                      inQuery: false,
-                      secretId: null,
-                    },
-                  })
-                }
-              >
-                ＋
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <button
+                  className="fs-btn compact"
+                  title={t("wb.newApiRequest")}
+                  onClick={() =>
+                    onOpenRequestInTab(createEmptyApiRequest(t("未命名请求")))
+                  }
+                >
+                  <Plus size={12} />
+                </button>
+                <button
+                  className="fs-btn compact"
+                  title={t("新建 API 集合")}
+                  onClick={() =>
+                    onOpenCollectionModal({
+                      name: "",
+                      subfolder: "",
+                      auth: {
+                        kind: "none",
+                        username: "",
+                        key: "X-API-Key",
+                        inQuery: false,
+                        secretId: null,
+                      },
+                    })
+                  }
+                >
+                  <FolderPlus size={12} />
+                </button>
+              </div>
             ) : (
               <button
                 className="fs-btn compact"
@@ -401,10 +404,10 @@ export const ApiLibrarySidebar: React.FC<{
 
       {/* Saved Request Right-Click Context Menu (`APILibraryViews.swift:184-187`) */}
       {reqCtxMenu && (
-        <div
-          className="fs-ctx-menu"
-          style={{ left: reqCtxMenu.x, top: reqCtxMenu.y }}
-          onClick={(e) => e.stopPropagation()}
+        <WorkbenchFloatingContextMenu
+          x={reqCtxMenu.x}
+          y={reqCtxMenu.y}
+          onClose={() => onSetReqCtxMenu(null)}
         >
           <button
             className="fs-ctx-item"
@@ -424,7 +427,7 @@ export const ApiLibrarySidebar: React.FC<{
           >
             {t("删除已保存请求…")}
           </button>
-        </div>
+        </WorkbenchFloatingContextMenu>
       )}
     </>
   );

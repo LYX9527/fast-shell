@@ -69,6 +69,15 @@ pub(super) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(Error::code)
 }
 
+pub(in crate::ssh) fn parse_chmod_mode(other: &str) -> Option<u32> {
+    if !(3..=4).contains(&other.len()) || !other.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+        return None;
+    }
+    u32::from_str_radix(other, 8)
+        .ok()
+        .filter(|&mode| mode <= 0o7777)
+}
+
 async fn operation<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     op: i32,
@@ -78,12 +87,18 @@ async fn operation<S: AsyncRead + AsyncWrite + Unpin>(
     report: Report<'_>,
     published: &mut bool,
 ) -> Result<Vec<u8>> {
-    if !matches!(op, 1..=7 | 10 | 11)
+    if !matches!(op, 1..=7 | 10 | 11 | 18)
         || !safe_text(&path)
         || !safe_text(&other)
         || (op != 1 && path.is_empty())
-        || (!matches!(op, 4 | 5) && (matches!(op, 3 | 7 | 11) == other.is_empty()))
-        || (op == 5 && !matches!(other.as_str(), "" | "pipeline-v1"))
+        || (op == 1 && !matches!(other.as_str(), "" | "perm-v1"))
+        || (!matches!(op, 1 | 4 | 5) && (matches!(op, 3 | 7 | 11 | 18) == other.is_empty()))
+        || (op == 18 && parse_chmod_mode(&other).is_none())
+        || (op == 5
+            && !matches!(
+                other.as_str(),
+                "" | "pipeline-v1" | "overwrite-v1" | "pipeline-overwrite-v1"
+            ))
         || (op == 4 && !other.is_empty() && !safe_edit_path(&path))
         || (matches!(op, 4 | 5 | 10 | 11) != file.is_some())
         || (matches!(op, 10 | 11) && !safe_edit_path(&path))
@@ -106,7 +121,7 @@ async fn operation<S: AsyncRead + AsyncWrite + Unpin>(
 
     let mut client = Client::connect(stream).await?;
     match (op, file) {
-        (1, _) => return client.browse(&path).await,
+        (1, _) => return client.browse(&path, other == "perm-v1").await,
         (2, _) => {
             let result = client.mkdir(&path).await?;
             client.destination_status(result, &path).await?;
@@ -136,9 +151,24 @@ async fn operation<S: AsyncRead + AsyncWrite + Unpin>(
                 .replace_edited(&path, parse_digest(&other)?, file, report, published)
                 .await?
         }
-        (5, Some(file)) => client.upload(&path, file, report, published, !other.is_empty()).await?,
+        (5, Some(file)) => {
+            let (parallel, overwrite) = match other.as_str() {
+                "" => (false, false),
+                "pipeline-v1" => (true, false),
+                "overwrite-v1" => (false, true),
+                "pipeline-overwrite-v1" => (true, true),
+                _ => return Err(Error::Invalid),
+            };
+            client
+                .upload(&path, file, report, published, parallel, overwrite)
+                .await?;
+        }
         (6, _) => client.delete_file(&path).await?,
         (7, _) => client.copy_file(&path, &other, report, published).await?,
+        (18, None) => {
+            let mode = parse_chmod_mode(&other).ok_or(Error::Invalid)?;
+            client.chmod(&path, mode).await?;
+        }
         _ => return Err(Error::Invalid),
     }
     Ok(Vec::new())
@@ -164,38 +194,155 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         result
     }
 
+    async fn ensure_absent(&mut self, dest: &str) -> Result<()> {
+        match self.lstat(dest).await {
+            Ok(_) => Err(Error::Conflict),
+            Err(Error::Status(2 | 10)) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn move_non_overwriting(&mut self, source: &str, dest: &str) -> Result<()> {
+        let renamed = if self.supports_posix_rename() {
+            self.posix_rename(source, dest).await
+        } else {
+            self.standard_rename(source, dest).await
+        };
+        self.destination_status(renamed, dest).await
+    }
+
+    pub(super) async fn publish_staged(
+        &mut self,
+        temp: &str,
+        dest: &str,
+        published: &mut bool,
+        overwrite: bool,
+    ) -> Result<()> {
+        if overwrite {
+            let res = if self.supports_posix_rename() {
+                self.posix_rename(temp, dest).await
+            } else {
+                match self.lstat(dest).await {
+                    Ok(attrs) if attrs.kind() == b'd' => {
+                        let _ = self.remove(temp).await;
+                        return Err(Error::Refused);
+                    }
+                    Ok(_) => {
+                        if let Err(err) = self.remove(dest).await {
+                            if err.can_continue() {
+                                let _ = self.remove(temp).await;
+                            }
+                            return Err(err);
+                        }
+                    }
+                    Err(Error::Status(2 | 10)) => {}
+                    Err(err) => {
+                        if err.can_continue() {
+                            let _ = self.remove(temp).await;
+                        }
+                        return Err(err);
+                    }
+                }
+                self.standard_rename(temp, dest).await
+            };
+            if res.is_ok() {
+                *published = true;
+            } else if res.as_ref().is_err_and(|err| err.can_continue()) {
+                let _ = self.remove(temp).await;
+            }
+            return res;
+        }
+
+        if self.supports_hardlink() {
+            match self.hardlink(temp, dest).await {
+                Ok(()) => {
+                    *published = true;
+                    let _ = self.remove(temp).await;
+                    return Ok(());
+                }
+                Err(err) if !err.can_continue() => return Err(err),
+                Err(Error::Conflict | Error::Status(11)) => {
+                    let _ = self.remove(temp).await;
+                    return Err(Error::Conflict);
+                }
+                Err(_) => {}
+            }
+        }
+
+        if let Err(err) = self.ensure_absent(dest).await {
+            if err.can_continue() {
+                let _ = self.remove(temp).await;
+            }
+            return Err(err);
+        }
+        let res = self.move_non_overwriting(temp, dest).await;
+        if res.is_ok() {
+            *published = true;
+        } else if res.as_ref().is_err_and(|err| err.can_continue()) {
+            let _ = self.remove(temp).await;
+        }
+        res
+    }
+
     async fn delete_file(&mut self, path: &str) -> Result<()> {
         if !safe_file_path(path) {
             return Err(Error::Invalid);
         }
-        self.lstat(path).await?.require(b'f')?;
-        // V3 has no conditional unlink. A concurrent pathname replacement
-        // cannot be excluded; REMOVE never recurses or follows a final link.
-        self.remove(path).await
+        match self.lstat(path).await?.kind() {
+            b'f' | b'l' => self.remove(path).await,
+            b'd' => self.rmdir(path).await,
+            _ => Err(Error::Refused),
+        }
+    }
+
+    async fn chmod(&mut self, path: &str, mode: u32) -> Result<()> {
+        let target = checked_spelling(path);
+        if !safe_file_path(target) {
+            return Err(Error::Invalid);
+        }
+        match self.lstat(target).await?.kind() {
+            b'l' => Err(Error::Refused),
+            b'f' | b'd' => self.set_path_mode(target, mode & 0o7777).await,
+            _ => Err(Error::Refused),
+        }
     }
 
     async fn rename(&mut self, source: &str, dest: &str) -> Result<()> {
         if !safe_file_path(source) || !safe_file_path(dest) {
             return Err(Error::Invalid);
         }
-        // Some v3 RENAME implementations can overwrite, despite the spec. Only
-        // offer a regular-file move when the server advertises atomic link(2).
-        if !self.supports_hardlink() {
+        let kind = self.lstat(source).await?.kind();
+        if !matches!(kind, b'f' | b'd' | b'l') {
             return Err(Error::Refused);
         }
-        self.lstat(source).await?.require(b'f')?;
-        let linked = self.hardlink(source, dest).await;
-        self.destination_status(linked, dest).await?;
+        self.ensure_absent(dest).await?;
+        if kind == b'f' && self.supports_hardlink() {
+            match self.hardlink(source, dest).await {
+                Ok(()) => return self.remove(source).await.map_err(|_| Error::Unavailable),
+                Err(err) if !err.can_continue() => return Err(err),
+                Err(Error::Conflict | Error::Status(11)) => return Err(Error::Conflict),
+                Err(_) => self.ensure_absent(dest).await?,
+            }
+        }
+        self.move_non_overwriting(source, dest).await
+    }
 
-        // This move is not atomic and assumes nobody concurrently replaces
-        // the source pathname. If unlink fails or its response is lost, the
-        // destination may remain alongside the source. Never roll back by
-        // unlinking the destination, which could have since been replaced.
-        self.remove(source).await.map_err(|_| Error::Unavailable)
+    pub(super) async fn stat_regular(&mut self, path: &str) -> Result<Attrs> {
+        let checked = checked_spelling(path);
+        let attrs = self.lstat(checked).await?;
+        match attrs.kind() {
+            b'f' => Ok(attrs),
+            b'l' => {
+                let target = self.stat(checked).await?;
+                target.require(b'f')?;
+                Ok(target)
+            }
+            _ => Err(Error::Refused),
+        }
     }
 
     async fn open_read(&mut self, path: &str) -> Result<Vec<u8>> {
-        self.lstat(checked_spelling(path)).await?.require(b'f')?;
+        self.stat_regular(path).await?;
         self.open(path, FXF_READ, None).await
     }
 }
@@ -232,7 +379,7 @@ fn safe_file_path(path: &str) -> bool {
     safe_basename(path.rsplit('/').next().unwrap_or_default())
 }
 
-fn safe_edit_path(path: &str) -> bool {
+pub(super) fn safe_edit_path(path: &str) -> bool {
     path.starts_with('/')
         && !path.contains('\\')
         && safe_file_path(path)
@@ -279,7 +426,8 @@ mod tests {
     use super::transfer::CHUNK;
     use super::wire::{
         string, u32_field, Reader, ATTRS, CLOSE, DATA, EXTENDED, FSETSTAT, FSTAT, FXF_CREAT, FXF_EXCL,
-        FXF_WRITE, HANDLE, INIT, LSTAT, OPEN, POSIX_RENAME, READ, REMOVE, STATUS, VERSION, WRITE,
+        FXF_WRITE, HANDLE, HARDLINK, INIT, LSTAT, NAME, OPEN, POSIX_RENAME, READ, REALPATH, REMOVE,
+        RENAME, STAT, STATUS, VERSION, WRITE,
     };
     use sha2::{Digest, Sha256};
     use std::{io::Read as _, os::unix::fs::FileExt};
@@ -544,5 +692,222 @@ mod tests {
     async fn edit_does_not_publish_if_target_content_differs_or_grows() {
         check_edit(EditCase::Conflict).await;
         check_edit(EditCase::Grew).await;
+    }
+
+    #[tokio::test]
+    async fn upload_supports_no_hardlink_fat_fallback_and_overwrite_modes() {
+        let payload = b"hello-sftp";
+        // 1. Plain v3 server (no hardlink, no posix-rename): non-overwrite upload checks LSTAT(ENOENT) -> RENAME
+        let (stream, peer) = tokio::io::duplex(1024);
+        let file = private_file();
+        file.write_all_at(payload, 0).unwrap();
+        let mut report = |_, _| {};
+        let mut published = false;
+        let server_task = async {
+            let mut srv = Client::new(peer);
+            assert_eq!(srv.receive().await.unwrap(), [INIT, 0, 0, 0, 3]);
+            srv.send(&[VERSION, 0, 0, 0, 3]).await.unwrap();
+            let mut fx = Fixture(srv);
+            let temp = fx.open(STAGED, FXF_WRITE | FXF_CREAT | FXF_EXCL).await;
+            fx.status(WRITE, FX_OK).await;
+            fx.close(STAGED).await;
+            Fixture::assert_name(&fx.status(LSTAT, 2).await, b"/upload/app.bin");
+            let req = fx.status(RENAME, FX_OK).await;
+            let mut r = Reader::new(&req);
+            assert_eq!(r.string().unwrap(), temp);
+            assert_eq!(r.string().unwrap(), b"/upload/app.bin");
+            r.finish().unwrap();
+        };
+        let (res, ()) = tokio::join!(
+            run(stream, 5, "/upload/app.bin".into(), String::new(), Some(file.try_clone().unwrap()), &mut report, &mut published),
+            server_task
+        );
+        assert!(res.is_ok() && published);
+
+        // 2. Server advertises hardlink+posix-rename, hardlink fails (FAT/FUSE) -> LSTAT(ENOENT) -> POSIX_RENAME
+        let (stream, peer) = tokio::io::duplex(1024);
+        let mut published = false;
+        let server_task = async {
+            let mut srv = Client::new(peer);
+            assert_eq!(srv.receive().await.unwrap(), [INIT, 0, 0, 0, 3]);
+            let mut ver = vec![VERSION, 0, 0, 0, 3];
+            for ext in [HARDLINK, POSIX_RENAME] { string(&mut ver, ext); string(&mut ver, b"1"); }
+            srv.send(&ver).await.unwrap();
+            let mut fx = Fixture(srv);
+            let temp = fx.open(STAGED, FXF_WRITE | FXF_CREAT | FXF_EXCL).await;
+            fx.status(WRITE, FX_OK).await;
+            fx.attrs(FSTAT, STAGED, Some(payload.len() as u64), STAGED_OWNER, STAGED_MODE).await;
+            fx.close(STAGED).await;
+            fx.attrs(LSTAT, &temp, Some(payload.len() as u64), STAGED_OWNER, STAGED_MODE).await;
+            assert_eq!(Reader::new(&fx.status(EXTENDED, FX_FAILURE).await).string().unwrap(), HARDLINK);
+            Fixture::assert_name(&fx.status(LSTAT, 2).await, b"/mnt/fat/app.bin");
+            let req = fx.status(EXTENDED, FX_OK).await;
+            let mut r = Reader::new(&req);
+            assert_eq!((r.string().unwrap(), r.string().unwrap(), r.string().unwrap()),
+                       (POSIX_RENAME, temp.as_slice(), b"/mnt/fat/app.bin".as_slice()));
+        };
+        let (res, ()) = tokio::join!(
+            run(stream, 5, "/mnt/fat/app.bin".into(), "pipeline-v1".into(), Some(file.try_clone().unwrap()), &mut report, &mut published),
+            server_task
+        );
+        assert!(res.is_ok() && published);
+
+        // 3. Overwrite mode without posix-rename: existing target -> REMOVE(dest) -> RENAME(temp, dest)
+        let (stream, peer) = tokio::io::duplex(1024);
+        let mut published = false;
+        let server_task = async {
+            let mut srv = Client::new(peer);
+            assert_eq!(srv.receive().await.unwrap(), [INIT, 0, 0, 0, 3]);
+            srv.send(&[VERSION, 0, 0, 0, 3]).await.unwrap();
+            let mut fx = Fixture(srv);
+            let temp = fx.open(STAGED, FXF_WRITE | FXF_CREAT | FXF_EXCL).await;
+            fx.status(WRITE, FX_OK).await;
+            fx.close(STAGED).await;
+            fx.attrs(LSTAT, b"/upload/app.bin", Some(3), ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            Fixture::assert_name(&fx.status(REMOVE, FX_OK).await, b"/upload/app.bin");
+            let req = fx.status(RENAME, FX_OK).await;
+            let mut r = Reader::new(&req);
+            assert_eq!((r.string().unwrap(), r.string().unwrap()), (temp.as_slice(), b"/upload/app.bin".as_slice()));
+        };
+        let (res, ()) = tokio::join!(
+            run(stream, 5, "/upload/app.bin".into(), "overwrite-v1".into(), Some(file), &mut report, &mut published),
+            server_task
+        );
+        assert!(res.is_ok() && published);
+    }
+
+    #[tokio::test]
+    async fn symlink_sniff_and_edit_follow_regular_target_and_preserve_symlink() {
+        let link = "/etc/nginx/sites-enabled/app.conf";
+        let real = "/etc/nginx/sites-available/app.conf";
+        // Sniff (op == 10) follows symlink-to-regular-file via LSTAT(b'l') -> STAT(b'f')
+        let (stream, peer) = tokio::io::duplex(1024);
+        let out = private_file();
+        let mut report = |_, _| {};
+        let mut published = false;
+        let server_task = async {
+            let mut fx = Fixture::connect(peer).await;
+            fx.attrs(LSTAT, link.as_bytes(), Some(34), ORIGINAL_OWNER, 0o120777).await;
+            fx.attrs(STAT, link.as_bytes(), Some(4), ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            assert_eq!(fx.open(ORIGINAL, FXF_READ).await, link.as_bytes());
+            fx.attrs(FSTAT, ORIGINAL, Some(4), ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            fx.read(0, CHUNK, b"conf").await;
+            fx.read(4, CHUNK, b"").await;
+            fx.close(ORIGINAL).await;
+        };
+        let (res, ()) = tokio::join!(
+            run(stream, 10, link.into(), String::new(), Some(out), &mut report, &mut published),
+            server_task
+        );
+        assert_eq!(res, Ok(Vec::new()));
+
+        // Edit (op == 11) resolves REALPATH and stages/posix-renames on the real file, keeping the symlink intact
+        let (stream, peer) = tokio::io::duplex(1024);
+        let draft = b"server { listen 443; }";
+        let orig = b"server { listen 80; }";
+        let draft_file = private_file();
+        draft_file.write_all_at(draft, 0).unwrap();
+        let digest: String = Sha256::digest(orig).iter().map(|b| format!("{b:02x}")).collect();
+        let mut published = false;
+        let server_task = async {
+            let mut fx = Fixture::connect(peer).await;
+            let sz = Some(orig.len() as u64);
+            let dsz = Some(draft.len() as u64);
+            fx.attrs(LSTAT, link.as_bytes(), Some(34), ORIGINAL_OWNER, 0o120777).await;
+            fx.attrs(STAT, link.as_bytes(), sz, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            let req = fx.exchange(REALPATH, NAME, |p| {
+                u32_field(p, 1); string(p, real.as_bytes()); string(p, b""); u32_field(p, 0);
+            }).await;
+            Fixture::assert_name(&req, link.as_bytes());
+            fx.attrs(LSTAT, real.as_bytes(), sz, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            assert_eq!(fx.open(ORIGINAL, FXF_WRITE).await, real.as_bytes());
+            fx.attrs(FSTAT, ORIGINAL, sz, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            fx.close(ORIGINAL).await;
+            let temp = fx.open(STAGED, FXF_WRITE | FXF_CREAT | FXF_EXCL).await;
+            assert!(temp.starts_with(b"/etc/nginx/sites-available/.fastshell-edit-"));
+            fx.status(WRITE, FX_OK).await;
+            fx.attrs(FSTAT, STAGED, dsz, STAGED_OWNER, STAGED_MODE).await;
+            fx.status(FSETSTAT, FX_OK).await;
+            fx.status(FSETSTAT, FX_OK).await;
+            fx.attrs(FSTAT, STAGED, dsz, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            fx.close(STAGED).await;
+            fx.attrs(LSTAT, real.as_bytes(), sz, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            fx.attrs(LSTAT, real.as_bytes(), sz, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            assert_eq!(fx.open(ORIGINAL, FXF_READ).await, real.as_bytes());
+            fx.attrs(FSTAT, ORIGINAL, sz, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            fx.read(0, orig.len(), orig).await;
+            fx.read(orig.len(), 1, b"").await;
+            fx.attrs(FSTAT, ORIGINAL, sz, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            fx.close(ORIGINAL).await;
+            fx.attrs(LSTAT, real.as_bytes(), sz, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            fx.attrs(STAT, link.as_bytes(), sz, ORIGINAL_OWNER, ORIGINAL_MODE).await;
+            let req = fx.status(EXTENDED, FX_OK).await;
+            let mut r = Reader::new(&req);
+            assert_eq!((r.string().unwrap(), r.string().unwrap(), r.string().unwrap()),
+                       (POSIX_RENAME, temp.as_slice(), real.as_bytes()));
+        };
+        let (res, ()) = tokio::join!(
+            run(stream, 11, link.into(), digest, Some(draft_file), &mut report, &mut published),
+            server_task
+        );
+        assert!(res.is_ok() && published);
+    }
+
+    #[tokio::test]
+    async fn chmod_sets_permissions_on_files_and_dirs_but_refuses_symlinks() {
+        use super::wire::SETSTAT;
+
+        // 1. Regular file with "0755" and directory with "750"
+        for (target, initial_mode, octal, expected_bits) in [
+            ("/opt/deploy.sh", 0o100644, "0755", 0o755u32),
+            ("/var/www/app/", 0o040755, "750", 0o750u32),
+        ] {
+            let (stream, peer) = tokio::io::duplex(1024);
+            let mut report = |_, _| {};
+            let mut published = false;
+            let expected_path = target.trim_end_matches('/');
+            let server_task = async {
+                let mut fx = Fixture::connect(peer).await;
+                fx.attrs(LSTAT, expected_path.as_bytes(), Some(12), ORIGINAL_OWNER, initial_mode)
+                    .await;
+                let req = fx.status(SETSTAT, FX_OK).await;
+                let mut r = Reader::new(&req);
+                assert_eq!(r.string().unwrap(), expected_path.as_bytes());
+                assert_eq!(r.u32().unwrap(), 0x0000_0004);
+                assert_eq!(r.u32().unwrap(), expected_bits);
+                r.finish().unwrap();
+            };
+            let (res, ()) = tokio::join!(
+                run(stream, 18, target.into(), octal.into(), None, &mut report, &mut published),
+                server_task
+            );
+            assert_eq!(res, Ok(Vec::new()));
+        }
+
+        // 2. Symlink (even with trailing slash!) is refused without sending SETSTAT
+        let (stream, peer) = tokio::io::duplex(1024);
+        let mut report = |_, _| {};
+        let mut published = false;
+        let server_task = async {
+            let mut fx = Fixture::connect(peer).await;
+            fx.attrs(LSTAT, b"/tmp/sym-dir", Some(10), ORIGINAL_OWNER, 0o120777)
+                .await;
+        };
+        let (res, ()) = tokio::join!(
+            run(stream, 18, "/tmp/sym-dir/".into(), "0755".into(), None, &mut report, &mut published),
+            server_task
+        );
+        assert_eq!(res, Err(8));
+
+        // 3. Invalid octal strings fail immediately without touching SFTP
+        for bad in ["", "75", "888", "17777", "-755"] {
+            let (stream, _peer) = tokio::io::duplex(64);
+            let mut report = |_, _| {};
+            let mut published = false;
+            assert_eq!(
+                run(stream, 18, "/tmp/a".into(), bad.into(), None, &mut report, &mut published).await,
+                Err(5)
+            );
+        }
     }
 }

@@ -16,23 +16,60 @@ struct DatabaseTreeBranch {
     }
 }
 
+struct DatabaseColumnMeta: Equatable, Sendable {
+    let name: String
+    let dataType: String
+    let nullable: Bool
+    let comment: String
+}
+
 struct DatabaseTableDocument {
     let object: JDBCRelationIdentity
     var page: JDBCTablePage?
+    var columnMeta: [DatabaseColumnMeta] = []
+    var foreignKeysByColumn: [String: DatabaseForeignKeyTarget] = [:]
+    var primaryKeyColumns: [String] = []
     var request = JDBCTableRequest()
     var previousOffsets: [Int] = []
 }
 
+struct DatabaseQueryStatementResult: Identifiable {
+    let id = UUID()
+    let index: Int
+    let sql: String
+    var result: TabularResult
+    let durationMs: Int64
+    var canLoadMore: Bool
+}
+
+struct DatabaseQueryExecutionMessage: Identifiable, Equatable {
+    let id = UUID()
+    let index: Int
+    let sql: String
+    let summary: String
+    let durationMs: Int64
+    let isError: Bool
+}
+
 struct DatabaseQueryDocument {
     let number: Int
+    var savedQueryID: UUID?
+    var customTitle: String?
     var sql = ""
     var executedSQL: String?
     var result: TabularResult?
+    var statementResults: [DatabaseQueryStatementResult] = []
+    var executionMessages: [DatabaseQueryExecutionMessage] = []
+    /// `-1` selects the Messages (`消息`) sub-tab; `0..<statementResults.count` selects `结果 N`.
+    var activeSubTab: Int = 0
+    var autoCommit: Bool = true
+    var inTransaction: Bool = false
 }
 
 struct DatabaseDocument: Identifiable {
     enum Content {
         case table(DatabaseTableDocument)
+        case structure(DatabaseStructureDocument)
         case query(DatabaseQueryDocument)
         case users
     }
@@ -45,8 +82,16 @@ struct DatabaseDocument: Identifiable {
 
     func displayTitle(locale: Locale?) -> String {
         switch content {
-        case let .table(table): return table.object.name
+        case let .table(table):
+            return table.object.name
+        case let .structure(structure):
+            let suffix: LocalizedStringResource = "结构"
+            let label = locale.map { WorkbenchLocalization.string(suffix, locale: $0) } ?? WorkbenchLocalization.string(suffix)
+            return "\(structure.object.name) · \(label)"
         case let .query(query):
+            if let custom = query.customTitle, !custom.isEmpty {
+                return custom
+            }
             let title: LocalizedStringResource = "查询 \(query.number)"
             return locale.map { WorkbenchLocalization.string(title, locale: $0) } ?? WorkbenchLocalization.string(title)
         case .users:
@@ -58,6 +103,7 @@ struct DatabaseDocument: Identifiable {
     var icon: String {
         switch content {
         case let .table(table): table.object.type.contains("VIEW") ? "eye" : "tablecells"
+        case .structure: "slider.horizontal.3"
         case .query: "chevron.left.forwardslash.chevron.right"
         case .users: "person.2"
         }
@@ -84,6 +130,28 @@ struct DatabaseEditDraft: Identifiable, Equatable {
         case let (old?, new?): !old.utf8.elementsEqual(new.utf8)
         default: true
         }
+    }
+}
+
+struct DatabaseStagedGridEdit: Identifiable, Equatable {
+    struct CellCoord: Hashable, Sendable {
+        let row: Int
+        let column: Int
+    }
+
+    let id = UUID()
+    let document: UUID
+    let snapshot: UInt32
+    let coordinates: [CellCoord]
+    var value: String
+    var isNull: Bool
+    var cellOverrides: [CellCoord: String?] = [:]
+
+    func resolvedValue(for coord: CellCoord) -> String? {
+        if let specific = cellOverrides[coord] {
+            return specific
+        }
+        return isNull ? nil : value
     }
 }
 

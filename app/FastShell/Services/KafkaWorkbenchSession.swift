@@ -73,7 +73,7 @@ private struct KafkaRegistrySchema: Decodable {
 
 struct KafkaWrite: Identifiable {
     enum Kind {
-        case create, deleteTopic, deleteGroup, publish
+        case create, deleteTopic, deleteGroup, publish, resetOffsets, alterConfigs, createPartitions
 
         var title: LocalizedStringResource {
             switch self {
@@ -81,9 +81,12 @@ struct KafkaWrite: Identifiable {
             case .deleteTopic: "删除主题"
             case .deleteGroup: "删除消费组"
             case .publish: "发布消息"
+            case .resetOffsets: "重置偏移量"
+            case .alterConfigs: "修改主题配置"
+            case .createPartitions: "扩容主题分区"
             }
         }
-        var destructive: Bool { self == .deleteTopic || self == .deleteGroup }
+        var destructive: Bool { self == .deleteTopic || self == .deleteGroup || self == .resetOffsets }
     }
 
     let id = UUID()
@@ -101,6 +104,9 @@ struct KafkaWrite: Identifiable {
         case .deleteTopic: .deleteTopic
         case .deleteGroup: .deleteGroup
         case .publish: .publish
+        case .resetGroupOffsets: .resetOffsets
+        case .alterTopicConfigs: .alterConfigs
+        case .createPartitions: .createPartitions
         }
     }
 
@@ -115,7 +121,13 @@ struct KafkaWrite: Identifiable {
 
 @Observable @MainActor
 final class KafkaWorkbenchSession {
+    private(set) var profile: ServiceProfile?
     private(set) var ready = false
+
+    var isProductionEnvironment: Bool {
+        guard let profile else { return false }
+        return EnvironmentContextStore.shared.effectiveTier(connectionID: profile.id, groupID: profile.groupID) == .prod
+    }
     private var connecting = false
     private(set) var issue: String?
     private(set) var notice: String?
@@ -135,6 +147,7 @@ final class KafkaWorkbenchSession {
     // Hold at most one inspected snapshot independently of the bounded receive list.
     private(set) var inspectedRecord: KafkaRecord?
     var selectedRecord: KafkaRecord.ID? { inspectedRecord?.id }
+    private(set) var localSchema = KafkaLocalSchemaConfig()
     private(set) var schema: String?
     private(set) var schemaRequestedID: UInt32?
     private(set) var fetching = false
@@ -164,6 +177,7 @@ final class KafkaWorkbenchSession {
     func connect(_ profile: ServiceProfile, password: String?) async {
         guard !ready, !connecting, !Task.isCancelled else { return }
         connecting = true
+        self.profile = profile
         issue = nil
         let context = context
         let connection = profile.kafkaConnection
@@ -196,6 +210,7 @@ final class KafkaWorkbenchSession {
         clearDetail()
         commands?.close()
         commands = nil
+        profile = nil
         ready = false
         connecting = false
         listLoading = false
@@ -210,6 +225,7 @@ final class KafkaWorkbenchSession {
         clusterID = ""
         controller = ""
         selection = nil
+        localSchema = KafkaLocalSchemaConfig()
     }
 
     func show(_ section: KafkaBrowser) {
@@ -345,7 +361,8 @@ final class KafkaWorkbenchSession {
             do {
                 while !Task.isCancelled {
                     guard let cursors = self?.cursors else { return }
-                    let batch = try await commands.executeQuery(.init(topic: selection, settings: settings, cursors: cursors))
+                    let currentSchema = self?.localSchema ?? KafkaLocalSchemaConfig()
+                    let batch = try await commands.executeQuery(.init(topic: selection, settings: settings, cursors: cursors, localSchema: currentSchema))
                     guard let self, self.selectionContext == context, self.fetchToken == token, !Task.isCancelled else { return }
                     let received = self.applyReceive(batch, limit: settings.max)
                     try await Task.sleep(for: received == 0 ? .seconds(2) : .milliseconds(750))
@@ -388,6 +405,81 @@ final class KafkaWorkbenchSession {
         batch = UUID()
         records = nil
         selectRecord(nil)
+    }
+
+    func applyLocalSchema(_ nextSchema: KafkaLocalSchemaConfig) {
+        localSchema = nextSchema
+        if nextSchema.isActive {
+            notice = WorkbenchLocalization.string("已启用本地 \(nextSchema.kind.rawValue.uppercased()) Schema 解码。")
+        } else {
+            notice = WorkbenchLocalization.string("已清除本地 Schema。")
+        }
+        guard let commands else { return }
+        if let selected = inspectedRecord, let rawVal = selected.value, !rawVal.isEmpty {
+            Task { [weak self] in
+                guard let self else { return }
+                if let decoded = try? await commands.decodePayload(value: rawVal, localSchema: nextSchema) {
+                    let updated = selected.withDecodedOverride(
+                        decodedJSON: decoded.decodedJSON,
+                        schemaFormat: decoded.schemaFormat,
+                        compression: decoded.compression,
+                        decompressedValue: decoded.decompressedValue
+                    )
+                    if self.inspectedRecord?.id == selected.id {
+                        self.inspectedRecord = updated
+                    }
+                    if var list = self.records, let idx = list.firstIndex(where: { $0.id == selected.id }) {
+                        list[idx] = updated
+                        self.records = list
+                    }
+                }
+            }
+        }
+    }
+
+    func searchRecordsOnBackend(
+        topic: String,
+        partition: Int32?,
+        startTimestampMs: Int64?,
+        endTimestampMs: Int64?,
+        query: String,
+        regex: Bool,
+        maxScan: Int,
+        maxMatches: Int
+    ) async throws -> KafkaSearchResult {
+        guard let commands else { throw KafkaClientError("Kafka 尚未连接。") }
+        return try await commands.searchRecords(
+            topic: topic,
+            partition: partition,
+            startTimestampMs: startTimestampMs,
+            endTimestampMs: endTimestampMs,
+            query: query,
+            regex: regex,
+            maxScan: maxScan,
+            maxMatches: maxMatches,
+            localSchema: localSchema
+        )
+    }
+
+    func adoptSearchedRecords(_ matched: [KafkaRecord], selecting selected: KafkaRecord? = nil) {
+        pauseReceive(showNotice: false)
+        records = matched
+        if let selected {
+            selectRecord(selected)
+        } else if let first = matched.first {
+            selectRecord(first)
+        }
+        notice = WorkbenchLocalization.string("已载入 \(matched.count) 条服务端流式检索记录。")
+    }
+
+    func replayRecordToTopic(
+        _ record: KafkaRecord,
+        targetTopic: String,
+        targetPartition: Int32?
+    ) async throws {
+        guard let commands else { throw KafkaClientError("Kafka 尚未连接。") }
+        let res = try await commands.replayRecord(record, targetTopic: targetTopic, targetPartition: targetPartition)
+        notice = WorkbenchLocalization.string("已重发记录至 Topic「\(res.topic)」：分区 \(res.partition)，新偏移量 \(res.offset)。")
     }
 
     func selectRecord(_ record: KafkaRecord?) {
@@ -456,6 +548,17 @@ final class KafkaWorkbenchSession {
                     self.notice = WorkbenchLocalization.string(request.kind == .deleteTopic
                     ? "已删除主题 \(request.target)。" : "已删除消费组 \(request.target)。")
                     if self.section == (request.kind == .deleteTopic ? .topics : .groups) { self.refreshList() }
+                case .resetOffsets:
+                    self.notice = WorkbenchLocalization.string("已重置消费组偏移量（\(request.target)）。")
+                    self.reloadDetail()
+                case .alterConfigs:
+                    self.notice = WorkbenchLocalization.string("已更新主题配置（\(request.target)）。")
+                    self.configs = nil
+                    self.reloadDetail()
+                case .createPartitions:
+                    self.notice = WorkbenchLocalization.string("已完成主题分区扩容（\(request.target)）。")
+                    self.partitions = nil
+                    self.reloadDetail()
                 }
             } catch {
                 guard let self, self.context == request.context, !Task.isCancelled else { return }

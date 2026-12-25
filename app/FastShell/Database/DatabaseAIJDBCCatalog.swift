@@ -30,21 +30,65 @@ actor DatabaseAIJDBCCatalog {
         self.worker = worker; self.dialect = dialect; self.database = database
     }
 
+    private var universalSchemaCache: JDBCUniversalAISchema?
+
     nonisolated func access() -> DatabaseAIAccess {
         var access = DatabaseAIAccess(catalog: { try await self.search($0, table: $1, page: $2, includeComments: $3) },
             describe: { try await self.describe($0) }, query: nil, close: { await self.worker.close() },
             browse: { try await self.browse($0, offset: $1) })
-        // The closure independently verifies its dialect, scope, table and columns at both host and worker.
-        if dialect == .mysql { access.sample = { try await self.sample($0, columns: $1, depth: $2) } }
+        // All 8 server engines support local zero-trust qualitative sampling (raw rows never leave the worker).
+        if dialect != .sqlite {
+            access.sample = { try await self.sample($0, columns: $1, depth: $2) }
+        }
         return access
+    }
+
+    private func loadUniversalSchemaIfNeeded() async -> JDBCUniversalAISchema? {
+        if let cached = universalSchemaCache { return cached }
+        if let fetched = try? await worker.aiSchemaUniversal(schema: nil, maxTables: 200) {
+            universalSchemaCache = fetched
+            return fetched
+        }
+        return nil
     }
 
     private func search(_ terms: [String], table: String?, page: Int, includeComments: Bool) async throws -> DatabaseAICatalogPage {
         try await loadTables()
         let indexed = tables ?? []
-        guard dialect == .mysql, table == nil, !indexed.isEmpty else {
+        guard table == nil, !indexed.isEmpty else {
             return DatabaseAIAccess.page(indexed, terms: terms, exactTable: table, page: page,
                                          includeComments: includeComments, limited: limited || !finished)
+        }
+        if dialect != .mysql {
+            let key = DiscoveryKey(terms: terms, includeComments: includeComments)
+            if discoveries[key] == nil {
+                if let uni = await loadUniversalSchemaIfNeeded() {
+                    let ids = Dictionary(indexed.map { (Data(($0.namespace + "." + $0.name).utf8), $0.id) }, uniquingKeysWith: { first, _ in first })
+                    let byBareName = Dictionary(indexed.map { (Data($0.name.utf8), $0.id) }, uniquingKeysWith: { first, _ in first })
+                    var hints: [Int: [DatabaseAICatalogHint]] = [:]
+                    for tbl in uni.tables {
+                        let nsKey = Data(((tbl.schema.isEmpty ? database : tbl.schema) + "." + tbl.name).utf8)
+                        guard let id = ids[nsKey] ?? byBareName[Data(tbl.name.utf8)] else { continue }
+                        for col in tbl.columns where DatabaseAITable.acceptsName(col.name) {
+                            guard let type = DatabaseAIMetadata.type(col.dataType) else { continue }
+                            hints[id, default: []].append(.init(
+                                name: col.name,
+                                type: type,
+                                key: col.isPrimaryKey ? "primary" : nil
+                            ))
+                        }
+                    }
+                    discoveries[key] = .init(hints: hints, limited: uni.truncated)
+                } else {
+                    discoveries[key] = .init(failed: false)
+                }
+            }
+            let discovery = discoveries[key] ?? .init()
+            var result = DatabaseAIAccess.page(indexed, terms: terms, exactTable: nil, page: page,
+                                               includeComments: includeComments, limited: limited || !finished, hints: discovery.hints)
+            result.schemaLookedUp = !discovery.hints.isEmpty
+            result.schemaLimited = discovery.limited
+            return result
         }
         let key = DiscoveryKey(terms: terms, includeComments: includeComments)
         if discoveries[key] == nil {
@@ -111,8 +155,8 @@ actor DatabaseAIJDBCCatalog {
             limited = limited || cursor != nil
             finished = true
         }
-        if dialect == .postgres {
-            // The model must not see indistinguishable names from different schemas.
+        if dialect == .postgres || dialect == .kingbase || dialect == .sqlServer || dialect == .oracle || dialect == .dm {
+            // Avoid ambiguous bare table names across schemas in multi-schema catalogs.
             let grouped = Dictionary(grouping: found, by: { Data($0.name.utf8) })
             found = found.filter { grouped[Data($0.name.utf8)]?.count == 1 }
         }
@@ -125,33 +169,53 @@ actor DatabaseAIJDBCCatalog {
         let namespace: String
         switch dialect {
         case .sqlite: return nil
-        case .postgres:
-            namespace = item.schema
-            guard namespace.lowercased() != "information_schema", !namespace.lowercased().hasPrefix("pg_") else { return nil }
+        case .postgres, .kingbase:
+            namespace = item.schema.isEmpty ? "public" : item.schema
+            guard namespace.lowercased() != "information_schema", !namespace.lowercased().hasPrefix("pg_"), !namespace.lowercased().hasPrefix("sys_") else { return nil }
         case .mysql:
             namespace = database
-            // Mirror the worker's exact catalog and base-table requirement.
             guard item.catalog.utf8.elementsEqual(database.utf8), item.schema.isEmpty,
                   ["TABLE", "BASE TABLE"].contains(item.type) else { return nil }
-        case .mariadb:
-            namespace = database
-            guard item.schema.isEmpty || item.schema.utf8.elementsEqual(database.utf8) else { return nil }
+        case .mariadb, .clickHouse:
+            namespace = item.schema.isEmpty ? database : item.schema
+        case .sqlServer:
+            namespace = item.schema.isEmpty ? "dbo" : item.schema
+            guard !["information_schema", "sys"].contains(namespace.lowercased()) else { return nil }
+        case .oracle, .dm:
+            namespace = item.schema.isEmpty ? database : item.schema
+            guard !["sys", "system", "ctxsys", "mdsys", "xdb"].contains(namespace.lowercased()) else { return nil }
         }
-        if dialect.usesMySQLSyntax && ["information_schema", "performance_schema", "mysql", "sys"].contains(namespace.lowercased()) { return nil }
+        if dialect.usesMySQLSyntax && ["information_schema", "performance_schema", "mysql", "sys", "system"].contains(namespace.lowercased()) { return nil }
         return DatabaseAITable.acceptsName(namespace) ? namespace : nil
     }
 
     private func sample(_ table: DatabaseAITable, columns: [String], depth: DatabaseAIEvidenceDepth) async throws -> DatabaseAISample {
         let names = Set(columns.map { Data($0.utf8) })
-        guard dialect == .mysql, !columns.isEmpty, names.count == columns.count,
+        guard dialect != .sqlite, !columns.isEmpty, names.count == columns.count,
               tables?.contains(table) == true, let shape = verifiedShapes[table.id], shape.table == table,
               names.isSubset(of: Set(shape.columns.filter { DatabaseAIEvidenceSnapshot.eligible($0, in: shape) }.map { Data($0.name.utf8) })),
               let handle = handles[table.id] else { throw DatabaseAIError.scopeChanged }
-        let result = try await worker.mysqlAISample(of: handle, columns: columns, rowLimit: depth.rowLimit)
+        if dialect == .mysql {
+            let result = try await worker.mysqlAISample(of: handle, columns: columns, rowLimit: depth.rowLimit)
+            try Task.checkCancellation()
+            return .init(rows: result.rows, columns: result.columns.map {
+                .init(name: columns[$0.index], nulls: $0.nulls, distinct: $0.distinct, numericSigns: $0.numericSigns)
+            }, hasMore: result.hasMore)
+        }
+        let sampleLimit = min(max(depth.rowLimit ?? 4_096, 64), 4_096)
+        let schemaArg = (dialect == .mariadb || dialect == .clickHouse) ? "" : table.namespace
+        let uni = try await worker.aiSampleUniversal(schema: schemaArg, table: table.name, columns: columns, sampleLimit: sampleLimit)
         try Task.checkCancellation()
-        return .init(rows: result.rows, columns: result.columns.map {
-            .init(name: columns[$0.index], nulls: $0.nulls, distinct: $0.distinct, numericSigns: $0.numericSigns)
-        }, hasMore: result.hasMore)
+        let mapped: [DatabaseAISample.Column] = columns.compactMap { colName in
+            guard let stats = uni.columns[colName] else { return nil }
+            return .init(
+                name: colName,
+                nulls: Int(stats.nullCount),
+                distinct: Int(stats.distinctCount),
+                numericSigns: 0
+            )
+        }
+        return .init(rows: Int(uni.totalRows), columns: mapped, hasMore: Int(uni.totalRows) >= sampleLimit)
     }
 
     private func describe(_ table: DatabaseAITable) async throws -> DatabaseAITableShape {
@@ -162,8 +226,6 @@ actor DatabaseAIJDBCCatalog {
             let columns: [DatabaseAIColumn] = schema.columns.enumerated().compactMap { index, item in
                 guard DatabaseAITable.acceptsName(item.name) else { return nil }
                 let type = DatabaseAIMetadata.type(item.type)
-                // JDBC clipping at 512 bytes may leave up to four bytes unused (a space and a scalar).
-                // Do not interpret a potentially clipped suffix as a complete status mapping.
                 let fullComment = item.comment.utf8.count <= 507 ? DatabaseAIMetadata.comment(item.comment, max: 512) : nil
                 return .init(id: index, name: item.name, numeric: item.numeric, primaryPosition: item.primaryPosition,
                              type: type, comment: DatabaseAIMetadata.comment(item.comment, max: 120),
@@ -180,20 +242,66 @@ actor DatabaseAIJDBCCatalog {
             verifiedShapes[table.id] = shape
             return shape
         }
+
+        let numericTypes: Set<String> = [
+            "TINYINT", "SMALLINT", "MEDIUMINT", "INTEGER", "INT", "BIGINT", "INT2", "INT4", "INT8",
+            "INT16", "INT32", "INT64", "UINT8", "UINT16", "UINT32", "UINT64", "NUMBER", "MONEY",
+            "NUMERIC", "DECIMAL", "FLOAT", "FLOAT4", "FLOAT8", "FLOAT32", "FLOAT64", "DOUBLE", "REAL"
+        ]
+
+        if let structure = try? await worker.tableStructure(handle: handle, schema: table.namespace, table: table.name),
+           !structure.columns.isEmpty, structure.columns.count <= 120 {
+            try Task.checkCancellation()
+            var pkOrdinal = 0
+            let cols: [DatabaseAIColumn] = structure.columns.enumerated().compactMap { index, col in
+                guard DatabaseAITable.acceptsName(col.name) else { return nil }
+                let upper = col.dataType.uppercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).first.map(String.init)
+                let type = DatabaseAIMetadata.type(col.dataType)
+                let pkPos: Int?
+                if col.isPrimaryKey {
+                    pkOrdinal += 1
+                    pkPos = pkOrdinal
+                } else {
+                    pkPos = nil
+                }
+                let fullComment = col.comment.utf8.count <= 507 ? DatabaseAIMetadata.comment(col.comment, max: 512) : nil
+                return .init(
+                    id: index,
+                    name: col.name,
+                    numeric: upper.map(numericTypes.contains) ?? false,
+                    primaryPosition: pkPos,
+                    type: type,
+                    comment: DatabaseAIMetadata.comment(col.comment, max: 120),
+                    documentedStatus: fullComment.map { DatabaseAISuccessCode.documented(in: $0, type: type) } ?? .init()
+                )
+            }
+            if cols.count == structure.columns.count {
+                let fks: [DatabaseAIForeignKey] = structure.foreignKeys.compactMap { fk in
+                    guard DatabaseAITable.acceptsName(fk.refTable),
+                          fk.columns.count == fk.refColumns.count,
+                          !fk.columns.isEmpty else { return nil }
+                    let pairs = zip(fk.columns, fk.refColumns).map { DatabaseAIForeignKey.Pair(from: $0.0, to: $0.1) }
+                    return .init(target: fk.refTable, pairs: pairs)
+                }
+                let shape = DatabaseAITableShape(table: table, columns: cols, foreignKeys: fks, primaryArity: pkOrdinal > 0 ? pkOrdinal : nil)
+                verifiedShapes[table.id] = shape
+                return shape
+            }
+        }
+
         let fields = try await worker.columns(of: handle)
         try Task.checkCancellation()
         guard !fields.truncated, fields.rows.count <= 80, fields.columns.prefix(2).elementsEqual(["Name", "Type"]) else {
             throw DatabaseAIError.noMetadata
         }
-        let numericTypes: Set<String> = ["TINYINT", "SMALLINT", "MEDIUMINT", "INTEGER", "INT", "BIGINT", "INT2", "INT4", "INT8",
-                                         "NUMERIC", "DECIMAL", "FLOAT", "FLOAT4", "FLOAT8", "DOUBLE", "REAL"]
         let columns: [DatabaseAIColumn] = fields.rows.enumerated().compactMap { index, row in
             guard row.count >= 2, row[0].kind == .text, DatabaseAITable.acceptsName(row[0].value) else { return nil }
             let type = row[1].value.uppercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).first.map(String.init)
             return .init(id: index, name: row[0].value, numeric: type.map(numericTypes.contains) ?? false, primaryPosition: nil,
                          type: type.flatMap(DatabaseAIMetadata.type))
         }
-        // The remaining server dialects have no verified FK metadata in this path.
-        return .init(table: table, columns: columns, foreignKeys: [])
+        let shape = DatabaseAITableShape(table: table, columns: columns, foreignKeys: [])
+        verifiedShapes[table.id] = shape
+        return shape
     }
 }

@@ -77,8 +77,8 @@ struct TerminalDirectoryFollowCard: View {
         ZStack(alignment: .topLeading) {
             if revealed {
                 VStack(alignment: .leading, spacing: 4) {
-                    Toggle("自动跟随终端目录", isOn: $following).toggleStyle(.switch).controlSize(.mini)
-                    Text("仅当前 Shell · 无法识别时可手动跳转")
+                    WorkbenchSwitch("自动跟随终端目录", isOn: $following, compact: true)
+                    Text("融合 OSC 7 与 Shell CWD 实时探测")
                         .font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
                 }
                 .font(.system(size: 11)).padding(9).frame(width: width, alignment: .leading)

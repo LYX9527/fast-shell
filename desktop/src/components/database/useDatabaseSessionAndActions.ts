@@ -9,7 +9,9 @@ import type {
   DbObjectEntry,
   DbSessionSummary,
   DbSortRule,
+  DbTablePage,
 } from "../../types";
+import { parseDatabaseError } from "./DatabaseErrorBanner";
 import {
   buildOpenSheetTableDraft,
   commonTypesForEngine,
@@ -17,9 +19,112 @@ import {
   type DatabaseSubDoc,
   type DbAdminModalState,
   type InlineRowDraftState,
+  qualifiedRelation,
+  quoteIdent,
+  quoteLiteral,
   type TableMaintAction,
   type TableMaintModalState,
 } from "./dbUtils";
+
+function normalizeSqlIdent(raw: string): string {
+  return raw.toLowerCase().replace(/[_\-\s]/g, "");
+}
+
+function isNumericSqlType(dataType?: string): boolean {
+  return /int|dec|num|float|double|real|serial|number/i.test(dataType || "");
+}
+
+function isBinarySqlType(dataType?: string): boolean {
+  return /blob|bytea|binary|varbinary|image|geometry/i.test(dataType || "");
+}
+
+function buildSmartEntityFilters(
+  colNames: string[],
+  colInfos: DbColumnInfo[],
+  rawVal: string,
+  fieldHint?: string,
+  preferPrimaryIdFallback = false
+): { filters: DbFilterRule[]; matchAny: boolean } {
+  const isPureNum = /^-?\d+(\.\d+)?$/.test(rawVal);
+  const normHint = fieldHint ? normalizeSqlIdent(fieldHint) : "";
+
+  if (normHint) {
+    let hitIdx = colNames.findIndex((c) => normalizeSqlIdent(c) === normHint);
+    if (hitIdx < 0 && preferPrimaryIdFallback) {
+      hitIdx = colNames.findIndex((c) => normalizeSqlIdent(c) === "id");
+    }
+    if (hitIdx >= 0) {
+      const colName = colNames[hitIdx];
+      const meta =
+        colInfos.find((ci) => ci.name === colName) ?? colInfos[hitIdx];
+      const useExact =
+        (isNumericSqlType(meta?.dataType) && isPureNum) ||
+        (normalizeSqlIdent(colName).endsWith("id") && isPureNum);
+      return {
+        filters: [
+          {
+            column: hitIdx,
+            op: useExact ? 0 : 6,
+            first: rawVal,
+            second: "",
+          },
+        ],
+        matchAny: false,
+      };
+    }
+  }
+
+  const rules: DbFilterRule[] = [];
+  for (let idx = 0; idx < colNames.length && rules.length < 8; idx++) {
+    const colName = colNames[idx];
+    const meta = colInfos.find((ci) => ci.name === colName) ?? colInfos[idx];
+    if (isBinarySqlType(meta?.dataType)) continue;
+    if (isNumericSqlType(meta?.dataType)) {
+      if (isPureNum) {
+        rules.push({ column: idx, op: 0, first: rawVal, second: "" });
+      }
+    } else {
+      rules.push({ column: idx, op: 6, first: rawVal, second: "" });
+    }
+  }
+
+  if (rules.length === 0 && colNames.length > 0) {
+    rules.push({ column: 0, op: 6, first: rawVal, second: "" });
+  }
+
+  return {
+    filters: rules,
+    matchAny: rules.length > 1,
+  };
+}
+
+function findMatchingTableByFieldHint(
+  objects: DbObjectEntry[],
+  fieldHint?: string
+): { table: DbObjectEntry; matchedFromForeignKeyId: boolean } | null {
+  if (!fieldHint) return null;
+  const norm = normalizeSqlIdent(fieldHint);
+  if (norm.length < 2) return null;
+  const hadIdSuffix = norm.length > 2 && norm.endsWith("id");
+  const stem = hadIdSuffix ? norm.slice(0, -2) : norm;
+  if (stem.length < 2) return null;
+
+  const singular = stem.endsWith("s") && stem.length > 3 ? stem.slice(0, -1) : stem;
+  const candidates = new Set<string>();
+  for (const base of [stem, singular]) {
+    for (const prefix of ["", "sys", "t", "tb", "app", "biz"]) {
+      candidates.add(`${prefix}${base}`);
+      candidates.add(`${prefix}${base}s`);
+      candidates.add(`${prefix}${base}es`);
+    }
+  }
+
+  const tablesOnly = objects.filter(
+    (o) => !o.objectType.toUpperCase().includes("VIEW")
+  );
+  const hit = tablesOnly.find((o) => candidates.has(normalizeSqlIdent(o.name)));
+  return hit ? { table: hit, matchedFromForeignKeyId: hadIdSuffix } : null;
+}
 
 export interface UseDatabaseSessionAndActionsParams {
   profile: ConnectionProfile;
@@ -35,6 +140,7 @@ export interface UseDatabaseSessionAndActionsParams {
   setDatabases: (dbs: string[]) => void;
   objects: DbObjectEntry[];
   setObjects: (objs: DbObjectEntry[]) => void;
+  tablePage: DbTablePage | null;
   tableColumns: DbColumnInfo[];
   lastInspectedObject: DbObjectEntry | null;
   setLastInspectedObject: (obj: DbObjectEntry | null) => void;
@@ -45,8 +151,14 @@ export interface UseDatabaseSessionAndActionsParams {
   setSqlByDoc: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   setPageOffset: (offset: number) => void;
   setShowFilterBar: (v: boolean) => void;
+  setMatchAny: (next: boolean) => void;
   setFilters: (next: DbFilterRule[]) => void;
   setSorts: (next: DbSortRule[]) => void;
+  applyImmediateTableFilter: (
+    targetObject: DbObjectEntry,
+    nextFilters: DbFilterRule[],
+    nextMatchAny: boolean
+  ) => Promise<void>;
   setInlineRowDraft: (next: InlineRowDraftState | null) => void;
   setCreateTableError: (err: string | null) => void;
   setTableDraft: (draft: CreateTableDraft) => void;
@@ -60,6 +172,7 @@ export interface UseDatabaseSessionAndActionsParams {
   externalAction: DatabasePaneProps["externalAction"];
   onSessionChanged: DatabasePaneProps["onSessionChanged"];
   onSelectObjectForInspector: DatabasePaneProps["onSelectObjectForInspector"];
+  onDbError: (err: unknown) => void;
   onStatusMessage: (msg: string) => void;
 }
 
@@ -77,6 +190,7 @@ export function useDatabaseSessionAndActions({
   setDatabases,
   objects,
   setObjects,
+  tablePage,
   tableColumns,
   lastInspectedObject,
   setLastInspectedObject,
@@ -87,8 +201,10 @@ export function useDatabaseSessionAndActions({
   setSqlByDoc,
   setPageOffset,
   setShowFilterBar,
+  setMatchAny,
   setFilters,
   setSorts,
+  applyImmediateTableFilter,
   setInlineRowDraft,
   setCreateTableError,
   setTableDraft,
@@ -100,6 +216,7 @@ export function useDatabaseSessionAndActions({
   externalAction,
   onSessionChanged,
   onSelectObjectForInspector,
+  onDbError,
   onStatusMessage,
 }: UseDatabaseSessionAndActionsParams) {
   const { t } = useI18n();
@@ -120,7 +237,7 @@ export function useDatabaseSessionAndActions({
       setObjects(objs);
       onSessionChanged(sum, dbs, objs, sum.database);
     } catch (err) {
-      setConnError(String(err));
+      setConnError(parseDatabaseError(err).message);
     } finally {
       setConnecting(false);
     }
@@ -148,13 +265,17 @@ export function useDatabaseSessionAndActions({
     currentSummary?: DbSessionSummary
   ) => {
     const activeSum = currentSummary ?? session;
-    const [dbs, objs] = await Promise.all([
-      Backend.dbListDatabases(sid).catch(() => []),
-      Backend.dbListObjects(sid).catch(() => []),
-    ]);
-    setDatabases(dbs);
-    setObjects(objs);
-    onSessionChanged(activeSum, dbs, objs, activeSum?.database);
+    try {
+      const [dbs, objs] = await Promise.all([
+        Backend.dbListDatabases(sid),
+        Backend.dbListObjects(sid),
+      ]);
+      setDatabases(dbs);
+      setObjects(objs);
+      onSessionChanged(activeSum, dbs, objs, activeSum?.database);
+    } catch (err) {
+      onDbError(err);
+    }
   };
 
   useEffect(() => {
@@ -170,7 +291,7 @@ export function useDatabaseSessionAndActions({
         setSession(updated);
         await reloadCatalog(updated.sessionId, updated);
       } catch (err) {
-        onStatusMessage(String(err));
+        onDbError(err);
       }
     })();
   }, [externalSwitchDatabase?.nonce]);
@@ -205,7 +326,7 @@ export function useDatabaseSessionAndActions({
           );
           if (fresh) resolvedObj = fresh;
         } catch (err) {
-          onStatusMessage(String(err));
+          onDbError(err);
           return;
         }
       }
@@ -256,12 +377,60 @@ export function useDatabaseSessionAndActions({
     setActiveDocId(id);
   };
 
-  const openNewQueryDoc = () => {
+  const openNewQueryDoc = (initialSql = "SELECT 1;", customTitle?: string, savedQueryId?: string) => {
     const id = `query-${Date.now()}`;
     const num = docs.filter((d) => d.kind === "query").length + 1;
-    setDocs((prev) => [...prev, { id, kind: "query", title: `SQL ${num}` }]);
-    setSqlByDoc((prev) => ({ ...prev, [id]: "SELECT 1;" }));
+    setDocs((prev) => [
+      ...prev,
+      {
+        id,
+        kind: "query",
+        title: customTitle?.trim() || `SQL ${num}`,
+        savedQueryId,
+      },
+    ]);
+    setSqlByDoc((prev) => ({ ...prev, [id]: initialSql }));
     setActiveDocId(id);
+  };
+
+  const openDesignTableDoc = (rawTarget?: string) => {
+    const fallbackObj = activeDoc?.object ?? lastInspectedObject;
+    let sch = fallbackObj?.schema || "";
+    let tbl = fallbackObj?.name || "";
+    if (rawTarget && rawTarget.trim()) {
+      if (rawTarget.includes(".")) {
+        const [s, tName] = rawTarget.split(".", 2);
+        sch = s;
+        tbl = tName;
+      } else {
+        tbl = rawTarget.trim();
+        const found = objects.find((o) => o.name === tbl);
+        if (found) sch = found.schema;
+      }
+    }
+    const matchedObj =
+      objects.find((o) => o.name === tbl && (!sch || o.schema === sch)) ??
+      fallbackObj;
+    if (!matchedObj || !session) return;
+    const docId = `design-${session.database}-${matchedObj.schema}-${matchedObj.name}`;
+    setDocs((prev) => {
+      const exists = prev.find((d) => d.id === docId);
+      if (exists) {
+        return prev.map((d) =>
+          d.id === docId ? { ...d, object: matchedObj } : d
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: docId,
+          kind: "design",
+          title: `${t("db.designTable")}: ${matchedObj.name}`,
+          object: matchedObj,
+        },
+      ];
+    });
+    setActiveDocId(docId);
   };
 
   const openTableMaint = (
@@ -406,6 +575,10 @@ export function useDatabaseSessionAndActions({
       openUsersDoc();
     } else if (externalAction.kind === "newTable") {
       openCreateTableSheet();
+    } else if (externalAction.kind === "designTable") {
+      openDesignTableDoc(externalAction.payload);
+    } else if (externalAction.kind === "openSavedQuery" && externalAction.payload) {
+      openNewQueryDoc(externalAction.payload, externalAction.fieldHint);
     } else if (
       [
         "dropTable",
@@ -442,16 +615,138 @@ export function useDatabaseSessionAndActions({
           raw
         );
       }
-    } else if (
-      externalAction.kind === "filterValue" &&
-      externalAction.payload &&
-      activeDoc?.kind === "table"
-    ) {
-      setShowFilterBar(true);
-      setFilters([
-        { column: 0, op: 6, first: externalAction.payload, second: "" },
-      ]);
-      setPageOffset(0);
+    } else if (externalAction.kind === "filterValue" && externalAction.payload) {
+      const val = externalAction.payload.trim();
+      const hint = externalAction.fieldHint?.trim();
+      if (!val) return;
+
+      void (async () => {
+        // Case A: Active open data table -> smart column match or multi-column OR filter
+        if (activeDoc?.kind === "table" && activeDoc.object) {
+          const targetObj = activeDoc.object;
+          let colInfos = tableColumns;
+          let colNames = tablePage?.columns || [];
+          if (colNames.length === 0) {
+            colInfos = await Backend.dbGetColumns(
+              session.sessionId,
+              targetObj.handle
+            ).catch(() => []);
+            colNames = colInfos.map((c) => c.name);
+          }
+          const smart = buildSmartEntityFilters(colNames, colInfos, val, hint);
+          await applyImmediateTableFilter(
+            targetObj,
+            smart.filters,
+            smart.matchAny
+          );
+          return;
+        }
+
+        // Case B: Not on an open table -> check loaded catalog tables against fieldHint
+        const matched = findMatchingTableByFieldHint(objects, hint);
+        if (matched) {
+          const targetObj = matched.table;
+          const docId = `obj-${session.database}-${targetObj.schema}-${targetObj.name}`;
+          setDocs((prev) => {
+            const exists = prev.find((d) => d.id === docId);
+            if (exists) {
+              return prev.map((d) =>
+                d.id === docId ? { ...d, object: targetObj } : d
+              );
+            }
+            return [
+              ...prev,
+              {
+                id: docId,
+                kind: "table",
+                title: targetObj.name,
+                object: targetObj,
+              },
+            ];
+          });
+          setActiveDocId(docId);
+          setSorts([]);
+          setInlineRowDraft(null);
+          setLastInspectedObject(targetObj);
+          onSelectObjectForInspector(session.sessionId, targetObj);
+
+          const colInfos = await Backend.dbGetColumns(
+            session.sessionId,
+            targetObj.handle
+          ).catch(() => []);
+          const colNames = colInfos.map((c) => c.name);
+          const smart = buildSmartEntityFilters(
+            colNames,
+            colInfos,
+            val,
+            hint,
+            matched.matchedFromForeignKeyId
+          );
+          await applyImmediateTableFilter(
+            targetObj,
+            smart.filters,
+            smart.matchAny
+          );
+          onStatusMessage(t("lens.matchedTableToast", targetObj.name, val));
+          return;
+        }
+
+        // Fallback when no table is open and no table matched fieldHint: open a pre-filled safe SQL query tab!
+        const queryId = `query-lens-${Date.now()}`;
+        const queryNum = docs.filter((d) => d.kind === "query").length + 1;
+        const safeLiteral = quoteLiteral(val);
+        const sampleTables = objects
+          .filter((o) => !o.objectType.toUpperCase().includes("VIEW"))
+          .slice(0, 4);
+        const suggestedCol = hint
+          ? quoteIdent(hint.replace(/[^A-Za-z0-9_]/g, "_"), engine)
+          : quoteIdent("id", engine);
+        const lines: string[] = [t("lens.sqlTemplateHeader", val)];
+        if (hint) {
+          lines.push(t("lens.sqlTemplateFieldHint", hint));
+        }
+        lines.push(t("lens.sqlTemplatePickTable"));
+        if (sampleTables.length > 0) {
+          const firstRel = qualifiedRelation(
+            session.database,
+            sampleTables[0].schema,
+            sampleTables[0].name,
+            engine
+          );
+          lines.push(
+            `SELECT * FROM ${firstRel} WHERE ${suggestedCol} = ${safeLiteral};`
+          );
+          for (const extraTbl of sampleTables.slice(1)) {
+            const rel = qualifiedRelation(
+              session.database,
+              extraTbl.schema,
+              extraTbl.name,
+              engine
+            );
+            lines.push(
+              `-- SELECT * FROM ${rel} WHERE ${suggestedCol} = ${safeLiteral};`
+            );
+          }
+        } else {
+          lines.push(
+            `SELECT * FROM ${quoteIdent(
+              "your_table",
+              engine
+            )} WHERE ${suggestedCol} = ${safeLiteral};`
+          );
+        }
+
+        setDocs((prev) => [
+          ...prev,
+          { id: queryId, kind: "query", title: `SQL ${queryNum}` },
+        ]);
+        setSqlByDoc((prev) => ({
+          ...prev,
+          [queryId]: lines.join("\n"),
+        }));
+        setActiveDocId(queryId);
+        onStatusMessage(t("lens.openedQueryTemplateToast"));
+      })();
     }
   }, [externalAction?.nonce]);
 
@@ -461,6 +756,7 @@ export function useDatabaseSessionAndActions({
     openCreateTableSheet,
     openUsersDoc,
     openNewQueryDoc,
+    openDesignTableDoc,
     openTableMaint,
   };
 }

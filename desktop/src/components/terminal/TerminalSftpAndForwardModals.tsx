@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Info, Server } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
@@ -7,9 +7,11 @@ import type {
   ForwardRuleInfo,
   SftpDirListing,
   SftpEntry,
+  SshAutoForwardRule,
   WorkspaceTab,
 } from "../../types";
 import {
+  WorkbenchCheckbox,
   WorkbenchConfirmAlert,
   WorkbenchDropdown,
   WorkbenchSegmented,
@@ -35,6 +37,8 @@ export interface TerminalSftpAndForwardModalsProps {
   onChangeFwdIpv6: (addr: "127.0.0.1" | "::1") => void;
   fwdLocalPort: string;
   onChangeFwdLocalPort: (val: string) => void;
+  fwdTargetHost: string;
+  onChangeFwdTargetHost: (val: string) => void;
   fwdRemotePort: string;
   onChangeFwdRemotePort: (val: string) => void;
   fwdTemplateName: string;
@@ -79,6 +83,8 @@ export const TerminalSftpAndForwardModals: React.FC<
     onChangeFwdIpv6,
     fwdLocalPort,
     onChangeFwdLocalPort,
+    fwdTargetHost,
+    onChangeFwdTargetHost,
     fwdRemotePort,
     onChangeFwdRemotePort,
     fwdTemplateName,
@@ -101,6 +107,13 @@ export const TerminalSftpAndForwardModals: React.FC<
     onToast,
   } = props;
   const { t, platform } = useI18n();
+  const [autoStartOnConnect, setAutoStartOnConnect] = useState(false);
+
+  useEffect(() => {
+    if (showForwardModal) {
+      setAutoStartOnConnect(false);
+    }
+  }, [showForwardModal]);
 
   const forwardSafetyNote =
     fwdKind === "local"
@@ -172,6 +185,18 @@ export const TerminalSftpAndForwardModals: React.FC<
                 fontSize: 12,
               }}
             >
+              {fwdKind === "local" && (
+                <>
+                  <span>{t("目标主机")}</span>
+                  <input
+                    className="fs-input fs-mono"
+                    placeholder={t("fwd.targetHostPlaceholder")}
+                    value={fwdTargetHost}
+                    onChange={(e) => onChangeFwdTargetHost(e.target.value)}
+                  />
+                </>
+              )}
+
               {fwdKind !== "dynamic" && (
                 <>
                   <span>
@@ -226,6 +251,14 @@ export const TerminalSftpAndForwardModals: React.FC<
               )}
             </div>
 
+            {activeProfile && (
+              <WorkbenchCheckbox
+                checked={autoStartOnConnect}
+                onChange={setAutoStartOnConnect}
+                label={t("fwd.autoStartOnConnect")}
+              />
+            )}
+
             <div
               style={{
                 display: "flex",
@@ -265,6 +298,7 @@ export const TerminalSftpAndForwardModals: React.FC<
                       name: fwdTemplateName.trim(),
                       ipv6: fwdIpv6 === "::1",
                       localPort: fwdLocalPort,
+                      targetHost: fwdTargetHost.trim() || "127.0.0.1",
                       remotePort: fwdRemotePort,
                     });
                     onCloseForwardModal();
@@ -286,16 +320,56 @@ export const TerminalSftpAndForwardModals: React.FC<
                   try {
                     const localPortNum = Number(fwdLocalPort) || 0;
                     const remotePortNum = Number(fwdRemotePort) || 0;
+                    const effectiveTargetHost =
+                      fwdKind === "local"
+                        ? fwdTargetHost.trim() ||
+                          (fwdIpv6 === "::1" ? "::1" : "127.0.0.1")
+                        : fwdIpv6;
                     const created = await Backend.startForward(
                       sshSessionId,
                       fwdKind,
                       localPortNum,
-                      fwdIpv6,
+                      effectiveTargetHost,
                       remotePortNum,
                       fwdIpv6 === "::1"
                     );
                     if (fwdKind === "remote" && localPortNum > 0) {
                       onRecordRemoteForwardLocalPort(created.id, localPortNum);
+                    }
+                    if (autoStartOnConnect && activeProfile) {
+                      let existingRules: SshAutoForwardRule[] = [];
+                      try {
+                        existingRules = JSON.parse(
+                          activeProfile.options?.autoForwardsJson || "[]"
+                        ) as SshAutoForwardRule[];
+                        if (!Array.isArray(existingRules)) existingRules = [];
+                      } catch {
+                        existingRules = [];
+                      }
+                      const newRule: SshAutoForwardRule = {
+                        id: `af-${Date.now()}`,
+                        name: fwdTemplateName.trim() || undefined,
+                        kind: fwdKind,
+                        ipv6: fwdIpv6 === "::1",
+                        localPort: localPortNum,
+                        targetHost: effectiveTargetHost,
+                        remotePort: remotePortNum,
+                        autoStart: true,
+                      };
+                      const nextProfile: ConnectionProfile = {
+                        ...activeProfile,
+                        options: {
+                          ...(activeProfile.options || {}),
+                          autoForwardsJson: JSON.stringify([
+                            ...existingRules,
+                            newRule,
+                          ]),
+                        },
+                      };
+                      await Backend.saveProfile(nextProfile);
+                      window.dispatchEvent(
+                        new CustomEvent("fastshell:profiles-mutated")
+                      );
                     }
                     onSetForwards(await Backend.listForwards(sshSessionId));
                     onCloseForwardModal();

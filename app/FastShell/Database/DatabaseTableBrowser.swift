@@ -6,6 +6,7 @@ struct DatabaseTableBrowser: View {
     @Environment(\.locale) private var locale
     @Environment(\.workbenchToast) private var toasts
     @Environment(\.databaseGridClipboard) private var clipboard
+    @EnvironmentObject private var workspace: WorkspaceModel
     @ObservedObject var session: DatabaseSessionModel
     let document: DatabaseDocument
     let table: DatabaseTableDocument
@@ -16,12 +17,19 @@ struct DatabaseTableBrowser: View {
     @State private var selectedPage: UUID?
     @State private var resizedWidths: [Int: CGFloat] = [:]
     @State private var widthColumns: [String] = []
-    @State private var batchEditRequest: DatabaseBatchEditRequest?
-    @State private var pasteRequest: DatabasePasteRequest?
+    @State private var sqlHovered = false
+    @State private var hiddenColumns: Set<Int> = []
+    @State private var freezePrimaryColumns = true
+    @State private var showInGridFind = false
 
-    private var idle: Bool { session.operation == nil && !session.hasWriteDraft }
+    private var busy: Bool { session.operation != nil }
+    private var idle: Bool { !busy && !session.hasWriteDraft }
+    private var hasPendingChanges: Bool { session.hasPendingInlineChanges(for: document.id) }
     private var activeRowDraft: DatabaseRowDraft? {
         session.rowDraft.flatMap { $0.document == document.id ? $0 : nil }
+    }
+    private var activeStagedEdit: DatabaseStagedGridEdit? {
+        session.stagedGridEdit.flatMap { $0.document == document.id ? $0 : nil }
     }
     private var ruleCount: Int { table.request.filters.count + table.request.sorts.count }
 
@@ -36,12 +44,39 @@ struct DatabaseTableBrowser: View {
                 DatabaseRule()
             }
             if let page = table.page {
-                grid(page)
-                if let draft = activeRowDraft {
-                    DatabaseRule()
-                    rowEditor(draft, page: page)
-                } else {
-                    DatabaseSQLPreview(sql: page.sql, parameterized: true)
+                HSplitView {
+                    grid(page)
+                    if session.showValueInspector, let inspected = session.inspectedCell {
+                        DatabaseValueInspectorDrawer(
+                            inspected: inspected,
+                            onClose: { session.showValueInspector = false },
+                            onJumpForeignKey: { fk, pairs in
+                                session.jumpToForeignKeyParent(
+                                    database: document.database,
+                                    refSchema: fk.refSchema,
+                                    refTable: fk.refTable,
+                                    filterPairs: pairs
+                                )
+                            },
+                            onWriteBack: { row, col, val, isNull in
+                                session.writeBackCellFromInspector(
+                                    documentID: document.id,
+                                    row: row,
+                                    column: col,
+                                    value: val,
+                                    isNull: isNull
+                                )
+                            },
+                            onFetchFullLob: { cellInfo in
+                                try await session.fetchFullCellLob(
+                                    inspected: cellInfo,
+                                    database: document.database,
+                                    schema: table.object.schema,
+                                    table: table.object.name
+                                )
+                            }
+                        )
+                    }
                 }
                 DatabaseRule()
                 footer(page)
@@ -52,18 +87,40 @@ struct DatabaseTableBrowser: View {
             }
         }
         .background(PanelPalette.listing)
+        .overlay(alignment: .bottomLeading) {
+            if sqlHovered, let sql = table.page?.sql, !sql.isEmpty {
+                Text(verbatim: sql)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(PanelPalette.ink)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: 640, alignment: .leading)
+                    .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(PanelPalette.track, lineWidth: 1)
+                    }
+                    .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
+                    .padding(.leading, 146)
+                    .padding(.bottom, 38)
+                    .allowsHitTesting(false)
+            }
+        }
         .onChange(of: table.request) { rules = table.request }
+        .onChange(of: session.externalFilterRevealToken) {
+            rules = table.request
+            if !table.request.filters.isEmpty {
+                rulesOpen = true
+            }
+        }
         .onChange(of: table.page?.result.columns, initial: true) { _, columns in
             rules = table.request
             guard let columns, columns != widthColumns else { return }
             widthColumns = columns
             resizedWidths = [:]
-        }
-        .sheet(item: $batchEditRequest) { req in
-            DatabaseBatchEditSheet(session: session, request: req)
-        }
-        .sheet(item: $pasteRequest) { req in
-            DatabasePasteRowsSheet(session: session, request: req)
+            hiddenColumns = []
         }
     }
 
@@ -73,6 +130,118 @@ struct DatabaseTableBrowser: View {
             Text(verbatim: table.object.schema.isEmpty ? table.object.name : "\(table.object.schema).\(table.object.name)")
                 .fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
+            if !table.object.type.contains("VIEW") {
+                Button {
+                    if let item = session.branches[document.database]?.items.first(where: { $0.identity == table.object }) {
+                        session.openTableStructure(item, in: document.database)
+                    }
+                } label: {
+                    Label("设计表结构", systemImage: "slider.horizontal.3")
+                        .padding(.horizontal, 7).frame(height: 24).fixedSize()
+                }
+                .buttonStyle(WorkbenchButton(ink: PanelPalette.ink, fill: .clear))
+                .disabled(!idle)
+
+                Button {
+                    session.activeTransferModal = .importTable(
+                        database: document.database,
+                        schema: table.object.schema,
+                        table: table.object.name
+                    )
+                } label: {
+                    Label("导入", systemImage: "square.and.arrow.down")
+                        .padding(.horizontal, 7).frame(height: 24).fixedSize()
+                }
+                .buttonStyle(WorkbenchButton(ink: PanelPalette.ink, fill: .clear))
+                .disabled(!idle || session.isClientReadOnlyLocked)
+            }
+            Button {
+                session.activeTransferModal = .exportTable(
+                    database: document.database,
+                    schema: table.object.schema,
+                    table: table.object.name
+                )
+            } label: {
+                Label("导出", systemImage: "square.and.arrow.up")
+                    .padding(.horizontal, 7).frame(height: 24).fixedSize()
+            }
+            .buttonStyle(WorkbenchButton(ink: PanelPalette.ink, fill: .clear))
+            .disabled(!idle)
+
+            Button {
+                showInGridFind.toggle()
+            } label: {
+                Label("查找", systemImage: "magnifyingglass")
+                    .padding(.horizontal, 7).frame(height: 24).fixedSize()
+            }
+            .buttonStyle(WorkbenchButton(
+                ink: showInGridFind ? PanelPalette.accent : PanelPalette.ink,
+                fill: showInGridFind ? PanelPalette.selected : .clear
+            ))
+            .help("在当前表格页查找单元格 (⌘F)")
+
+            if !table.primaryKeyColumns.isEmpty {
+                Button {
+                    freezePrimaryColumns.toggle()
+                } label: {
+                    Label("冻结主键", systemImage: "pin")
+                        .padding(.horizontal, 7).frame(height: 24).fixedSize()
+                }
+                .buttonStyle(WorkbenchButton(
+                    ink: freezePrimaryColumns ? PanelPalette.accent : PanelPalette.ink,
+                    fill: freezePrimaryColumns ? PanelPalette.selected : .clear
+                ))
+                .help("横向滚动宽表时固定 # 行号与主键列")
+            }
+
+            if let cols = table.page?.result.columns, cols.count > 1 {
+                WorkbenchMenuButton(label: WorkbenchLocalization.string("列显示", locale: locale), items: {
+                    var items: [WorkbenchPopupItem] = [
+                        WorkbenchPopupItem(
+                            WorkbenchLocalization.string("显示全部列 (\(cols.count))", locale: locale),
+                            icon: "eye",
+                            enabled: !hiddenColumns.isEmpty
+                        ) {
+                            hiddenColumns.removeAll()
+                        }
+                    ]
+                    for (idx, name) in cols.enumerated() {
+                        let visible = !hiddenColumns.contains(idx)
+                        items.append(WorkbenchPopupItem(
+                            name,
+                            icon: visible ? "checkmark.square.fill" : "square",
+                            enabled: !visible || (cols.count - hiddenColumns.count > 1),
+                            separator: idx == 0
+                        ) {
+                            if visible { hiddenColumns.insert(idx) }
+                            else { hiddenColumns.remove(idx) }
+                        })
+                    }
+                    return items
+                }) {
+                    Label(
+                        hiddenColumns.isEmpty ? "列显示" : "列 \(cols.count - hiddenColumns.count)/\(cols.count)",
+                        systemImage: "rectangle.split.3x1"
+                    )
+                    .padding(.horizontal, 7).frame(height: 24).fixedSize()
+                }
+                .buttonStyle(WorkbenchButton(
+                    ink: hiddenColumns.isEmpty ? PanelPalette.ink : PanelPalette.accent,
+                    fill: hiddenColumns.isEmpty ? .clear : PanelPalette.selected
+                ))
+            }
+
+            Button {
+                session.showValueInspector.toggle()
+            } label: {
+                Label("值查看器", systemImage: "sidebar.right")
+                    .padding(.horizontal, 7).frame(height: 24).fixedSize()
+            }
+            .buttonStyle(WorkbenchButton(
+                ink: session.showValueInspector ? PanelPalette.accent : PanelPalette.ink,
+                fill: session.showValueInspector ? PanelPalette.selected : .clear
+            ))
+
             Button {
                 if !rulesOpen { rules = table.request }
                 rulesOpen.toggle()
@@ -82,75 +251,163 @@ struct DatabaseTableBrowser: View {
             }.buttonStyle(WorkbenchButton(ink: rulesOpen || ruleCount > 0 ? PanelPalette.accent : PanelPalette.ink,
                                           fill: rulesOpen ? PanelPalette.selected : .clear))
                 .disabled(!idle || table.page == nil)
-            DatabaseIconButton("arrow.clockwise", "刷新数据") { session.refreshTable(document.id) }.disabled(!idle)
         }.font(.system(size: 11)).padding(.horizontal, 9).frame(height: 34).background(PanelPalette.surface)
     }
 
     private func grid(_ page: JDBCTablePage) -> some View {
         let sort = table.request.sorts.first
         let sortAction: ((Int) -> Void)? = idle && !rulesOpen ? { session.sortTable(document.id, column: $0) } : nil
-        let editAction: ((Int, Int) -> Void)? = idle ? { session.beginEdit(document.id, row: $0, column: $1) } : nil
-        let deleteAction: (([Int]) -> Void)? = page.deletableRows.contains(true) ? { session.beginDelete(document.id, rows: $0) } : nil
-        let canPaste = idle && !rulesOpen && (!page.insertColumns.isEmpty || page.snapshot != 0)
-        let pasteAction: ((DatabaseGridSelection?) -> Void)? = canPaste ? { openPasteDialog(selection: $0) } : nil
-        let batchAction: ((DatabaseGridSelection, Bool) -> Void)? = idle && !rulesOpen && page.snapshot != 0 ? { sel, toNull in
-            openBatchEditDialog(selection: sel, initialNull: toNull)
+        let editAction: ((Int, Int) -> Void)? = !busy && activeRowDraft == nil ? { session.beginEdit(document.id, row: $0, column: $1) } : nil
+        let deleteAction: (([Int]) -> Void)? = page.deletableRows.contains(true) ? { session.confirmAndDeleteRows(document.id, rows: $0) } : nil
+        let canPaste = !busy && !rulesOpen && (!page.insertColumns.isEmpty || page.snapshot != 0)
+        let pasteAction: ((DatabaseGridSelection?) -> Void)? = canPaste ? { sel in
+            session.pasteClipboardDirectly(
+                document.id,
+                selection: sel,
+                clipboardText: clipboard().string(forType: .string)
+            )
         } : nil
+        let stageAction: ((DatabaseGridSelection, String, Bool) -> Void)? = !busy && !rulesOpen && page.snapshot != 0 ? { sel, val, isNull in
+            session.stageSelectionEdit(document.id, selection: sel, value: val, isNull: isNull)
+        } : nil
+        let addRowAction: (() -> Void)? = !busy && !rulesOpen && !page.insertColumns.isEmpty ? {
+            session.beginInsert(document.id)
+        } : nil
+        let inlineInsertModel: DatabaseInlineInsertRow? = activeRowDraft.flatMap { draft in
+            guard case let .insert(fields) = draft.action else { return nil }
+            return DatabaseInlineInsertRow(
+                draftID: draft.id,
+                fields: fields,
+                options: page.insertColumns,
+                busy: busy,
+                updateField: { col, mode, val in
+                    session.updateInsertField(draft.id, column: col, mode: mode, value: val)
+                },
+                commit: { session.commitInlineInsert() },
+                cancel: { session.cancelRows() }
+            )
+        }
         let exitRows: (() -> Void)? = activeRowDraft == nil ? nil : { session.cancelRows() }
-        return DatabaseDataGrid(result: page.result, rowOffset: table.request.offset,
+        return DatabaseDataGrid(result: page.result,
+                                columnMeta: table.columnMeta,
+                                tableName: table.object.name,
+                                schemaName: table.object.schema,
+                                engine: session.profile?.engine,
+                                primaryKeyColumns: table.primaryKeyColumns,
+                                foreignKeysByColumn: table.foreignKeysByColumn,
+                                onJumpForeignKey: { fk, pairs in
+                                    session.jumpToForeignKeyParent(
+                                        database: document.database,
+                                        refSchema: fk.refSchema,
+                                        refTable: fk.refTable,
+                                        filterPairs: pairs
+                                    )
+                                },
+                                onInspectCell: { inspected, forceOpen in
+                                    session.inspectedCell = inspected
+                                    if forceOpen { session.showValueInspector = true }
+                                },
+                                smartEntityActions: { raw in
+                                    workspace.crossPaneEntityActions(rawText: raw, sourceKind: .database, locale: locale)
+                                },
+                                hiddenColumns: hiddenColumns,
+                                freezePrimaryColumns: freezePrimaryColumns,
+                                showInGridFind: $showInGridFind,
+                                rowOffset: table.request.offset,
                                 sortColumn: sort?.column, ascending: sort?.ascending ?? true,
                                 onSort: sortAction, onEdit: editAction, tableEdit: activeEdit,
+                                inlineInsert: inlineInsertModel,
+                                stagedEdit: activeStagedEdit,
+                                onStageSelectionEdit: stageAction,
+                                onCommitInlineChanges: { session.commitInlineChanges(for: document.id) },
+                                onDiscardInlineChanges: { session.discardInlineChanges(for: document.id) },
+                                onAddRow: addRowAction,
                                 onSelectionChange: { selectedPage = page.result.id; selectedRows = $0 },
                                 onRangeSelectionChange: { selectedPage = page.result.id; selectedRange = $0 },
                                 editableCellCount: { session.editableCoordinates(in: page, selection: $0).count },
-                                onBatchEdit: batchAction,
                                 onPaste: pasteAction,
-                                onDeleteRows: deleteAction, canDeleteRows: { idle && !rulesOpen && page.canDelete(rows: $0) },
+                                onDeleteRows: deleteAction, canDeleteRows: { !busy && !rulesOpen && page.canDelete(rows: $0) },
                                 selectionEnabled: activeRowDraft == nil, onExitRowDraft: exitRows,
                                 resizedWidths: $resizedWidths)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func openBatchEditDialog(selection: DatabaseGridSelection, initialNull: Bool = false) {
-        if let req = session.makeBatchEditRequest(documentID: document.id, selection: selection, initialNull: initialNull) {
-            batchEditRequest = req
-        }
-    }
-
-    private func openPasteDialog(selection: DatabaseGridSelection?) {
-        let clipText = clipboard().string(forType: .string)
-        if let req = session.makePasteRequest(documentID: document.id, selection: selection, clipboardText: clipText) {
-            pasteRequest = req
-        } else {
-            toasts?.show(.init(text: WorkbenchLocalization.string("剪贴板中没有可粘贴的表格数据", locale: locale), icon: "exclamationmark.circle"))
-        }
-    }
-
     private func footer(_ page: JDBCTablePage) -> some View {
         let count = page.result.rows.count
         let rows = selectedPage == page.result.id ? selectedRows : []
-        let range = selectedPage == page.result.id ? selectedRange : nil
-        let batchCount = range.flatMap { !$0.isSingle ? session.editableCoordinates(in: page, selection: $0).count : nil } ?? 0
-        let canDelete = idle && !rulesOpen && page.canDelete(rows: rows)
-        let canPaste = idle && !rulesOpen && (!page.insertColumns.isEmpty || page.snapshot != 0)
+        let canDeleteExisting = !busy && !rulesOpen && page.canDelete(rows: rows)
+        let canDeleteInlineDraft = !busy && activeRowDraft != nil
         let selectionNote: LocalizedStringResource = !rows.isEmpty && !page.canDelete(rows: rows)
-            ? "部分所选行无法核对原值，不能删除" : "删除所选行…"
-        return HStack(spacing: 7) {
-            DatabaseIconButton("plus", "新增一行") { session.beginInsert(document.id) }
-                .disabled(!idle || rulesOpen || page.insertColumns.isEmpty)
-            DatabaseIconButton("doc.on.clipboard", "粘贴多行数据…") { openPasteDialog(selection: range) }
-                .disabled(!canPaste)
-            DatabaseIconButton("minus", "删除所选行…") { session.beginDelete(document.id, rows: rows) }
-                .disabled(!canDelete).help(Text(selectionNote))
-            if batchCount >= 2, let range {
-                WorkbenchAction("统一编辑 \(batchCount) 格…", primary: true, compact: true) {
-                    openBatchEditDialog(selection: range)
+            ? "部分所选行无法核对原值，不能删除" : "删除所选记录"
+        return HStack(spacing: 6) {
+            // Navicat standard bottom action bar: +  -  |  ✓  ✕  ↻
+            DatabaseIconButton("plus", "新增记录 (⌘N)") { session.beginInsert(document.id) }
+                .disabled(busy || rulesOpen || page.insertColumns.isEmpty || activeRowDraft != nil)
+            DatabaseIconButton("minus", "删除记录") {
+                if activeRowDraft != nil {
+                    session.cancelRows()
+                } else {
+                    session.confirmAndDeleteRows(document.id, rows: rows)
                 }
-                .disabled(!idle || rulesOpen)
             }
-            Text(count == 0 ? "0 行" : "第 \(table.request.offset + 1)–\(table.request.offset + count) 行")
+            .disabled(!canDeleteExisting && !canDeleteInlineDraft)
+            .help(Text(selectionNote))
+
+            Rectangle().fill(PanelPalette.track).frame(width: 1, height: 14).padding(.horizontal, 2)
+
+            Button {
+                session.commitInlineChanges(for: document.id)
+            } label: {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(WorkbenchButton(
+                ink: hasPendingChanges ? PanelPalette.good : PanelPalette.muted,
+                fill: hasPendingChanges ? PanelPalette.good.opacity(0.15) : .clear
+            ))
+            .disabled(busy || !hasPendingChanges)
+            .help("保存修改 (Enter / ⌘S)")
+
+            Button {
+                session.discardInlineChanges(for: document.id)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(WorkbenchButton(
+                ink: hasPendingChanges ? PanelPalette.error : PanelPalette.muted,
+                fill: hasPendingChanges ? PanelPalette.error.opacity(0.12) : .clear
+            ))
+            .disabled(busy || !hasPendingChanges)
+            .help("放弃修改 (Esc)")
+
+            DatabaseIconButton("arrow.clockwise", "刷新数据") { session.refreshTable(document.id) }
+                .disabled(busy || hasPendingChanges)
+
+            if !page.sql.isEmpty {
+                Rectangle().fill(PanelPalette.track).frame(width: 1, height: 14).padding(.horizontal, 2)
+
+                Text(verbatim: page.sql)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(sqlHovered ? PanelPalette.ink : PanelPalette.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onHover { sqlHovered = $0 }
+                    .help(page.sql)
+            } else {
+                Spacer(minLength: 6)
+            }
+
+            Rectangle().fill(PanelPalette.track).frame(width: 1, height: 14).padding(.horizontal, 2)
+
+            Text(count == 0 ? "共 0 条" : "第 \(table.request.offset + 1)–\(table.request.offset + count) 行")
                 .font(.system(size: 11, design: .monospaced))
-            Spacer(minLength: 2)
+                .fixedSize()
+
             Text("每页").fixedSize()
             WorkbenchDropdown(WorkbenchLocalization.string("每页行数", locale: locale), selection: Binding(get: { table.request.size }, set: { size in
                 var next = table.request
@@ -161,104 +418,7 @@ struct DatabaseTableBrowser: View {
                 .disabled(!idle || table.previousOffsets.isEmpty)
             DatabaseIconButton("chevron.right", "下一页") { session.pageTable(document.id, forward: true) }
                 .disabled(!idle || !page.result.truncated || count == 0 || table.request.offset + count > 1_000_000)
-        }.font(.system(size: 11)).foregroundStyle(PanelPalette.muted).padding(.horizontal, 9).frame(height: 36).background(PanelPalette.surface)
-    }
-
-    @ViewBuilder private func rowEditor(_ draft: DatabaseRowDraft, page: JDBCTablePage) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            switch draft.action {
-            case let .insert(fields):
-                HStack(spacing: 7) {
-                    Label("新增一行", systemImage: "plus.rectangle").foregroundStyle(PanelPalette.accent)
-                    Spacer(minLength: 4)
-                    rowActions(draft, confirm: "确认新增 1 行", review: "查看新增语句")
-                }
-                insertFields(draft, fields: fields, page: page)
-            case let .delete(_, rows):
-                HStack(spacing: 7) {
-                    Label("删除所选 \(rows.count) 行", systemImage: "trash").foregroundStyle(PanelPalette.error)
-                    Spacer(minLength: 4)
-                    rowActions(draft, confirm: "确认删除 \(rows.count) 行", review: "查看删除语句", destructive: true)
-                }
-                if draft.statement != nil {
-                    let numbers = rows.prefix(8).map { String(table.request.offset + $0 + 1) }.joined(separator: WorkbenchLocalization.string("、", locale: locale))
-                    Text("当前页中的行号：\(numbers)\(rows.count > 8 ? WorkbenchLocalization.string(" 等", locale: locale) : "")。任一行发生变化，整批不提交。")
-                        .foregroundStyle(PanelPalette.muted).lineLimit(2)
-                }
-            }
-            if let statement = draft.statement {
-                ScrollView(.horizontal) {
-                    Text(verbatim: statement).font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(PanelPalette.accent).textSelection(.enabled)
-                }
-                Text("确认后才执行。数据库触发器和级联规则仍会生效。")
-                    .foregroundStyle(PanelPalette.muted)
-            }
-        }
-        .font(.system(size: 11)).padding(.horizontal, 9).padding(.vertical, 6).background(PanelPalette.surface)
-        .onExitCommand { session.cancelRows() }
-    }
-
-    @ViewBuilder private func rowActions(_ draft: DatabaseRowDraft, confirm: LocalizedStringResource, review: LocalizedStringResource, destructive: Bool = false) -> some View {
-        if draft.needsRefresh {
-            WorkbenchAction("放弃操作并刷新", primary: true, compact: true) { session.cancelRows(refresh: true) }
-                .disabled(session.operation != nil)
-        } else {
-            if draft.statement != nil {
-                if destructive {
-                    Button(action: session.confirmRows) {
-                        Text(confirm).fontWeight(.semibold).padding(.horizontal, 8).frame(height: 24)
-                    }
-                        .buttonStyle(WorkbenchButton(ink: PanelPalette.error, fill: PanelPalette.hover))
-                        .disabled(session.operation != nil)
-                } else {
-                    WorkbenchAction(confirm, primary: true, compact: true, action: session.confirmRows)
-                        .disabled(session.operation != nil)
-                }
-            } else {
-                WorkbenchAction(review, primary: true, compact: true, action: session.reviewRows)
-                    .disabled(session.operation != nil)
-            }
-            DatabaseIconButton("xmark", "取消行操作") { session.cancelRows() }
-                .disabled(session.operation != nil)
-        }
-    }
-
-    private func insertFields(_ draft: DatabaseRowDraft, fields: [DatabaseInsertField], page: JDBCTablePage) -> some View {
-        ScrollView([.horizontal, .vertical]) {
-            LazyHStack(alignment: .top, spacing: 1) {
-                ForEach(fields.indices, id: \.self) { index in
-                    insertField(draft, field: fields[index], index: index,
-                                name: page.result.columns[index], options: page.insertColumns[index])
-                }
-            }
-        }
-        .frame(height: 80)
-    }
-
-    private func insertField(_ draft: DatabaseRowDraft, field: DatabaseInsertField, index: Int,
-                             name: String, options: JDBCInsertColumn) -> some View {
-        let modes: [DatabaseInsertMode] = options.contains(.writable)
-            ? (options.contains(.omittable) ? [.databaseDefault] : []) + [.value] + (options.contains(.nullable) ? [.null] : [])
-            : [.databaseDefault]
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: options.contains(.omittable) ? name : WorkbenchLocalization.string("\(name) · 必填", locale: locale))
-                .lineLimit(1).help(name).foregroundStyle(PanelPalette.ink)
-            if modes.count > 1 {
-                WorkbenchDropdown(WorkbenchLocalization.string("\(name) 输入方式", locale: locale), selection: Binding(get: { field.mode }, set: {
-                    session.updateInsertField(draft.id, column: index, mode: $0)
-                }), choices: modes.map { ($0, $0.title) })
-            }
-            if field.mode == .value {
-                WorkbenchField(label: WorkbenchLocalization.string("新增值 \(name)", locale: locale), text: Binding(get: { field.value }, set: {
-                    session.updateInsertField(draft.id, column: index, value: $0)
-                }), placeholder: WorkbenchLocalization.string("输入值", locale: locale))
-            } else if modes.count == 1 {
-                Text("由数据库填充").foregroundStyle(PanelPalette.muted)
-            }
-        }
-        .padding(5).frame(width: 155, alignment: .leading)
-        .disabled(draft.needsRefresh || session.operation != nil)
+        }.font(.system(size: 11)).foregroundStyle(PanelPalette.muted).padding(.horizontal, 9).frame(height: 34).background(PanelPalette.surface)
     }
 
     private var activeEdit: DatabaseGridEdit? {

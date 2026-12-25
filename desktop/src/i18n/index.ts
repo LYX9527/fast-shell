@@ -1,5 +1,10 @@
 import React, { createContext, useContext } from "react";
 import catalogData from "./catalog.json";
+import { phase1Translations } from "./phase1Translations";
+import { phase2Translations } from "./phase2Translations";
+import { phase3DatabaseOpsTranslations } from "./phase3DatabaseOpsTranslations";
+import { phase3WorkbenchesTranslations } from "./phase3WorkbenchesTranslations";
+import { phase3WorkbenchTranslations } from "./phase3WorkbenchTranslations";
 
 export type AppLanguage = "zh-Hans" | "en";
 
@@ -30,8 +35,8 @@ const desktopOverrides: OverrideMap = {
     en: "Open a database or SSH connection, or start a shell on this Mac.",
   },
   "wb.welcomeShortcutsWin": {
-    "zh-Hans": "Ctrl+Shift+K  快速连接     Ctrl+T  本地终端",
-    en: "Ctrl+Shift+K  Quick Connect     Ctrl+T  Local Terminal",
+    "zh-Hans": "Ctrl+Shift+K  快速连接     Ctrl+Shift+T  本地终端",
+    en: "Ctrl+Shift+K  Quick Connect     Ctrl+Shift+T  Local Terminal",
   },
   "wb.welcomeShortcutsMac": {
     "zh-Hans": "⌘⇧K  快速连接     ⌘T  本地终端",
@@ -68,6 +73,7 @@ const desktopOverrides: OverrideMap = {
   "wb.transferCenter": { "zh-Hans": "传输中心", en: "Transfer Center" },
   "wb.workspaces": { "zh-Hans": "工作区", en: "Workspaces" },
   "wb.splitHorizontal": { "zh-Hans": "左右分屏", en: "Split Left & Right" },
+  "wb.splitVertical": { "zh-Hans": "上下分屏", en: "Split Top & Bottom" },
   "wb.splitGrid": { "zh-Hans": "网格分屏", en: "2×2 Grid Split" },
   "wb.toggleSidebar": { "zh-Hans": "显示或隐藏连接列表", en: "Toggle Connection Sidebar" },
   "wb.toggleInspector": { "zh-Hans": "显示或隐藏右栏", en: "Toggle Inspector" },
@@ -83,6 +89,8 @@ const desktopOverrides: OverrideMap = {
   "wb.ungrouped": { "zh-Hans": "未分组", en: "Ungrouped" },
   "wb.pane.left": { "zh-Hans": "左栏", en: "Left Pane" },
   "wb.pane.right": { "zh-Hans": "右栏", en: "Right Pane" },
+  "wb.pane.top": { "zh-Hans": "上栏", en: "Top Pane" },
+  "wb.pane.bottom": { "zh-Hans": "下栏", en: "Bottom Pane" },
   "wb.pane.topLeft": { "zh-Hans": "左上", en: "Top Left" },
   "wb.pane.topRight": { "zh-Hans": "右上", en: "Top Right" },
   "wb.pane.bottomLeft": { "zh-Hans": "左下", en: "Bottom Left" },
@@ -145,8 +153,49 @@ const desktopOverrides: OverrideMap = {
   "db.batchEditCells": { "zh-Hans": "统一编辑 %lld 格…", en: "Edit %lld Cells…" },
   "db.copySelectedTsv": { "zh-Hans": "复制选中内容", en: "Copy Selection" },
   "db.pasteRows": { "zh-Hans": "粘贴多行数据…", en: "Paste Rows…" },
-  "db.insertRow": { "zh-Hans": "新增一行", en: "Insert Row" },
-  "db.deleteRows": { "zh-Hans": "删除所选行…", en: "Delete Selected Rows…" },
+  "db.insertRow": { "zh-Hans": "新增记录", en: "Add Record" },
+  "db.deleteRows": { "zh-Hans": "删除所选记录", en: "Delete Selected Records" },
+  "db.saveChanges": { "zh-Hans": "保存修改", en: "Apply Changes" },
+  "db.discardChanges": { "zh-Hans": "放弃修改", en: "Discard Changes" },
+  "db.setDefault": { "zh-Hans": "设为默认值 (Default)", en: "Set to Default" },
+  "db.zeroRowsHint": {
+    "zh-Hans": "当前表共 0 条记录（点击左下角 + 新增记录）",
+    en: "0 records in table (click + below to add a record)",
+  },
+  "db.zeroRecords": { "zh-Hans": "共 0 条", en: "0 records" },
+  "db.confirmDeleteTitle": {
+    "zh-Hans": "确定要删除所选 %lld 条记录吗？",
+    en: "Delete %lld selected record(s)?",
+  },
+  "db.confirmDeleteDesc": {
+    "zh-Hans": "删除操作将立即在数据库中提交，无法撤销。",
+    en: "This will immediately delete the selected record(s) from the database and cannot be undone.",
+  },
+  "db.connLostOrFailed": {
+    "zh-Hans": "连接已断开或连接失败",
+    en: "Connection Lost or Failed",
+  },
+  "db.reconnect": { "zh-Hans": "重新连接", en: "Reconnect" },
+  "db.fieldNotNullable": {
+    "zh-Hans": "所选字段不允许为 NULL。",
+    en: "Selected column(s) do not allow NULL.",
+  },
+  "db.savedCellsCount": {
+    "zh-Hans": "已保存 %lld 个单元格修改。",
+    en: "Saved %lld cell change(s).",
+  },
+  "db.insertedOneRow": {
+    "zh-Hans": "已新增 1 条记录。",
+    en: "Added 1 record.",
+  },
+  "db.deletedRowsCount": {
+    "zh-Hans": "已删除 %lld 条记录。",
+    en: "Deleted %lld record(s).",
+  },
+  "db.pastedRowsCount": {
+    "zh-Hans": "已批量粘贴新增 %lld 行。",
+    en: "Pasted %lld new record(s).",
+  },
   "db.executedSql": { "zh-Hans": "已执行 SQL", en: "Executed SQL" },
   "db.perPage": { "zh-Hans": "每页", en: "Per page" },
   "db.rowsRange": { "zh-Hans": "第 %lld–%lld 行", en: "Rows %lld–%lld" },
@@ -783,6 +832,266 @@ const desktopOverrides: OverrideMap = {
     "zh-Hans": "SSH 辅助通道已断开。",
     en: "SSH tool channel dropped.",
   },
+  "wb.openInRightOrNewSplit": {
+    "zh-Hans": "在右侧/新分屏打开",
+    en: "Open in Right / New Split",
+  },
+  "wb.splitToTopPane": {
+    "zh-Hans": "拆分到上栏",
+    en: "Split to Top Pane",
+  },
+  "wb.splitToBottomPane": {
+    "zh-Hans": "拆分到下栏",
+    en: "Split to Bottom Pane",
+  },
+  "wb.searchConnectionsPlaceholder": {
+    "zh-Hans": "搜索名称、主机、库名或分组…",
+    en: "Search name, host, DB, or group…",
+  },
+  "wb.clearSearch": {
+    "zh-Hans": "清空搜索",
+    en: "Clear Search",
+  },
+  "wb.recentConnections": {
+    "zh-Hans": "最近使用的连接",
+    en: "Recent Connections",
+  },
+  "wb.savedConnections": {
+    "zh-Hans": "已保存的连接",
+    en: "Saved Connections",
+  },
+  "term.findShortcutTitle": {
+    "zh-Hans": "在当前终端查找",
+    en: "Find in Active Terminal",
+  },
+  "shortcut.hintWin": {
+    "zh-Hans": "点击快捷键按钮后按下组合键（如 Ctrl+Shift+K、Ctrl+Shift+T、Ctrl+Shift+D / Ctrl+\\）。终端内保留 Ctrl+C/D/W/B 等原生 Shell 控制键。",
+    en: "Click a shortcut button and press a key combination (e.g. Ctrl+Shift+K, Ctrl+Shift+T, Ctrl+Shift+D / Ctrl+\\). Native Ctrl+C/D/W/B keys pass directly to the terminal shell.",
+  },
+  "shortcut.hintMac": {
+    "zh-Hans": "点击快捷键按钮后按下组合键（如 ⌘⇧K、⌘T、⌘\\）。",
+    en: "Click a shortcut button and press a key combination (e.g. ⌘⇧K, ⌘T, ⌘\\).",
+  },
+  "serial.selectDetectedPort": {
+    "zh-Hans": "选择检测到的串口设备",
+    en: "Select Detected Serial Port",
+  },
+  "serial.refreshPorts": {
+    "zh-Hans": "刷新可用串口列表",
+    en: "Refresh Serial Ports",
+  },
+  "serial.noPortsFound": {
+    "zh-Hans": "未检测到串口（可直接手动输入设备路径）",
+    en: "No serial ports detected (you can still type a device path manually)",
+  },
+  "term.retryConnect": {
+    "zh-Hans": "重试连接",
+    en: "Retry Connection",
+  },
+  "term.connectingMosh": {
+    "zh-Hans": "正在建立 Mosh 会话…",
+    en: "Establishing Mosh session…",
+  },
+  "term.connectingTelnet": {
+    "zh-Hans": "正在连接 Telnet 主机…",
+    en: "Connecting to Telnet host…",
+  },
+  "term.connectingSerial": {
+    "zh-Hans": "正在打开串口设备…",
+    en: "Opening serial device…",
+  },
+  "term.missingProfile": {
+    "zh-Hans": "找不到对应的连接配置。",
+    en: "Connection profile not found.",
+  },
+  "term.sessionDetails": {
+    "zh-Hans": "会话详情",
+    en: "Session Details",
+  },
+  "conn.sshTunnelLabel": {
+    "zh-Hans": "SSH 隧道",
+    en: "SSH Tunnel",
+  },
+  "conn.sshTunnelHint": {
+    "zh-Hans": "连接时将通过所选 SSH 主机自动建立本地安全转发隧道。",
+    en: "Automatically routes traffic through a local forwarding tunnel via the selected SSH host.",
+  },
+  "conn.kafkaP12Password": {
+    "zh-Hans": "证书密码",
+    en: "Certificate Password",
+  },
+  "conn.kafkaP12PasswordPlaceholder": {
+    "zh-Hans": "PKCS#12 证书密码（无密码可留空）",
+    en: "PKCS#12 password (leave blank if none)",
+  },
+  "conn.clearSelectedFile": {
+    "zh-Hans": "清除已选文件",
+    en: "Clear Selected File",
+  },
+  "db.loopbackPlainWarn": {
+    "zh-Hans": "非本机回环地址且未启用 SSH 隧道时，数据库插件安全策略禁止强制明文（TLSLoopbackPlain）。建议使用「自动（默认）」兼容明文与 TLS 自动协商。",
+    en: "Plaintext mode is restricted to loopback hosts or SSH tunnels (TLSLoopbackPlain). Switch to “Automatic” for seamless TLS/plaintext negotiation.",
+  },
+  "db.switchToAutomaticTls": {
+    "zh-Hans": "切换为自动（默认）",
+    en: "Switch to Automatic",
+  },
+  "fwd.targetHostPlaceholder": {
+    "zh-Hans": "127.0.0.1 或内网地址（如 10.0.0.15 / rds.internal）",
+    en: "127.0.0.1 or internal host (e.g. 10.0.0.15 / rds.internal)",
+  },
+  "sftp.overwriteConfirmTitle": {
+    "zh-Hans": "覆盖目标目录中的同名文件？",
+    en: "Overwrite Existing File(s)?",
+  },
+  "sftp.overwriteConfirmSingle": {
+    "zh-Hans": "目标目录中已存在「%@」，继续传输将覆盖原有内容。",
+    en: "“%@” already exists in the destination directory and will be overwritten.",
+  },
+  "sftp.overwriteConfirmMulti": {
+    "zh-Hans": "目标目录中已存在「%@」等 %lld 个同名项，继续传输将覆盖原有内容。",
+    en: "%lld item(s) including “%@” already exist in the destination directory and will be overwritten.",
+  },
+  "sftp.overwriteConfirmBtn": {
+    "zh-Hans": "继续并覆盖",
+    en: "Overwrite",
+  },
+  "api.routeViaSsh": {
+    "zh-Hans": "通过 SSH 主机路由",
+    en: "Route via SSH Host",
+  },
+  "api.routeViaSshHint": {
+    "zh-Hans": "启用后将通过所选 SSH 主机建立隧道发起请求，适合访问内网微服务。",
+    en: "Routes this HTTP request through the selected SSH host to reach private internal endpoints.",
+  },
+  "api.insecureSkipVerify": {
+    "zh-Hans": "跳过 TLS 证书校验（仅开发联调）",
+    en: "Skip TLS Certificate Verification (Dev Only)",
+  },
+  "api.insecureSkipVerifyWarn": {
+    "zh-Hans": "已关闭服务端证书校验，请勿在生产公网环境发送敏感凭据。",
+    en: "Server TLS certificate verification is disabled. Do not send production secrets over untrusted networks.",
+  },
+  "api.customCaPem": {
+    "zh-Hans": "自定义 CA 证书 PEM",
+    en: "Custom CA Certificate (PEM)",
+  },
+  "api.customCaPemPlaceholder": {
+    "zh-Hans": "粘贴 -----BEGIN CERTIFICATE----- 格式的私有根证书，或从本地文件导入…",
+    en: "Paste a PEM certificate (-----BEGIN CERTIFICATE-----) or load from file…",
+  },
+  "api.importPemFile": {
+    "zh-Hans": "导入 PEM 文件…",
+    en: "Load PEM File…",
+  },
+  "db.cancelQuery": {
+    "zh-Hans": "停止查询",
+    en: "Cancel Query",
+  },
+  "db.queryCancelled": {
+    "zh-Hans": "已发送停止查询请求",
+    en: "Cancellation requested",
+  },
+  "db.opNotLike": {
+    "zh-Hans": "不包含 (NOT LIKE)",
+    en: "Does not contain",
+  },
+  "db.newDbName": {
+    "zh-Hans": "数据库名称（重命名）",
+    en: "Database Name (Rename)",
+  },
+  "kafka.groupDeleted": {
+    "zh-Hans": "已删除消费组 %@",
+    en: "Deleted consumer group %@",
+  },
+  "ai.localKeyOptional": {
+    "zh-Hans": "本地端点可留空 API 密钥",
+    en: "API key optional for local endpoint",
+  },
+  "lens.probeInSql": {
+    "zh-Hans": "在 SQL 中检索",
+    en: "Search in SQL",
+  },
+  "lens.probeInSqlTarget": {
+    "zh-Hans": "在 SQL 中检索 → %@",
+    en: "Search in SQL → %@",
+  },
+  "lens.locateInRedis": {
+    "zh-Hans": "在 Redis 中定位 Key",
+    en: "Locate Key in Redis",
+  },
+  "lens.locateInRedisTarget": {
+    "zh-Hans": "在 Redis 中定位 Key → %@",
+    en: "Locate Key in Redis → %@",
+  },
+  "lens.filterInKafka": {
+    "zh-Hans": "在 Kafka 消息中过滤",
+    en: "Filter in Kafka Messages",
+  },
+  "lens.filterInKafkaTarget": {
+    "zh-Hans": "在 Kafka 消息中过滤 → %@",
+    en: "Filter in Kafka → %@",
+  },
+  "lens.copyToApiEnv": {
+    "zh-Hans": "复制到活跃 API 环境变量",
+    en: "Save to Active API Env Variable",
+  },
+  "lens.copyToApiEnvNamed": {
+    "zh-Hans": "写入 API 环境变量 {{%@}} (%@)",
+    en: "Save to API Env {{%@}} (%@)",
+  },
+  "lens.savedApiEnvToast": {
+    "zh-Hans": "已写入 API 环境变量 {{%@}}",
+    en: "Saved to API environment variable {{%@}}",
+  },
+  "lens.noOpenKafkaTab": {
+    "zh-Hans": "请先打开一个 Kafka 连接标签页",
+    en: "Open a Kafka connection tab first",
+  },
+  "lens.noOpenDbTab": {
+    "zh-Hans": "请先打开一个数据库连接标签页",
+    en: "Open a database connection tab first",
+  },
+  "lens.matchedTableToast": {
+    "zh-Hans": "已在表「%@」中检索「%@」",
+    en: "Filtered “%@” in table “%@”",
+  },
+  "lens.openedQueryTemplateToast": {
+    "zh-Hans": "已新建检索 SQL 模板，请选择目标表后运行",
+    en: "Prepared SQL search template; pick a target table and run",
+  },
+  "lens.sqlTemplateHeader": {
+    "zh-Hans": "-- 跨栈探针检索值：%@",
+    en: "-- Smart Entity Lens search value: %@",
+  },
+  "lens.sqlTemplateFieldHint": {
+    "zh-Hans": "-- 来源字段提示：%@",
+    en: "-- Source field hint: %@",
+  },
+  "lens.sqlTemplatePickTable": {
+    "zh-Hans": "-- 请在左侧选择数据表，或将下方表名与列名替换为实际目标后运行：",
+    en: "-- Open a table from the left sidebar, or adjust the table/column names below and run:",
+  },
+  "全选": { "zh-Hans": "全选", en: "Select All" },
+  "关闭当前标签": { "zh-Hans": "关闭当前标签", en: "Close Current Tab" },
+  "聚焦上一分栏": { "zh-Hans": "聚焦上一分栏", en: "Focus Previous Pane" },
+  "聚焦下一分栏": { "zh-Hans": "聚焦下一分栏", en: "Focus Next Pane" },
+  "复制为 JSON": { "zh-Hans": "复制为 JSON", en: "Copy as JSON" },
+  "编辑单元格…": { "zh-Hans": "编辑单元格…", en: "Edit Cell…" },
+  "复制选中内容 (TSV)": {
+    "zh-Hans": "复制选中内容 (TSV)",
+    en: "Copy Selection (TSV)",
+  },
+  "复制选中内容（含表头）": {
+    "zh-Hans": "复制选中内容（含表头）",
+    en: "Copy Selection (with Headers)",
+  },
+  "资源监控": { "zh-Hans": "资源监控", en: "Resource Monitor" },
+  ...phase1Translations,
+  ...phase2Translations,
+  ...phase3WorkbenchTranslations,
+  ...phase3DatabaseOpsTranslations,
+  ...phase3WorkbenchesTranslations,
 };
 
 export function formatLocalized(

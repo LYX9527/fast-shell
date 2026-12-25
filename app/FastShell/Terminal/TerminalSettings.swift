@@ -161,6 +161,12 @@ struct TerminalSettings: Equatable {
     var language: WorkbenchLanguage = .system
     var keybindings: [WorkbenchBinding: String] = [:]
     var palette = TerminalPalette.dark
+    var cursorStyle: TerminalCursorPreset = .steadyBar
+    var copyOnSelect = false
+    var rightClickPaste = false
+    var allowOsc52Clipboard = false
+    var keywordHighlighting = false
+    var autoReconnectSSH = false
 
     // JSON and existing custom palettes continue to use the original dark defaults as their base.
     subscript(_ role: TerminalColorRole) -> TerminalRGB {
@@ -188,6 +194,12 @@ struct TerminalSettings: Equatable {
         case shell = "terminal.integrated.shell.osx"
         case language = "workbench.language"
         case keybindings = "workbench.keybindings"
+        case cursorStyle = "terminal.integrated.cursorStyle"
+        case copyOnSelect = "terminal.integrated.copyOnSelect"
+        case rightClickPaste = "terminal.integrated.rightClickPaste"
+        case allowOsc52Clipboard = "terminal.integrated.allowOsc52Clipboard"
+        case keywordHighlighting = "terminal.integrated.keywordHighlighting"
+        case autoReconnectSSH = "terminal.integrated.autoReconnectSSH"
     }
 
     static let maxJSONBytes = 64 * 1024
@@ -245,6 +257,24 @@ struct TerminalSettings: Equatable {
                 settings.keybindings[binding] = value
             }
         }
+        if let raw = root[Key.cursorStyle.rawValue] {
+            guard let val = raw as? String, let style = TerminalCursorPreset(rawValue: val) else {
+                throw TerminalSettingsError.invalidValue(Key.cursorStyle.rawValue)
+            }
+            settings.cursorStyle = style
+        }
+        for (key, path) in [
+            (Key.copyOnSelect, \Self.copyOnSelect),
+            (.rightClickPaste, \Self.rightClickPaste),
+            (.allowOsc52Clipboard, \Self.allowOsc52Clipboard),
+            (.keywordHighlighting, \Self.keywordHighlighting),
+            (.autoReconnectSSH, \Self.autoReconnectSSH),
+        ] {
+            if let raw = root[key.rawValue] {
+                guard let flag = boolean(raw) else { throw TerminalSettingsError.invalidValue(key.rawValue) }
+                settings[keyPath: path] = flag
+            }
+        }
         try settings.validate()
         return settings
     }
@@ -252,12 +282,18 @@ struct TerminalSettings: Equatable {
     func encodeJSON() throws -> Data {
         try validate()
         let palette = Dictionary(uniqueKeysWithValues: TerminalColorRole.allCases.map { ($0.rawValue, self[$0].hex) })
-        let root: [String: Any] = [
+        var root: [String: Any] = [
             Key.version.rawValue: Self.version, Key.fontFamily.rawValue: fontFamily, Key.fontSize.rawValue: fontSize,
             Key.scrollback.rawValue: scrollback, Key.colors.rawValue: palette,
             Key.shell.rawValue: shellPath ?? "system", Key.language.rawValue: language.rawValue,
             Key.keybindings.rawValue: Dictionary(uniqueKeysWithValues: keybindings.map { ($0.key.rawValue, $0.value) }),
         ]
+        if cursorStyle != .steadyBar { root[Key.cursorStyle.rawValue] = cursorStyle.rawValue }
+        if copyOnSelect { root[Key.copyOnSelect.rawValue] = true }
+        if rightClickPaste { root[Key.rightClickPaste.rawValue] = true }
+        if allowOsc52Clipboard { root[Key.allowOsc52Clipboard.rawValue] = true }
+        if keywordHighlighting { root[Key.keywordHighlighting.rawValue] = true }
+        if autoReconnectSSH { root[Key.autoReconnectSSH.rawValue] = true }
         var data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         data.append(0x0a)
         return data
@@ -293,6 +329,11 @@ struct TerminalSettings: Equatable {
     private static func integer(_ value: Any?) -> Int? {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
         return number as? Int
+    }
+
+    private static func boolean(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
     }
 }
 

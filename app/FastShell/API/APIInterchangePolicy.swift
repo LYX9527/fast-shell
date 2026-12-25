@@ -30,6 +30,7 @@ enum APIInterchangePolicy {
         var credentialKeys: Set<String> = []
         var timeout: Double = 30
         var redirects = false
+        var insecureSkipTLSVerify = false
     }
 
     static func credentialKeys(_ auth: APIAuth) -> Set<String> {
@@ -44,7 +45,8 @@ enum APIInterchangePolicy {
         guard query.count <= fieldLimit, draft.headers.count <= fieldLimit, draft.form.count <= fieldLimit else { throw limitError() }
         return APIRequest(name: draft.name, method: method, url: url, query: query, headers: draft.headers,
                           auth: APIAuth(), bodyKind: draft.bodyKind, body: draft.body, form: draft.form,
-                          timeout: draft.timeout, followsRedirects: draft.redirects)
+                          timeout: draft.timeout, followsRedirects: draft.redirects,
+                          insecureSkipTLSVerify: draft.insecureSkipTLSVerify)
     }
 
     static func finish(_ draft: Draft, path: String, notes: inout Notes, preservingHeaders: Bool = false) throws -> APIRequest {

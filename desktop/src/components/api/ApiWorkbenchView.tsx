@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
+  Code2,
   Copy,
   FileUp,
   KeyRound,
@@ -14,7 +15,23 @@ import {
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ApiCollectionModel, ApiEnvironmentModel, ApiLibraryState, ApiRequestModel } from "../../types";
-import { WorkbenchDropdown, WorkbenchMenuButton } from "../WorkbenchChrome";
+import {
+  WorkbenchConfirmAlert,
+  WorkbenchDropdown,
+  WorkbenchMenuButton,
+} from "../WorkbenchChrome";
+import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
+import {
+  inferApiEnvTier,
+  isProdApiWriteMethod,
+  workbenchSplitContextStore,
+} from "../workbench/envContextHelpers";
+import {
+  ApiCodeSnippetModal,
+  ApiPreRequestOAuthModal,
+  ApiResponseDiffAndAiModal,
+  mergeCollectionIncremental,
+} from "./ApiCodeSnippetAndDiffModals";
 import { ApiCollectionAndEnvModals } from "./ApiCollectionAndEnvModals";
 import { ApiCollectionRunnerModal } from "./ApiCollectionRunnerModal";
 import { ApiImportAndSaveModals } from "./ApiImportAndSaveModals";
@@ -39,6 +56,7 @@ import {
 import { ApiOAuthPkceModal } from "./ApiOAuthPkceModal";
 import { ApiResponsePanel } from "./ApiResponsePanel";
 import { ApiStreamingPane } from "./ApiStreamingPane";
+import { GrpcWorkbenchPane } from "./grpc/GrpcWorkbenchPane";
 
 const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const REQ_SECTIONS = [
@@ -53,7 +71,10 @@ const REQ_SECTIONS = [
 export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
   request,
   library,
-  onUpdateRequest,
+  sshProfiles = [],
+  profiles = [],
+  onUpdateRequest: rawOnUpdateRequest,
+  onDirtyChange,
   onOpenRequestInTab,
   onUpdateLibrary,
   onRunningChange,
@@ -63,7 +84,13 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
 }) => {
   const { t } = useI18n();
   const [showLibrary, setShowLibrary] = useState(true);
-  const [protocolMode, setProtocolMode] = useState<"http" | "ws" | "sse">("http");
+  const [protocolMode, setProtocolMode] = useState<"http" | "ws" | "sse" | "grpc">(
+    request.protocolMode || "http"
+  );
+  const onUpdateRequest = (next: ApiRequestModel) => {
+    rawOnUpdateRequest(next);
+    onDirtyChange?.(true);
+  };
   const [section, setSection] = useState<ApiRequestSection>(
     request.bodyKind === "none" ? "query" : "body"
   );
@@ -82,6 +109,11 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
   const [collectionModal, setCollectionModal] = useState<CollectionModalState | null>(null);
   const [credentialModal, setCredentialModal] = useState<CredentialModalState | null>(null);
   const [oauthOpen, setOauthOpen] = useState(false);
+  const [preOauthOpen, setPreOauthOpen] = useState(false);
+  const [codeSnippetOpen, setCodeSnippetOpen] = useState(false);
+  const [diffOrAiMode, setDiffOrAiMode] = useState<"diff" | "ai" | null>(null);
+  const [pendingCurlOverwrite, setPendingCurlOverwrite] =
+    useState<ApiRequestModel | null>(null);
   const [runnerCollectionId, setRunnerCollectionId] = useState<string | null>(null);
 
   const [envModal, setEnvModal] = useState(false);
@@ -96,10 +128,19 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
   const [confirmRemoval, setConfirmRemoval] = useState<ConfirmRemovalState | null>(null);
   const [reqCtxMenu, setReqCtxMenu] = useState<{ x: number; y: number; req: ApiRequestModel } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [prodConfirmAction, setProdConfirmAction] = useState<
+    | { kind: "send" }
+    | { kind: "runner"; collectionId: string }
+    | null
+  >(null);
 
   const activeEnv = useMemo(
     () => library.environments.find((e) => e.id === request.environmentId) || null,
     [library.environments, request.environmentId]
+  );
+  const isProdEnv = useMemo(
+    () => inferApiEnvTier(activeEnv) === "prod",
+    [activeEnv]
   );
   const automaticHeaders = useMemo(
     () => buildAutomaticHeaders(request.bodyKind, t),
@@ -139,7 +180,7 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
     };
   };
 
-  const sendRequest = async () => {
+  const sendRequest = async (prodVerified = false) => {
     if (running) {
       const reqId = inflightReqIdRef.current;
       inflightReqIdRef.current = null;
@@ -150,6 +191,12 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
       return;
     }
     if (!request.url.trim()) return;
+    const effectiveMethod =
+      request.bodyKind === "graphql" ? "POST" : request.method;
+    if (isProdEnv && !prodVerified && isProdApiWriteMethod(effectiveMethod)) {
+      setProdConfirmAction({ kind: "send" });
+      return;
+    }
     const reqId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     inflightReqIdRef.current = reqId;
     setRunning(true);
@@ -164,6 +211,40 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
       );
       if (inflightReqIdRef.current !== reqId) return;
       setResponse(nextRes);
+
+      // Record split-pane troubleshooting digest & emit terminal visual bookmark!
+      let urlPath = finalUrl;
+      try {
+        const u = new URL(finalUrl);
+        urlPath = `${u.pathname}${u.search}`;
+      } catch {
+        // keep raw
+      }
+      const d = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const timeLabel = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(
+        d.getSeconds()
+      )}`;
+      window.dispatchEvent(
+        new CustomEvent("fastshell:terminal-bookmark", {
+          detail: {
+            timeLabel,
+            method: effectiveMethod,
+            path: urlPath,
+            status: nextRes.status,
+            elapsedMs: nextRes.elapsedMs,
+          },
+        })
+      );
+      workbenchSplitContextStore.recordApiExchange({
+        method: effectiveMethod,
+        url: finalUrl,
+        status: nextRes.status,
+        elapsedMs: nextRes.elapsedMs,
+        requestBodyExcerpt: request.body || "",
+        responseBodyExcerpt: nextRes.body || "",
+        updatedAt: Date.now(),
+      });
       const nextHistory = [
         {
           id: `hist-${Date.now()}`,
@@ -199,7 +280,11 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
     const trimmed = rawText.trim();
     if (!trimmed) return;
     try {
-      const preview = await parseApiPasteText(trimmed, t);
+      const preview = await parseApiPasteText(
+        trimmed,
+        t,
+        request.sshTunnelProfileId || undefined
+      );
       setPasteSheet({
         fromFile,
         text: "",
@@ -224,7 +309,34 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
     }
   };
 
+  const applySinglePastedRequest = (r: ApiRequestModel) => {
+    const merged: ApiRequestModel = {
+      ...request,
+      method: r.method,
+      url: r.url,
+      headers: r.headers,
+      form: r.form,
+      bodyKind: r.bodyKind,
+      body: r.body,
+      timeoutSec: r.timeoutSec,
+    };
+    onUpdateRequest(merged);
+    setSection(merged.bodyKind !== "none" ? "body" : "headers");
+    onToast(t("已导入 API 请求"));
+  };
+
   const acceptPastePreview = (preview: PastePreviewModel, keepSensitiveHeaders: boolean) => {
+    const stripFolderHeaders = (col: ApiCollectionModel): ApiCollectionModel => ({
+      ...col,
+      requests: keepSensitiveHeaders
+        ? col.requests
+        : col.requests.map((r) => ({
+            ...r,
+            headers: r.headers.filter((h) => !isSensitiveHeaderName(h.key)),
+          })),
+      folders: col.folders.map(stripFolderHeaders),
+    });
+
     const cleanedReqs = keepSensitiveHeaders
       ? preview.requests
       : preview.requests.map((r) => ({
@@ -232,31 +344,38 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
           headers: r.headers.filter((h) => !isSensitiveHeaderName(h.key)),
         }));
     if (preview.isCollection) {
-      const newCol: ApiCollectionModel = {
-        id: `col-${Date.now()}`,
-        name: preview.collectionName,
-        auth: { kind: "none", username: "", key: "X-API-Key", inQuery: false, secretId: null },
-        requests: cleanedReqs,
-        folders: [],
-      };
-      onUpdateLibrary({ ...library, collections: [...library.collections, newCol] });
+      const newCol: ApiCollectionModel = preview.rootCollection
+        ? stripFolderHeaders(preview.rootCollection)
+        : {
+            id: `col-${Date.now()}`,
+            name: preview.collectionName,
+            auth: {
+              kind: "none",
+              username: "",
+              key: "X-API-Key",
+              inQuery: false,
+              secretId: null,
+            },
+            requests: cleanedReqs,
+            folders: [],
+          };
+      const nextEnvs = preview.suggestedEnvironment
+        ? [...library.environments, preview.suggestedEnvironment]
+        : library.environments;
+      onUpdateLibrary({
+        ...library,
+        collections: mergeCollectionIncremental(library.collections, newCol),
+        environments: nextEnvs,
+      });
       if (cleanedReqs[0]) onOpenRequestInTab(cleanedReqs[0]);
       onToast(t("已导入 API 集合"));
     } else if (cleanedReqs[0]) {
       const r = cleanedReqs[0];
-      const merged: ApiRequestModel = {
-        ...request,
-        method: r.method,
-        url: r.url,
-        headers: r.headers,
-        form: r.form,
-        bodyKind: r.bodyKind,
-        body: r.body,
-        timeoutSec: r.timeoutSec,
-      };
-      onUpdateRequest(merged);
-      setSection(merged.bodyKind !== "none" ? "body" : "headers");
-      onToast(t("已导入 API 请求"));
+      if (request.url.trim() || request.body.trim()) {
+        setPendingCurlOverwrite(r);
+      } else {
+        applySinglePastedRequest(r);
+      }
     }
     setPasteSheet(null);
   };
@@ -303,7 +422,13 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
         onSetReqCtxMenu={setReqCtxMenu}
         onOpenRequestInTab={onOpenRequestInTab}
         onOpenCollectionModal={setCollectionModal}
-        onOpenRunnerModal={(colId) => setRunnerCollectionId(colId)}
+        onOpenRunnerModal={(colId) => {
+          if (isProdEnv) {
+            setProdConfirmAction({ kind: "runner", collectionId: colId });
+          } else {
+            setRunnerCollectionId(colId);
+          }
+        }}
         onConfirmRemoval={setConfirmRemoval}
         onToast={onToast}
       />
@@ -341,7 +466,18 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
           </button>
           <button
             className="fs-btn compact"
-            onClick={() => setRunnerCollectionId(library.collections[0]?.id || "col-default")}
+            onClick={() => {
+              const targetColId =
+                library.collections[0]?.id || "col-default";
+              if (isProdEnv) {
+                setProdConfirmAction({
+                  kind: "runner",
+                  collectionId: targetColId,
+                });
+              } else {
+                setRunnerCollectionId(targetColId);
+              }
+            }}
           >
             <Play size={11} /> {t("运行集合…")}
           </button>
@@ -366,9 +502,14 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
             compact
             width={124}
             value={protocolMode}
-            onChange={(v) => setProtocolMode(v as "http" | "ws" | "sse")}
+            onChange={(v) => {
+              const nextMode = v as "http" | "ws" | "sse" | "grpc";
+              setProtocolMode(nextMode);
+              onUpdateRequest({ ...request, protocolMode: nextMode });
+            }}
             choices={[
               { value: "http", label: "HTTP" },
+              { value: "grpc", label: "gRPC" },
               { value: "ws", label: "WebSocket" },
               { value: "sse", label: "SSE" },
             ]}
@@ -386,14 +527,43 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                 onClick: () => setRunnerCollectionId(library.collections[0]?.id || "col-default"),
               },
               {
+                label: t("api.codeGenBtn"),
+                icon: <Code2 size={12} />,
+                onClick: () => setCodeSnippetOpen(true),
+              },
+              {
+                label: t("api.oauthPreReqBtn"),
+                icon: <KeyRound size={12} />,
+                onClick: () => setPreOauthOpen(true),
+              },
+              {
                 label: "OAuth 2.0 / PKCE…",
                 icon: <KeyRound size={12} />,
                 onClick: () => setOauthOpen(true),
               },
               {
-                label: t("导入 Postman 集合…"),
+                label: t("api.importOpenApi"),
                 icon: <FileUp size={12} />,
                 separatorBefore: true,
+                onClick: async () => {
+                  const p = await openFileDialog({
+                    multiple: false,
+                    filters: [
+                      {
+                        name: "OpenAPI / Swagger (JSON / YAML)",
+                        extensions: ["json", "yaml", "yml"],
+                      },
+                    ],
+                  });
+                  if (typeof p === "string") {
+                    const txt = await Backend.readLocalTextFile(p);
+                    await parsePasteInput(txt, true);
+                  }
+                },
+              },
+              {
+                label: t("导入 Postman 集合…"),
+                icon: <FileUp size={12} />,
                 onClick: async () => {
                   const p = await openFileDialog({
                     multiple: false,
@@ -443,7 +613,26 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
           </WorkbenchMenuButton>
         </div>
 
-        {protocolMode === "ws" || protocolMode === "sse" ? (
+        {protocolMode === "grpc" ? (
+          <GrpcWorkbenchPane
+            request={request}
+            activeEnv={activeEnv}
+            sessionVars={sessionVars}
+            sshProfiles={sshProfiles}
+            allProfiles={profiles}
+            onUpdateRequest={onUpdateRequest}
+            onApplyExtractedVars={(vars) =>
+              onUpdateLibrary(
+                applyExtractedVariablesToLibrary(
+                  library,
+                  request.environmentId || null,
+                  vars
+                )
+              )
+            }
+            onToast={onToast}
+          />
+        ) : protocolMode === "ws" || protocolMode === "sse" ? (
           <ApiStreamingPane
             mode={protocolMode}
             onChangeMode={setProtocolMode}
@@ -570,6 +759,8 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                     section={section}
                     request={request}
                     collections={library.collections}
+                    sshProfiles={sshProfiles}
+                    allProfiles={profiles}
                     automaticHeaders={automaticHeaders}
                     showAutoHeaders={showAutoHeaders}
                     onToggleAutoHeaders={() => setShowAutoHeaders((v) => !v)}
@@ -586,6 +777,7 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                       })
                     }
                     onOpenOAuthModal={() => setOauthOpen(true)}
+                    onToast={onToast}
                   />
                 </div>
               </div>
@@ -619,6 +811,21 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                 onSetCtxMenu={setCtxMenu}
                 onCrossPaneFilterSql={onCrossPaneFilterSql}
                 onCrossPaneLocateRedis={onCrossPaneLocateRedis}
+                onOpenDiff={() => setDiffOrAiMode("diff")}
+                onOpenAiDiag={() => setDiffOrAiMode("ai")}
+                onPinIncident={() => {
+                  if (!response) return;
+                  const title = `${request.method} ${request.url}`;
+                  pinIncidentEvidence({
+                    kind: "api",
+                    title,
+                    sourceLabel: `${response.status} (${response.elapsedMs} ms)`,
+                    content: `Request: ${request.method} ${request.url}\n${
+                      request.body ? `Body:\n${request.body.slice(0, 1200)}\n\n` : ""
+                    }Response (${response.status}):\n${response.body.slice(0, 2500)}`,
+                  });
+                  onToast(t("inc.pinnedToast", title));
+                }}
                 onToast={onToast}
               />
             </div>
@@ -632,13 +839,55 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
         pasteSheet={pasteSheet}
         setPasteSheet={setPasteSheet}
         saveModal={saveModal}
-        setSaveModal={setSaveModal}
+        setSaveModal={(next) => {
+          setSaveModal(next);
+          if (!next) onDirtyChange?.(false);
+        }}
         onParsePasteInput={parsePasteInput}
         onAcceptPastePreview={acceptPastePreview}
-        onUpdateRequest={onUpdateRequest}
+        onUpdateRequest={(next) => {
+          rawOnUpdateRequest(next);
+          onDirtyChange?.(false);
+        }}
         onUpdateLibrary={onUpdateLibrary}
         onToast={onToast}
       />
+
+      <ApiCodeSnippetModal
+        open={codeSnippetOpen}
+        request={request}
+        onClose={() => setCodeSnippetOpen(false)}
+        onToast={onToast}
+      />
+
+      <ApiPreRequestOAuthModal
+        open={preOauthOpen}
+        config={request.preRequestAuth}
+        onSave={(cfg) => onUpdateRequest({ ...request, preRequestAuth: cfg })}
+        onClose={() => setPreOauthOpen(false)}
+      />
+
+      <ApiResponseDiffAndAiModal
+        mode={diffOrAiMode}
+        currentResponse={response}
+        history={library.history}
+        onClose={() => setDiffOrAiMode(null)}
+      />
+
+      {pendingCurlOverwrite && (
+        <WorkbenchConfirmAlert
+          title={t("api.confirmOverwriteCurlTitle")}
+          message={t("api.confirmOverwriteCurlDesc")}
+          confirmLabel={t("common.confirm")}
+          danger
+          onCancel={() => setPendingCurlOverwrite(null)}
+          onConfirm={() => {
+            const target = pendingCurlOverwrite;
+            setPendingCurlOverwrite(null);
+            applySinglePastedRequest(target);
+          }}
+        />
+      )}
 
       <ApiCollectionAndEnvModals
         request={request}
@@ -688,6 +937,32 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
           onUpdateLibrary(applyExtractedVariablesToLibrary(library, envId, vars))
         }
       />
+
+      {prodConfirmAction && (
+        <WorkbenchConfirmAlert
+          title={t("env.prodWriteConfirmTitle")}
+          message={t(
+            "env.prodWriteConfirmDesc",
+            prodConfirmAction.kind === "send"
+              ? `${
+                  request.bodyKind === "graphql" ? "POST" : request.method
+                } ${request.url}`
+              : t("运行集合…")
+          )}
+          confirmLabel={t("env.confirmExecuteProd")}
+          danger
+          onCancel={() => setProdConfirmAction(null)}
+          onConfirm={() => {
+            const act = prodConfirmAction;
+            setProdConfirmAction(null);
+            if (act.kind === "send") {
+              void sendRequest(true);
+            } else {
+              setRunnerCollectionId(act.collectionId);
+            }
+          }}
+        />
+      )}
     </div>
   );
 };

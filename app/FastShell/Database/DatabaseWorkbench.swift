@@ -25,12 +25,15 @@ import WorkbenchConnectors
     @Published private(set) var sqlPlugin: JDBCDriverStore.Status?
     @Published private(set) var statuses: [JDBCEngine: JDBCDriverStore.Status] = [:]
     @Published private(set) var kafkaDriver: JDBCDriverStore.Status?
+    @Published private(set) var mongoPlugin: JDBCDriverStore.Status?
     @Published private(set) var loadingFailure: String?
     @Published private(set) var installing: String?
     @Published private(set) var driverFailure: String?
     @Published private var inUse: Set<UUID> = []
     @Published private var kafkaInUse: Set<UUID> = []
+    @Published private var mongoInUse: Set<UUID> = []
     @Published private var testing = 0
+    @Published private(set) var isLoaded = false
     private var loaded = false
 
     func bindSSHWorkspace(_ workspace: WorkspaceModel) {
@@ -68,6 +71,31 @@ import WorkbenchConnectors
 
     var kafkaInUseNow: Bool { !kafkaInUse.isEmpty }
     var canUninstallKafka: Bool { (kafkaDriver == .ready || kafkaDriver == .invalid) && installing == nil && !kafkaInUseNow }
+
+    var mongoReady: Bool { mongoPlugin?.isAvailable == true }
+    var mongoBusy: Bool { installing == NativePluginID.mongo.title }
+    var mongoInUseNow: Bool { !mongoInUse.isEmpty }
+    var canUninstallMongo: Bool { (mongoPlugin == .ready || mongoPlugin == .invalid) && installing == nil && !mongoInUseNow }
+
+    func beginMongoUse(_ id: UUID) -> Bool {
+        guard !mongoBusy else { return false }
+        mongoInUse.insert(id)
+        return true
+    }
+
+    func endMongoUse(_ id: UUID) { mongoInUse.remove(id) }
+
+    func uninstallMongoPlugin() async {
+        guard installing == nil else { driverFailure = WorkbenchLocalization.string("请等待正在处理的插件操作完成。"); return }
+        guard !mongoInUseNow else { driverFailure = WorkbenchLocalization.string("请先断开活跃的 MongoDB 连接，再卸载插件。"); return }
+        installing = NativePluginID.mongo.title
+        driverFailure = nil
+        defer { installing = nil }
+        do { try await drivers.removePlugin(.mongo) }
+        catch let error as JDBCError { driverFailure = error.workbenchDescription() }
+        catch { driverFailure = WorkbenchLocalization.string("未能卸载 MongoDB 插件。请检查本机插件目录和权限后重试。") }
+        await refreshMongoDriver()
+    }
 
     func uninstallKafkaDriver() async {
         guard installing == nil else { driverFailure = WorkbenchLocalization.string("请等待正在处理的插件操作完成。"); return }
@@ -108,6 +136,7 @@ import WorkbenchConnectors
         loaded = true
         do { profiles = try await store.load() }
         catch { loadingFailure = WorkbenchLocalization.string("无法读取已保存的数据库连接，未覆盖本地目录。") }
+        isLoaded = true
         await refreshDrivers()
         await refreshSSHHosts()
     }
@@ -121,6 +150,10 @@ import WorkbenchConnectors
         kafkaDriver = (try? await KafkaDriverStore.shared.status()) ?? .invalid
     }
 
+    func refreshMongoDriver() async {
+        mongoPlugin = (try? await drivers.pluginStatus(.mongo)) ?? .invalid
+    }
+
     func refreshKafkaComponents() async {
         await refreshKafkaDriver()
     }
@@ -128,6 +161,7 @@ import WorkbenchConnectors
     func refreshManagedDrivers() async {
         await refreshDrivers()
         await refreshKafkaDriver()
+        await refreshMongoDriver()
     }
 
     @discardableResult
@@ -206,6 +240,48 @@ import WorkbenchConnectors
         }
     }
 
+    @discardableResult
+    func installMongoPlugin() async -> Bool {
+        guard installing == nil else { return false }
+        installing = NativePluginID.mongo.title
+        driverFailure = nil
+        defer { installing = nil }
+        do {
+            try await drivers.installPlugin(.mongo)
+            await refreshMongoDriver()
+            return mongoReady
+        } catch let error as JDBCError {
+            driverFailure = error.workbenchDescription()
+            await refreshMongoDriver()
+            return false
+        } catch {
+            driverFailure = WorkbenchLocalization.string("未能安装 MongoDB 插件。请检查网络、本机权限或空间。")
+            await refreshMongoDriver()
+            return false
+        }
+    }
+
+    @discardableResult
+    func importMongoPluginArchive(from url: URL) async -> Bool {
+        guard installing == nil else { return false }
+        installing = NativePluginID.mongo.title
+        driverFailure = nil
+        defer { installing = nil }
+        do {
+            try await drivers.importPluginArchive(.mongo, from: url)
+            await refreshMongoDriver()
+            return mongoReady
+        } catch let error as JDBCError {
+            driverFailure = error.workbenchDescription()
+            await refreshMongoDriver()
+            return false
+        } catch {
+            driverFailure = WorkbenchLocalization.string("未能导入 MongoDB 插件包。")
+            await refreshMongoDriver()
+            return false
+        }
+    }
+
     func test(_ profile: JDBCProfile, enteredPassword: String, savedProfile: JDBCProfile? = nil,
               resettingToDefault: Bool = false) async throws {
         testing += 1
@@ -272,8 +348,13 @@ import WorkbenchConnectors
         let connector = try WorkbenchConnectorCatalog.require(JDBCConnector.self)
 
         if let sshID = profile.sshProfileID, profile.engine != .sqlite {
-            let (localPort, release) = try acquireSSHTunnel(sshProfileID: sshID, remoteHost: profile.host,
-                                                            remotePort: profile.port, label: profile.name)
+            let (localPort, release) = try await acquireSSHTunnel(
+                sshProfileID: sshID,
+                remoteHost: profile.host,
+                remotePort: profile.port,
+                label: profile.name,
+                databaseID: profile.id
+            )
             let config = profile.connectorConfiguration(
                 using: launch,
                 hostOverride: "127.0.0.1",
@@ -290,7 +371,7 @@ import WorkbenchConnectors
     }
 
     private func acquireSSHTunnel(sshProfileID: UUID, remoteHost: String, remotePort: UInt16,
-                                  label: String) throws -> (UInt16, @Sendable () -> Void) {
+                                  label: String, databaseID: UUID? = nil) async throws -> (UInt16, @Sendable () -> Void) {
         guard let workspace = sshWorkspace else {
             throw JDBCError(localizing: "SSH 工作区不可用，无法建立数据库隧道。")
         }
@@ -306,14 +387,23 @@ import WorkbenchConnectors
         }
 
         let hostTitle = sshHostName(for: sshProfileID)
-        let opened = try workspace.startDatabaseTunnelForward(
+        let sessionID = try await workspace.ensureSSHTunnelSession(
             sshProfileID: sshProfileID,
             sshName: hostTitle,
+            forDatabaseID: databaseID
+        )
+        let key = TunnelKey(sshSession: sessionID, remoteHost: remoteHost, remotePort: remotePort)
+        if var existing = activeTunnels[key] {
+            existing.leases += 1
+            activeTunnels[key] = existing
+            return (existing.localPort, makeTunnelRelease(for: key))
+        }
+        let opened = try workspace.startDatabaseTunnelForward(
+            sshSessionID: sessionID,
             remoteHost: remoteHost,
             remotePort: remotePort,
             label: label
         )
-        let key = TunnelKey(sshSession: opened.session, remoteHost: remoteHost, remotePort: remotePort)
         activeTunnels[key] = SharedTunnel(sshSession: opened.session, ruleID: opened.ruleID,
                                           localPort: opened.localPort, leases: 1)
         return (opened.localPort, makeTunnelRelease(for: key))

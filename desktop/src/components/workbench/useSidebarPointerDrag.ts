@@ -1,8 +1,10 @@
 import React, { useRef, useState } from "react";
 import {
   Cable,
+  Container,
   Cpu,
   Database,
+  HardDrive,
   Layers,
   Monitor,
   Radio,
@@ -99,6 +101,22 @@ export function buildSidebarFilterChoices(
       icon: React.createElement(Database, { size: 12 }),
     },
     {
+      id: "mongodb",
+      label: "MongoDB",
+      icon: React.createElement(Database, { size: 12 }),
+    },
+    {
+      id: "kubernetes",
+      label: "Kubernetes",
+      icon: React.createElement(Container, { size: 12 }),
+      sep: true,
+    },
+    {
+      id: "s3",
+      label: t("s3.kindTitle"),
+      icon: React.createElement(HardDrive, { size: 12 }),
+    },
+    {
       id: "vdb:milvus",
       label: `Milvus（${t("向量库")}）`,
       icon: React.createElement(Cpu, { size: 12 }),
@@ -121,6 +139,16 @@ export function buildSidebarFilterChoices(
     {
       id: "vdb:elasticsearch",
       label: `Elasticsearch（${t("向量库")}）`,
+      icon: React.createElement(Cpu, { size: 12 }),
+    },
+    {
+      id: "vdb:chroma",
+      label: `Chroma（${t("向量库")}）`,
+      icon: React.createElement(Cpu, { size: 12 }),
+    },
+    {
+      id: "vdb:pinecone",
+      label: `Pinecone（${t("向量库")}）`,
       icon: React.createElement(Cpu, { size: 12 }),
     },
     {

@@ -1,6 +1,7 @@
 import React from "react";
-import { createPortal } from "react-dom";
 import { useI18n } from "../../i18n";
+import { WorkbenchFloatingContextMenu } from "../WorkbenchChrome";
+import { SmartEntityLensFloatingItems } from "../workbench/smartEntityLens";
 import type {
   DbFilterRule,
   DbObjectEntry,
@@ -50,16 +51,8 @@ export const DatabaseColumnHeaderContextMenu: React.FC<
   const colName = tablePage.columns[menu.colIdx] ?? "";
   const isTable = !activeObject.objectType.toUpperCase().includes("VIEW");
 
-  return createPortal(
-    <div
-      className="fs-ctx-menu"
-      style={{
-        left: Math.min(menu.x, window.innerWidth - 220),
-        top: Math.min(menu.y, window.innerHeight - 230),
-      }}
-      onClick={(e) => e.stopPropagation()}
-      onMouseDown={(e) => e.stopPropagation()}
-    >
+  return (
+    <WorkbenchFloatingContextMenu x={menu.x} y={menu.y} onClose={onClose}>
       <button
         type="button"
         className="fs-ctx-item"
@@ -142,24 +135,29 @@ export const DatabaseColumnHeaderContextMenu: React.FC<
           </button>
         </>
       )}
-    </div>,
-    document.body
+    </WorkbenchFloatingContextMenu>
   );
 };
 
 export interface DatabaseGridContextMenuProps {
+  tabId?: string;
   gridCtxMenu: { x: number; y: number; r?: number; c?: number };
   tablePage: DbTablePage;
+  hasStagedChanges: boolean;
   selectedCellCoords: { r: number; c: number }[];
   selectedRowIndices: number[];
   onEditSingleCell: (r: number, c: number, expandPopover: boolean) => void;
-  openBatchEditModal: () => void;
-  openBatchSetNullConfirm: () => void;
+  onStageSetNull: () => void;
+  onCommitInlineChanges: () => void;
+  onDiscardInlineChanges: () => void;
   copySingleCell: (r: number, c: number) => Promise<void>;
   copySelectionToClipboard: (includeHeader?: boolean) => Promise<void>;
-  openPasteFromClipboardModal: () => Promise<void>;
+  copySelectionAsJson: () => Promise<void>;
+  copySelectionAsSqlInsert?: () => Promise<void>;
+  copySelectionAsSqlUpdate?: () => Promise<void>;
+  onDirectPaste: () => Promise<void>;
   onStartInsertRowDraft: () => void;
-  setInlineRowDraft: (next: InlineRowDraftState | null) => void;
+  onRequestDeleteRows: (rowIndices: number[]) => void;
   setGridCtxMenu: (
     pos: { x: number; y: number; r?: number; c?: number } | null
   ) => void;
@@ -168,41 +166,85 @@ export interface DatabaseGridContextMenuProps {
 export const DatabaseGridContextMenu: React.FC<
   DatabaseGridContextMenuProps
 > = ({
+  tabId,
   gridCtxMenu,
   tablePage,
+  hasStagedChanges,
   selectedCellCoords,
   selectedRowIndices,
   onEditSingleCell,
-  openBatchEditModal,
-  openBatchSetNullConfirm,
+  onStageSetNull,
+  onCommitInlineChanges,
+  onDiscardInlineChanges,
   copySingleCell,
   copySelectionToClipboard,
-  openPasteFromClipboardModal,
+  copySelectionAsJson,
+  copySelectionAsSqlInsert,
+  copySelectionAsSqlUpdate,
+  onDirectPaste,
   onStartInsertRowDraft,
-  setInlineRowDraft,
+  onRequestDeleteRows,
   setGridCtxMenu,
 }) => {
   const { t } = useI18n();
 
   const targetR = gridCtxMenu.r ?? selectedCellCoords[0]?.r ?? 0;
   const targetC = gridCtxMenu.c ?? selectedCellCoords[0]?.c ?? 0;
+  const targetCell = tablePage.rows[targetR]?.[targetC];
+  const targetColName = tablePage.columns[targetC];
+  const probeCellValue =
+    targetCell && targetCell.kind !== 2 ? targetCell.value.trim() : "";
   const canEditSingle =
     tablePage.snapshotId !== 0 &&
     (tablePage.editableCells[targetR]?.[targetC] ?? false);
   const cellCount = selectedCellCoords.length;
   const canMutateSnapshot = tablePage.snapshotId !== 0 && cellCount > 0;
 
-  return createPortal(
-    <div
-      className="fs-ctx-menu"
-      style={{
-        left: Math.min(gridCtxMenu.x, window.innerWidth - 245),
-        top: Math.min(gridCtxMenu.y, window.innerHeight - 310),
-      }}
-      onClick={(e) => e.stopPropagation()}
-      onMouseDown={(e) => e.stopPropagation()}
+  return (
+    <WorkbenchFloatingContextMenu
+      x={gridCtxMenu.x}
+      y={gridCtxMenu.y}
+      onClose={() => setGridCtxMenu(null)}
     >
-      {canEditSingle && (
+      {hasStagedChanges && (
+        <>
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={() => {
+              onCommitInlineChanges();
+              setGridCtxMenu(null);
+            }}
+          >
+            <span>{t("db.saveChanges")}</span>
+            <span
+              className="fs-mono"
+              style={{ fontSize: 10, color: "var(--fs-muted)" }}
+            >
+              ↩
+            </span>
+          </button>
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={() => {
+              onDiscardInlineChanges();
+              setGridCtxMenu(null);
+            }}
+          >
+            <span>{t("db.discardChanges")}</span>
+            <span
+              className="fs-mono"
+              style={{ fontSize: 10, color: "var(--fs-muted)" }}
+            >
+              Esc
+            </span>
+          </button>
+          <div className="fs-ctx-sep" />
+        </>
+      )}
+
+      {canEditSingle && cellCount <= 1 && (
         <button
           type="button"
           className="fs-ctx-item"
@@ -212,25 +254,6 @@ export const DatabaseGridContextMenu: React.FC<
           }}
         >
           <span>{t("编辑单元格…")}</span>
-          <span
-            className="fs-mono"
-            style={{ fontSize: 10, color: "var(--fs-muted)" }}
-          >
-            ↩
-          </span>
-        </button>
-      )}
-
-      {cellCount > 1 && tablePage.snapshotId !== 0 && (
-        <button
-          type="button"
-          className="fs-ctx-item"
-          onClick={() => {
-            openBatchEditModal();
-            setGridCtxMenu(null);
-          }}
-        >
-          <span>{t("db.batchEditCells", cellCount)}</span>
         </button>
       )}
 
@@ -239,11 +262,11 @@ export const DatabaseGridContextMenu: React.FC<
           type="button"
           className="fs-ctx-item"
           onClick={() => {
-            openBatchSetNullConfirm();
+            onStageSetNull();
             setGridCtxMenu(null);
           }}
         >
-          <span>{`${t("将选中")} ${cellCount} ${t("格设为 NULL…")}`}</span>
+          <span>{t("db.setNull")}</span>
         </button>
       )}
 
@@ -273,7 +296,7 @@ export const DatabaseGridContextMenu: React.FC<
           className="fs-mono"
           style={{ fontSize: 10, color: "var(--fs-muted)" }}
         >
-          ⌘C
+          Ctrl+C
         </span>
       </button>
 
@@ -288,40 +311,93 @@ export const DatabaseGridContextMenu: React.FC<
         <span>{t("复制选中内容（含表头）")}</span>
       </button>
 
+      <button
+        type="button"
+        className="fs-ctx-item"
+        onClick={() => {
+          void copySelectionAsJson();
+          setGridCtxMenu(null);
+        }}
+      >
+        <span>{t("复制为 JSON")}</span>
+      </button>
+
+      {copySelectionAsSqlInsert && (
+        <button
+          type="button"
+          className="fs-ctx-item"
+          onClick={() => {
+            void copySelectionAsSqlInsert();
+            setGridCtxMenu(null);
+          }}
+        >
+          <span>{t("db.copyAsSqlInsert")}</span>
+        </button>
+      )}
+
+      {copySelectionAsSqlUpdate && (
+        <button
+          type="button"
+          className="fs-ctx-item"
+          onClick={() => {
+            void copySelectionAsSqlUpdate();
+            setGridCtxMenu(null);
+          }}
+        >
+          <span>{t("db.copyAsSqlUpdate")}</span>
+        </button>
+      )}
+
+      {probeCellValue && (
+        <SmartEntityLensFloatingItems
+          value={probeCellValue}
+          fieldHint={targetColName}
+          sourceTabId={tabId}
+          onAfterSelect={() => setGridCtxMenu(null)}
+        />
+      )}
+
       {(tablePage.canInsert ||
         (selectedRowIndices.length > 0 && tablePage.snapshotId !== 0)) && (
         <div className="fs-ctx-sep" />
       )}
 
+      {(tablePage.canInsert || tablePage.snapshotId !== 0) && (
+        <button
+          type="button"
+          className="fs-ctx-item"
+          onClick={async () => {
+            await onDirectPaste();
+            setGridCtxMenu(null);
+          }}
+        >
+          <span>{t("粘贴")}</span>
+          <span
+            className="fs-mono"
+            style={{ fontSize: 10, color: "var(--fs-muted)" }}
+          >
+            Ctrl+V
+          </span>
+        </button>
+      )}
+
       {tablePage.canInsert && (
-        <>
-          <button
-            type="button"
-            className="fs-ctx-item"
-            onClick={async () => {
-              await openPasteFromClipboardModal();
-              setGridCtxMenu(null);
-            }}
+        <button
+          type="button"
+          className="fs-ctx-item"
+          onClick={() => {
+            onStartInsertRowDraft();
+            setGridCtxMenu(null);
+          }}
+        >
+          <span>{t("db.insertRow")}</span>
+          <span
+            className="fs-mono"
+            style={{ fontSize: 10, color: "var(--fs-muted)" }}
           >
-            <span>{t("db.pasteRows")}</span>
-            <span
-              className="fs-mono"
-              style={{ fontSize: 10, color: "var(--fs-muted)" }}
-            >
-              ⌘V
-            </span>
-          </button>
-          <button
-            type="button"
-            className="fs-ctx-item"
-            onClick={() => {
-              onStartInsertRowDraft();
-              setGridCtxMenu(null);
-            }}
-          >
-            <span>{t("db.insertRow")}</span>
-          </button>
-        </>
+            Ctrl+N
+          </span>
+        </button>
       )}
 
       {selectedRowIndices.length > 0 && tablePage.snapshotId !== 0 && (
@@ -331,11 +407,7 @@ export const DatabaseGridContextMenu: React.FC<
             type="button"
             className="fs-ctx-item danger"
             onClick={() => {
-              setInlineRowDraft({
-                kind: "delete",
-                rowIndices: selectedRowIndices,
-                previewSql: null,
-              });
+              onRequestDeleteRows(selectedRowIndices);
               setGridCtxMenu(null);
             }}
           >
@@ -343,7 +415,6 @@ export const DatabaseGridContextMenu: React.FC<
           </button>
         </>
       )}
-    </div>,
-    document.body
+    </WorkbenchFloatingContextMenu>
   );
 };

@@ -34,6 +34,7 @@ export const RdpFormSection: React.FC<ConnectionFormSharedProps> = (shared) => {
     busy,
     feedback,
     groupChoices,
+    sshTunnelChoices,
     onSwitchKind,
   } = shared;
   const { t } = useI18n();
@@ -104,6 +105,20 @@ export const RdpFormSection: React.FC<ConnectionFormSharedProps> = (shared) => {
             value={(draft.icon as ServerIconPreset) || "desktop"}
             onChange={(icon) => setDraft({ ...draft, icon })}
           />
+
+          <span>{t("conn.sshTunnelLabel")}</span>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <WorkbenchDropdown
+              value={draft.sshTunnelProfileId || ""}
+              choices={sshTunnelChoices}
+              onChange={(v) => setDraft({ ...draft, sshTunnelProfileId: v })}
+            />
+            {draft.sshTunnelProfileId && (
+              <span style={{ fontSize: 11, color: "var(--fs-muted)" }}>
+                {t("conn.sshTunnelHint")}
+              </span>
+            )}
+          </div>
 
           <span>{t("主机")}</span>
           <input
@@ -256,6 +271,7 @@ export const VectorDbFormSection: React.FC<ConnectionFormSharedProps> = (
     busy,
     feedback,
     groupChoices,
+    sshTunnelChoices,
     onSwitchKind,
     onTestVectorDb,
   } = shared;
@@ -354,6 +370,13 @@ export const VectorDbFormSection: React.FC<ConnectionFormSharedProps> = (
                   port: found.defaultPort,
                   user: "",
                   database: "",
+                  options: {
+                    ...draft.options,
+                    vdbScheme:
+                      eng === "pinecone"
+                        ? "https"
+                        : draft.options.vdbScheme || "http",
+                  },
                 });
               }}
             />
@@ -385,6 +408,22 @@ export const VectorDbFormSection: React.FC<ConnectionFormSharedProps> = (
               value={(draft.icon as ServerIconPreset) || "layers"}
               onChange={(icon) => setDraft({ ...draft, icon })}
             />
+          )}
+
+          {renderLabeledFlexField(
+            t("conn.sshTunnelLabel"),
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <WorkbenchDropdown
+                value={draft.sshTunnelProfileId || ""}
+                choices={sshTunnelChoices}
+                onChange={(v) => setDraft({ ...draft, sshTunnelProfileId: v })}
+              />
+              {draft.sshTunnelProfileId && (
+                <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
+                  {t("conn.sshTunnelHint")}
+                </div>
+              )}
+            </div>
           )}
 
           {renderLabeledFlexField(
@@ -444,6 +483,17 @@ export const VectorDbFormSection: React.FC<ConnectionFormSharedProps> = (
                 placeholder={t(vdbMeta.userPlaceholder)}
                 value={draft.user}
                 onChange={(e) => setDraft({ ...draft, user: e.target.value })}
+              />
+            )}
+
+          {vdbMeta.id === "chroma" &&
+            renderLabeledFlexField(
+              "Tenant",
+              <input
+                className="fs-input fs-mono"
+                placeholder="default_tenant (or Chroma Cloud Tenant UUID)"
+                value={draft.options.chromaTenant || ""}
+                onChange={(e) => setOpt("chromaTenant", e.target.value)}
               />
             )}
 

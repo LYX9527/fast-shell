@@ -30,6 +30,7 @@ private extension EnvironmentValues {
 }
 
 private enum FileColumns {
+    static let permissions: CGFloat = 112
     static let date: CGFloat = 105
     static let size: CGFloat = 67
     static let kind: CGFloat = 44
@@ -44,6 +45,7 @@ struct FileTableHead: View {
             PanelRule()
             HStack(spacing: FileColumns.spacing) {
                 Text("名称").frame(maxWidth: .infinity, alignment: .leading)
+                if wide { Text("权限").frame(width: FileColumns.permissions, alignment: .leading) }
                 if wide { Text("修改日期").frame(width: FileColumns.date, alignment: .leading) }
                 Text("大小").frame(width: FileColumns.size, alignment: .trailing)
                 if wide { Text("类型").frame(width: FileColumns.kind, alignment: .leading).padding(.leading, 6) }
@@ -60,6 +62,7 @@ struct FileTableRow: View {
     let kind: RemoteEntry.Kind
     let size: UInt64?
     let modified: Date?
+    var permissions: String? = nil
     var marked: Bool?
     var metadataHelp: String?
 
@@ -74,6 +77,12 @@ struct FileTableRow: View {
                     .frame(width: 14).accessibilityHidden(true)
                 Text(verbatim: name).lineLimit(1).truncationMode(.middle).help(metadataHelp ?? name)
             }.frame(maxWidth: .infinity, alignment: .leading)
+            if wide {
+                Text(verbatim: permissions ?? "—")
+                    .font(.system(size: 10, design: .monospaced))
+                    .frame(width: FileColumns.permissions, alignment: .leading)
+                    .foregroundStyle(PanelPalette.muted)
+            }
             if wide {
                 Text(verbatim: modified?.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute()) ?? "—")
                     .frame(width: FileColumns.date, alignment: .leading).monospacedDigit().foregroundStyle(PanelPalette.muted)
@@ -141,6 +150,7 @@ extension RemoteFilesPanel {
         .background(PanelWindowProbe { host, _ in expandedWindow.value = host })
         .modifier(WorkbenchToastHost(center: expandedToasts))
         .sheet(item: editBinding(inExpanded: true)) { editing in nameSheet(editing) }
+        .sheet(item: chmodBinding(inExpanded: true)) { entry in chmodSheet(entry) }
         .sheet(isPresented: pathBinding(inExpanded: true)) { pathSheet }
         .interactiveDismissDisabled()
         .onChange(of: remoteFilter) { selection.clearItems() }

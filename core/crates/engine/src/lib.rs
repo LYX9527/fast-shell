@@ -32,7 +32,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-pub const MAX_SESSIONS: usize = 16;
+pub const MAX_SESSIONS: usize = 128;
 pub const MAX_WRITE: usize = 128 * 1024;
 pub const MAX_PRIVATE_KEY: usize = 64 * 1024;
 pub const MAX_KEY_PASSPHRASE: usize = 4096;
@@ -65,6 +65,161 @@ pub struct SshEndpoint {
     pub port: u16,
     pub user: String,
     pub auth: SshAuth,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SshRouteOptions {
+    pub proxy_url: Option<String>,
+    pub agent_forwarding: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SshProxyConfig {
+    Socks5 {
+        host: String,
+        port: u16,
+        username: Option<String>,
+        password: Option<String>,
+    },
+    HttpConnect {
+        host: String,
+        port: u16,
+        username: Option<String>,
+        password: Option<String>,
+    },
+}
+
+impl SshProxyConfig {
+    pub fn parse(raw: &str) -> Option<Self> {
+        if raw.is_empty() || raw.len() > 2048 || raw.chars().any(char::is_control) {
+            return None;
+        }
+        let (is_socks5, authority) = if let Some(rest) = raw.strip_prefix("socks5://") {
+            (true, rest)
+        } else if let Some(rest) = raw.strip_prefix("socks5h://") {
+            (true, rest)
+        } else if let Some(rest) = raw.strip_prefix("http://") {
+            (false, rest)
+        } else {
+            return None;
+        };
+        let authority = authority.strip_suffix('/').unwrap_or(authority);
+        if authority.is_empty()
+            || authority
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+        {
+            return None;
+        }
+        let (creds, host_port) = match authority.rsplit_once('@') {
+            Some((c, hp)) => (Some(c), hp),
+            None => (None, authority),
+        };
+        let (username, password) = if let Some(creds) = creds {
+            let (raw_user, raw_pass) = creds.split_once(':')?;
+            let user = percent_decode_str(raw_user)?;
+            let pass = percent_decode_str(raw_pass)?;
+            if user.is_empty()
+                || user.len() > 255
+                || (is_socks5 && pass.len() > 255)
+                || (!is_socks5 && (pass.len() > 1024 || user.contains(':')))
+                || user.chars().chain(pass.chars()).any(char::is_control)
+            {
+                return None;
+            }
+            (Some(user), Some(pass))
+        } else {
+            (None, None)
+        };
+
+        let (host, port_str) = if let Some(bracketed) = host_port.strip_prefix('[') {
+            let (ipv6_str, port_str) = bracketed.split_once("]:")?;
+            let ipv6: std::net::Ipv6Addr = ipv6_str.parse().ok()?;
+            (ipv6.to_string(), port_str)
+        } else {
+            let (raw_host, port_str) = host_port.split_once(':')?;
+            if raw_host.is_empty() || port_str.contains(':') {
+                return None;
+            }
+            let normalized = raw_host.to_ascii_lowercase();
+            if !valid_proxy_host(&normalized) {
+                return None;
+            }
+            (normalized, port_str)
+        };
+
+        if port_str.is_empty()
+            || port_str.starts_with('0')
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let port: u16 = port_str.parse().ok().filter(|&p| p > 0)?;
+
+        Some(if is_socks5 {
+            Self::Socks5 {
+                host,
+                port,
+                username,
+                password,
+            }
+        } else {
+            Self::HttpConnect {
+                host,
+                port,
+                username,
+                password,
+            }
+        })
+    }
+
+    pub fn host(&self) -> &str {
+        match self {
+            Self::Socks5 { host, .. } | Self::HttpConnect { host, .. } => host,
+        }
+    }
+
+    pub fn port(&self) -> u16 {
+        match self {
+            Self::Socks5 { port, .. } | Self::HttpConnect { port, .. } => *port,
+        }
+    }
+}
+
+fn valid_proxy_host(host: &str) -> bool {
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+fn percent_decode_str(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            if idx + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[idx + 1] as char).to_digit(16)?;
+            let lo = (bytes[idx + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            idx += 3;
+        } else {
+            out.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 pub struct SshTool {
@@ -472,6 +627,16 @@ impl Engine {
 
     #[cfg(not(feature = "ssh"))]
     pub fn open_ssh_route(&self, _route: Vec<SshEndpoint>, _size: Size) -> Result<SessionId, Problem> {
+        Err(Problem::Unavailable)
+    }
+
+    #[cfg(not(feature = "ssh"))]
+    pub fn open_ssh_route_with_options(
+        &self,
+        _route: Vec<SshEndpoint>,
+        _initial: Size,
+        _options: SshRouteOptions,
+    ) -> Result<SessionId, Problem> {
         Err(Problem::Unavailable)
     }
 

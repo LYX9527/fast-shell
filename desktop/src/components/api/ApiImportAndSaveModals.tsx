@@ -161,6 +161,8 @@ export const ApiImportAndSaveModals: React.FC<{
                   >
                     {pasteSheet.preview.sourceKind === "powershell"
                       ? "PowerShell"
+                      : pasteSheet.preview.sourceKind === "openapi"
+                      ? "OpenAPI / Swagger"
                       : pasteSheet.preview.sourceKind === "postman"
                       ? "Postman v2.1"
                       : "cURL"}

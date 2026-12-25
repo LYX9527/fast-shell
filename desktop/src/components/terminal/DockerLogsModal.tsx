@@ -1,9 +1,14 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { FileText, X } from "lucide-react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { Copy, FileText, Search, Send, X } from "lucide-react";
 import { Backend, base64ToUint8Array } from "../../api";
 import { useI18n } from "../../i18n";
 import type { DockerContainerItem } from "../../types";
+import {
+  WorkbenchCheckbox,
+  WorkbenchFloatingContextMenu,
+} from "../WorkbenchChrome";
 import { parentOfRemotePath } from "./sftpTransferQueue";
 
 export interface ParsedDockerInspect {
@@ -134,8 +139,24 @@ export const DockerLogsModal: React.FC<{
   );
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [truncated, setTruncated] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [onlyMatched, setOnlyMatched] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    selection: string;
+  } | null>(null);
   const scrollRef = useRef<HTMLPreElement | null>(null);
   const streamIdRef = useRef<number | null>(null);
+
+  const displayedLogText = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q || !onlyMatched) return logText;
+    return logText
+      .split("\n")
+      .filter((ln) => ln.toLowerCase().includes(q))
+      .join("\n");
+  }, [logText, searchQuery, onlyMatched]);
 
   useEffect(() => {
     let cancelled = false;
@@ -245,6 +266,21 @@ export const DockerLogsModal: React.FC<{
               {`${hostName} / ${container.id.slice(0, 12)}`}
             </div>
           </div>
+          <div className="fs-field-box" style={{ width: 200, height: 26 }}>
+            <Search size={12} color="var(--fs-accent)" />
+            <input
+              placeholder={t("docker.searchLogsPlaceholder")}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
+          {searchQuery.trim() && (
+            <WorkbenchCheckbox
+              checked={onlyMatched}
+              onChange={setOnlyMatched}
+              label={t("docker.onlyMatchedLines")}
+            />
+          )}
           <button
             type="button"
             className="fs-btn compact"
@@ -264,6 +300,12 @@ export const DockerLogsModal: React.FC<{
         <pre
           ref={scrollRef}
           className="fs-mono"
+          onContextMenu={(e) => {
+            const sel = window.getSelection()?.toString().trim() || "";
+            if (!sel) return;
+            e.preventDefault();
+            setCtxMenu({ x: e.clientX, y: e.clientY, selection: sel });
+          }}
           style={{
             flex: 1,
             margin: 0,
@@ -277,7 +319,7 @@ export const DockerLogsModal: React.FC<{
             userSelect: "text",
           }}
         >
-          {logText ||
+          {displayedLogText ||
             (phase === "starting"
               ? t("正在打开 Docker 日志…")
               : errMsg || t("暂无日志输出"))}
@@ -317,6 +359,42 @@ export const DockerLogsModal: React.FC<{
           {truncated && <span>{t("较早的日志已截断")}</span>}
         </div>
       </div>
+
+      {ctxMenu && (
+        <WorkbenchFloatingContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          onClose={() => setCtxMenu(null)}
+        >
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={async () => {
+              await writeText(ctxMenu.selection);
+              setCtxMenu(null);
+            }}
+          >
+            <span>{t("common.copy")}</span>
+            <Copy size={11} />
+          </button>
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={() => {
+              const rawText = ctxMenu.selection;
+              setCtxMenu(null);
+              window.dispatchEvent(
+                new CustomEvent("fastshell:replay-in-api", {
+                  detail: { rawText },
+                })
+              );
+            }}
+          >
+            <span>{t("api.replayFromLog")}</span>
+            <Send size={11} color="var(--fs-accent)" />
+          </button>
+        </WorkbenchFloatingContextMenu>
+      )}
     </div>,
     document.body
   );

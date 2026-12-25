@@ -30,6 +30,9 @@ struct VectorDBConnectionDialog: View {
     @State private var savedSecret = false
     @State private var removeSecret = false
     @State private var trustedCA: Data?
+    @State private var sshProfileID: UUID?
+    @State private var environmentTier: EnvironmentTier?
+    @ObservedObject private var tunnelBroker = SSHTunnelBroker.shared
     @State private var pickingCA = false
     @State private var advanced = false
     @State private var fieldsHeight: CGFloat = 310
@@ -57,6 +60,8 @@ struct VectorDBConnectionDialog: View {
         _database = State(initialValue: initial?.database ?? "")
         _username = State(initialValue: initial?.username ?? "")
         _trustedCA = State(initialValue: initial?.trustedCA)
+        _sshProfileID = State(initialValue: initial?.sshProfileID)
+        _environmentTier = State(initialValue: initial.flatMap { EnvironmentContextStore.shared.directTier(forConnection: $0.id) })
     }
 
     var body: some View {
@@ -97,11 +102,15 @@ struct VectorDBConnectionDialog: View {
             guard case let .success(file) = outcome else { return }
             selectCA(file)
         }
-        .onChange(of: engine) { _, _ in
+        .onChange(of: engine) { _, next in
             if initial == nil {
                 port = ""
                 username = ""
                 database = ""
+                if next == .pinecone {
+                    scheme = .https
+                    port = "443"
+                }
                 message = nil
             }
         }
@@ -127,6 +136,7 @@ struct VectorDBConnectionDialog: View {
         }
         .onChange(of: [name, host, port, database, username, scheme.rawValue, secret]) { message = nil }
         .task {
+            await tunnelBroker.refreshSSHProfiles()
             guard let initial else { return }
             do {
                 let exists = try await model.hasSecret(for: initial)
@@ -152,7 +162,24 @@ struct VectorDBConnectionDialog: View {
             field("分组") {
                 WorkbenchDropdown(WorkbenchLocalization.string("分组", locale: locale), selection: $groupID, choices: ConnectionGroupTree(groups).choices)
             }
+            field("环境等级") {
+                EnvironmentTierDropdown(
+                    selection: $environmentTier,
+                    inherited: EnvironmentContextStore.shared.inheritedTier(groupID: groupID, groups: groups)
+                )
+            }
             field("图标") { ServerIconPicker(selection: $icon) }
+            field("SSH 隧道") {
+                WorkbenchDropdown(
+                    WorkbenchLocalization.string("SSH 隧道", locale: locale),
+                    selection: $sshProfileID,
+                    choices: tunnelBroker.sshChoices(
+                        noneLabel: WorkbenchLocalization.string("不使用（直连）", locale: locale),
+                        currentID: sshProfileID,
+                        missingLabel: WorkbenchLocalization.string("绑定的 SSH 主机不存在", locale: locale)
+                    )
+                )
+            }
             field("协议") {
                 WorkbenchDropdown(WorkbenchLocalization.string("协议", locale: locale), selection: $scheme, choices: VectorDBProfile.Scheme.allCases.map { ($0, $0.title(for: engine)) })
             }
@@ -183,7 +210,7 @@ struct VectorDBConnectionDialog: View {
                 }
             }
             if !secret.isEmpty || !usesSavedSecret {
-                field(nil) { Toggle("加密保存凭据", isOn: $remember).toggleStyle(.checkbox) }
+                field(nil) { WorkbenchCheckbox("加密保存凭据", isOn: $remember, compact: true) }
             }
             if scheme != .https {
                 field(nil) {
@@ -211,7 +238,7 @@ struct VectorDBConnectionDialog: View {
                 field("自定义 CA") { caFields }
             }
             if usesSavedSecret && secret.isEmpty {
-                field(nil) { Toggle("保存时移除已保存的凭据", isOn: $removeSecret).toggleStyle(.checkbox) }
+                field(nil) { WorkbenchCheckbox("保存时移除已保存的凭据", isOn: $removeSecret, compact: true) }
             }
         }
     }
@@ -270,7 +297,8 @@ struct VectorDBConnectionDialog: View {
         return try VectorDBProfile.validate(
             id: id, name: title, engine: engine, scheme: scheme, host: host, port: resolvedPort,
             database: database, username: username, groupID: groupID,
-            trustedCA: scheme == .https ? trustedCA : nil, icon: icon
+            trustedCA: scheme == .https ? trustedCA : nil, icon: icon,
+            sshProfileID: sshProfileID
         )
     }
 
@@ -311,6 +339,7 @@ struct VectorDBConnectionDialog: View {
         perform { profile in
             try await model.save(profile, secret: remember && !secret.isEmpty ? secret : nil,
                                  removeSecret: (!secret.isEmpty && !remember) || (secret.isEmpty && usesSavedSecret && removeSecret))
+            EnvironmentContextStore.shared.setConnectionTier(environmentTier, for: profile.id)
             secret = ""
             didSave(profile)
             dismiss()

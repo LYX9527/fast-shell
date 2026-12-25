@@ -14,6 +14,7 @@ import Foundation
         case rename(from: String, to: String)
         case copy(from: String, to: String)
         case remove(path: String)
+        case chmod(path: String, modeOctal: String)
     }
 
     typealias Progress = @MainActor (SSHTransferProgress) -> Void
@@ -115,6 +116,49 @@ import Foundation
             }
             tally.finish()
         }
+    }
+
+    static func removeDirectoryRecursively(path: String, service: SFTPDirectoryService) async throws {
+        guard SFTPPathSafety.isSafeAbsolutePath(path), path != "/" else {
+            throw TransferIssue(WorkbenchLocalization.string("文件夹路径不能安全地用于删除。"))
+        }
+        var budget = Budget()
+        try budget.entry(at: 0)
+        try await removeTree(path: path, depth: 0, budget: &budget, service: service)
+    }
+
+    private static func removeTree(path: String, depth: Int, budget: inout Budget,
+                                   service: SFTPDirectoryService) async throws {
+        var request = SFTPDirectoryService.Listing.directory(path: path)
+        var entries: [RemoteEntry] = []
+        var names = Set<[UInt8]>()
+        var cursors = Set<String>()
+        while true {
+            try budget.page()
+            let page = try await checkedPage(request, path: path, service: service)
+            for entry in page.entries {
+                guard names.insert(entry.id).inserted else {
+                    throw TransferIssue(WorkbenchLocalization.string("远端目录含重复条目。"))
+                }
+                try budget.entry(at: depth + 1)
+                entries.append(entry)
+            }
+            guard let cursor = page.cursor else { break }
+            guard cursors.insert(cursor).inserted else {
+                throw TransferIssue(WorkbenchLocalization.string("远端目录分页未前进。"))
+            }
+            request = .continuation(cursor: cursor)
+        }
+        for entry in entries {
+            try Task.checkCancellation()
+            let child = try childPath(entry.name, in: path)
+            if entry.kind == .folder {
+                try await removeTree(path: child, depth: depth + 1, budget: &budget, service: service)
+            } else {
+                try await service.mutate(.remove(path: child))
+            }
+        }
+        try await service.mutate(.remove(path: path))
     }
 
     private static func remoteTree(name: String, path: String, depth: Int, budget: inout Budget,

@@ -6,24 +6,36 @@ import {
   CheckCircle2,
   ChevronDown,
   ClipboardCheck,
-  Columns2,
+  FileText,
   Info,
   Layers,
-  LayoutGrid,
   Package,
   PanelLeft,
   PanelRight,
   Search,
   Server,
   Settings,
+  ShieldAlert,
   SquareTerminal,
   Video,
   Zap,
 } from "lucide-react";
 import appIconUrl from "../../assets/app-icon.png";
 import { useI18n } from "../../i18n";
-import type { ConnectionProfile, WorkspaceTab } from "../../types";
+import type {
+  ApiEnvironmentModel,
+  CloudSyncStatusInfo,
+  ConnectionProfile,
+  EnvTierKind,
+  WorkbenchLayoutMode,
+  WorkbenchTopologyPreset,
+  WorkspaceTab,
+} from "../../types";
+import { useIncidentPinboard } from "../incident/incidentPinboardStore";
 import { WorkbenchMenuButton } from "../WorkbenchChrome";
+import { ENV_TIER_META, inferApiEnvTier } from "./envContextHelpers";
+import { TopbarLayoutGalleryPopover } from "./TopbarLayoutGalleryPopover";
+import { CloudSyncStatusCapsule } from "./useCloudAutoSync";
 import {
   ENGINE_TITLES,
   type DbTabCatalogState,
@@ -79,7 +91,7 @@ export const WorkbenchTitleBarBrand: React.FC<WorkbenchTitleBarBrandProps> = ({
         {
           label: t("wb.newLocalTerminal"),
           icon: <SquareTerminal size={12} />,
-          shortcutHint: platform === "macos" ? "⌘T" : "Ctrl+T",
+          shortcutHint: platform === "macos" ? "⌘T" : "Ctrl+Shift+T",
           onClick: onNewLocalTerminal,
         },
         {
@@ -100,17 +112,30 @@ export const WorkbenchTitleBarBrand: React.FC<WorkbenchTitleBarBrandProps> = ({
 };
 
 export interface WorkbenchTitleBarActionsProps {
+  windowWidth?: number;
   showSidebar: boolean;
   onToggleSidebar: () => void;
   onOpenQuickPalette: () => void;
+  globalEnvFilter?: EnvTierKind;
+  onChangeGlobalEnvFilter?: (tier: EnvTierKind) => void;
+  activeEnvTier?: EnvTierKind;
+  focusedProfile?: ConnectionProfile;
+  apiEnvironments?: ApiEnvironmentModel[];
+  onQuickChangeApiEnv?: (envId: string) => void;
   canUseTerminalTools: boolean;
   showTerminalTools: boolean;
   onToggleTerminalTools: () => void;
   hasActiveTransfers: boolean;
   onOpenTransferCenter: () => void;
   onOpenWorkspaces: () => void;
-  layoutMode: "single" | "split" | "grid";
-  onChangeLayoutMode: (mode: "single" | "split" | "grid") => void;
+  onOpenNetDiag?: () => void;
+  onOpenIncidentPinboard?: () => void;
+  layoutMode: WorkbenchLayoutMode;
+  paneCount?: number;
+  onChangeLayoutMode: (mode: WorkbenchLayoutMode) => void;
+  onSelectSplitPreset?: (preset: WorkbenchTopologyPreset) => void;
+  onSplitFocusedPane?: (dir: "row" | "col") => void;
+  onCloseFocusedPane?: () => void;
   focusedTab?: WorkspaceTab;
   canToggleInspector: boolean;
   effectiveShowInspector: boolean;
@@ -124,17 +149,29 @@ export interface WorkbenchTitleBarActionsProps {
 }
 
 export const WorkbenchTitleBarActions: React.FC<WorkbenchTitleBarActionsProps> = ({
+  windowWidth = 1280,
   showSidebar,
   onToggleSidebar,
   onOpenQuickPalette,
+  globalEnvFilter = "",
+  onChangeGlobalEnvFilter,
+  activeEnvTier = "",
+  apiEnvironments = [],
+  onQuickChangeApiEnv,
   canUseTerminalTools,
   showTerminalTools,
   onToggleTerminalTools,
   hasActiveTransfers,
   onOpenTransferCenter,
   onOpenWorkspaces,
+  onOpenNetDiag,
+  onOpenIncidentPinboard,
   layoutMode,
+  paneCount = 1,
   onChangeLayoutMode,
+  onSelectSplitPreset,
+  onSplitFocusedPane,
+  onCloseFocusedPane,
   focusedTab,
   canToggleInspector,
   effectiveShowInspector,
@@ -147,7 +184,45 @@ export const WorkbenchTitleBarActions: React.FC<WorkbenchTitleBarActionsProps> =
   onResetLayout,
 }) => {
   const { t, platform } = useI18n();
-  const quickHint = platform === "macos" ? "⌘⇧K" : "Ctrl+Shift+K";
+  const { itemCount: incidentCount } = useIncidentPinboard();
+  const compactPills = windowWidth < 1180;
+  const quickHint =
+    platform === "macos" ? "⌘K / ⌘⇧K" : "Ctrl+K / Ctrl+Shift+K";
+
+  const effectiveTier = globalEnvFilter || activeEnvTier;
+  const envMeta = effectiveTier ? ENV_TIER_META[effectiveTier] : null;
+  const activeApiEnv =
+    focusedTab?.kind === "api"
+      ? apiEnvironments.find(
+          (e) => e.id === focusedTab.apiRequest?.environmentId
+        ) || apiEnvironments[0]
+      : undefined;
+
+  const globalEnvItems = (
+    ["", "local", "dev", "staging", "prod"] as EnvTierKind[]
+  ).map((tier, idx) => ({
+    label: tier ? ENV_TIER_META[tier].badgeLabel : t("env.globalAll"),
+    checked: globalEnvFilter === tier,
+    danger: tier === "prod",
+    separatorBefore: idx === 1,
+    onClick: () => onChangeGlobalEnvFilter?.(tier),
+  }));
+
+  const apiEnvItems =
+    focusedTab?.kind === "api" && apiEnvironments.length > 0 && onQuickChangeApiEnv
+      ? apiEnvironments.map((env, idx) => {
+          const tier = inferApiEnvTier(env);
+          return {
+            label: `API · ${tier ? `[${tier.toUpperCase()}] ` : ""}${env.name}`,
+            checked: activeApiEnv?.id === env.id,
+            separatorBefore: idx === 0,
+            onClick: () => onQuickChangeApiEnv(env.id),
+          };
+        })
+      : [];
+
+  const envMenuItems = [...globalEnvItems, ...apiEnvItems];
+
   return (
     <div className="fs-topbar-actions">
       <button
@@ -158,22 +233,117 @@ export const WorkbenchTitleBarActions: React.FC<WorkbenchTitleBarActionsProps> =
         <PanelLeft size={14} />
       </button>
 
-      <button
+      <WorkbenchMenuButton
+        ariaLabel={t("env.globalFilterTitle")}
+        align="right"
         className="fs-toolbar-pill"
-        title={`${t("wb.quickConnectFull")} (${quickHint})`}
+        style={
+          envMeta
+            ? {
+                borderColor: envMeta.borderColor,
+                background: envMeta.bgColor,
+                color: envMeta.color,
+                gap: 4,
+              }
+            : { gap: 4 }
+        }
+        items={envMenuItems}
+      >
+        <span
+          className={`fs-env-badge ${
+            effectiveTier ? `tier-${effectiveTier}` : ""
+          }`}
+          style={
+            !effectiveTier
+              ? {
+                  border: "1px solid var(--fs-track)",
+                  color: "var(--fs-muted)",
+                }
+              : undefined
+          }
+        >
+          {envMeta ? envMeta.badgeLabel : "ENV"}
+        </span>
+        {!compactPills && (
+          <span
+            style={{
+              maxWidth: 78,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              fontSize: 11,
+            }}
+          >
+            {activeApiEnv
+              ? activeApiEnv.name
+              : globalEnvFilter
+              ? ENV_TIER_META[globalEnvFilter].badgeLabel
+              : t("env.globalAll")}
+          </span>
+        )}
+        <ChevronDown size={10} />
+      </WorkbenchMenuButton>
+
+      <button
+        className={compactPills ? "fs-btn-icon" : "fs-toolbar-pill"}
+        title={`${t("palette.title")} (${quickHint})`}
         onClick={onOpenQuickPalette}
       >
         <Search size={13} />
-        <span>{t("wb.quickConnect")}</span>
+        {!compactPills && <span>{t("wb.quickConnect")}</span>}
       </button>
 
       {canUseTerminalTools && (
         <button
-          className={`fs-toolbar-pill ${showTerminalTools ? "active" : ""}`}
+          className={`${compactPills ? "fs-btn-icon" : "fs-toolbar-pill"} ${
+            showTerminalTools ? "active" : ""
+          }`}
+          title={t("wb.terminalTools")}
           onClick={onToggleTerminalTools}
         >
           <SquareTerminal size={13} />
-          <span>{t("wb.terminalTools")}</span>
+          {!compactPills && <span>{t("wb.terminalTools")}</span>}
+        </button>
+      )}
+
+      {onOpenNetDiag && (
+        <button
+          className="fs-btn-icon"
+          title={t("netdiag.title")}
+          onClick={onOpenNetDiag}
+        >
+          <ShieldAlert size={14} />
+        </button>
+      )}
+
+      {onOpenIncidentPinboard && (
+        <button
+          className={`fs-btn-icon ${incidentCount > 0 ? "active" : ""}`}
+          title={t("inc.drawerTitle")}
+          style={{ position: "relative" }}
+          onClick={onOpenIncidentPinboard}
+        >
+          <FileText size={14} />
+          {incidentCount > 0 && (
+            <span
+              style={{
+                position: "absolute",
+                top: 1,
+                right: 1,
+                minWidth: 13,
+                height: 13,
+                padding: "0 3px",
+                borderRadius: 999,
+                background: "var(--fs-copper, #F39C75)",
+                color: "#1b1b1d",
+                fontSize: 9,
+                fontWeight: 700,
+                lineHeight: "13px",
+              }}
+            >
+              {incidentCount}
+            </span>
+          )}
         </button>
       )}
 
@@ -185,29 +355,25 @@ export const WorkbenchTitleBarActions: React.FC<WorkbenchTitleBarActionsProps> =
         <ArrowUpDown size={14} />
       </button>
 
-      <button className="fs-btn-icon" title={t("wb.workspaces")} onClick={onOpenWorkspaces}>
+      <button
+        className="fs-btn-icon"
+        title={t("wb.workspaces")}
+        onClick={onOpenWorkspaces}
+      >
         <Layers size={14} />
       </button>
 
-      <button
-        className={`fs-btn-icon ${layoutMode === "split" ? "active" : ""}`}
-        title={t("wb.splitHorizontal")}
-        onClick={() =>
-          onChangeLayoutMode(layoutMode === "split" ? "single" : "split")
+      <TopbarLayoutGalleryPopover
+        layoutMode={layoutMode}
+        paneCount={paneCount}
+        onSelectPreset={(preset) =>
+          onSelectSplitPreset
+            ? onSelectSplitPreset(preset)
+            : onChangeLayoutMode(preset)
         }
-      >
-        <Columns2 size={14} />
-      </button>
-
-      <button
-        className={`fs-btn-icon ${layoutMode === "grid" ? "active" : ""}`}
-        title={t("wb.splitGrid")}
-        onClick={() =>
-          onChangeLayoutMode(layoutMode === "grid" ? "split" : "grid")
-        }
-      >
-        <LayoutGrid size={14} />
-      </button>
+        onSplitFocusedPane={(dir) => onSplitFocusedPane?.(dir)}
+        onCloseFocusedPane={() => onCloseFocusedPane?.()}
+      />
 
       <div style={{ display: "flex", alignItems: "center", gap: 1 }}>
         <button
@@ -222,6 +388,9 @@ export const WorkbenchTitleBarActions: React.FC<WorkbenchTitleBarActionsProps> =
         {(!focusedTab ||
           focusedTab.kind === "localTerminal" ||
           focusedTab.kind === "ssh" ||
+          focusedTab.kind === "mosh" ||
+          focusedTab.kind === "telnet" ||
+          focusedTab.kind === "serial" ||
           focusedTab.kind === "dockerExec") && (
           <WorkbenchMenuButton
             ariaLabel={t("右栏布局")}
@@ -234,11 +403,15 @@ export const WorkbenchTitleBarActions: React.FC<WorkbenchTitleBarActionsProps> =
                 checked: showInspector && showInspectorTools,
                 onClick: onToggleInspectorTools,
               },
-              {
-                label: t("wb.inspectorSftp"),
-                checked: showInspector && showInspectorSftp,
-                onClick: onToggleInspectorSftp,
-              },
+              ...(!focusedTab || focusedTab.kind === "ssh"
+                ? [
+                    {
+                      label: t("wb.inspectorSftp"),
+                      checked: showInspector && showInspectorSftp,
+                      onClick: onToggleInspectorSftp,
+                    },
+                  ]
+                : []),
               {
                 label: t("wb.resetLayout"),
                 separatorBefore: true,
@@ -260,6 +433,8 @@ export interface WorkbenchStatusBarProps {
   dbCatalogByTab: Record<string, DbTabCatalogState>;
   recordingTab?: WorkspaceTab;
   onActivateRecordingTab: (tab: WorkspaceTab) => void;
+  syncState?: CloudSyncStatusInfo;
+  onOpenCloudSyncSettings?: () => void;
   ctxMenu: WorkbenchContextMenuState | null;
   onCloseCtxMenu: () => void;
   toastText: string | null;
@@ -271,6 +446,8 @@ export const WorkbenchStatusBar: React.FC<WorkbenchStatusBarProps> = ({
   dbCatalogByTab,
   recordingTab,
   onActivateRecordingTab,
+  syncState,
+  onOpenCloudSyncSettings,
   ctxMenu,
   onCloseCtxMenu,
   toastText,
@@ -288,6 +465,9 @@ export const WorkbenchStatusBar: React.FC<WorkbenchStatusBarProps> = ({
             </>
           ) : focusedTab.kind === "localTerminal" ||
             focusedTab.kind === "ssh" ||
+            focusedTab.kind === "mosh" ||
+            focusedTab.kind === "telnet" ||
+            focusedTab.kind === "serial" ||
             focusedTab.kind === "dockerExec" ? (
             <>
               <span
@@ -295,7 +475,10 @@ export const WorkbenchStatusBar: React.FC<WorkbenchStatusBarProps> = ({
               />
               <span>
                 {focusedTab.connected
-                  ? focusedTab.kind === "ssh"
+                  ? focusedTab.kind === "ssh" ||
+                    focusedTab.kind === "mosh" ||
+                    focusedTab.kind === "telnet" ||
+                    focusedTab.kind === "serial"
                     ? t("common.connected")
                     : t("运行中")
                   : t("common.disconnected")}
@@ -304,9 +487,19 @@ export const WorkbenchStatusBar: React.FC<WorkbenchStatusBarProps> = ({
                 className="fs-mono"
                 style={{ fontSize: 10, color: "var(--fs-muted)" }}
               >
-                {focusedTab.kind === "ssh" && focusedProfile
-                  ? `${focusedProfile.user}@${focusedProfile.host}:${
-                      focusedProfile.port || 22
+                {(focusedTab.kind === "ssh" ||
+                  focusedTab.kind === "mosh" ||
+                  focusedTab.kind === "telnet") &&
+                focusedProfile
+                  ? `${
+                      focusedProfile.user ? `${focusedProfile.user}@` : ""
+                    }${focusedProfile.host}:${
+                      focusedProfile.port ||
+                      (focusedTab.kind === "telnet" ? 23 : 22)
+                    } / UTF-8`
+                  : focusedTab.kind === "serial" && focusedProfile
+                  ? `${focusedProfile.filePath} · ${
+                      focusedProfile.options?.baud || "115200"
                     } / UTF-8`
                   : focusedTab.kind === "dockerExec"
                   ? `${focusedTab.title} / UTF-8`
@@ -361,6 +554,12 @@ export const WorkbenchStatusBar: React.FC<WorkbenchStatusBarProps> = ({
         </div>
 
         <div className="fs-status-right">
+          {syncState && onOpenCloudSyncSettings && (
+            <CloudSyncStatusCapsule
+              syncState={syncState}
+              onClick={onOpenCloudSyncSettings}
+            />
+          )}
           {recordingTab && (
             <button
               type="button"
@@ -417,12 +616,38 @@ const ClampedContextMenu: React.FC<{
   useLayoutEffect(() => {
     const el = menuRef.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const left = Math.max(6, Math.min(ctxMenu.x, vw - rect.width - 6));
-    const top = Math.max(6, Math.min(ctxMenu.y, vh - rect.height - 6));
-    setPos({ left, top });
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      let left = ctxMenu.x;
+      if (left + rect.width + 8 > vw) {
+        left =
+          ctxMenu.x - rect.width >= 8
+            ? ctxMenu.x - rect.width
+            : vw - rect.width - 8;
+      }
+      left = Math.max(8, Math.min(left, Math.max(8, vw - rect.width - 8)));
+
+      let top = ctxMenu.y;
+      if (top + rect.height + 8 > vh) {
+        top =
+          ctxMenu.y - rect.height >= 8
+            ? ctxMenu.y - rect.height
+            : vh - rect.height - 8;
+      }
+      top = Math.max(8, Math.min(top, Math.max(8, vh - rect.height - 8)));
+      setPos({ left, top });
+    };
+    measure();
+    const ro =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
   }, [ctxMenu]);
 
   useEffect(() => {

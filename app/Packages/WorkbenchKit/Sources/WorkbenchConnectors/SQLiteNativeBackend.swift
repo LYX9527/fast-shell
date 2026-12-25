@@ -46,10 +46,10 @@ final class SQLiteNativeBackend {
         var stopped: Bool { Task.isCancelled || ContinuousClock.now >= deadline }
     }
 
-    private var db: OpaquePointer?
-    private var readWrite = false
+    var db: OpaquePointer?
+    var readWrite = false
     private var editsAllowed = true
-    private var objects: [JDBCObject] = []
+    var objects: [JDBCObject] = []
     private var nextHandle: UInt32 = 1
     private var snapshots: [UInt32: Snapshot] = [:]
     private var nextSnapshot: UInt32 = 1
@@ -300,7 +300,7 @@ final class SQLiteNativeBackend {
             sql += " ORDER BY " + orderClauses.joined(separator: ", ")
         }
         let displaySQL = sql + " LIMIT \(options.size + 1) OFFSET \(options.offset)"
-        let result = try runStatement(displaySQL, bindings: bindings, seconds: 35, limit: options.size, cellLimit: 65_536)
+        let result = try runStatement(displaySQL, bindings: bindings, seconds: 35, limit: options.size, cellLimit: 1_048_576)
 
         guard readWrite && editsAllowed && meta.editCapable else {
             return JDBCTablePage(snapshot: 0, editable: [], editableCells: [], insertColumns: [],
@@ -500,6 +500,13 @@ final class SQLiteNativeBackend {
     }
 
     func applyInsert(object id: UInt32, values: [JDBCInsertValue]) throws {
+        if pendingMutation == nil || {
+            guard let pending = pendingMutation, ContinuousClock.now - pending.createdAt < .seconds(600),
+                  case let .insert(meta, _, _, _, expectedPayload) = pending.plan else { return true }
+            return meta.object.id != id || expectedPayload != values
+        }() {
+            _ = try previewInsert(object: id, values: values)
+        }
         guard let pending = pendingMutation, ContinuousClock.now - pending.createdAt < .seconds(600),
               case let .insert(meta, cols, strVals, sql, expectedPayload) = pending.plan,
               meta.object.id == id, expectedPayload == values else {
@@ -564,6 +571,13 @@ final class SQLiteNativeBackend {
 
     func applyDelete(snapshot id: UInt32, rows: [Int]) throws {
         let sorted = rows.sorted()
+        if pendingMutation == nil || {
+            guard let pending = pendingMutation, ContinuousClock.now - pending.createdAt < .seconds(600),
+                  case let .delete(snapID, _, expectedRows, _, _, _) = pending.plan else { return true }
+            return snapID != id || expectedRows != sorted
+        }() {
+            _ = try previewDelete(snapshot: id, rows: sorted)
+        }
         guard let pending = pendingMutation, ContinuousClock.now - pending.createdAt < .seconds(600),
               case let .delete(snapID, table, expectedRows, keys, originals, sql) = pending.plan,
               snapID == id, expectedRows == sorted, let db else {
@@ -813,7 +827,7 @@ final class SQLiteNativeBackend {
 
     // MARK: - Helpers
 
-    private enum BindValue {
+    enum BindValue {
         case null
         case int64(Int64)
         case double(Double)
@@ -856,8 +870,9 @@ final class SQLiteNativeBackend {
         return TableMeta(object: obj, columns: cols, keyIndices: keys, editCapable: isBaseTable && usableKeys)
     }
 
-    private func runStatement(_ sql: String, bindings: [BindValue] = [], seconds: Int, limit: Int,
-                              userAuthored: Bool = false, cellLimit: Int = JDBCGridLimits.cellBytes) throws -> TabularResult {
+    func runStatement(_ sql: String, bindings: [BindValue] = [], seconds: Int, limit: Int,
+                      offset: Int = 0, userAuthored: Bool = false,
+                      cellLimit: Int = JDBCGridLimits.cellBytes) throws -> TabularResult {
         try Task.checkCancellation()
         guard let db else { throw JDBCError(localizing: "数据库连接已关闭。请重新打开。") }
 
@@ -932,6 +947,7 @@ final class SQLiteNativeBackend {
             if budget < 0 { throw JDBCError(localizing: "单行数据超过读取上限。请查询较少的列再试。") }
         }
 
+        var skipped = 0
         var rows: [[TabularCell]] = []
         var truncated = false
         while true {
@@ -941,6 +957,10 @@ final class SQLiteNativeBackend {
             guard rc == SQLITE_ROW else {
                 let msg = String(cString: sqlite3_errmsg(db))
                 throw JDBCError(localizing: "SQLite 读取失败：\(msg)")
+            }
+            if skipped < offset {
+                skipped += 1
+                continue
             }
             if rows.count == limit {
                 truncated = true
@@ -973,7 +993,7 @@ final class SQLiteNativeBackend {
         return TabularResult(columns: columns, rows: rows, truncated: truncated, updates: -1)
     }
 
-    private func readColumnCell(_ stmt: OpaquePointer, index: Int32, cellLimit: Int = JDBCGridLimits.cellBytes) -> TabularCell {
+    func readColumnCell(_ stmt: OpaquePointer, index: Int32, cellLimit: Int = JDBCGridLimits.cellBytes) -> TabularCell {
         switch sqlite3_column_type(stmt, index) {
         case SQLITE_NULL:
             return TabularCell(kind: .null, value: "")
@@ -996,11 +1016,17 @@ final class SQLiteNativeBackend {
             return TabularCell(kind: .blob, value: hex)
         default:
             let byteCount = Int(sqlite3_column_bytes(stmt, index))
-            if byteCount > cellLimit {
-                return TabularCell(kind: .oversized, value: "")
-            }
             guard let ptr = sqlite3_column_text(stmt, index) else {
                 return TabularCell(kind: .text, value: "")
+            }
+            if byteCount > cellLimit {
+                let cap = min(byteCount, 65_536)
+                let raw = UnsafeBufferPointer(start: ptr, count: cap)
+                var validLen = cap
+                while validLen > 0 && (raw[validLen - 1] & 0xc0) == 0x80 { validLen -= 1 }
+                if validLen > 0, raw[validLen - 1] >= 0xc0 { validLen -= 1 }
+                let preview = String(decoding: UnsafeBufferPointer(start: ptr, count: max(0, validLen)), as: UTF8.self)
+                return TabularCell(kind: .oversized, value: preview)
             }
             let raw = UnsafeBufferPointer(start: ptr, count: byteCount)
             guard let str = String(bytes: raw, encoding: .utf8) else {
@@ -1015,7 +1041,7 @@ final class SQLiteNativeBackend {
         throw JDBCError(localizing: "数据库操作超时。")
     }
 
-    private static func quote(_ ident: String) -> String {
+    static func quote(_ ident: String) -> String {
         "\"" + ident.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
@@ -1069,7 +1095,7 @@ final class SQLiteNativeBackend {
         return true
     }
 
-    private static func isReadOnlyStatement(_ sql: String) -> Bool {
+    static func isReadOnlyStatement(_ sql: String) -> Bool {
         var s = sql[...]
         while true {
             s = s.drop(while: \.isWhitespace)

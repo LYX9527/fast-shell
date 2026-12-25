@@ -6,11 +6,23 @@ import WorkbenchConnectors
 
 extension WorkspaceModel {
     @discardableResult
-    func startForward(_ session: UInt64, ipv6: Bool, localPort: UInt16, remotePort: UInt16,
+    func startForward(_ session: UInt64, ipv6: Bool, localPort: UInt16,
+                      remoteHost: String = ForwardPreset.sessionHost, remotePort: UInt16,
                       label: String? = nil, mode: ForwardMode = .local) throws -> LiveForward {
         guard let bridge, hasRemoteSession(session) else { throw ToolFailure(message: WorkbenchLocalization.string("请先连接 SSH。")) }
         guard mode != .local || remotePort > 0 else { throw ToolFailure(message: WorkbenchLocalization.string("请输入 1–65535 之间的远端端口。")) }
         guard mode != .remote || localPort > 0 else { throw ToolFailure(message: WorkbenchLocalization.string("请输入 1–65535 之间的本机目标端口。")) }
+        let targetHost: String
+        if mode == .local {
+            let trimmed = remoteHost.trimmingCharacters(in: .whitespaces)
+            let rawHost = trimmed.isEmpty ? ForwardPreset.sessionHost : trimmed
+            guard let normalized = ProfileDraft.normalizedHost(rawHost) else {
+                throw ToolFailure(message: WorkbenchLocalization.string("请输入有效的转发目标 DNS 名称、IPv4 或 IPv6 地址，不带端口。"))
+            }
+            targetHost = normalized
+        } else {
+            targetHost = ForwardPreset.sessionHost
+        }
         guard forwardSequence < .max else { throw ToolFailure(message: WorkbenchLocalization.string("本次运行的转发编号已用完。")) }
         forwardSequence += 1
         let id = forwardSequence
@@ -21,12 +33,14 @@ extension WorkspaceModel {
             let result = mode == .dynamic
                 ? bridge.startDynamicForward(session, id: id, ipv6: ipv6, port: localPort)
                 : bridge.startForward(session, id: id, ipv6: ipv6, localPort: localPort,
-                                      host: ForwardPreset.sessionHost, remotePort: remotePort)
+                                      host: targetHost, remotePort: remotePort)
             status = result.status
-            rule = LiveForward(id: id, label: label, ipv6: ipv6, localPort: result.port, remotePort: remotePort, mode: mode)
+            rule = LiveForward(id: id, label: label, ipv6: ipv6, localPort: result.port,
+                               remoteHost: targetHost, remotePort: remotePort, mode: mode)
         case .remote:
             status = bridge.startRemoteForward(session, id: id, ipv6: ipv6, port: remotePort, target: localPort)
-            rule = LiveForward(id: id, label: label, ipv6: ipv6, localPort: localPort, remotePort: 0, mode: mode)
+            rule = LiveForward(id: id, label: label, ipv6: ipv6, localPort: localPort,
+                               remoteHost: ForwardPreset.sessionHost, remotePort: 0, mode: mode)
         }
         switch status {
         case FS_OK:
@@ -49,31 +63,114 @@ extension WorkspaceModel {
         refreshForwards(session)
     }
 
-    func startDatabaseTunnelForward(sshProfileID: UUID, sshName: String?, remoteHost: String, remotePort: UInt16,
-                                    label: String) throws -> (session: UInt64, ruleID: Int32, localPort: UInt16) {
-        guard let bridge else {
+    func ensureSSHTunnelSession(sshProfileID: UUID, sshName: String?, forDatabaseID: UUID? = nil) async throws -> UInt64 {
+        if let activeTab = tabs.first(where: {
+            $0.phase == .active && $0.profile?.id == sshProfileID && hasRemoteSession($0.id)
+        }) {
+            return activeTab.id
+        }
+        guard controlsEnabled, sshAvailable else {
             throw JDBCError(localizing: "SSH 引擎未就绪，无法建立数据库隧道。")
         }
-        guard let activeTab = tabs.first(where: {
-            $0.phase == .active && $0.profile?.id == sshProfileID && hasRemoteSession($0.id)
-        }) else {
-            let display = sshName ?? sshProfileID.uuidString
-            throw JDBCError(localizing: "请先在左侧打开并连接 SSH 主机「\(display)」，数据库将自动复用该会话建立临时加密隧道。")
+        let targetWindow: UUID = if let dbID = forDatabaseID,
+                                    let win = windows.first(where: { $0.value.pane(for: .database(dbID)) != nil })?.key {
+            win
+        } else {
+            windows.keys.first(where: { shownWindows.contains($0) }) ?? windows.keys.first ?? Self.primaryWindowID
+        }
+
+        let sessionID: UInt64
+        if let inProgress = tabs.first(where: { $0.profile?.id == sshProfileID && $0.phase.canStop }) {
+            sessionID = inProgress.id
+        } else {
+            guard let route = try await store.savedConnectionPlan(id: sshProfileID),
+                  let sshProfile = route.last else {
+                let display = sshName ?? sshProfileID.uuidString
+                throw JDBCError(localizing: "绑定的 SSH 主机「\(display)」已不存在，请重新选择隧道连接。")
+            }
+            try Task.checkCancellation()
+            if let activeNow = tabs.first(where: {
+                $0.phase == .active && $0.profile?.id == sshProfileID && hasRemoteSession($0.id)
+            }) {
+                return activeNow.id
+            } else if let inProgressNow = tabs.first(where: { $0.profile?.id == sshProfileID && $0.phase.canStop }) {
+                sessionID = inProgressNow.id
+            } else {
+                sessionID = try startSSHRouteForTunnel(route, title: sshProfile.name, in: targetWindow)
+            }
+        }
+
+        var switchedFrom: (window: UUID, pane: SessionPane, page: WorkbenchContent)?
+        defer {
+            if let switchedFrom,
+               let tab = tabs.first(where: { $0.id == sessionID }),
+               tab.phase == .active,
+               windows[switchedFrom.window]?.pane(for: switchedFrom.page) == switchedFrom.pane {
+                showContent(switchedFrom.page, in: switchedFrom.window)
+            }
+        }
+
+        let deadline = ContinuousClock.now + .seconds(90)
+        while true {
+            try Task.checkCancellation()
+            guard let current = tabs.first(where: { $0.id == sessionID }) else {
+                throw JDBCError(localizing: "SSH 隧道会话已关闭。")
+            }
+            if current.phase == .active && hasRemoteSession(sessionID) {
+                return sessionID
+            }
+            let needsUserPrompt: Bool = switch current.phase {
+            case .awaitingHost, .awaitingHostReplacement, .awaitingPassword, .awaitingKeyboard, .awaitingAgent:
+                true
+            default:
+                false
+            }
+            if needsUserPrompt, switchedFrom == nil {
+                let win = current.windowID
+                let currentLayout = layout(in: win)
+                if let pane = currentLayout.pane(containing: sessionID) {
+                    let page = currentLayout.content(in: pane)
+                    if page != .terminal {
+                        switchedFrom = (win, pane, page)
+                    }
+                }
+                select(sessionID)
+                focusWorkbenchPane(in: win)
+            }
+            if !current.phase.canStop {
+                if current.phase == .savedPasswordRejected {
+                    switchedFrom = nil
+                    select(sessionID)
+                    focusWorkbenchPane(in: current.windowID)
+                }
+                throw JDBCError(WorkbenchLocalization.string("未能建立 SSH 隧道：\(current.phase.caption)"))
+            }
+            guard ContinuousClock.now < deadline else {
+                throw JDBCError(localizing: "等待 SSH 隧道连接就绪超时，请完成 SSH 认证或检查网络后重试。")
+            }
+            try await Task.sleep(for: .milliseconds(80))
+        }
+    }
+
+    func startDatabaseTunnelForward(sshSessionID: UInt64, remoteHost: String, remotePort: UInt16,
+                                    label: String) throws -> (session: UInt64, ruleID: Int32, localPort: UInt16) {
+        guard let bridge, hasRemoteSession(sshSessionID) else {
+            throw JDBCError(localizing: "SSH 隧道会话未就绪，无法建立数据库隧道。")
         }
         guard forwardSequence < .max else {
             throw JDBCError(localizing: "本次运行的 SSH 转发编号已用完。")
         }
         forwardSequence += 1
         let ruleID = forwardSequence
-        let result = bridge.startForward(activeTab.id, id: ruleID, ipv6: false, localPort: 0,
+        let result = bridge.startForward(sshSessionID, id: ruleID, ipv6: false, localPort: 0,
                                          host: remoteHost, remotePort: remotePort)
         guard result.status == FS_OK, result.port > 0 else {
             throw JDBCError(localizing: "无法通过 SSH 主机建立本地回环转发通道。")
         }
         let rule = LiveForward(id: ruleID, label: "DB · \(label)", ipv6: false,
-                               localPort: result.port, remotePort: remotePort, mode: .local)
-        liveForwards[activeTab.id, default: []].append(rule)
-        return (activeTab.id, ruleID, result.port)
+                               localPort: result.port, remoteHost: remoteHost, remotePort: remotePort, mode: .local)
+        liveForwards[sshSessionID, default: []].append(rule)
+        return (sshSessionID, ruleID, result.port)
     }
 
     func refreshForwards(_ session: UInt64) {
@@ -115,23 +212,31 @@ extension WorkspaceModel {
 
     func sshTool(_ session: UInt64, operation: Int32, path: String = "", other: String = "", fd: Int32 = -1,
                  progress: (@MainActor (SSHTransferProgress) -> Void)? = nil) async throws -> [UInt8] {
-        try Task.checkCancellation()
-        guard controlsEnabled, let bridge, tabs.contains(where: { $0.id == session && $0.profile != nil && $0.phase == .active }),
-              toolSequence < .max else { throw ToolFailure(message: WorkbenchLocalization.string("SSH 会话未连接。")) }
-        toolSequence += 1
-        let id = toolSequence
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { reply in
-                let result = bridge.sshTool(session, id: id, operation: operation, path: path, other: other, fd: fd)
-                if result == FS_OK { tools[id] = PendingTool(session: session, reply: reply, progress: progress) }
-                else {
-                    let message: LocalizedStringResource = result == FS_BUSY || result == FS_LIMIT
-                        ? "请求过于频繁或已有任务，请稍后重试。" : "无法启动 SSH 辅助请求。"
-                    reply.resume(throwing: ToolFailure(message: WorkbenchLocalization.string(message), admissionStatus: result))
+        let waitForLane = operation != 0 && operation != 8 && operation != Int32(FS_SSH_CWD_PROBE) && fd < 0
+        let deadline = ContinuousClock.now + .seconds(15)
+        while true {
+            try Task.checkCancellation()
+            guard controlsEnabled, let bridge, tabs.contains(where: { $0.id == session && $0.profile != nil && $0.phase == .active }),
+                  toolSequence < .max else { throw ToolFailure(message: WorkbenchLocalization.string("SSH 会话未连接。")) }
+            toolSequence += 1
+            let id = toolSequence
+            do {
+                return try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { reply in
+                        let result = bridge.sshTool(session, id: id, operation: operation, path: path, other: other, fd: fd)
+                        if result == FS_OK { tools[id] = PendingTool(session: session, reply: reply, progress: progress) }
+                        else {
+                            let message: LocalizedStringResource = result == FS_BUSY || result == FS_LIMIT
+                                ? "请求过于频繁或已有任务，请稍后重试。" : "无法启动 SSH 辅助请求。"
+                            reply.resume(throwing: ToolFailure(message: WorkbenchLocalization.string(message), admissionStatus: result))
+                        }
+                    }
+                } onCancel: { [weak self] in
+                    Task { @MainActor in self?.bridge?.cancelSSHTool(session, id: id) }
                 }
+            } catch let err as ToolFailure where waitForLane && (err.admissionStatus == FS_BUSY || err.admissionStatus == FS_LIMIT) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(70))
             }
-        } onCancel: { [weak self] in
-            Task { @MainActor in self?.bridge?.cancelSSHTool(session, id: id) }
         }
     }
 
@@ -144,7 +249,7 @@ extension WorkspaceModel {
                 return try await (queued ? self.waitForFileLane(operation) : operation())
             }
             switch request {
-            case let .directory(path): return try await read(path: path)
+            case let .directory(path): return try await read(path: path, other: "perm-v1")
             case let .continuation(cursor): return try await read(other: cursor)
             }
         }, applyMutation: { request, progress in
@@ -157,6 +262,8 @@ extension WorkspaceModel {
             case let .rename(source, destination): _ = try await self.sshTool(session, operation: 3, path: source, other: destination)
             case let .copy(source, destination): _ = try await self.sshTool(session, operation: 7, path: source, other: destination, progress: progress)
             case let .remove(path): _ = try await self.sshTool(session, operation: 6, path: path)
+            case let .chmod(path, modeOctal):
+                _ = try await self.sshTool(session, operation: Int32(FS_SSH_SFTP_CHMOD), path: path, other: modeOctal)
             }
         })
     }
@@ -190,7 +297,7 @@ extension WorkspaceModel {
         case (.download, .file):
             return try await downloadFile(request, connector: connector, onConflict: conflict, report: report)
         case (.upload, .file):
-            try await SFTPUpload.read(request.localURL) { fd in try await copy(request.remotePath, fd, report) }
+            try await uploadFile(request, connector: connector, onConflict: conflict, report: report)
             return nil
         case (.download, .directory):
             return try await SFTPDirectoryTransfer.download(request, service: connector.directoryAccess,
@@ -198,6 +305,67 @@ extension WorkspaceModel {
         case (.upload, .directory):
             try await SFTPDirectoryTransfer.upload(request, service: connector.directoryAccess, copy: copy, report: report)
             return nil
+        }
+    }
+
+    private func uploadFile(_ request: TransferRequest, connector: SFTPConnectorSession,
+                            onConflict: SFTPDirectoryTransfer.ConflictResolver,
+                            report: @escaping TransferQueue.Report) async throws {
+        try await SFTPUpload.read(request.localURL) { fd in
+            do {
+                try await connector.performOperation(.init(.upload(pipelined: true, overwrite: false),
+                                                           path: request.remotePath, descriptor: fd, progress: report))
+                return
+            } catch let error as ToolFailure where error.targetExists {
+                // Fall through to conflict prompt below.
+            }
+            let decision = try await onConflict(.init(
+                destination: URL(fileURLWithPath: request.remotePath),
+                canOverwrite: true,
+                isDirectory: false,
+                isRemote: true,
+                remotePath: request.remotePath
+            ))
+            try Task.checkCancellation()
+            switch decision {
+            case .cancel:
+                throw CancellationError()
+            case .overwrite:
+                guard Darwin.lseek(fd, 0, SEEK_SET) == 0 else {
+                    throw TransferIssue(WorkbenchLocalization.string("无法重新读取本机源文件。"))
+                }
+                do {
+                    try await connector.performOperation(.init(.upload(pipelined: true, overwrite: true),
+                                                               path: request.remotePath, descriptor: fd, progress: report))
+                } catch let error as ToolFailure where error.targetExists {
+                    throw TransferIssue(WorkbenchLocalization.string("远端同名目标不是可覆盖的普通文件。"))
+                }
+            case .keepBoth:
+                let name = request.name
+                let dot = name.lastIndex(of: ".").flatMap {
+                    $0 != name.startIndex && name.index(after: $0) != name.endIndex ? $0 : nil
+                }
+                let stem = dot.map { String(name[..<$0]) } ?? name
+                let suffix = dot.map { String(name[$0...]) } ?? ""
+                for number in 1...1_024 {
+                    try Task.checkCancellation()
+                    let candidate = "\(stem) (\(number))\(suffix)"
+                    guard SFTPPathSafety.isSafeName(candidate) else { break }
+                    let candidatePath = RemoteDirectory.child(candidate, in: request.remoteDirectory)
+                    guard SFTPPathSafety.isSafeAbsolutePath(candidatePath) else { break }
+                    guard Darwin.lseek(fd, 0, SEEK_SET) == 0 else {
+                        throw TransferIssue(WorkbenchLocalization.string("无法重新读取本机源文件。"))
+                    }
+                    do {
+                        try await connector.performOperation(.init(.upload(pipelined: true, overwrite: false),
+                                                                   path: candidatePath, descriptor: fd, progress: report))
+                        return
+                    } catch let error as ToolFailure where error.targetExists {
+                        continue
+                    }
+                }
+                throw TransferIssue(WorkbenchLocalization.string("无法为上传文件找到可用的名称。"))
+            }
         }
     }
 

@@ -116,6 +116,9 @@ export const RdpDesktopToolbar: React.FC<{
   isConnectingInProgress: boolean;
   liveStats: LiveStatsDisplay | null;
   isFullscreen: boolean;
+  fitWindow?: boolean;
+  onToggleFitWindow?: () => void;
+  onSelectPresetResolution?: (width: number, height: number) => void;
   showClipboardPopover: boolean;
   onToggleClipboardPopover: () => void;
   onCloseClipboardPopover: () => void;
@@ -132,6 +135,9 @@ export const RdpDesktopToolbar: React.FC<{
   isConnectingInProgress,
   liveStats,
   isFullscreen,
+  fitWindow = true,
+  onToggleFitWindow,
+  onSelectPresetResolution,
   showClipboardPopover,
   onToggleClipboardPopover,
   onCloseClipboardPopover,
@@ -212,117 +218,172 @@ export const RdpDesktopToolbar: React.FC<{
 
       <div style={{ flex: 1 }} />
 
-      {!isVnc && (
-        <div style={{ position: "relative" }}>
-          <button
-            type="button"
-            className="fs-btn compact"
-            disabled={!isConnectedActive}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleClipboardPopover();
+      {!isVnc && onToggleFitWindow && (
+        <WorkbenchMenuButton
+          ariaLabel={t("rdp.resolutionMenu")}
+          align="right"
+          className={`fs-btn compact ${fitWindow ? "fs-btn-primary" : ""}`}
+          disabled={!isConnectedActive}
+          items={[
+            {
+              label: t("rdp.fitWindow"),
+              checked: fitWindow,
+              onClick: onToggleFitWindow,
+            },
+            ...(
+              [
+                [1920, 1080],
+                [1600, 900],
+                [1440, 900],
+                [1280, 720],
+                [2560, 1440],
+              ] as const
+            ).map(([w, h], idx) => ({
+              label: `${w} × ${h}`,
+              separatorBefore: idx === 0,
+              onClick: () => onSelectPresetResolution?.(w, h),
+            })),
+          ]}
+        >
+          <Monitor size={11} />
+          <span>{fitWindow ? t("rdp.fitWindow") : t("rdp.resolutionMenu")}</span>
+        </WorkbenchMenuButton>
+      )}
+
+      <div style={{ position: "relative" }}>
+        <button
+          type="button"
+          className="fs-btn compact"
+          disabled={!isConnectedActive}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleClipboardPopover();
+          }}
+        >
+          <Clipboard size={11} />{" "}
+          {isVnc ? t("vnc.sendClipboard") : t("剪贴板同步")}
+        </button>
+
+        {showClipboardPopover && isConnectedActive && sessionId !== null && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute",
+              top: 28,
+              right: 0,
+              width: 300,
+              padding: 10,
+              borderRadius: 6,
+              background: "var(--fs-popup)",
+              border: "1px solid var(--fs-popup-border)",
+              boxShadow: "0 12px 28px rgba(0,0,0,0.5)",
+              zIndex: 120,
+              display: "flex",
+              flexDirection: "column",
+              gap: 7,
             }}
           >
-            <Clipboard size={11} /> {t("剪贴板同步")}
-          </button>
-
-          {showClipboardPopover && isConnectedActive && sessionId !== null && (
             <div
-              onClick={(e) => e.stopPropagation()}
               style={{
-                position: "absolute",
-                top: 28,
-                right: 0,
-                width: 300,
-                padding: 10,
-                borderRadius: 6,
-                background: "var(--fs-popup)",
-                border: "1px solid var(--fs-popup-border)",
-                boxShadow: "0 12px 28px rgba(0,0,0,0.5)",
-                zIndex: 120,
                 display: "flex",
-                flexDirection: "column",
-                gap: 7,
+                alignItems: "center",
+                justifyContent: "space-between",
               }}
             >
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                }}
-              >
-                <strong style={{ fontSize: 12 }}>{t("剪贴板同步")}</strong>
-                <button
-                  type="button"
-                  className="fs-btn compact"
-                  onClick={async () => {
-                    try {
-                      const txt = (await readText()) || "";
-                      setClipboardText(txt);
-                      if (txt) {
+              <strong style={{ fontSize: 12 }}>
+                {isVnc ? t("vnc.sendClipboard") : t("剪贴板同步")}
+              </strong>
+              <button
+                type="button"
+                className="fs-btn compact"
+                onClick={async () => {
+                  try {
+                    const txt = (await readText()) || "";
+                    setClipboardText(txt);
+                    if (txt) {
+                      if (isVnc) {
+                        await Backend.vncClipboardSend(sessionId, txt);
+                        onStatusMessage(t("vnc.clipboardSentToast"));
+                      } else {
                         await Backend.rdpClipboardSend(sessionId, txt, false);
                         onStatusMessage(t("已发送本机剪贴板到远程桌面"));
                       }
-                    } catch (e) {
-                      onStatusMessage(String(e));
                     }
-                  }}
-                >
-                  {t("读取本机剪贴板")}
-                </button>
-              </div>
-              <textarea
-                className="fs-textarea fs-mono"
-                style={{ height: 70 }}
-                placeholder={t("输入要同步到远程 Windows 的文本…")}
-                value={clipboardText}
-                onChange={(e) => setClipboardText(e.target.value)}
-              />
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "flex-end",
-                  gap: 6,
+                  } catch (e) {
+                    onStatusMessage(String(e));
+                  }
                 }}
               >
-                <button
-                  type="button"
-                  className="fs-btn compact"
-                  disabled={!clipboardText}
-                  onClick={async () => {
-                    await Backend.rdpClipboardSend(
-                      sessionId,
-                      clipboardText,
-                      false
-                    );
-                    onCloseClipboardPopover();
-                    onStatusMessage(t("已同步剪贴板"));
-                  }}
-                >
-                  {t("仅同步")}
-                </button>
+                {t("读取本机剪贴板")}
+              </button>
+            </div>
+            <textarea
+              className="fs-textarea fs-mono"
+              style={{ height: 70 }}
+              placeholder={t("输入要同步到远程 Windows 的文本…")}
+              value={clipboardText}
+              onChange={(e) => setClipboardText(e.target.value)}
+            />
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: 6,
+              }}
+            >
+              {isVnc ? (
                 <button
                   type="button"
                   className="fs-btn fs-btn-primary compact"
                   disabled={!clipboardText}
                   onClick={async () => {
-                    await Backend.rdpClipboardSend(
-                      sessionId,
-                      clipboardText,
-                      true
-                    );
+                    await Backend.vncClipboardSend(sessionId, clipboardText);
                     onCloseClipboardPopover();
-                    onStatusMessage(t("已同步并发送粘贴 (Ctrl+V)"));
+                    onStatusMessage(t("vnc.clipboardSentToast"));
                   }}
                 >
-                  {t("同步并粘贴")}
+                  {t("vnc.sendClipboard")}
                 </button>
-              </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    disabled={!clipboardText}
+                    onClick={async () => {
+                      await Backend.rdpClipboardSend(
+                        sessionId,
+                        clipboardText,
+                        false
+                      );
+                      onCloseClipboardPopover();
+                      onStatusMessage(t("已同步剪贴板"));
+                    }}
+                  >
+                    {t("仅同步")}
+                  </button>
+                  <button
+                    type="button"
+                    className="fs-btn fs-btn-primary compact"
+                    disabled={!clipboardText}
+                    onClick={async () => {
+                      await Backend.rdpClipboardSend(
+                        sessionId,
+                        clipboardText,
+                        true
+                      );
+                      onCloseClipboardPopover();
+                      onStatusMessage(t("已同步并发送粘贴 (Ctrl+V)"));
+                    }}
+                  >
+                    {t("同步并粘贴")}
+                  </button>
+                </>
+              )}
             </div>
-          )}
-        </div>
-      )}
+          </div>
+        )}
+      </div>
 
       <WorkbenchMenuButton
         ariaLabel={t("发送组合键")}

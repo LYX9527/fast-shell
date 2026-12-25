@@ -134,15 +134,40 @@ struct ConnectionSearch {
 }
 
 struct ForwardPreset: Identifiable, Equatable, Sendable, Codable {
-    static let sessionHost = "localhost"
+    static let sessionHost = "127.0.0.1"
     // Keep the old host field readable for existing databases and archives.
-    enum CodingKeys: String, CodingKey { case id, name, ipv6, localPort, host, remotePort }
+    enum CodingKeys: String, CodingKey { case id, name, ipv6, localPort, host, remotePort, autoStart }
     let id: UUID
     let name: String
     let ipv6: Bool
     let localPort: UInt16
     let host: String
     let remotePort: UInt16
+    let autoStart: Bool
+
+    init(id: UUID, name: String, ipv6: Bool, localPort: UInt16, host: String = Self.sessionHost,
+         remotePort: UInt16, autoStart: Bool = false) {
+        self.id = id
+        self.name = name
+        self.ipv6 = ipv6
+        self.localPort = localPort
+        let trimmed = host.trimmingCharacters(in: .whitespaces)
+        self.host = trimmed.isEmpty ? Self.sessionHost : trimmed
+        self.remotePort = remotePort
+        self.autoStart = autoStart
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        ipv6 = try container.decodeIfPresent(Bool.self, forKey: .ipv6) ?? false
+        localPort = try container.decode(UInt16.self, forKey: .localPort)
+        let decodedHost = try container.decodeIfPresent(String.self, forKey: .host)?.trimmingCharacters(in: .whitespaces) ?? ""
+        host = decodedHost.isEmpty ? Self.sessionHost : decodedHost
+        remotePort = try container.decode(UInt16.self, forKey: .remotePort)
+        autoStart = try container.decodeIfPresent(Bool.self, forKey: .autoStart) ?? false
+    }
 
     func validated() throws -> ForwardPreset {
         let name = try validatedProfileField(name, limit: 160, error: WorkbenchLocalization.string("请输入转发模板名称（最多 160 字节）。"))
@@ -151,7 +176,7 @@ struct ForwardPreset: Identifiable, Equatable, Sendable, Codable {
         guard let normalized = ProfileDraft.normalizedHost(host) else { throw ProfileValidation(message: hostError) }
         guard remotePort > 0 else { throw ProfileValidation(message: WorkbenchLocalization.string("转发目标端口必须在 1 到 65535 之间。")) }
         return ForwardPreset(id: id, name: name, ipv6: ipv6, localPort: localPort,
-                             host: normalized, remotePort: remotePort)
+                             host: normalized, remotePort: remotePort, autoStart: autoStart)
     }
 }
 

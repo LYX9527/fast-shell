@@ -280,7 +280,11 @@ export const UserCreateModalContent: React.FC<UserCreateModalContentProps> = ({
               ? `CREATE ROLE ${quoteIdent(
                   userModal.username.trim(),
                   engine
-                )} WITH LOGIN PASSWORD '********';`
+                )} WITH LOGIN${userModal.pgSuperuser ? " SUPERUSER" : ""}${
+                  userModal.pgCreateDb ? " CREATEDB" : ""
+                }${
+                  userModal.pgCreateRole ? " CREATEROLE" : ""
+                } PASSWORD '********';`
               : `CREATE USER '${userModal.username.trim()}'@'${
                   userModal.host || "%"
                 }' IDENTIFIED BY '********';`}
@@ -334,6 +338,10 @@ export const UserCreateModalContent: React.FC<UserCreateModalContentProps> = ({
                 password: userModal.password,
                 privilege: priv,
                 targetDb: userModal.targetDb,
+                superuser: userModal.pgSuperuser,
+                createdb: userModal.pgCreateDb,
+                createrole: userModal.pgCreateRole,
+                withGrantOption: userModal.withGrantOption,
                 apply: true,
               });
               if (priv) {
@@ -345,6 +353,7 @@ export const UserCreateModalContent: React.FC<UserCreateModalContentProps> = ({
                   password: "",
                   privilege: priv,
                   targetDb: userModal.targetDb,
+                  withGrantOption: userModal.withGrantOption,
                   apply: true,
                 }).catch(() => {});
               }

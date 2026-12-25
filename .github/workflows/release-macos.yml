@@ -175,12 +175,13 @@ jobs:
           stem="FastShell-$version-build$build-macos-$TARGET_ARCH"
           sql_plugin="FastShell-Plugin-sql-$version-macos-$TARGET_ARCH.tar.gz"
           kafka_plugin="FastShell-Plugin-kafka-$version-macos-$TARGET_ARCH.tar.gz"
+          mongo_plugin="FastShell-Plugin-mongo-$version-macos-$TARGET_ARCH.tar.gz"
           FASTSHELL_TARGET_ARCH="$TARGET_ARCH" bash scripts/package-macos.sh "$app" "dist/$stem.dmg"
           bash scripts/build-plugins-macos.sh --package-release dist "$version" "$TARGET_ARCH"
           ditto -c -k --sequesterRsrc --keepParent "$app" "dist/$stem.zip"
           ditto -x -k "dist/$stem.zip" "$RUNNER_TEMP/fastshell-zip-check"
           codesign --verify --strict --deep "$RUNNER_TEMP/fastshell-zip-check/FastShell.app"
-          (cd dist && shasum -a 256 "$stem.dmg" "$stem.zip" "$sql_plugin" "$kafka_plugin" > "SHA256SUMS-macos-$TARGET_ARCH.txt")
+          (cd dist && shasum -a 256 "$stem.dmg" "$stem.zip" "$sql_plugin" "$kafka_plugin" "$mongo_plugin" > "SHA256SUMS-macos-$TARGET_ARCH.txt")
           python3 - "$version" "$build" "$commit" "$tree" "$TARGET_ARCH" <<'PY'
           import json, pathlib, sys
           version, build, commit, tree, arch = sys.argv[1:6]
@@ -275,10 +276,12 @@ jobs:
             "FastShell-$VERSION-build$BUILD-macos-arm64.zip"
             "FastShell-Plugin-sql-$VERSION-macos-arm64.tar.gz"
             "FastShell-Plugin-kafka-$VERSION-macos-arm64.tar.gz"
+            "FastShell-Plugin-mongo-$VERSION-macos-arm64.tar.gz"
             "FastShell-$VERSION-build$BUILD-macos-x86_64.dmg"
             "FastShell-$VERSION-build$BUILD-macos-x86_64.zip"
             "FastShell-Plugin-sql-$VERSION-macos-x86_64.tar.gz"
             "FastShell-Plugin-kafka-$VERSION-macos-x86_64.tar.gz"
+            "FastShell-Plugin-mongo-$VERSION-macos-x86_64.tar.gz"
             "SHA256SUMS-macos-arm64.txt"
             "SHA256SUMS-macos-x86_64.txt"
             "SHA256SUMS.txt"

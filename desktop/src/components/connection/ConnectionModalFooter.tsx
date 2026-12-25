@@ -1,5 +1,6 @@
 import React from "react";
 import { Copy, Trash2 } from "lucide-react";
+import { ConnectionEnvTierRow } from "./ConnectionEnvTierRow";
 import type { ConnectionFormSharedProps } from "./connectionFormTypes";
 
 export const ConnectionModalFooter: React.FC<{
@@ -13,6 +14,7 @@ export const ConnectionModalFooter: React.FC<{
   const {
     initial,
     draft,
+    setOpt,
     busy,
     hasSavedSecret,
     onCopySavedSecret,
@@ -36,6 +38,8 @@ export const ConnectionModalFooter: React.FC<{
         paddingTop: 2,
       }}
     >
+      <ConnectionEnvTierRow draft={draft} setOpt={setOpt} disabled={busy} />
+
       {canHaveSavedSecret && (
         <div
           style={{

@@ -1,5 +1,5 @@
 import React from "react";
-import { Backend, callBackend } from "../../api";
+import { Backend } from "../../api";
 import type { useI18n } from "../../i18n";
 import type {
   ApiAssertionRule,
@@ -10,7 +10,12 @@ import type {
   ApiExtractionRule,
   ApiLibraryState,
   ApiRequestModel,
+  ConnectionProfile,
 } from "../../types";
+import {
+  compareLosslessJsonExpected,
+  resolveLosslessJsonDotPath,
+} from "../chrome/jsonLosslessFormatter";
 
 export { parseApiPasteText, parsePowerShellRequest } from "./apiPasteParsers";
 
@@ -19,7 +24,10 @@ export type TranslateFn = ReturnType<typeof useI18n>["t"];
 export interface ApiWorkbenchPaneProps {
   request: ApiRequestModel;
   library: ApiLibraryState;
+  sshProfiles?: ConnectionProfile[];
+  profiles?: ConnectionProfile[];
   onUpdateRequest: (next: ApiRequestModel) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onOpenRequestInTab: (req: ApiRequestModel) => void;
   onUpdateLibrary: (next: ApiLibraryState) => void;
   onRunningChange?: (running: boolean) => void;
@@ -42,6 +50,12 @@ export interface ApiResponseData {
   status: number;
   statusText: string;
   elapsedMs: number;
+  timing?: {
+    connectMs: number;
+    ttfbMs: number;
+    downloadMs: number;
+    totalMs: number;
+  };
   sizeBytes: number;
   headers: [string, string][];
   body: string;
@@ -49,6 +63,7 @@ export interface ApiResponseData {
   truncatedPreview: boolean;
   reachedDownloadLimit: boolean;
   rawBase64?: string | null;
+  cachedBinaryId?: string | null;
   verdicts: { label: string; passed: boolean }[];
   extractedVars: Record<string, string>;
 }
@@ -57,10 +72,12 @@ export interface PastePreviewModel {
   collectionName: string;
   isCollection: boolean;
   isCurl: boolean;
-  sourceKind: "curl" | "powershell" | "postman";
+  sourceKind: "curl" | "powershell" | "postman" | "openapi";
   hasSensitiveHeaders: boolean;
   warnings: string[];
   requests: ApiRequestModel[];
+  rootCollection?: ApiCollectionModel;
+  suggestedEnvironment?: ApiEnvironmentModel;
 }
 
 export interface PasteSheetState {
@@ -208,9 +225,17 @@ export function substituteApiVars(
   input: string,
   vars: Record<string, string>
 ): string {
-  return input.replace(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g, (_m, k: string) =>
-    k in vars ? vars[k] : `{{${k}}}`
-  );
+  return input.replace(/\{\{\s*(\$?[A-Za-z0-9_.-]+)\s*\}\}/g, (_m, k: string) => {
+    if (k === "$timestamp") return String(Math.floor(Date.now() / 1000));
+    if (k === "$isoTimestamp") return new Date().toISOString();
+    if (k === "$uuid") {
+      return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+    }
+    if (k === "$randomInt") return String(Math.floor(Math.random() * 1000));
+    return k in vars ? vars[k] : `{{${k}}}`;
+  });
 }
 
 export function buildFinalApiUrl(
@@ -239,8 +264,29 @@ export function buildApiCurlString(
   request: ApiRequestModel,
   preserveRawHeaders: boolean
 ): string {
-  const parts = [`curl -X ${request.method}`];
-  const urlStr = buildFinalApiUrl(request, {});
+  const method = request.bodyKind === "graphql" ? "POST" : request.method;
+  const parts = [`curl -X ${method}`];
+  let urlStr = buildFinalApiUrl(request, {});
+  if (request.insecureSkipVerify) parts.push("-k");
+
+  // Export Auth configuration cleanly
+  if (request.auth.kind === "bearer") {
+    const tok = preserveRawHeaders ? "{{BEARER_TOKEN}}" : "<REDACTED>";
+    parts.push(`-H 'Authorization: Bearer ${tok}'`);
+  } else if (request.auth.kind === "basic") {
+    const pw = preserveRawHeaders ? "{{BASIC_PASSWORD}}" : "<REDACTED>";
+    parts.push(`-u '${request.auth.username}:${pw}'`);
+  } else if (request.auth.kind === "apiKey") {
+    const k = request.auth.key || "X-API-Key";
+    const v = preserveRawHeaders ? "{{API_KEY}}" : "<REDACTED>";
+    if (request.auth.inQuery) {
+      urlStr +=
+        (urlStr.includes("?") ? "&" : "?") + `${encodeURIComponent(k)}=${v}`;
+    } else {
+      parts.push(`-H '${k}: ${v}'`);
+    }
+  }
+
   parts.push(`'${urlStr.replace(/'/g, "'\\''")}'`);
   for (const h of request.headers) {
     if (!h.enabled || !h.key.trim()) continue;
@@ -248,7 +294,23 @@ export function buildApiCurlString(
     const val = !preserveRawHeaders && isSensitive ? "<REDACTED>" : h.value;
     parts.push(`-H '${h.key.trim()}: ${val}'`);
   }
-  if (request.bodyKind !== "none" && request.body.trim()) {
+  if (request.bodyKind === "form") {
+    for (const f of request.form) {
+      if (!f.enabled || !f.key.trim()) continue;
+      parts.push(
+        `--data-urlencode '${f.key.trim()}=${f.value.replace(/'/g, "'\\''")}'`
+      );
+    }
+  } else if (request.bodyKind === "multipart") {
+    for (const f of request.form) {
+      if (!f.enabled || !f.key.trim()) continue;
+      if (f.filePath) {
+        parts.push(`-F '${f.key.trim()}=@${f.filePath.replace(/'/g, "'\\''")}'`);
+      } else {
+        parts.push(`-F '${f.key.trim()}=${f.value.replace(/'/g, "'\\''")}'`);
+      }
+    }
+  } else if (request.bodyKind !== "none" && request.body.trim()) {
     parts.push(`-d '${request.body.replace(/'/g, "'\\''")}'`);
   }
   return parts.join(" \\\n  ");
@@ -429,6 +491,167 @@ export async function resolveEnvironmentVariables(
   return vars;
 }
 
+/**
+ * Reusable 3-Phase Post-Response Pipeline (shared by HTTP & gRPC!):
+ * 1. Run Variable Extractions (`extractions`) & merge into live `vars`
+ * 2. Run HTTP / Payload Assertions (`status`, `maxDurationMs`, `bodyContains`, `header*`, `jsonPath*`)
+ * 3. Run SQL & Redis Cross-Stack Assertions (`sqlEquals`, `sqlContains`, `redisExists`, `redisEquals`)
+ *    so newly extracted `{{order_id}}` works 100% in the very same request!
+ */
+export async function runPostResponseExtractionsAndAssertions(params: {
+  assertions: ApiAssertionRule[];
+  extractions: ApiExtractionRule[];
+  status: number;
+  elapsedMs: number;
+  headers: [string, string][];
+  body: string;
+  vars: Record<string, string>;
+  t: TranslateFn;
+}): Promise<{
+  extractedVars: Record<string, string>;
+  verdicts: { label: string; passed: boolean }[];
+}> {
+  const { assertions, extractions, status, elapsedMs, headers, body, vars, t } =
+    params;
+
+  // STEP 1: Run Variable Extractions FIRST!
+  const extractedVars: Record<string, string> = {};
+  for (const ext of extractions.filter((e) => e.enabled)) {
+    const varName = ext.variable.trim();
+    if (!varName || !ext.path.trim()) continue;
+    if (ext.source === "header") {
+      const hdr = headers.find(
+        ([k]) => k.toLowerCase() === ext.path.trim().toLowerCase()
+      );
+      if (hdr) extractedVars[varName] = hdr[1];
+    } else {
+      const hit = resolveLosslessJsonDotPath(body, ext.path);
+      if (hit.found) {
+        extractedVars[varName] = hit.textValue;
+      }
+    }
+  }
+
+  const liveVars: Record<string, string> = { ...vars, ...extractedVars };
+  const verdicts: { label: string; passed: boolean }[] = [];
+  const activeRules = assertions.filter((a) => a.enabled);
+
+  // STEP 2: Run HTTP / Payload Assertions
+  for (const rule of activeRules) {
+    if (
+      rule.kind === "sqlEquals" ||
+      rule.kind === "sqlContains" ||
+      rule.kind === "redisExists" ||
+      rule.kind === "redisEquals"
+    ) {
+      continue;
+    }
+    const expSub = substituteApiVars(rule.expected.trim(), liveVars);
+    if (rule.kind === "status") {
+      verdicts.push({
+        label: `${t("状态码")} == ${expSub}`,
+        passed: String(status) === expSub,
+      });
+    } else if (rule.kind === "maxDurationMs") {
+      const maxMs = Number(expSub);
+      verdicts.push({
+        label: `${t("耗时不超过")} ${expSub} ms (${elapsedMs} ms)`,
+        passed: Number.isFinite(maxMs) && maxMs >= 0 && elapsedMs <= maxMs,
+      });
+    } else if (rule.kind === "bodyContains") {
+      const needle = substituteApiVars(rule.expected, liveVars);
+      verdicts.push({
+        label: `${t("正文包含")} "${needle}"`,
+        passed: body.includes(needle),
+      });
+    } else if (rule.kind === "headerContains" || rule.kind === "headerEquals") {
+      const needle = substituteApiVars(rule.expected, liveVars);
+      const found = headers.find(
+        ([k]) => k.toLowerCase() === rule.target.trim().toLowerCase()
+      );
+      const ok = Boolean(
+        found &&
+          (rule.kind === "headerEquals"
+            ? found[1] === needle
+            : found[1].includes(needle))
+      );
+      verdicts.push({
+        label: `${t("响应头")} ${rule.target} ${
+          rule.kind === "headerEquals" ? "==" : t("包含")
+        } "${needle}"`,
+        passed: ok,
+      });
+    } else if (rule.kind === "jsonPathEquals" || rule.kind === "jsonPathExists") {
+      const hit = resolveLosslessJsonDotPath(body, rule.target);
+      const ok =
+        rule.kind === "jsonPathExists"
+          ? hit.found
+          : hit.found && compareLosslessJsonExpected(hit, expSub);
+      verdicts.push({
+        label:
+          rule.kind === "jsonPathExists"
+            ? `${t("JSON 路径存在")} ${rule.target}`
+            : `${t("JSON 路径等于")} ${rule.target} == ${expSub}`,
+        passed: ok,
+      });
+    }
+  }
+
+  // STEP 3: Run SQL & Redis Cross-Stack Assertions (with newly extracted `{{order_id}}` in `liveVars`!)
+  for (const rule of activeRules) {
+    if (
+      (rule.kind === "sqlEquals" || rule.kind === "sqlContains") &&
+      rule.profileId
+    ) {
+      const sqlText = substituteApiVars(rule.target.trim(), liveVars);
+      const exp = substituteApiVars(rule.expected.trim(), liveVars);
+      try {
+        const actual = await Backend.apiE2eAssertSql(rule.profileId, sqlText);
+        const passed =
+          rule.kind === "sqlEquals"
+            ? actual.trim() === exp
+            : actual.includes(exp);
+        verdicts.push({
+          label: `SQL (${sqlText}) → "${actual.trim()}"`,
+          passed,
+        });
+      } catch (err) {
+        verdicts.push({
+          label: `SQL (${sqlText}) → ${String(err)}`,
+          passed: false,
+        });
+      }
+    } else if (
+      (rule.kind === "redisExists" || rule.kind === "redisEquals") &&
+      rule.profileId
+    ) {
+      const redisKey = substituteApiVars(rule.target.trim(), liveVars);
+      const exp = substituteApiVars(rule.expected, liveVars);
+      try {
+        const r = await Backend.apiE2eAssertRedis(rule.profileId, redisKey);
+        const passed =
+          rule.kind === "redisExists"
+            ? r.exists
+            : r.exists && (r.value ?? "") === exp;
+        verdicts.push({
+          label:
+            rule.kind === "redisExists"
+              ? `Redis EXISTS "${redisKey}"`
+              : `Redis "${redisKey}" == "${exp}"`,
+          passed,
+        });
+      } catch (err) {
+        verdicts.push({
+          label: `Redis "${redisKey}" → ${String(err)}`,
+          passed: false,
+        });
+      }
+    }
+  }
+
+  return { extractedVars, verdicts };
+}
+
 export async function executeApiRequest(
   request: ApiRequestModel,
   activeEnv: ApiEnvironmentModel | null,
@@ -448,6 +671,54 @@ export async function executeApiRequest(
       substituteApiVars(h.key.trim(), vars),
       substituteApiVars(h.value, vars),
     ]);
+
+  // Optional Pre-Request OAuth2 `client_credentials` Auto-Refresh
+  if (
+    request.preRequestAuth?.enabled &&
+    request.preRequestAuth.tokenUrl.trim()
+  ) {
+    const pre = request.preRequestAuth;
+    const formBody = [
+      "grant_type=client_credentials",
+      pre.clientId ? `client_id=${encodeURIComponent(substituteApiVars(pre.clientId, vars))}` : "",
+      pre.clientSecret
+        ? `client_secret=${encodeURIComponent(substituteApiVars(pre.clientSecret, vars))}`
+        : "",
+      pre.scope ? `scope=${encodeURIComponent(pre.scope)}` : "",
+    ]
+      .filter(Boolean)
+      .join("&");
+    try {
+      const tokRes = await Backend.apiExecuteRequest<{
+        status: number;
+        body: string;
+      }>({
+        method: "POST",
+        url: substituteApiVars(pre.tokenUrl.trim(), vars),
+        headers: [["Content-Type", "application/x-www-form-urlencoded"]],
+        body: formBody,
+        insecureSkipVerify: Boolean(request.insecureSkipVerify),
+        sshTunnelProfileId: request.sshTunnelProfileId || undefined,
+        timeoutMs: 15000,
+        followsRedirects: true,
+      });
+      const hit = resolveLosslessJsonDotPath(
+        tokRes.body,
+        pre.tokenJsonPath || "access_token"
+      );
+      if (hit.found && hit.textValue) {
+        const hdrName = pre.targetHeader || "Authorization";
+        const hdrVal =
+          hdrName.toLowerCase() === "authorization"
+            ? `Bearer ${hit.textValue}`
+            : hit.textValue;
+        hdrs.push([hdrName, hdrVal]);
+        vars.access_token = hit.textValue;
+      }
+    } catch {
+      // continue to main request
+    }
+  }
 
   const effectiveAuth =
     request.auth.kind === "inherit"
@@ -479,6 +750,16 @@ export async function executeApiRequest(
   }
 
   let bodyPayload = "";
+  let multipartFields: [string, string][] | undefined;
+  let multipartFiles:
+    | {
+        name: string;
+        filePath: string;
+        fileName?: string;
+        contentType?: string;
+      }[]
+    | undefined;
+
   const hasCt = hdrs.some(([k]) => k.toLowerCase() === "content-type");
   if (request.bodyKind === "json") {
     if (!hasCt) hdrs.push(["Content-Type", "application/json"]);
@@ -504,36 +785,21 @@ export async function executeApiRequest(
       )
       .join("&");
   } else if (request.bodyKind === "multipart") {
-    const boundary = `----FastShellBoundary${Date.now().toString(16)}`;
-    if (!hasCt) hdrs.push(["Content-Type", `multipart/form-data; boundary=${boundary}`]);
-    const parts: string[] = [];
+    multipartFields = [];
+    multipartFiles = [];
     for (const f of request.form.filter((x) => x.enabled && x.key.trim())) {
-      const fieldName = substituteApiVars(f.key.trim(), vars).replace(/"/g, "");
+      const fieldName = substituteApiVars(f.key.trim(), vars);
       if (f.filePath) {
-        const fileName = f.filePath.split(/[\\/]/).pop() || "upload.bin";
-        let content = "";
-        try {
-          content = await Backend.readLocalTextFile(f.filePath);
-        } catch {
-          content = "";
-        }
-        parts.push(
-          `--${boundary}\r\nContent-Disposition: form-data; name="${fieldName}"; filename="${fileName.replace(
-            /"/g,
-            ""
-          )}"\r\nContent-Type: application/octet-stream\r\n\r\n${content}\r\n`
-        );
+        const fileName = f.filePath.split(/[\\/]/).pop() || undefined;
+        multipartFiles.push({
+          name: fieldName,
+          filePath: f.filePath,
+          fileName,
+        });
       } else {
-        parts.push(
-          `--${boundary}\r\nContent-Disposition: form-data; name="${fieldName}"\r\n\r\n${substituteApiVars(
-            f.value,
-            vars
-          )}\r\n`
-        );
+        multipartFields.push([fieldName, substituteApiVars(f.value, vars)]);
       }
     }
-    parts.push(`--${boundary}--\r\n`);
-    bodyPayload = parts.join("");
   } else if (request.bodyKind === "graphql") {
     if (!hasCt) hdrs.push(["Content-Type", "application/json"]);
     let parsedVars: unknown = {};
@@ -550,10 +816,16 @@ export async function executeApiRequest(
     });
   }
 
-  const res = await callBackend<{
+  const res = await Backend.apiExecuteRequest<{
     status: number;
     statusText: string;
     elapsedMs: number;
+    timing?: {
+      connectMs: number;
+      ttfbMs: number;
+      downloadMs: number;
+      totalMs: number;
+    };
     sizeBytes: number;
     headers: [string, string][];
     body: string;
@@ -561,111 +833,40 @@ export async function executeApiRequest(
     truncatedPreview?: boolean;
     reachedDownloadLimit?: boolean;
     rawBase64?: string | null;
+    cachedBinaryId?: string | null;
     assertions: [string, boolean][];
-  }>("api_send_request", {
-    req: {
-      requestId: options?.requestId || null,
-      method: request.bodyKind === "graphql" ? "POST" : request.method,
-      url: finalUrl,
-      headers: hdrs,
-      body: bodyPayload,
-      caPem: "",
-      timeoutMs: (request.timeoutSec || 30) * 1000,
-      expectedStatus: null,
-      expectedContains: "",
-      followsRedirects: request.followsRedirects,
-    },
+  }>({
+    requestId: options?.requestId || null,
+    method: request.bodyKind === "graphql" ? "POST" : request.method,
+    url: finalUrl,
+    headers: hdrs,
+    body: bodyPayload,
+    multipartFields,
+    multipartFiles,
+    cookieSessionId: request.keepCookies
+      ? request.cookieSessionId || request.id
+      : null,
+    caPem: request.caPem || "",
+    insecureSkipVerify: Boolean(request.insecureSkipVerify),
+    sshTunnelProfileId: request.sshTunnelProfileId || undefined,
+    k8sTunnelSpec: request.k8sTunnelSpec || undefined,
+    timeoutMs: (request.timeoutSec || 30) * 1000,
+    expectedStatus: null,
+    expectedContains: "",
+    followsRedirects: request.followsRedirects,
   });
 
-  let parsedJson: unknown = undefined;
-  let jsonTried = false;
-  const getParsedJson = (): { ok: boolean; value: unknown } => {
-    if (!jsonTried) {
-      jsonTried = true;
-      try {
-        parsedJson = JSON.parse(res.body);
-      } catch {
-        parsedJson = undefined;
-      }
-    }
-    return { ok: parsedJson !== undefined, value: parsedJson };
-  };
-
-  const verdicts: { label: string; passed: boolean }[] = [];
-  for (const rule of request.assertions.filter((a: ApiAssertionRule) => a.enabled)) {
-    if (rule.kind === "status") {
-      verdicts.push({
-        label: `${t("状态码")} == ${rule.expected.trim()}`,
-        passed: String(res.status) === rule.expected.trim(),
-      });
-    } else if (rule.kind === "maxDurationMs") {
-      const maxMs = Number(rule.expected.trim());
-      verdicts.push({
-        label: `${t("耗时不超过")} ${rule.expected.trim()} ms (${res.elapsedMs} ms)`,
-        passed: Number.isFinite(maxMs) && maxMs >= 0 && res.elapsedMs <= maxMs,
-      });
-    } else if (rule.kind === "bodyContains") {
-      verdicts.push({
-        label: `${t("正文包含")} "${rule.expected}"`,
-        passed: res.body.includes(rule.expected),
-      });
-    } else if (rule.kind === "headerContains" || rule.kind === "headerEquals") {
-      const found = res.headers.find(
-        ([k]) => k.toLowerCase() === rule.target.trim().toLowerCase()
-      );
-      const ok = Boolean(
-        found &&
-          (rule.kind === "headerEquals"
-            ? found[1] === rule.expected
-            : found[1].includes(rule.expected))
-      );
-      verdicts.push({
-        label: `${t("响应头")} ${rule.target} ${
-          rule.kind === "headerEquals" ? "==" : t("包含")
-        } "${rule.expected}"`,
-        passed: ok,
-      });
-    } else if (rule.kind === "jsonPathEquals" || rule.kind === "jsonPathExists") {
-      const j = getParsedJson();
-      const hit = j.ok ? resolveJsonDotPath(j.value, rule.target) : { found: false as const };
-      const ok =
-        rule.kind === "jsonPathExists"
-          ? hit.found
-          : hit.found && compareJsonExpected(hit.value, rule.expected);
-      verdicts.push({
-        label:
-          rule.kind === "jsonPathExists"
-            ? `${t("JSON 路径存在")} ${rule.target}`
-            : `${t("JSON 路径等于")} ${rule.target} == ${rule.expected}`,
-        passed: ok,
-      });
-    }
-  }
-
-  const extractedVars: Record<string, string> = {};
-  for (const ext of request.extractions.filter((e: ApiExtractionRule) => e.enabled)) {
-    const varName = ext.variable.trim();
-    if (!varName || !ext.path.trim()) continue;
-    if (ext.source === "header") {
-      const hdr = res.headers.find(
-        ([k]) => k.toLowerCase() === ext.path.trim().toLowerCase()
-      );
-      if (hdr) extractedVars[varName] = hdr[1];
-    } else {
-      const j = getParsedJson();
-      if (j.ok) {
-        const hit = resolveJsonDotPath(j.value, ext.path);
-        if (hit.found) {
-          extractedVars[varName] =
-            hit.value === null
-              ? "null"
-              : typeof hit.value === "object"
-              ? JSON.stringify(hit.value)
-              : String(hit.value);
-        }
-      }
-    }
-  }
+  const { extractedVars, verdicts } =
+    await runPostResponseExtractionsAndAssertions({
+      assertions: request.assertions,
+      extractions: request.extractions,
+      status: res.status,
+      elapsedMs: res.elapsedMs,
+      headers: res.headers,
+      body: res.body,
+      vars,
+      t,
+    });
 
   return {
     finalUrl,
@@ -673,6 +874,7 @@ export async function executeApiRequest(
       status: res.status,
       statusText: res.statusText || (res.status === 200 ? "OK" : ""),
       elapsedMs: res.elapsedMs,
+      timing: res.timing,
       sizeBytes: res.sizeBytes,
       headers: res.headers,
       body: res.body,
@@ -680,6 +882,7 @@ export async function executeApiRequest(
       truncatedPreview: Boolean(res.truncatedPreview),
       reachedDownloadLimit: Boolean(res.reachedDownloadLimit),
       rawBase64: res.rawBase64 ?? null,
+      cachedBinaryId: res.cachedBinaryId ?? null,
       verdicts,
       extractedVars,
     },

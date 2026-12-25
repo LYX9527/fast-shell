@@ -15,7 +15,8 @@ use tokio::sync::{oneshot, Mutex};
 
 pub const WIRE_VERSION: u8 = 3;
 pub const HEADER_SIZE: usize = 10;
-pub const MAX_REPLY_FRAME: usize = 12 * 1024 * 1024;
+pub const MAX_REPLY_FRAME: usize = 52 * 1024 * 1024;
+pub const DB_DISCONNECTED_PREFIX: &str = "[DB_DISCONNECTED] ";
 
 pub const OP_CONNECT: u8 = 1;
 pub const OP_COLUMNS: u8 = 3;
@@ -31,10 +32,27 @@ pub const OP_PLAN_DELETE: u8 = 14;
 pub const OP_APPLY_DELETE: u8 = 15;
 pub const OP_OBJECT_PAGE: u8 = 16;
 pub const OP_DATABASE_PAGE: u8 = 17;
+pub const OP_CANCEL_REQUEST: u8 = 22;
 pub const OP_PLAN_BATCH_EDIT: u8 = 23;
 pub const OP_APPLY_BATCH_EDIT: u8 = 24;
 pub const OP_PLAN_BATCH_INSERT: u8 = 25;
 pub const OP_APPLY_BATCH_INSERT: u8 = 26;
+pub const OP_QUERY_EX: u8 = 27;
+pub const OP_TX_CONTROL: u8 = 28;
+pub const OP_EXPORT_DATA: u8 = 29;
+pub const OP_RUN_SQL_FILE: u8 = 30;
+pub const OP_IMPORT_DATA: u8 = 31;
+pub const OP_TABLE_STRUCTURE: u8 = 32;
+pub const OP_PROCESS_LIST: u8 = 33;
+pub const OP_KILL_PROCESS: u8 = 34;
+pub const OP_AI_SCHEMA_UNIVERSAL: u8 = 35;
+pub const OP_AI_SAMPLE_UNIVERSAL: u8 = 36;
+pub const OP_MANAGE_INDEX_OR_FK: u8 = 37;
+pub const OP_FETCH_FULL_LOB: u8 = 38;
+pub const OP_LIST_EXTENDED_OBJECTS: u8 = 39;
+pub const OP_EXPLAIN_QUERY: u8 = 40;
+pub const OP_DUMP_DATABASE: u8 = 41;
+pub const OP_DIFF_SCHEMAS: u8 = 42;
 
 pub const TLS_VERIFY: u8 = 1;
 pub const TLS_LOOPBACK_PLAIN: u8 = 2;
@@ -151,6 +169,7 @@ pub struct SqlConnectParams {
     pub tls_mode: u8,
     pub custom_ca_der: Option<Vec<u8>>,
     pub tls_server_name: String,
+    pub socks5_proxy: String,
 }
 
 #[derive(Debug)]
@@ -162,7 +181,16 @@ pub struct SqlWireError {
 }
 
 impl SqlWireError {
+    pub fn is_connection_lost(&self) -> bool {
+        self.code == 23
+    }
+
     pub fn to_user_message(&self) -> String {
+        let prefix = if self.is_connection_lost() {
+            DB_DISCONNECTED_PREFIX
+        } else {
+            ""
+        };
         let base = match self.code {
             1 => "Invalid database request",
             2 => "Database engine driver unavailable",
@@ -186,10 +214,10 @@ impl SqlWireError {
             20 => "Ambiguous row match: multiple identical rows exist without a primary key",
             21 => "Unique constraint violation (duplicate key)",
             22 => "Database session is busy",
-            23 => "Database session was closed",
+            23 => "Database connection lost",
             _ => "Database error",
         };
-        if !self.detail.is_empty() {
+        let body = if !self.detail.is_empty() {
             if !self.sql_state.is_empty() {
                 format!("{base} [{}]: {}", self.sql_state, self.detail)
             } else {
@@ -199,7 +227,8 @@ impl SqlWireError {
             format!("{base} (SQLSTATE {}, code {})", self.sql_state, self.vendor_code)
         } else {
             base.to_string()
-        }
+        };
+        format!("{prefix}{body}")
     }
 }
 
@@ -428,6 +457,11 @@ impl SqlEngineProcess {
                                     detail = dt;
                                 }
                             }
+                        } else if status == 23 && !payload.is_empty() {
+                            let mut r = WireReader::new(&payload);
+                            if let Ok(dt) = r.read_text() {
+                                detail = dt;
+                            }
                         }
                         let _ = tx.send(Err(SqlWireError {
                             code: status,
@@ -474,6 +508,25 @@ impl SqlEngineProcess {
     }
 
     pub async fn request(&self, lane_id: u32, op: u8, payload: &[u8]) -> Result<Vec<u8>, String> {
+        self.request_tracked(lane_id, op, payload, None).await
+    }
+
+    pub async fn request_tracked(
+        &self,
+        lane_id: u32,
+        op: u8,
+        payload: &[u8],
+        active_tracker: Option<&AtomicU32>,
+    ) -> Result<Vec<u8>, String> {
+        struct ActiveReqReset<'a>(&'a AtomicU32, u32);
+        impl Drop for ActiveReqReset<'_> {
+            fn drop(&mut self) {
+                let _ = self
+                    .0
+                    .compare_exchange(self.1, 0, Ordering::SeqCst, Ordering::SeqCst);
+            }
+        }
+
         let req_id = {
             let id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
             if id == 0 {
@@ -482,6 +535,11 @@ impl SqlEngineProcess {
                 id
             }
         };
+        let _reset_guard = active_tracker.map(|tracker| {
+            tracker.store(req_id, Ordering::SeqCst);
+            ActiveReqReset(tracker, req_id)
+        });
+
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(req_id, tx);
 
@@ -504,7 +562,7 @@ impl SqlEngineProcess {
         };
         if let Err(e) = write_res {
             self.pending.lock().await.remove(&req_id);
-            return Err(format!("Failed to write to SQL plugin: {e}"));
+            return Err(format!("{DB_DISCONNECTED_PREFIX}Failed to write to SQL plugin: {e}"));
         }
 
         match rx.await {
@@ -512,6 +570,33 @@ impl SqlEngineProcess {
             Ok(Err(err)) => Err(err.to_user_message()),
             Err(_) => Err("SQL plugin request cancelled".to_string()),
         }
+    }
+
+    pub async fn cancel_request(&self, lane_id: u32, target_req_id: u32) -> Result<(), String> {
+        if lane_id == 0 || target_req_id == 0 {
+            return Ok(());
+        }
+        // Matches plugins/internal/sqlplugin/broker.go:
+        // op == OpCancelRequest (22) && reqID == 0 && laneID != 0 && len(payload) == 4 (big-endian targetReq)
+        let frame_size = (HEADER_SIZE + 4) as u32;
+        let mut buf = [0u8; 4 + HEADER_SIZE + 4];
+        buf[0..4].copy_from_slice(&frame_size.to_be_bytes());
+        buf[4] = WIRE_VERSION;
+        buf[5..9].copy_from_slice(&0u32.to_be_bytes());
+        buf[9..13].copy_from_slice(&lane_id.to_be_bytes());
+        buf[13] = OP_CANCEL_REQUEST;
+        buf[14..18].copy_from_slice(&target_req_id.to_be_bytes());
+
+        let mut stdin = self.stdin.lock().await;
+        stdin
+            .write_all(&buf)
+            .await
+            .map_err(|e| format!("Failed to send SQL cancel frame: {e}"))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| format!("Failed to flush SQL cancel frame: {e}"))?;
+        Ok(())
     }
 
     pub async fn send_close_lane(&self, lane_id: u32) {
@@ -535,14 +620,23 @@ impl SqlEngineProcess {
         w.write_text(&params.user);
         w.write_text(&params.password);
         w.write_u8(params.tls_mode);
-        if params.custom_ca_der.is_some() || !params.tls_server_name.is_empty() {
+        if params.custom_ca_der.is_some()
+            || !params.tls_server_name.is_empty()
+            || !params.socks5_proxy.is_empty()
+        {
             if let Some(ref der) = params.custom_ca_der {
                 w.write_i32(der.len() as i32);
                 w.write_bytes(der);
             } else {
                 w.write_i32(0);
             }
-            if !params.tls_server_name.is_empty() {
+            if !params.socks5_proxy.is_empty() {
+                let opts = serde_json::json!({
+                    "tlsServerName": params.tls_server_name,
+                    "socks5Proxy": params.socks5_proxy,
+                });
+                w.write_text(&opts.to_string());
+            } else if !params.tls_server_name.is_empty() {
                 w.write_text(&params.tls_server_name);
             }
         }
@@ -650,9 +744,20 @@ impl SqlEngineProcess {
     }
 
     pub async fn execute_sql(&self, query_lane_id: u32, sql: &str) -> Result<DbQueryResult, String> {
+        self.execute_sql_tracked(query_lane_id, sql, None).await
+    }
+
+    pub async fn execute_sql_tracked(
+        &self,
+        query_lane_id: u32,
+        sql: &str,
+        active_tracker: Option<&AtomicU32>,
+    ) -> Result<DbQueryResult, String> {
         let mut w = WireWriter::new();
         w.write_text(sql);
-        let raw = self.request(query_lane_id, OP_EXECUTE, &w.into_bytes()).await?;
+        let raw = self
+            .request_tracked(query_lane_id, OP_EXECUTE, &w.into_bytes(), active_tracker)
+            .await?;
         let mut r = WireReader::new(&raw);
         let mut res = decode_query_result(&mut r)?;
         res.executed_sql = sql.to_string();
@@ -808,14 +913,14 @@ impl SqlEngineProcess {
             }
         }
         let payload = w.into_bytes();
-        let plan_raw = self.request(browse_lane_id, OP_PLAN_INSERT, &payload).await?;
-        let preview_sql = WireReader::new(&plan_raw).read_text()?;
         if !apply {
+            let plan_raw = self.request(browse_lane_id, OP_PLAN_INSERT, &payload).await?;
+            let preview_sql = WireReader::new(&plan_raw).read_text()?;
             return Ok((preview_sql, 0));
         }
         let apply_raw = self.request(browse_lane_id, OP_APPLY_INSERT, &payload).await?;
         let affected = WireReader::new(&apply_raw).read_i64()?;
-        Ok((preview_sql, affected))
+        Ok((String::new(), affected))
     }
 
     pub async fn mutate_batch_insert(
@@ -866,14 +971,112 @@ impl SqlEngineProcess {
             w.write_i32(idx);
         }
         let payload = w.into_bytes();
-        let plan_raw = self.request(browse_lane_id, OP_PLAN_DELETE, &payload).await?;
-        let preview_sql = WireReader::new(&plan_raw).read_text()?;
         if !apply {
+            let plan_raw = self.request(browse_lane_id, OP_PLAN_DELETE, &payload).await?;
+            let preview_sql = WireReader::new(&plan_raw).read_text()?;
             return Ok((preview_sql, 0));
         }
         let apply_raw = self.request(browse_lane_id, OP_APPLY_DELETE, &payload).await?;
         let affected = WireReader::new(&apply_raw).read_i64()?;
-        Ok((preview_sql, affected))
+        Ok((String::new(), affected))
+    }
+
+    pub async fn execute_sql_ex_tracked(
+        &self,
+        query_lane_id: u32,
+        sql: &str,
+        max_rows: u32,
+        offset: u32,
+        active_tracker: Option<&AtomicU32>,
+    ) -> Result<DbQueryResult, String> {
+        let mut w = WireWriter::new();
+        w.write_text(sql);
+        w.write_u32(max_rows);
+        w.write_u32(offset);
+        let raw = self
+            .request_tracked(query_lane_id, OP_QUERY_EX, &w.into_bytes(), active_tracker)
+            .await?;
+        let mut r = WireReader::new(&raw);
+        let mut res = decode_query_result(&mut r)?;
+        res.executed_sql = sql.to_string();
+        Ok(res)
+    }
+
+    pub async fn tx_control(
+        &self,
+        query_lane_id: u32,
+        action: &str,
+    ) -> Result<serde_json::Value, String> {
+        let mut w = WireWriter::new();
+        w.write_text(action.trim());
+        let raw = self
+            .request(query_lane_id, OP_TX_CONTROL, &w.into_bytes())
+            .await?;
+        let json_str = WireReader::new(&raw).read_text()?;
+        serde_json::from_str(&json_str).map_err(|e| format!("Invalid TxControl JSON reply: {e}"))
+    }
+
+    pub async fn request_json_op(
+        &self,
+        lane_id: u32,
+        op: u8,
+        req_json: Option<&serde_json::Value>,
+        active_tracker: Option<&AtomicU32>,
+    ) -> Result<serde_json::Value, String> {
+        let payload = if let Some(val) = req_json {
+            let json_str = serde_json::to_string(val).map_err(|e| e.to_string())?;
+            let mut w = WireWriter::new();
+            w.write_text(&json_str);
+            w.into_bytes()
+        } else {
+            Vec::new()
+        };
+        let raw = self
+            .request_tracked(lane_id, op, &payload, active_tracker)
+            .await?;
+        let json_str = WireReader::new(&raw).read_text()?;
+        serde_json::from_str(&json_str).map_err(|e| format!("Invalid SQL plugin JSON reply: {e}"))
+    }
+
+    pub async fn table_structure(
+        &self,
+        browse_lane_id: u32,
+        handle: Option<u32>,
+        schema: Option<&str>,
+        table: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let table_trimmed = table.unwrap_or("").trim();
+        let mut w = WireWriter::new();
+        if let Some(h) = handle.filter(|_| table_trimmed.is_empty()) {
+            w.write_i32(h as i32);
+        } else {
+            let req = serde_json::json!({
+                "handle": handle.map(|h| h as i32),
+                "schema": schema.unwrap_or("").trim(),
+                "table": table_trimmed,
+            });
+            w.write_text(&req.to_string());
+        }
+        let raw = self
+            .request(browse_lane_id, OP_TABLE_STRUCTURE, &w.into_bytes())
+            .await?;
+        let json_str = WireReader::new(&raw).read_text()?;
+        serde_json::from_str(&json_str)
+            .map_err(|e| format!("Invalid TableStructure JSON reply: {e}"))
+    }
+
+    pub async fn manage_index_or_fk(
+        &self,
+        browse_lane_id: u32,
+        req: &serde_json::Value,
+    ) -> Result<String, String> {
+        let json_str = serde_json::to_string(req).map_err(|e| e.to_string())?;
+        let mut w = WireWriter::new();
+        w.write_text(&json_str);
+        let raw = self
+            .request(browse_lane_id, OP_MANAGE_INDEX_OR_FK, &w.into_bytes())
+            .await?;
+        WireReader::new(&raw).read_text()
     }
 }
 

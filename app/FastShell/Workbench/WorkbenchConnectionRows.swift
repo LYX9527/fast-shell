@@ -8,17 +8,22 @@ extension WorkbenchView {
         let active = activePage == .database(profile.id)
         let opened = session?.connected == true
         let collapsed = collapsedDatabaseTrees.contains(profile.id)
+        let tier = environmentStore.effectiveTier(connectionID: profile.id, groupID: profile.groupID, groups: groups)
         return HStack(spacing: 0) {
             if opened {
                 DatabaseIconButton(collapsed ? "chevron.right" : "chevron.down", collapsed ? "展开连接" : "收起连接") {
                     if collapsedDatabaseTrees.remove(profile.id) == nil { collapsedDatabaseTrees.insert(profile.id) }
                 }
             }
-            Button { selectDatabase(profile) } label: {
-                HStack(spacing: 7) {
+            Button {
+                handleSidebarRowPrimaryAction(.database(profile)) { selectDatabase(profile) }
+            } label: {
+                HStack(spacing: 6) {
                     ServerIconBadge(preset: profile.icon)
                     Text(verbatim: profile.name).lineLimit(1)
                     Spacer(minLength: 1)
+                    connectionMetadataBadges(for: profile.id)
+                    if let tier { EnvironmentBadge(tier: tier, compact: true) }
                     if opened { Circle().fill(good).frame(width: 6, height: 6).accessibilityHidden(true) }
                 }.padding(.leading, opened ? 0 : 19).padding(.trailing, 6).frame(height: 28).contentShape(Rectangle())
             }.buttonStyle(WorkbenchButton(ink: ink))
@@ -30,7 +35,12 @@ extension WorkbenchView {
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityValue(profile.isServer ? localized("\(profile.engine.title) 服务器") : profile.engine.title)
         .workbenchContextMenu(profile.name) {
-            var items = [WorkbenchPopupItem(opened ? localized("查看连接") : localized("打开连接"), icon: "bolt.horizontal") { selectDatabase(profile) }]
+            var items = [
+                WorkbenchPopupItem(opened ? localized("查看连接") : localized("打开连接"), icon: "bolt.horizontal") { selectDatabase(profile) },
+                WorkbenchPopupItem(localized("在分屏中打开独立副会话"), icon: "rectangle.split.2x1", enabled: model.controlsEnabled) {
+                    model.openSecondaryDatabaseInSplit(profile, catalog: databases, connections: connections, in: windowID)
+                }
+            ]
             if let session, session.connected, let live = session.profile {
                 let idle = session.operation == nil && !session.hasWriteDraft
                 let sqliteLocked = live.engine == .sqlite && !session.sqliteReadWrite
@@ -75,6 +85,8 @@ extension WorkbenchView {
                     Task { await copyStoredPassword { try await databases.savedPassword(for: profile) } }
                 })
             }
+            let dbEndpoint: (host: String, port: UInt16)? = (profile.engine != .sqlite && profile.port > 0) ? (profile.host, profile.port) : nil
+            items += metadataMenuItems(for: profile.id, endpoint: dbEndpoint)
             items.append(WorkbenchPopupItem(localized("删除…"), icon: "trash", destructive: true, separator: true) { databaseRemoval = profile })
             return items
         }
@@ -86,17 +98,22 @@ extension WorkbenchView {
         let active = activePage == .vectorDB(profile.id)
         let opened = session?.connected == true
         let collapsed = collapsedVectorDBTrees.contains(profile.id)
+        let tier = environmentStore.effectiveTier(connectionID: profile.id, groupID: profile.groupID, groups: groups)
         return HStack(spacing: 0) {
             if opened {
                 DatabaseIconButton(collapsed ? "chevron.right" : "chevron.down", collapsed ? "展开连接" : "收起连接") {
                     if collapsedVectorDBTrees.remove(profile.id) == nil { collapsedVectorDBTrees.insert(profile.id) }
                 }
             }
-            Button { selectVectorDB(profile) } label: {
-                HStack(spacing: 7) {
+            Button {
+                handleSidebarRowPrimaryAction(.vectorDB(profile)) { selectVectorDB(profile) }
+            } label: {
+                HStack(spacing: 6) {
                     ServerIconBadge(preset: profile.icon)
                     Text(verbatim: profile.name).lineLimit(1)
                     Spacer(minLength: 1)
+                    connectionMetadataBadges(for: profile.id)
+                    if let tier { EnvironmentBadge(tier: tier, compact: true) }
                     if opened { Circle().fill(good).frame(width: 6, height: 6).accessibilityHidden(true) }
                 }.padding(.leading, opened ? 0 : 19).padding(.trailing, 6).frame(height: 28).contentShape(Rectangle())
             }.buttonStyle(WorkbenchButton(ink: ink))
@@ -129,6 +146,7 @@ extension WorkbenchView {
             items.append(WorkbenchPopupItem(localized("复制已保存凭据"), icon: "doc.on.doc") {
                 Task { await copyStoredPassword { try await vectorDBs.savedSecret(for: profile) } }
             })
+            items += metadataMenuItems(for: profile.id, endpoint: profile.port > 0 ? (profile.host, profile.port) : nil)
             items.append(WorkbenchPopupItem(localized("删除…"), icon: "trash", destructive: true, separator: true) { vectorDBRemoval = profile })
             return items
         }
@@ -138,10 +156,13 @@ extension WorkbenchView {
     func rdpRow(_ profile: RDPProfile) -> some View {
         let session = connections.rdp[profile.id]
         let active = activePage == .rdp(profile.id)
-        return HStack(spacing: 7) {
+        let tier = environmentStore.effectiveTier(connectionID: profile.id, groupID: profile.groupID, groups: groups)
+        return HStack(spacing: 6) {
             ServerIconBadge(preset: profile.icon)
             Text(verbatim: profile.name).lineLimit(1)
             Spacer(minLength: 1)
+            connectionMetadataBadges(for: profile.id)
+            if let tier { EnvironmentBadge(tier: tier, compact: true) }
             if let session {
                 Circle().fill(session.phase == .active ? good : accent).frame(width: 6, height: 6).accessibilityHidden(true)
             }
@@ -159,6 +180,11 @@ extension WorkbenchView {
         }
         .contentShape(Rectangle())
         .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { click in
+            if NSEvent.modifierFlags.contains(.command) {
+                toggleMultiSelect(.rdp(profile))
+                return
+            }
+            if !selectedConnectionIDs.isEmpty { selectedConnectionIDs.removeAll() }
             focusedRDPProfileID = profile.id
             if case .first = click { selectRDP(profile) }
         })
@@ -177,7 +203,7 @@ extension WorkbenchView {
              WorkbenchPopupItem(localized("编辑"), icon: "pencil") { rdpEdit = profile },
              WorkbenchPopupItem(localized("复制已保存密码"), icon: "doc.on.doc") {
                  Task { await copyStoredPassword { try await store.readRDPPassword(for: profile) } }
-             },
+             }] + metadataMenuItems(for: profile.id, endpoint: (profile.host, profile.port)) + [
              WorkbenchPopupItem(localized("删除…"), icon: "trash", destructive: true, separator: true) { rdpRemoval = profile }]
         }
         .help(connectionEndpointHelp(host: profile.host, port: profile.port))
@@ -188,11 +214,16 @@ extension WorkbenchView {
         let page = WorkbenchContent.service(profile.id)
         let opened = serviceTabs[profile.id] != nil
         let active = activePage == page
-        return Button { selectService(profile) } label: {
-            HStack(spacing: 7) {
+        let tier = environmentStore.effectiveTier(connectionID: profile.id, groupID: profile.groupID, groups: groups)
+        return Button {
+            handleSidebarRowPrimaryAction(.service(profile)) { selectService(profile) }
+        } label: {
+            HStack(spacing: 6) {
                 ServerIconBadge(preset: profile.icon)
                 Text(verbatim: profile.name).lineLimit(1)
                 Spacer(minLength: 1)
+                connectionMetadataBadges(for: profile.id)
+                if let tier { EnvironmentBadge(tier: tier, compact: true) }
                 if opened { Circle().fill(accent).frame(width: 6, height: 6).accessibilityHidden(true) }
             }.padding(.leading, 19).padding(.trailing, 6).frame(height: 28).contentShape(Rectangle())
         }
@@ -203,9 +234,14 @@ extension WorkbenchView {
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityValue("\(profile.kind.title) · \(profile.address)")
         .workbenchContextMenu(profile.name) {
-            var items = [WorkbenchPopupItem(opened ? localized("查看标签") : localized("打开标签"), icon: profile.kind.symbol, enabled: model.controlsEnabled) {
-                selectService(profile)
-            }]
+            var items = [
+                WorkbenchPopupItem(opened ? localized("查看标签") : localized("打开标签"), icon: profile.kind.symbol, enabled: model.controlsEnabled) {
+                    selectService(profile)
+                },
+                WorkbenchPopupItem(localized("在分屏中打开独立副会话"), icon: "rectangle.split.2x1", enabled: model.controlsEnabled) {
+                    model.openSecondaryServiceInSplit(profile, router: content, in: windowID)
+                }
+            ]
             if opened {
                 items.append(WorkbenchPopupItem(localized("关闭标签"), icon: "xmark") { closeContent(page) })
             }
@@ -213,6 +249,7 @@ extension WorkbenchView {
             items.append(WorkbenchPopupItem(localized("复制已保存密码"), icon: "doc.on.doc") {
                 Task { await copyStoredPassword { try await store.readServicePassword(for: profile) } }
             })
+            items += metadataMenuItems(for: profile.id, endpoint: (profile.host, profile.port))
             items.append(WorkbenchPopupItem(localized("删除…"), icon: "trash", destructive: true, separator: true) { serviceRemoval = profile })
             return items
         }
@@ -224,12 +261,17 @@ extension WorkbenchView {
         let opened = nativeDesktops[profile.id] != nil || nativeConnecting.contains(profile.id)
             || tabs.contains { $0.externalProfile?.id == profile.id && $0.phase.canStop }
         let active = activePage == .vnc(profile.id) || selected?.externalProfile?.id == profile.id && activePage == .terminal
-        return Button { selectExternal(profile) } label: {
-            HStack(spacing: 7) {
+        let tier = environmentStore.effectiveTier(connectionID: profile.id, groupID: profile.groupID, groups: groups)
+        return Button {
+            handleSidebarRowPrimaryAction(.native(profile)) { selectExternal(profile) }
+        } label: {
+            HStack(spacing: 6) {
                 Image(systemName: profile.kind.symbol).font(.system(size: 12)).foregroundStyle(accent)
                     .frame(width: 18).accessibilityHidden(true)
                 Text(verbatim: profile.name).lineLimit(1)
                 Spacer(minLength: 1)
+                connectionMetadataBadges(for: profile.id)
+                if let tier { EnvironmentBadge(tier: tier, compact: true) }
                 if opened { Circle().fill(accent).frame(width: 6, height: 6).accessibilityHidden(true) }
             }.padding(.leading, 19).padding(.trailing, 6).frame(height: 28).contentShape(Rectangle())
         }
@@ -244,6 +286,8 @@ extension WorkbenchView {
                     Task { await copyStoredPassword { try await store.externalPassword(profile) } }
                 })
             }
+            let extEp: (host: String, port: UInt16)? = (profile.kind != .serial && profile.port > 0) ? (profile.host, profile.port) : nil
+            items += metadataMenuItems(for: profile.id, endpoint: extEp)
             items.append(WorkbenchPopupItem(localized("删除…"), icon: "trash", destructive: true, separator: true) { externalRemoval = profile })
             return items
         }

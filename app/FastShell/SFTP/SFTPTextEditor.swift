@@ -1,6 +1,7 @@
 import AppKit
-import Darwin
 import Combine
+import Darwin
+import FastShellCore
 
 /// Documents belong to the original authenticated session, not to the selected tab or profile.
 @MainActor
@@ -27,6 +28,18 @@ final class SFTPTextEditor: NSObject, ObservableObject, NSWindowDelegate {
         defer { opening.remove(key) }
         guard path.utf8.first == 47, SFTPPathSafety.isSafeText(path), SFTPPathSafety.isSafeName(name) else {
             throw TransferIssue(WorkbenchLocalization.string("无法安全地打开此文件路径。"))
+        }
+        // Pre-flight remote size check via `FS_SSH_FILE_TAIL_SLICE` (`op = 24`, `"stat"`) before full download.
+        if let statBytes = try? await model.sshTool(session, operation: Int32(FS_SSH_FILE_TAIL_SLICE), path: path, other: "stat") {
+            let statText = String(decoding: statBytes, as: UTF8.self)
+            if statText.hasPrefix("fastshell-slice-v1\n") {
+                let header = statText.dropFirst("fastshell-slice-v1\n".count).split(separator: "\n", maxSplits: 1).first ?? ""
+                let cols = header.split(separator: "\t")
+                if let remoteBytes = cols.first.flatMap({ UInt64($0) }), remoteBytes > 32 * 1024 * 1024 {
+                    let formatted = ByteCountFormatter.string(fromByteCount: Int64(clamping: remoteBytes), countStyle: .file)
+                    throw TransferIssue(WorkbenchLocalization.string("远端文件大小为 \(formatted)（超过 32 MiB 在线文本编辑安全上限）。请在文件右键菜单使用「实时流式日志分析 (Tail -f)」查看大文件，或下载到本机编辑。"))
+                }
+            }
         }
         let temporary = try privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "FastShell-edit-")
         var keepTemporary = false
@@ -102,6 +115,12 @@ final class SFTPTextEditor: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var hasDraft = false
     @Published private(set) var positionLabel: LocalizedStringResource = "第 \(1) 行，第 \(1) 列"
     @Published private(set) var pageIndex = 0
+    @Published var showingFindBar = false
+    @Published var showingDiffPreview = false
+    @Published var findQuery = ""
+    @Published var replaceQuery = ""
+    @Published var findCaseSensitive = false
+    @Published private(set) var findMatchSummary = ""
 
     var pageCount: Int { document.pageCount }
     func encodingLabel(locale: Locale) -> String { document.codec.label(locale: locale) }
@@ -148,6 +167,111 @@ final class SFTPTextEditor: NSObject, ObservableObject, NSWindowDelegate {
         let modified = revision != uploadedRevision || !input.string.utf8.elementsEqual(page.text.utf8)
         window?.isDocumentEdited = modified
         if !failed { status = modified ? "有未上传的修改。" : "保存时会上传到原远端路径。" }
+        if showingFindBar && !findQuery.isEmpty { refreshFindCount() }
+    }
+
+    var currentBufferText: String { input?.string ?? page.text }
+
+    var originalPageBaselineText: String {
+        (try? document.page(pageIndex, patched: nil).text) ?? page.text
+    }
+
+    func toggleFindBar() {
+        showingFindBar.toggle()
+        if showingFindBar {
+            if let input {
+                let sel = input.selectedRange()
+                if sel.length > 0, sel.length <= 120,
+                   let sub = (input.string as NSString?)?.substring(with: sel), !sub.contains("\n") {
+                    findQuery = sub
+                }
+            }
+            refreshFindCount()
+        }
+    }
+
+    func refreshFindCount() {
+        guard !findQuery.isEmpty, let input else {
+            findMatchSummary = ""
+            return
+        }
+        let nsText = input.string as NSString
+        let options: NSString.CompareOptions = findCaseSensitive ? [] : [.caseInsensitive]
+        var count = 0
+        var searchRange = NSRange(location: 0, length: nsText.length)
+        while searchRange.length > 0 {
+            let found = nsText.range(of: findQuery, options: options, range: searchRange)
+            if found.location == NSNotFound { break }
+            count += 1
+            let nextLoc = found.location + max(1, found.length)
+            if nextLoc >= nsText.length { break }
+            searchRange = NSRange(location: nextLoc, length: nsText.length - nextLoc)
+            if count >= 9_999 { break }
+        }
+        findMatchSummary = count == 0
+            ? WorkbenchLocalization.string("0 处")
+            : (count >= 9_999 ? "9999+" : "\(count)")
+    }
+
+    func findNext(forward: Bool) {
+        guard !findQuery.isEmpty, let input else { return }
+        let nsText = input.string as NSString
+        guard nsText.length > 0 else { return }
+        var options: NSString.CompareOptions = findCaseSensitive ? [] : [.caseInsensitive]
+        let sel = input.selectedRange()
+        let found: NSRange
+        if forward {
+            let start = min(nsText.length, sel.location + sel.length)
+            let primary = nsText.range(of: findQuery, options: options, range: NSRange(location: start, length: nsText.length - start))
+            found = primary.location != NSNotFound
+                ? primary
+                : nsText.range(of: findQuery, options: options, range: NSRange(location: 0, length: nsText.length))
+        } else {
+            options.insert(.backwards)
+            let end = min(nsText.length, sel.location)
+            let primary = nsText.range(of: findQuery, options: options, range: NSRange(location: 0, length: end))
+            found = primary.location != NSNotFound
+                ? primary
+                : nsText.range(of: findQuery, options: options, range: NSRange(location: 0, length: nsText.length))
+        }
+        if found.location != NSNotFound {
+            input.setSelectedRange(found)
+            input.scrollRangeToVisible(found)
+        }
+        refreshFindCount()
+    }
+
+    func replaceCurrentMatch() {
+        guard !busy, !findQuery.isEmpty, let input else { return }
+        let nsText = input.string as NSString
+        let sel = input.selectedRange()
+        let options: NSString.CompareOptions = findCaseSensitive ? [] : [.caseInsensitive]
+        if sel.location != NSNotFound, sel.location + sel.length <= nsText.length, sel.length > 0 {
+            let selectedStr = nsText.substring(with: sel)
+            if selectedStr.compare(findQuery, options: options) == .orderedSame {
+                if input.shouldChangeText(in: sel, replacementString: replaceQuery) {
+                    input.replaceCharacters(in: sel, with: replaceQuery)
+                    input.didChangeText()
+                    let newCursor = NSRange(location: sel.location + (replaceQuery as NSString).length, length: 0)
+                    input.setSelectedRange(newCursor)
+                }
+            }
+        }
+        findNext(forward: true)
+    }
+
+    func replaceAllMatches() {
+        guard !busy, !findQuery.isEmpty, let input else { return }
+        let current = input.string
+        let options: String.CompareOptions = findCaseSensitive ? [] : [.caseInsensitive]
+        let updated = current.replacingOccurrences(of: findQuery, with: replaceQuery, options: options)
+        guard updated != current else { return }
+        let fullRange = NSRange(location: 0, length: (current as NSString).length)
+        if input.shouldChangeText(in: fullRange, replacementString: updated) {
+            input.replaceCharacters(in: fullRange, with: updated)
+            input.didChangeText()
+        }
+        refreshFindCount()
     }
 
     func totalLines(onPage: Int) -> Int {

@@ -43,15 +43,18 @@ struct VectorDBConnectionBranches: View {
         }
         .disabled(session.operation != nil)
         .accessibilityElement(children: .contain).accessibilityLabel("向量库对象树")
-        .alert("删除 Collection？", isPresented: Binding(get: { dropCandidate != nil }, set: { if !$0 { dropCandidate = nil } }),
-               presenting: dropCandidate) { target in
-            Button("删除", role: .destructive) {
+        .workbenchConfirm(
+            item: $dropCandidate,
+            title: { _ in WorkbenchLocalization.string("删除 Collection？") },
+            message: { target in
+                WorkbenchLocalization.string("将永久删除数据库「\(target.database)」中的 Collection「\(target.collection)」及其全部向量数据。")
+            },
+            confirmTitle: { _ in WorkbenchLocalization.string("删除") },
+            destructive: true,
+            onConfirm: { target in
                 session.dropCollection(target.collection, in: target.database)
             }
-            Button("取消", role: .cancel) {}
-        } message: { target in
-            Text("将永久删除数据库「\(target.database)」中的 Collection「\(target.collection)」及其全部向量数据。")
-        }
+        )
     }
 
     private func databaseRow(_ name: String) -> some View {

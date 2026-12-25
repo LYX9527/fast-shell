@@ -6,6 +6,7 @@ import type {
   ConnectionProfile,
   PaneSlot,
   SavedWorkspaceLayout,
+  WorkbenchLayoutMode,
   WorkspaceTab,
 } from "../../types";
 
@@ -20,7 +21,13 @@ export function buildRestoredWorkspaceTabs(
   const restored: WorkspaceTab[] = [];
   let seq = 0;
   for (const entry of ws.entries) {
-    const pane: PaneSlot = ws.mode === "single" ? "left" : entry.pane;
+    let pane: PaneSlot = ws.mode === "single" ? "left" : entry.pane;
+    if (
+      (ws.mode === "split" || ws.mode === "splitVertical") &&
+      (pane === "bottomLeft" || pane === "bottomRight")
+    ) {
+      pane = "right";
+    }
     const id = `tab-ws-${Date.now()}-${seq++}`;
     if (entry.kind === "localTerminal") {
       restored.push({
@@ -41,10 +48,18 @@ export function buildRestoredWorkspaceTabs(
         connected: true,
       });
     } else if (entry.kind === "api") {
-      const req = createEmptyApiRequest(entry.title || t("未命名请求"));
+      const baseReq = createEmptyApiRequest(entry.title || t("未命名请求"));
+      const req = entry.apiRequest
+        ? {
+            ...baseReq,
+            ...entry.apiRequest,
+            id: entry.apiRequest.id || baseReq.id,
+            name: entry.apiRequest.name || entry.title || t("未命名请求"),
+          }
+        : baseReq;
       restored.push({
-        id: `tab-api-${req.id}`,
-        title: req.name,
+        id: `tab-api-${req.id}-${seq}`,
+        title: req.name || entry.title || t("未命名请求"),
         kind: "api",
         pane,
         apiRequest: req,
@@ -88,12 +103,12 @@ export function buildRestoredWorkspaceTabs(
 }
 
 export function useWorkbenchSessionEvents(params: {
-  layoutMode: "single" | "split" | "grid";
+  layoutMode: WorkbenchLayoutMode;
   focusedPane: PaneSlot;
   setTabs: React.Dispatch<React.SetStateAction<WorkspaceTab[]>>;
   appendTabToPane: (
     newTab: WorkspaceTab,
-    forceMode?: "single" | "split" | "grid"
+    forceMode?: WorkbenchLayoutMode
   ) => void;
   onToast: (msg: string) => void;
 }) {

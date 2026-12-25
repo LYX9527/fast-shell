@@ -76,6 +76,8 @@ struct ExternalConnectionProfile: Identifiable, Codable, Equatable, Sendable {
     var serialSettings: SerialSettings? = nil
     // Older saved VNC profiles keep their original unencrypted transport.
     var vncRequiresTLS: Bool? = nil
+    // Optional SSH Tunnel host for VNC and Telnet connections.
+    var sshProfileID: UUID? = nil
 
     var supportsPassword: Bool { kind != .serial && (kind != .mosh || (moshAuthentication ?? .password) == .password) }
 
@@ -108,6 +110,7 @@ struct ExternalConnectionProfile: Identifiable, Codable, Equatable, Sendable {
         if kind != .mosh { value.moshJumpID = nil }
         if kind != .serial || value.serialSettings == SerialSettings() { value.serialSettings = nil }
         if kind != .vnc || value.vncRequiresTLS != true { value.vncRequiresTLS = nil }
+        if kind != .vnc && kind != .telnet { value.sshProfileID = nil }
         guard (1...128).contains(value.name.utf8.count), value.name.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw ProfileValidation(message: WorkbenchLocalization.string("请输入连接名称。"))
         }
@@ -165,6 +168,30 @@ extension ProfileStore {
         try withDatabase { db in
             try ensureExternalProfiles(on: db)
             return try externalRows(on: db).map(\.profile)
+        }
+    }
+
+    func readAllExternalProfiles(on db: OpaquePointer) throws -> [ExternalConnectionProfile] {
+        try ensureExternalProfiles(on: db)
+        return try externalRows(on: db).map(\.profile)
+    }
+
+    func insertImportedExternalProfile(_ input: ExternalConnectionProfile, on db: OpaquePointer) throws {
+        let profile = try input.validated()
+        try ensureExternalProfiles(on: db)
+        if let bootstrap = profile.moshSSHProfile { _ = try connectionPlan(for: bootstrap, on: db) }
+        var metadata = profile
+        metadata.groupID = nil
+        let encoded = String(decoding: try JSONEncoder().encode(metadata), as: UTF8.self)
+        guard encoded.utf8.count <= 4096 else { throw StoreError.invalidRecord }
+        try statement("""
+            INSERT INTO native_profiles (id, group_id, metadata, sealed)
+            VALUES (?1, (SELECT id FROM connection_groups WHERE id = ?2), ?3, NULL)
+            """, on: db) { row in
+            try bind(profile.id.uuidString, at: 1, on: row)
+            try bind(profile.groupID?.uuidString, at: 2, on: row)
+            try bind(encoded, at: 3, on: row)
+            guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
         }
     }
 
@@ -353,6 +380,8 @@ struct ExternalConnectionEditor: View {
     @State private var moshJumpID: UUID?
     @State private var serialSettings: SerialSettings
     @State private var vncRequiresTLS: Bool
+    @State private var sshProfileID: UUID?
+    @State private var environmentTier: EnvironmentTier?
     @State private var password = ""
     @State private var hasPassword = false
     @State private var removePassword = false
@@ -375,6 +404,8 @@ struct ExternalConnectionEditor: View {
         _moshJumpID = State(initialValue: original?.moshJumpID)
         _serialSettings = State(initialValue: original?.serialSettings ?? SerialSettings())
         _vncRequiresTLS = State(initialValue: original == nil || original?.vncRequiresTLS == true)
+        _sshProfileID = State(initialValue: original?.sshProfileID)
+        _environmentTier = State(initialValue: original.flatMap { EnvironmentContextStore.shared.directTier(forConnection: $0.id) })
     }
 
     private var supportsPassword: Bool { kind != .serial && (kind != .mosh || moshAuthentication == .password) }
@@ -383,6 +414,15 @@ struct ExternalConnectionEditor: View {
         var choices: [(UUID?, String)] = [(nil, local("无 · 直连"))]
         if let moshJumpID, !sshProfiles.contains(where: { $0.id == moshJumpID }) {
             choices.append((moshJumpID, local("连接引用的跳板配置不存在。")))
+        }
+        choices += sshProfiles.sorted { $0.name < $1.name }.map { (Optional($0.id), "\($0.name) · \($0.address)") }
+        return choices
+    }
+
+    private var sshTunnelChoices: [(UUID?, String)] {
+        var choices: [(UUID?, String)] = [(nil, local("不使用（直连）"))]
+        if let sshProfileID, !sshProfiles.contains(where: { $0.id == sshProfileID }) {
+            choices.append((sshProfileID, local("连接引用的跳板配置不存在。")))
         }
         choices += sshProfiles.sorted { $0.name < $1.name }.map { (Optional($0.id), "\($0.name) · \($0.address)") }
         return choices
@@ -404,6 +444,13 @@ struct ExternalConnectionEditor: View {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 GridRow { Text("名称"); WorkbenchField(label: local("名称"), text: $name, placeholder: kind.title, autofocus: true) }
                 GridRow { Text("分组"); WorkbenchDropdown(local("分组"), selection: $group, choices: ConnectionGroupTree(groups).choices) }
+                GridRow {
+                    Text("环境等级")
+                    EnvironmentTierDropdown(
+                        selection: $environmentTier,
+                        inherited: EnvironmentContextStore.shared.inheritedTier(groupID: group, groups: groups)
+                    )
+                }
                 if kind == .serial {
                     GridRow { Text("串口设备"); WorkbenchField(label: local("串口设备"), text: $device, placeholder: "/dev/cu.usbserial-…") }
                     GridRow { Text("波特率"); WorkbenchDropdown(local("波特率"), selection: $baud, choices: ExternalConnectionProfile.baudRates.map { ($0, String($0)) }) }
@@ -428,6 +475,12 @@ struct ExternalConnectionEditor: View {
                                           choices: SerialSettings.FlowControl.allCases.map { ($0, local($0.title)) })
                     }
                 } else {
+                    if kind == .vnc || kind == .telnet {
+                        GridRow {
+                            Text("SSH 隧道")
+                            WorkbenchDropdown(local("SSH 隧道"), selection: $sshProfileID, choices: sshTunnelChoices)
+                        }
+                    }
                     GridRow { Text("主机"); WorkbenchField(label: local("主机"), text: $host, placeholder: "host.example") }
                     GridRow { Text("端口"); WorkbenchField(label: local("端口"), text: $port, placeholder: String(kind.port)) }
                     if kind == .vnc {
@@ -496,14 +549,20 @@ struct ExternalConnectionEditor: View {
         var profile = ExternalConnectionProfile(id: original?.id ?? UUID(), kind: kind, name: name, host: host,
             port: UInt16(port) ?? 0, user: user, device: device, baud: baud, groupID: group,
             moshAuthentication: kind == .mosh && moshAuthentication != .password ? moshAuthentication : nil,
-            moshJumpID: kind == .mosh ? moshJumpID : nil, serialSettings: kind == .serial ? serialSettings : nil)
+            moshJumpID: kind == .mosh ? moshJumpID : nil, serialSettings: kind == .serial ? serialSettings : nil,
+            sshProfileID: (kind == .vnc || kind == .telnet) ? sshProfileID : nil)
         if kind == .vnc && vncRequiresTLS { profile.vncRequiresTLS = true }
         let change: ProfileStore.ServicePasswordChange = !supportsPassword || removePassword && password.isEmpty
             ? .remove : password.isEmpty ? .keep : .replace(password)
         saving = true; error = nil
         Task {
             defer { saving = false }
-            do { try await save(profile, original, change); password = ""; dismiss() }
+            do {
+                try await save(profile, original, change)
+                EnvironmentContextStore.shared.setConnectionTier(environmentTier, for: profile.id)
+                password = ""
+                dismiss()
+            }
             catch let failure as ProfileValidation { error = failure.message }
             catch { self.error = local("未保存连接，请检查本地连接目录和密码配置。") }
         }

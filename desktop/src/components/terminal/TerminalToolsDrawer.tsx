@@ -1,20 +1,36 @@
 import React, { useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { ChevronDown, FolderOpen, Play, Radio, Video } from "lucide-react";
+import { ChevronDown, FolderOpen, Play, Radio, Upload, Video } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
-import type { CommandSnippet, WorkspaceTab } from "../../types";
-import { WorkbenchCheckbox } from "../WorkbenchChrome";
+import type {
+  CommandSnippet,
+  ConnectionProfile,
+  WorkspaceTab,
+} from "../../types";
+import { WorkbenchCheckbox, WorkbenchSwitch } from "../WorkbenchChrome";
+import { resolveProfileEnvTier } from "../workbench/envContextHelpers";
 import { TerminalRecordingPlayerModal } from "./TerminalRecordingPlayerModal";
+import {
+  extractSnippetPlaceholders,
+  liveBroadcastStore,
+  SnippetParameterModal,
+  useLiveBroadcastState,
+} from "./TerminalSnippetParamAndUploadModals";
 
 export interface TerminalToolsDrawerProps {
   visible: boolean;
+  tabId?: string;
+  tabKind?: WorkspaceTab["kind"];
+  profiles?: ConnectionProfile[];
   snippets: CommandSnippet[];
   allRemoteTabs: WorkspaceTab[];
   isRecording: boolean;
   lastRecordingCast?: string | null;
   isLightTheme?: boolean;
   getSessionId: () => number | null;
+  onOpenStreamUpload?: () => void;
+  onSendSnippetPayload?: (payload: string) => void;
   onToggleRecording: () => Promise<void>;
   onSaveSnippets: (next: CommandSnippet[]) => void;
   onCloseTerminalTools: () => void;
@@ -23,12 +39,17 @@ export interface TerminalToolsDrawerProps {
 
 export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
   visible,
+  tabId,
+  tabKind = "ssh",
+  profiles = [],
   snippets,
   allRemoteTabs,
   isRecording,
   lastRecordingCast,
   isLightTheme = false,
   getSessionId,
+  onOpenStreamUpload,
+  onSendSnippetPayload,
   onToggleRecording,
   onSaveSnippets,
   onCloseTerminalTools,
@@ -55,9 +76,20 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
     title: string;
     content: string;
   } | null>(null);
+  const [paramPromptModal, setParamPromptModal] = useState<{
+    name: string;
+    command: string;
+    placeholders: string[];
+  } | null>(null);
+  const liveBroadcast = useLiveBroadcastState();
+  const isLiveMaster =
+    liveBroadcast.active && Boolean(tabId) && liveBroadcast.masterTabId === tabId;
 
   if (!visible) return null;
 
+  const allowBroadcast = tabKind === "ssh";
+  const effectiveToolsTab =
+    !allowBroadcast && toolsTab === "broadcast" ? "snippets" : toolsTab;
   const sessionId = getSessionId();
 
   const requestBroadcastReview = () => {
@@ -135,20 +167,22 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
           }}
         >
           <button
-            className={`fs-pill ${toolsTab === "snippets" ? "active" : ""}`}
+            className={`fs-pill ${effectiveToolsTab === "snippets" ? "active" : ""}`}
             onClick={() => setToolsTab("snippets")}
           >
             {t("term.snippets")}
           </button>
+          {allowBroadcast && (
+            <button
+              className={`fs-pill ${effectiveToolsTab === "broadcast" ? "active" : ""}`}
+              onClick={() => setToolsTab("broadcast")}
+            >
+              <Radio size={11} />
+              {t("term.broadcast")}
+            </button>
+          )}
           <button
-            className={`fs-pill ${toolsTab === "broadcast" ? "active" : ""}`}
-            onClick={() => setToolsTab("broadcast")}
-          >
-            <Radio size={11} />
-            {t("term.broadcast")}
-          </button>
-          <button
-            className={`fs-pill ${toolsTab === "recording" ? "active" : ""}`}
+            className={`fs-pill ${effectiveToolsTab === "recording" ? "active" : ""}`}
             onClick={() => setToolsTab("recording")}
           >
             <Video size={11} />
@@ -165,7 +199,7 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
         </div>
 
         {/* 1. Two-Line Snippets Panel */}
-        {toolsTab === "snippets" && (
+        {effectiveToolsTab === "snippets" && (
           <div
             style={{
               display: "grid",
@@ -247,17 +281,14 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
                 value={snipName}
                 onChange={(e) => setSnipName(e.target.value)}
               />
-              <input
-                className="fs-input fs-mono"
-                placeholder={t("输入一行命令")}
+              <textarea
+                className="fs-textarea fs-mono"
+                rows={3}
+                style={{ resize: "none", fontSize: 11.5 }}
+                placeholder={t("term.snippetMultilinePlaceholder")}
                 value={snipCmd}
                 onChange={(e) => setSnipCmd(e.target.value)}
               />
-              <div style={{ fontSize: 10, color: "var(--fs-muted)" }}>
-                {t(
-                  "片段保存在本机，不要保存密码、令牌或私钥。插入不会自动回车。"
-                )}
-              </div>
               <div
                 style={{
                   display: "flex",
@@ -312,13 +343,36 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
                 >
                   {t("common.delete")}
                 </button>
+                {onOpenStreamUpload && (
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    disabled={sessionId == null}
+                    onClick={onOpenStreamUpload}
+                  >
+                    <Upload size={11} />
+                    <span>{t("term.streamUploadBtn")}</span>
+                  </button>
+                )}
                 <div style={{ flex: 1 }} />
                 <button
                   className="fs-btn fs-btn-primary compact"
                   disabled={!snipCmd || sessionId == null}
                   onClick={() => {
                     const sid = getSessionId();
-                    if (sid != null && snipCmd) {
+                    if (sid == null || !snipCmd) return;
+                    const placeholders = extractSnippetPlaceholders(snipCmd);
+                    if (placeholders.length > 0) {
+                      setParamPromptModal({
+                        name: snipName.trim() || t("term.snippets"),
+                        command: snipCmd,
+                        placeholders,
+                      });
+                      return;
+                    }
+                    if (onSendSnippetPayload) {
+                      onSendSnippetPayload(snipCmd);
+                    } else {
                       void Backend.writeTerminal(sid, snipCmd);
                     }
                   }}
@@ -331,7 +385,7 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
         )}
 
         {/* 2. Mandatory 2-Step Broadcast Confirmation Panel */}
-        {toolsTab === "broadcast" && (
+        {allowBroadcast && effectiveToolsTab === "broadcast" && (
           <div
             style={{
               padding: "8px 10px",
@@ -444,29 +498,95 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
                     allRemoteTabs.map((rt) => {
                       const sid = rt.terminalSessionId;
                       if (!sid) return null;
+                      const prof = rt.profileId
+                        ? profiles.find((p) => p.id === rt.profileId)
+                        : undefined;
+                      const isProdTarget =
+                        resolveProfileEnvTier(prof) === "prod";
                       return (
                         <WorkbenchCheckbox
                           key={rt.id}
                           checked={broadcastTargets.includes(sid)}
-                          onChange={(nextChecked) =>
-                            setBroadcastTargets((prev) =>
-                              nextChecked
-                                ? [...prev, sid]
-                                : prev.filter((x) => x !== sid)
-                            )
+                          onChange={(nextChecked) => {
+                            const nextTargets = nextChecked
+                              ? [...broadcastTargets, sid]
+                              : broadcastTargets.filter((x) => x !== sid);
+                            setBroadcastTargets(nextTargets);
+                            if (isLiveMaster && tabId) {
+                              liveBroadcastStore.setSessionTargets(
+                                nextTargets.length > 0,
+                                tabId,
+                                nextTargets
+                              );
+                            }
+                          }}
+                          label={
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 5,
+                              }}
+                            >
+                              <span
+                                style={
+                                  isProdTarget
+                                    ? {
+                                        color: "var(--fs-error)",
+                                        fontWeight: 600,
+                                      }
+                                    : undefined
+                                }
+                              >
+                                {rt.title}
+                              </span>
+                              {isProdTarget && (
+                                <span className="fs-env-badge tier-prod">
+                                  PROD
+                                </span>
+                              )}
+                            </span>
                           }
-                          label={rt.title}
                         />
                       );
                     })
                   )}
                 </div>
 
-                {broadcastNotice && (
-                  <div style={{ fontSize: 10.5, color: "var(--fs-accent)" }}>
-                    {broadcastNotice}
-                  </div>
-                )}
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <WorkbenchSwitch
+                    checked={isLiveMaster}
+                    disabled={broadcastTargets.length === 0 || !tabId}
+                    onChange={(next) => {
+                      if (next && tabId && broadcastTargets.length > 0) {
+                        liveBroadcastStore.setSessionTargets(
+                          true,
+                          tabId,
+                          broadcastTargets
+                        );
+                      } else {
+                        liveBroadcastStore.stopAll();
+                      }
+                    }}
+                    label={
+                      <span style={{ fontSize: 11 }}>
+                        {t("term.liveKeystrokeSync")}
+                      </span>
+                    }
+                  />
+                  {broadcastNotice && (
+                    <div style={{ fontSize: 10.5, color: "var(--fs-accent)" }}>
+                      {broadcastNotice}
+                    </div>
+                  )}
+                </div>
 
                 <div style={{ display: "flex", gap: 8 }}>
                   <input
@@ -499,7 +619,7 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
         )}
 
         {/* 3. Recording & In-App Replay Player Panel */}
-        {toolsTab === "recording" && (
+        {effectiveToolsTab === "recording" && (
           <div
             style={{
               padding: "10px 14px",
@@ -575,6 +695,24 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
           castContent={replayModal.content}
           isLightTheme={isLightTheme}
           onClose={() => setReplayModal(null)}
+        />
+      )}
+
+      {paramPromptModal && (
+        <SnippetParameterModal
+          snippetName={paramPromptModal.name}
+          commandTemplate={paramPromptModal.command}
+          placeholders={paramPromptModal.placeholders}
+          onClose={() => setParamPromptModal(null)}
+          onConfirm={(resolvedCmd) => {
+            setParamPromptModal(null);
+            if (onSendSnippetPayload) {
+              onSendSnippetPayload(resolvedCmd);
+            } else {
+              const sid = getSessionId();
+              if (sid != null) void Backend.writeTerminal(sid, resolvedCmd);
+            }
+          }}
         />
       )}
     </>

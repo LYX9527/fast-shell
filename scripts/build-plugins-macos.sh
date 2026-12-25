@@ -115,6 +115,7 @@ case "$mode" in
             mkdir -p "$dest"
             build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$app_version" "$dest" "$xcode_arch"
             build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$app_version" "$dest" "$xcode_arch"
+            build_plugin_bundle "mongo" "./cmd/fastshell-plugin-mongo" "fastshell-plugin-mongo" 1 "$app_version" "$dest" "$xcode_arch"
         else
             rm -rf "$dest"
         fi
@@ -130,6 +131,7 @@ case "$mode" in
         target_arch="${3:-$xcode_arch}"
         build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$app_version" "$dest" "$target_arch"
         build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$app_version" "$dest" "$target_arch"
+        build_plugin_bundle "mongo" "./cmd/fastshell-plugin-mongo" "fastshell-plugin-mongo" 1 "$app_version" "$dest" "$target_arch"
         ;;
 
     --package-release)
@@ -148,7 +150,8 @@ case "$mode" in
             mkdir -p "$bundle_dir"
             build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$rel_version" "$bundle_dir" "$a"
             build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$rel_version" "$bundle_dir" "$a"
-            for id in sql kafka; do
+            build_plugin_bundle "mongo" "./cmd/fastshell-plugin-mongo" "fastshell-plugin-mongo" 1 "$rel_version" "$bundle_dir" "$a"
+            for id in sql kafka mongo; do
                 archive="$dist_dir/FastShell-Plugin-$id-$rel_version-macos-$a.tar.gz"
                 COPYFILE_DISABLE=1 tar -czf "$archive" -C "$bundle_dir" "$id.fsplugin"
                 printf 'Packaged %s\n' "$archive"

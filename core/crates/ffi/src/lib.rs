@@ -2,8 +2,9 @@
 #![allow(clippy::missing_safety_doc)] // Pointer and concurrency contracts live in fastshell_core.h.
 
 use fastshell_engine::{
-    Engine, ExternalTerminal, Problem, Size, SshAuth, SshEndpoint, SshKeyError, SshTool,
-    MAX_KEY_PASSPHRASE, MAX_PRIVATE_KEY, MAX_SSH_AGENT_PATH, MAX_SSH_AUTH_PAYLOAD, MAX_WRITE,
+    Engine, ExternalTerminal, Problem, Size, SshAuth, SshEndpoint, SshKeyError, SshRouteOptions,
+    SshTool, MAX_KEY_PASSPHRASE, MAX_PRIVATE_KEY, MAX_SSH_AGENT_PATH, MAX_SSH_AUTH_PAYLOAD,
+    MAX_WRITE,
 };
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
@@ -26,6 +27,7 @@ pub struct FsEngine {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct FsSize {
     rows: u16,
     cols: u16,
@@ -382,6 +384,56 @@ pub unsafe extern "C" fn fs_open_ssh_route(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn fs_open_ssh_route_ex(
+    engine: *mut FsEngine,
+    size: FsSize,
+    route: *const u8,
+    length: usize,
+    proxy_url: *const u8,
+    proxy_len: usize,
+    agent_forwarding: i32,
+    out: *mut u64,
+) -> i32 {
+    if out.is_null() {
+        return INVALID;
+    }
+    // SAFETY: caller lends the route, optional proxy URL, and output storage for this call only.
+    unsafe {
+        out.write(0);
+        if !(0..=1).contains(&agent_forwarding) {
+            return INVALID;
+        }
+        use_engine(engine, |engine| {
+            let Ok(text) = copy_utf8(route, length, 4 * 520) else {
+                return INVALID;
+            };
+            let Ok(endpoints) = parse_ssh_route(&text) else {
+                return INVALID;
+            };
+            let proxy_url = if proxy_len == 0 {
+                None
+            } else {
+                let Ok(url) = copy_utf8(proxy_url, proxy_len, 2048) else {
+                    return INVALID;
+                };
+                Some(url)
+            };
+            let options = SshRouteOptions {
+                proxy_url,
+                agent_forwarding: agent_forwarding == 1,
+            };
+            match engine.open_ssh_route_with_options(endpoints, size.into(), options) {
+                Ok(id) => {
+                    out.write(id);
+                    OK
+                }
+                Err(problem) => code(problem),
+            }
+        })
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn fs_open_docker(
     engine: *mut FsEngine, parent: u64, size: FsSize, interactive: i32,
     container: *const u8, container_len: usize, socket: *const u8, socket_len: usize,
@@ -408,17 +460,29 @@ pub unsafe extern "C" fn fs_ssh_tool(
     engine: *mut FsEngine, session: u64, id: i32, operation: i32,
     path: *const u8, path_len: usize, other: *const u8, other_len: usize, fd: i32,
 ) -> i32 {
-    if id <= 0 || !(0..=17).contains(&operation) || (if matches!(operation, 4 | 5 | 10 | 11) { fd < 0 } else { fd != -1 })
+    if id <= 0
+        || !(0..=28).contains(&operation)
+        || (if matches!(operation, 4 | 5 | 10 | 11) { fd < 0 } else { fd != -1 })
         || (matches!(operation, 8 | 12) && (path_len != 0 || other_len != 0))
         || (operation == 17 && path_len == 0)
-        || (operation == 9 && path_len != 0 && other_len != 0) {
+        || (operation == 22 && path_len != 0)
+    {
         return INVALID;
     }
     // SAFETY: buffers and (for transfers only) the open FD are borrowed until return.
     unsafe {
         use_engine(engine, |engine| {
-            let Ok(path) = copy_utf8(path, path_len, 4096) else { return INVALID; };
-            let Ok(other) = copy_utf8(other, other_len, 4096) else { return INVALID; };
+            let path_limit = if operation == 19 { 16 * 1024 } else { 4096 };
+            let other_limit = match operation {
+                19 => 16 * 1024,
+                26 => 24 * 1024,
+                _ => 4096,
+            };
+            let Ok(path) = copy_utf8(path, path_len, path_limit) else { return INVALID; };
+            let Ok(other) = copy_utf8(other, other_len, other_limit) else { return INVALID; };
+            if operation == 9 && !path.is_empty() && !other.is_empty() && other != "perm-v1" {
+                return INVALID;
+            }
             if operation == 17 && !matches!(other.as_str(), "" | "user-approved") { return INVALID; }
             let file = if fd >= 0 {
                 #[cfg(unix)]
@@ -778,5 +842,57 @@ mod tests {
         assert_eq!(submit(b"user-approved"), code(missing_session));
         assert_eq!(submit(b"120"), INVALID);
         assert_eq!(submit(b"user-approved "), INVALID);
+    }
+
+    #[test]
+    fn route_ex_and_new_ops_validate_ffi_boundaries() {
+        let mut engine = Engine::default();
+        let handle = ptr::from_mut(&mut engine).cast::<FsEngine>();
+        let size = FsSize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let route = b"127.0.0.1\t22\troot\tagent";
+        let bad_proxy = b"ftp://127.0.0.1:21";
+        let mut out = 0u64;
+        // Invalid agent_forwarding flag (2) rejected at FFI boundary
+        assert_eq!(
+            unsafe {
+                fs_open_ssh_route_ex(
+                    handle,
+                    size,
+                    route.as_ptr(),
+                    route.len(),
+                    ptr::null(),
+                    0,
+                    2,
+                    &raw mut out,
+                )
+            },
+            INVALID
+        );
+        // Invalid proxy URL scheme rejected
+        let expected_bad_proxy = if cfg!(feature = "ssh") {
+            INVALID
+        } else {
+            code(Problem::Unavailable)
+        };
+        assert_eq!(
+            unsafe {
+                fs_open_ssh_route_ex(
+                    handle,
+                    size,
+                    route.as_ptr(),
+                    route.len(),
+                    bad_proxy.as_ptr(),
+                    bad_proxy.len(),
+                    0,
+                    &raw mut out,
+                )
+            },
+            expected_bad_proxy
+        );
     }
 }

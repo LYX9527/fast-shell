@@ -1,5 +1,5 @@
 import React from "react";
-import { AlertCircle, AlertTriangle } from "lucide-react";
+import { AlertCircle, AlertTriangle, Plus, Trash2 } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile } from "../../types";
 import {
@@ -458,6 +458,95 @@ export const KafkaWriteSheetModal: React.FC<KafkaWriteSheetModalProps> = ({
                   {t(
                     "null 不等于零字节。向压缩主题发布带键的 null 值可能写入墓碑消息。"
                   )}
+                </div>
+
+                {/* Custom Headers Editor */}
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 5,
+                    paddingTop: 4,
+                    borderTop: "1px solid var(--fs-track)",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                    }}
+                  >
+                    <strong>{t("kafka.customHeaders")}</strong>
+                    <button
+                      type="button"
+                      className="fs-btn compact"
+                      onClick={() =>
+                        setWriteDraft({
+                          ...writeDraft,
+                          headers: [
+                            ...(writeDraft.headers || []),
+                            { key: "", value: "", encoding: "utf8" },
+                          ],
+                        })
+                      }
+                    >
+                      <Plus size={10} />
+                      <span>{t("kafka.addHeader")}</span>
+                    </button>
+                  </div>
+                  {(writeDraft.headers || []).map((hdr, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "145px 1fr 26px",
+                        gap: 6,
+                        alignItems: "center",
+                      }}
+                    >
+                      <input
+                        className="fs-input fs-mono"
+                        placeholder="Header Key"
+                        value={hdr.key}
+                        onChange={(e) =>
+                          setWriteDraft({
+                            ...writeDraft,
+                            headers: (writeDraft.headers || []).map((x, i) =>
+                              i === idx ? { ...x, key: e.target.value } : x
+                            ),
+                          })
+                        }
+                      />
+                      <input
+                        className="fs-input fs-mono"
+                        placeholder="UTF-8 Value"
+                        value={hdr.value}
+                        onChange={(e) =>
+                          setWriteDraft({
+                            ...writeDraft,
+                            headers: (writeDraft.headers || []).map((x, i) =>
+                              i === idx ? { ...x, value: e.target.value } : x
+                            ),
+                          })
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="fs-btn-icon sm"
+                        onClick={() =>
+                          setWriteDraft({
+                            ...writeDraft,
+                            headers: (writeDraft.headers || []).filter(
+                              (_, i) => i !== idx
+                            ),
+                          })
+                        }
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

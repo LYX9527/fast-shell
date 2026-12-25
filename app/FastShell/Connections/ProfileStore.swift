@@ -269,9 +269,28 @@ actor ProfileStore {
         try withDatabase { try readForwardPresets(for: profile, on: $0) }
     }
 
+    private func ensureForwardPresetAutoStartColumn(on database: OpaquePointer) throws {
+        let hasAutoStart = try statement("PRAGMA table_info(forward_presets)", on: database) { row in
+            while true {
+                switch sqlite3_step(row) {
+                case SQLITE_DONE: return false
+                case SQLITE_ROW:
+                    if let name = sqlite3_column_text(row, 1), String(cString: name) == "auto_start" { return true }
+                default: throw StoreError.database
+                }
+            }
+        }
+        if !hasAutoStart {
+            try statement("ALTER TABLE forward_presets ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 0", on: database) { row in
+                guard sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
+            }
+        }
+    }
+
     func readForwardPresets(for profile: UUID, on database: OpaquePointer) throws -> [ForwardPreset] {
-        try statement("""
-            SELECT id, name, ipv6, local_port, host, remote_port FROM forward_presets
+        try ensureForwardPresetAutoStartColumn(on: database)
+        return try statement("""
+            SELECT id, name, ipv6, local_port, host, remote_port, auto_start FROM forward_presets
             WHERE profile_id = ?1 ORDER BY name COLLATE NOCASE, id
             """, on: database) { row in
                 try bind(profile.uuidString, at: 1, on: row)
@@ -281,12 +300,14 @@ actor ProfileStore {
                 case SQLITE_DONE: return presets
                 case SQLITE_ROW:
                     let ipv6 = sqlite3_column_int64(row, 2)
+                    let autoStart = sqlite3_column_int64(row, 6)
                     guard let id = UUID(uuidString: try text(0, on: row)), (0...1).contains(ipv6),
                           let localPort = UInt16(exactly: sqlite3_column_int64(row, 3)),
                           let remotePort = UInt16(exactly: sqlite3_column_int64(row, 5)),
                           remotePort > 0 else { throw StoreError.invalidRecord }
                     presets.append(try ForwardPreset(id: id, name: text(1, on: row), ipv6: ipv6 == 1,
-                                                     localPort: localPort, host: text(4, on: row), remotePort: remotePort))
+                                                     localPort: localPort, host: text(4, on: row),
+                                                     remotePort: remotePort, autoStart: autoStart != 0))
                 default: throw StoreError.database
                 }
             }
@@ -319,11 +340,13 @@ actor ProfileStore {
     }
 
     func writeForwardPreset(_ preset: ForwardPreset, for profile: UUID, on database: OpaquePointer) throws {
+        try ensureForwardPresetAutoStartColumn(on: database)
         try statement("""
-            INSERT INTO forward_presets (profile_id, id, name, ipv6, local_port, host, remote_port)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO forward_presets (profile_id, id, name, ipv6, local_port, host, remote_port, auto_start)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ON CONFLICT(profile_id, id) DO UPDATE SET name=excluded.name, ipv6=excluded.ipv6,
-              local_port=excluded.local_port, host=excluded.host, remote_port=excluded.remote_port
+              local_port=excluded.local_port, host=excluded.host, remote_port=excluded.remote_port,
+              auto_start=excluded.auto_start
             """, on: database) { row in
             try bind(profile.uuidString, at: 1, on: row)
             try bind(preset.id.uuidString, at: 2, on: row)
@@ -332,6 +355,7 @@ actor ProfileStore {
             guard sqlite3_bind_int(row, 4, preset.ipv6 ? 1 : 0) == SQLITE_OK,
                   sqlite3_bind_int(row, 5, Int32(preset.localPort)) == SQLITE_OK,
                   sqlite3_bind_int(row, 7, Int32(preset.remotePort)) == SQLITE_OK,
+                  sqlite3_bind_int(row, 8, preset.autoStart ? 1 : 0) == SQLITE_OK,
                   sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
         }
     }

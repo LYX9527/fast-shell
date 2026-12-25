@@ -466,6 +466,143 @@ pub fn audit_search_records(
     Ok(out)
 }
 
+pub fn audit_clear_records() -> Result<(), String> {
+    let dir = audit_dir();
+    if dir.exists() {
+        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+            if entry.path().is_file() {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Concealed Clipboard Copy (Prevents Windows `Win+V` & Cloud Clipboard Capture)
+// ============================================================================
+
+#[cfg(windows)]
+pub fn copy_concealed_secret_win32(text: &str) -> Result<(), String> {
+    use core::ffi::c_void;
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+
+    #[link(name = "User32")]
+    extern "system" {
+        fn OpenClipboard(h_wnd_new_owner: *mut c_void) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+        fn RegisterClipboardFormatW(lpsz_format: *const u16) -> u32;
+    }
+
+    #[link(name = "Kernel32")]
+    extern "system" {
+        fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut c_void;
+        fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(h_mem: *mut c_void) -> i32;
+        fn GlobalFree(h_mem: *mut c_void) -> *mut c_void;
+        fn GetLastError() -> u32;
+    }
+
+    struct ClipboardGuard;
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+
+    unsafe fn set_clipboard_raw(format: u32, bytes: &[u8]) -> Result<(), String> {
+        let alloc_len = bytes.len().max(1);
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, alloc_len);
+        if hmem.is_null() {
+            return Err(format!("GlobalAlloc failed ({})", GetLastError()));
+        }
+        let dst = GlobalLock(hmem);
+        if dst.is_null() {
+            let err = GetLastError();
+            let _ = GlobalFree(hmem);
+            return Err(format!("GlobalLock failed ({err})"));
+        }
+        if !bytes.is_empty() {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), dst.cast::<u8>(), bytes.len());
+        }
+        let _ = GlobalUnlock(hmem);
+
+        let placed = SetClipboardData(format, hmem);
+        if placed.is_null() {
+            let err = GetLastError();
+            let _ = GlobalFree(hmem);
+            return Err(format!("SetClipboardData({format}) failed ({err})"));
+        }
+        // Ownership of `hmem` now belongs to the OS clipboard; do NOT call GlobalFree.
+        Ok(())
+    }
+
+    fn wide_nul(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let mut opened = false;
+    for attempt in 0..5 {
+        if unsafe { OpenClipboard(ptr::null_mut()) } != 0 {
+            opened = true;
+            break;
+        }
+        if attempt < 4 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    if !opened {
+        let code = unsafe { GetLastError() };
+        return Err(format!("OpenClipboard failed ({code})"));
+    }
+    let _guard = ClipboardGuard;
+
+    if unsafe { EmptyClipboard() } == 0 {
+        let code = unsafe { GetLastError() };
+        return Err(format!("EmptyClipboard failed ({code})"));
+    }
+
+    let wide_text = wide_nul(text);
+    let text_bytes = unsafe {
+        std::slice::from_raw_parts(wide_text.as_ptr().cast::<u8>(), wide_text.len() * 2)
+    };
+    unsafe { set_clipboard_raw(CF_UNICODETEXT, text_bytes)? };
+
+    let fmt_exclude_monitor =
+        wide_nul("ExcludeClipboardContentFromMonitorProcessing");
+    let fmt_history = wide_nul("CanIncludeInClipboardHistory");
+    let fmt_cloud = wide_nul("CanUploadToCloudClipboard");
+
+    let dword_zero = 0u32.to_le_bytes();
+    let dword_one = 1u32.to_le_bytes();
+
+    unsafe {
+        let id_exclude = RegisterClipboardFormatW(fmt_exclude_monitor.as_ptr());
+        if id_exclude != 0 {
+            let _ = set_clipboard_raw(id_exclude, &dword_one);
+        }
+        let id_history = RegisterClipboardFormatW(fmt_history.as_ptr());
+        if id_history != 0 {
+            let _ = set_clipboard_raw(id_history, &dword_zero);
+        }
+        let id_cloud = RegisterClipboardFormatW(fmt_cloud.as_ptr());
+        if id_cloud != 0 {
+            let _ = set_clipboard_raw(id_cloud, &dword_zero);
+        }
+    }
+
+    Ok(())
+}
+
 // ============================================================================
 // Software Update Check via GitHub Releases API
 // ============================================================================

@@ -4,59 +4,78 @@ import (
 	"bytes"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
 
 const (
-	Version        = 3
-	HeaderSize     = 10
-	RequestMax     = 256 * 1024
-	ReplyMax       = 1024 * 1024
-	CellMax        = 4 * 1024 * 1024
-	BrowseCellMax  = 64 * 1024
-	GridReplyMax   = 8 * 1024 * 1024
-	EditRequestMax = CellMax + HeaderSize + 17
-	RowMax         = 500
-	ObjectMax      = 1000
-	ColMax         = 128
-	TextMax        = 512
-	DDLMax         = 64 * 1024
-	ValueMax       = 4096
-	CommentMax     = 512
-	ListMax        = 16_000
-	ListBytesMax   = 8 * 1024 * 1024
-	SnapshotTTL    = 10 * time.Minute
+	Version            = 3
+	HeaderSize         = 10
+	RequestMax         = 256 * 1024
+	ReplyMax           = 1024 * 1024
+	CellMax            = 32 * 1024 * 1024
+	BrowseCellMax      = 1024 * 1024
+	BrowsePreviewChars = 16 * 1024
+	GridReplyMax       = 48 * 1024 * 1024
+	EditRequestMax     = CellMax + HeaderSize + 64
+	RowMax             = 500
+	ObjectMax          = 1000
+	ColMax             = 128
+	TextMax            = 512
+	DDLMax             = 64 * 1024
+	ValueMax           = 4096
+	CommentMax         = 512
+	ListMax            = 16_000
+	ListBytesMax       = 8 * 1024 * 1024
+	SnapshotTTL        = 10 * time.Minute
 )
 
 const (
-	OpConnect         = 1
-	OpObjects         = 2
-	OpColumns         = 3
-	OpPreview         = 4
-	OpExecute         = 5
-	OpClose           = 6
-	OpDatabases       = 7
-	OpDDL             = 8
-	OpTableData       = 9
-	OpPlanEdit        = 10
-	OpApplyEdit       = 11
-	OpPlanInsert      = 12
-	OpApplyInsert     = 13
-	OpPlanDelete      = 14
-	OpApplyDelete     = 15
-	OpObjectPage      = 16
-	OpDatabasePage    = 17
-	OpMySQLAISchema   = 18
-	OpMySQLAIDiscover = 19
-	OpMySQLAISample     = 21
-	OpCancelRequest     = 22
-	OpPlanBatchEdit     = 23
-	OpApplyBatchEdit    = 24
-	OpPlanBatchInsert   = 25
-	OpApplyBatchInsert  = 26
+	OpConnect             = 1
+	OpObjects             = 2
+	OpColumns             = 3
+	OpPreview             = 4
+	OpExecute             = 5
+	OpClose               = 6
+	OpDatabases           = 7
+	OpDDL                 = 8
+	OpTableData           = 9
+	OpPlanEdit            = 10
+	OpApplyEdit           = 11
+	OpPlanInsert          = 12
+	OpApplyInsert         = 13
+	OpPlanDelete          = 14
+	OpApplyDelete         = 15
+	OpObjectPage          = 16
+	OpDatabasePage        = 17
+	OpMySQLAISchema       = 18
+	OpMySQLAIDiscover     = 19
+	OpMySQLAISample       = 21
+	OpCancelRequest       = 22
+	OpPlanBatchEdit       = 23
+	OpApplyBatchEdit      = 24
+	OpPlanBatchInsert     = 25
+	OpApplyBatchInsert    = 26
+	OpQueryEx             = 27
+	OpTxControl           = 28
+	OpExportData          = 29
+	OpRunSQLFile          = 30
+	OpImportData          = 31
+	OpTableStructure      = 32
+	OpProcessList         = 33
+	OpKillProcess         = 34
+	OpAISchemaUniversal   = 35
+	OpAISampleUniversal   = 36
+	OpManageIndexOrFK     = 37
+	OpFetchFullLob        = 38
+	OpListExtendedObjects = 39
+	OpExplainQuery        = 40
+	OpDumpDatabase        = 41
+	OpDiffSchemas         = 42
 )
 
 const (
@@ -116,12 +135,20 @@ func RejectSQL(code uint8, state string, vendor int32, detail string) error {
 }
 
 func IsGridReply(op uint8) bool {
-	return op == OpTableData || op == OpExecute || op == OpPreview
+	switch op {
+	case OpTableData, OpExecute, OpPreview, OpQueryEx, OpTableStructure, OpProcessList, OpAISchemaUniversal, OpAISampleUniversal, OpRunSQLFile,
+		OpFetchFullLob, OpListExtendedObjects, OpExplainQuery, OpDumpDatabase, OpDiffSchemas:
+		return true
+	default:
+		return false
+	}
 }
 
 func IsLargeMutationRequest(op uint8) bool {
 	switch op {
-	case OpPlanEdit, OpApplyEdit, OpPlanBatchEdit, OpApplyBatchEdit, OpPlanBatchInsert, OpApplyBatchInsert:
+	case OpPlanEdit, OpApplyEdit, OpPlanInsert, OpApplyInsert, OpPlanBatchEdit, OpApplyBatchEdit, OpPlanBatchInsert, OpApplyBatchInsert,
+		OpQueryEx, OpExportData, OpRunSQLFile, OpImportData, OpManageIndexOrFK,
+		OpFetchFullLob, OpListExtendedObjects, OpExplainQuery, OpDumpDatabase, OpDiffSchemas:
 		return true
 	default:
 		return false
@@ -326,6 +353,58 @@ func EncodedSize(s string) int {
 	return 4 + len(s)
 }
 
+// ReadTextOrRawPayload reads either a length-prefixed WireWriter.WriteText string (when the 4-byte
+// big-endian length prefix matches the exact remaining payload length) or raw UTF-8 payload bytes.
+func ReadTextOrRawPayload(r *WireReader, limit int) (string, error) {
+	rem := r.Remaining()
+	if rem == 0 {
+		return "", nil
+	}
+	rawAll := r.buf[r.pos:]
+	if rem >= 4 {
+		prefixLen := int(int32(binary.BigEndian.Uint32(rawAll[:4])))
+		if prefixLen >= 0 && 4+prefixLen == rem {
+			return r.ReadText(limit, false)
+		}
+	}
+	if rem > limit || !utf8.Valid(rawAll) || bytes.IndexByte(rawAll, 0) >= 0 {
+		return "", Reject(ErrInvalid)
+	}
+	r.pos = len(r.buf)
+	return string(rawAll), nil
+}
+
+// ReadJSONPayload decodes a JSON request sent either via WireWriter.WriteText(json) or as raw UTF-8 JSON bytes.
+func ReadJSONPayload(r *WireReader, limit int, dst any) error {
+	text, err := ReadTextOrRawPayload(r, limit)
+	if err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return Reject(ErrInvalid)
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return Reject(ErrInvalid)
+	}
+	return nil
+}
+
+// WriteJSONText serializes val as compact UTF-8 JSON and writes it via WireWriter.WriteText (i32 length + UTF-8 bytes).
+func WriteJSONText(w *WireWriter, val any) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(val); err != nil {
+		return Reject(ErrInvalid)
+	}
+	out := strings.TrimRight(buf.String(), "\n")
+	w.WriteText(out)
+	return nil
+}
+
 func ReadFrame(r io.Reader, maxPayload int) (reqID uint32, laneID uint32, op uint8, payload []byte, err error) {
 	var lenBuf [4]byte
 	if _, err = io.ReadFull(r, lenBuf[:]); err != nil {
@@ -358,51 +437,106 @@ func ReadFrame(r io.Reader, maxPayload int) (reqID uint32, laneID uint32, op uin
 // ParseCustomCAAndSNI parses optional custom CA DER bytes and optional TLS ServerName override
 // (used when connecting through an SSH local port forward bound to 127.0.0.1).
 func ParseCustomCAAndSNI(r *WireReader, tlsMode uint8) (*x509.Certificate, string, error) {
+	cert, sni, _, err := ParseCustomCAAndOptions(r, tlsMode)
+	return cert, sni, err
+}
+
+// ParseCustomCAAndOptions parses optional custom CA DER bytes, optional TLS ServerName override,
+// and optional SOCKS5 proxy address (either as a trailing text field or JSON options object).
+func ParseCustomCAAndOptions(r *WireReader, tlsMode uint8) (*x509.Certificate, string, string, error) {
 	if r.Remaining() == 0 {
-		return nil, "", nil
+		return nil, "", "", nil
 	}
 	caLen, err := r.ReadI32()
 	if err != nil {
-		return nil, "", Reject(ErrCustomCA)
+		return nil, "", "", Reject(ErrCustomCA)
 	}
 	var cert *x509.Certificate
 	if caLen > 0 {
 		if tlsMode != TLSVerify || caLen > CAMaxBytes || int(caLen) > r.Remaining() {
-			return nil, "", Reject(ErrCustomCA)
+			return nil, "", "", Reject(ErrCustomCA)
 		}
 		der, err := r.ReadBytes(int(caLen))
 		if err != nil || !hasDefiniteDERLengths(der) {
-			return nil, "", Reject(ErrCustomCA)
+			return nil, "", "", Reject(ErrCustomCA)
 		}
 		parsed, err := x509.ParseCertificate(der)
 		if err != nil || !bytes.Equal(parsed.Raw, der) {
-			return nil, "", Reject(ErrCustomCA)
+			return nil, "", "", Reject(ErrCustomCA)
 		}
 		if !parsed.BasicConstraintsValid || !parsed.IsCA {
-			return nil, "", Reject(ErrCustomCA)
+			return nil, "", "", Reject(ErrCustomCA)
 		}
 		if parsed.KeyUsage != 0 && (parsed.KeyUsage&x509.KeyUsageCertSign) == 0 {
-			return nil, "", Reject(ErrCustomCA)
+			return nil, "", "", Reject(ErrCustomCA)
 		}
 		now := time.Now()
 		if now.Before(parsed.NotBefore) || now.After(parsed.NotAfter) {
-			return nil, "", Reject(ErrCustomCA)
+			return nil, "", "", Reject(ErrCustomCA)
 		}
 		cert = parsed
 	} else if caLen < 0 {
-		return nil, "", Reject(ErrCustomCA)
+		return nil, "", "", Reject(ErrCustomCA)
 	}
-	var sni string
+	var sni, socks5Proxy string
 	if r.Remaining() > 0 {
-		sni, err = r.ReadText(1024, false)
+		firstOpt, err := r.ReadText(2048, false)
 		if err != nil {
-			return nil, "", Reject(ErrInvalid)
+			return nil, "", "", Reject(ErrInvalid)
+		}
+		trimmed := strings.TrimSpace(firstOpt)
+		if strings.HasPrefix(trimmed, "{") {
+			var opts struct {
+				TLSServerName string `json:"tlsServerName"`
+				SNI           string `json:"sni"`
+				Socks5Proxy   string `json:"socks5Proxy"`
+			}
+			if err := json.Unmarshal([]byte(trimmed), &opts); err != nil {
+				return nil, "", "", Reject(ErrInvalid)
+			}
+			sni = strings.TrimSpace(opts.TLSServerName)
+			if sni == "" {
+				sni = strings.TrimSpace(opts.SNI)
+			}
+			socks5Proxy = strings.TrimSpace(opts.Socks5Proxy)
+		} else {
+			if len(firstOpt) > 1024 {
+				return nil, "", "", Reject(ErrInvalid)
+			}
+			sni = firstOpt
+		}
+	}
+	if r.Remaining() > 0 {
+		secondOpt, err := r.ReadText(2048, false)
+		if err != nil {
+			return nil, "", "", Reject(ErrInvalid)
+		}
+		trimmed := strings.TrimSpace(secondOpt)
+		if strings.HasPrefix(trimmed, "{") {
+			var opts struct {
+				TLSServerName string `json:"tlsServerName"`
+				Socks5Proxy   string `json:"socks5Proxy"`
+			}
+			if err := json.Unmarshal([]byte(trimmed), &opts); err != nil {
+				return nil, "", "", Reject(ErrInvalid)
+			}
+			if opts.TLSServerName != "" && sni == "" {
+				sni = strings.TrimSpace(opts.TLSServerName)
+			}
+			if opts.Socks5Proxy != "" {
+				socks5Proxy = strings.TrimSpace(opts.Socks5Proxy)
+			}
+		} else {
+			if len(secondOpt) > 1024 {
+				return nil, "", "", Reject(ErrInvalid)
+			}
+			socks5Proxy = strings.TrimSpace(secondOpt)
 		}
 	}
 	if err := r.RequireEnd(); err != nil {
-		return nil, "", Reject(ErrCustomCA)
+		return nil, "", "", Reject(ErrCustomCA)
 	}
-	return cert, sni, nil
+	return cert, sni, socks5Proxy, nil
 }
 
 func hasDefiniteDERLengths(encoded []byte) bool {

@@ -177,10 +177,7 @@ struct SoftwareUpdateView: View {
 
     private var automaticChecks: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle(isOn: $updater.automaticChecks) {
-                Text("自动检查更新").fontWeight(.semibold)
-            }
-            .toggleStyle(.switch).controlSize(.small)
+            WorkbenchSwitch("自动检查更新", isOn: $updater.automaticChecks, compact: true)
             Text("发现新版本时仅提醒，不会自动下载或安装。")
                 .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
         }

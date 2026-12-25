@@ -112,9 +112,11 @@ func (s *TableShape) Projection(idx int) string {
 	return col
 }
 
-// BrowseProjection bounds large LOB, JSON, and Spatial columns on the database server during 50-row grid browsing
-// so multi-megabyte cells (such as GIS polygons, GeoJSON, LONGTEXT, or LONGBLOB) never stall LAN transfers.
-// Values <= BrowseCellMax (64 KiB) are returned 100% verbatim; larger values trigger OversizedCell in ReadRows.
+const browseTruncSentinel = "\x1eFS_TRUNC\x1f"
+
+// BrowseProjection returns values <= BrowseCellMax (1 MiB) 100% verbatim during paginated grid browsing,
+// and for multi-megabyte LOB / JSON / Spatial cells (> 1 MiB) projects a real UTF-8 text prefix tagged with
+// browseTruncSentinel so the grid always displays actual content while marking the cell non-overwritable.
 func (s *TableShape) BrowseProjection(idx int) string {
 	col := s.ColumnIdent(idx)
 	c := s.Columns[idx]
@@ -126,34 +128,32 @@ func (s *TableShape) BrowseProjection(idx int) string {
 		}
 		switch raw {
 		case "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection", "geomcollection":
-			// 8 KiB of binary WKB (~510 2D vertices) expands via ST_AsText to ~22-28 KiB of WKT (< 64 KiB);
-			// larger multi-thousand-vertex polygons short-circuit before burning server CPU on WKT formatting.
-			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN OCTET_LENGTH(" + col + ") > 8192 THEN REPEAT('X', 65537) ELSE ST_AsText(" + col + ") END AS " + col
+			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN OCTET_LENGTH(" + col + ") > 262144 THEN CONCAT(CHAR(30), 'FS_TRUNC', CHAR(31), LEFT(ST_AsText(" + col + "), 16384)) ELSE ST_AsText(" + col + ") END AS " + col
 		case "blob", "mediumblob", "longblob":
-			return "SUBSTRING(" + col + ", 1, 32769) AS " + col
+			return "SUBSTRING(" + col + ", 1, 65537) AS " + col
 		case "json":
-			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN OCTET_LENGTH(" + col + ") > 65536 THEN REPEAT('X', 65537) ELSE CAST(" + col + " AS CHAR) END AS " + col
+			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN OCTET_LENGTH(" + col + ") > 1048576 THEN CONCAT(CHAR(30), 'FS_TRUNC', CHAR(31), LEFT(CAST(" + col + " AS CHAR), 16384)) ELSE CAST(" + col + " AS CHAR) END AS " + col
 		case "text", "mediumtext", "longtext":
-			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN OCTET_LENGTH(" + col + ") > 65536 THEN REPEAT('X', 65537) ELSE " + col + " END AS " + col
+			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN OCTET_LENGTH(" + col + ") > 1048576 THEN CONCAT(CHAR(30), 'FS_TRUNC', CHAR(31), LEFT(" + col + ", 16384)) ELSE " + col + " END AS " + col
 		}
 	case s.Engine.IsPostgresFamily():
 		switch raw {
 		case "bytea":
-			return "pg_catalog.substr(" + col + ", 1, 32769) AS " + col
+			return "pg_catalog.substr(" + col + ", 1, 65537) AS " + col
 		case "text", "varchar", "bpchar":
-			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN pg_catalog.octet_length(" + col + ") > 65536 THEN pg_catalog.repeat('X', 65537) ELSE " + col + " END AS " + col
+			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN pg_catalog.octet_length(" + col + ") > 1048576 THEN pg_catalog.chr(30) || 'FS_TRUNC' || pg_catalog.chr(31) || pg_catalog.left(" + col + ", 16384) ELSE " + col + " END AS " + col
 		case "json", "jsonb":
-			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN pg_catalog.octet_length(" + col + "::pg_catalog.text) > 65536 THEN pg_catalog.repeat('X', 65537) ELSE " + col + "::pg_catalog.text END AS " + col
+			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN pg_catalog.octet_length(" + col + "::pg_catalog.text) > 1048576 THEN pg_catalog.chr(30) || 'FS_TRUNC' || pg_catalog.chr(31) || pg_catalog.left(" + col + "::pg_catalog.text, 16384) ELSE " + col + "::pg_catalog.text END AS " + col
 		case "geometry", "geography", "xml":
-			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN pg_catalog.pg_column_size(" + col + ") > 65536 THEN pg_catalog.repeat('X', 65537) ELSE " + col + "::pg_catalog.text END AS " + col
+			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN pg_catalog.pg_column_size(" + col + ") > 1048576 THEN pg_catalog.chr(30) || 'FS_TRUNC' || pg_catalog.chr(31) || pg_catalog.left(" + col + "::pg_catalog.text, 16384) ELSE " + col + "::pg_catalog.text END AS " + col
 		}
 	case s.Engine == EngineSQLServer:
 		upperDesc := strings.ToUpper(c.Descriptor)
 		switch {
 		case raw == "image" || strings.Contains(upperDesc, "VARBINARY(MAX)"):
-			return "SUBSTRING(" + col + ", 1, 32769) AS " + col
+			return "SUBSTRING(" + col + ", 1, 65537) AS " + col
 		case raw == "text" || raw == "ntext" || raw == "xml" || strings.Contains(upperDesc, "VARCHAR(MAX)"):
-			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN DATALENGTH(" + col + ") > 65536 THEN REPLICATE(CAST('X' AS VARCHAR(MAX)), 65537) ELSE " + col + " END AS " + col
+			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN DATALENGTH(" + col + ") > 1048576 THEN CHAR(30) + 'FS_TRUNC' + CHAR(31) + LEFT(CAST(" + col + " AS NVARCHAR(MAX)), 16384) ELSE " + col + " END AS " + col
 		}
 	}
 	return col
@@ -548,8 +548,15 @@ func ExtractRowKeys(engine Engine, shape *TableShape, row []Cell) ([]any, error)
 }
 
 func ReadRows(rows *sql.Rows, limit int, reserved int, cellLimit int, withComplete bool, withDeleteToken bool) (QueryResult, [][]bool, []string, error) {
+	return ReadRowsWithOffset(rows, 0, limit, reserved, cellLimit, withComplete, withDeleteToken)
+}
+
+func ReadRowsWithOffset(rows *sql.Rows, offset int, limit int, reserved int, cellLimit int, withComplete bool, withDeleteToken bool) (QueryResult, [][]bool, []string, error) {
 	if cellLimit <= 0 {
 		cellLimit = CellMax
+	}
+	if offset < 0 {
+		offset = 0
 	}
 	colTypes, err := rows.ColumnTypes()
 	if err != nil {
@@ -576,6 +583,22 @@ func ReadRows(rows *sql.Rows, limit int, reserved int, cellLimit int, withComple
 		if budget < 0 {
 			return QueryResult{}, nil, nil, Reject(ErrGridRowSize)
 		}
+	}
+
+	skipped := 0
+	for skipped < offset {
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return QueryResult{}, nil, nil, err
+			}
+			return QueryResult{
+				Columns: columns,
+				Rows:    [][]Cell{},
+				More:    false,
+				Updates: -1,
+			}, nil, nil, nil
+		}
+		skipped++
 	}
 
 	rawVals := make([]any, len(colNames))
@@ -616,6 +639,19 @@ func ReadRows(rows *sql.Rows, limit int, reserved int, cellLimit int, withComple
 			}
 			cost := 5 + len(cell.Value)
 			if budget-cost < 0 {
+				previewCap := 4096
+				if budget > 5*(count-i)+64 {
+					avail := budget - 5*(count-i)
+					if avail < previewCap {
+						previewCap = avail
+					}
+					if cell.Kind != 2 {
+						cell = Cell{Kind: 4, Value: utf8SafePrefix(cell.Value, previewCap)}
+						cost = 5 + len(cell.Value)
+					}
+				}
+			}
+			if budget-cost < 0 {
 				if len(resultRows) == 0 && budget >= 5*(count-i) {
 					// Degrade oversized cell on the first row instead of failing to open the table.
 					cell = OversizedCell
@@ -655,6 +691,54 @@ func ReadRows(rows *sql.Rows, limit int, reserved int, cellLimit int, withComple
 	}, completeCells, deleteTokens, nil
 }
 
+func utf8SafePrefix(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func convertTextWithLimit(s string, isNumericType bool, limit int) Cell {
+	if strings.HasPrefix(s, browseTruncSentinel) {
+		rest := strings.TrimPrefix(s, browseTruncSentinel)
+		previewLimit := limit
+		if previewLimit > 65536 {
+			previewLimit = 65536
+		}
+		return Cell{Kind: 4, Value: utf8SafePrefix(rest, previewLimit)}
+	}
+	if len(s) > limit {
+		previewLimit := limit
+		if previewLimit > 65536 {
+			previewLimit = 65536
+		}
+		return Cell{Kind: 4, Value: utf8SafePrefix(s, previewLimit)}
+	}
+	kind := uint8(0)
+	if isNumericType {
+		kind = 1
+	}
+	return Cell{Kind: kind, Value: s}
+}
+
+func convertBinaryWithLimit(v []byte, limit int) Cell {
+	if len(v) > limit/2 {
+		head := 2048
+		if len(v) < head {
+			head = len(v)
+		}
+		return Cell{Kind: 4, Value: "0x" + hex.EncodeToString(v[:head]) + "…"}
+	}
+	return Cell{Kind: 3, Value: hex.EncodeToString(v)}
+}
+
 func convertScannedCell(val any, dbType string, limit int) (Cell, error) {
 	if val == nil {
 		return NullCell, nil
@@ -664,7 +748,7 @@ func convertScannedCell(val any, dbType string, limit int) (Cell, error) {
 		strings.Contains(upperType, "BINARY") ||
 		strings.Contains(upperType, "BYTEA") ||
 		upperType == "RAW" || upperType == "LONG RAW" || upperType == "BFILE" ||
-		upperType == "IMAGE" || upperType == "ROWVERSION" || upperType == "TIMESTAMP" && false
+		upperType == "IMAGE" || upperType == "ROWVERSION"
 
 	isNumericType := strings.Contains(upperType, "INT") ||
 		strings.Contains(upperType, "DEC") ||
@@ -681,30 +765,17 @@ func convertScannedCell(val any, dbType string, limit int) (Cell, error) {
 			return NullCell, nil
 		}
 		if isBinaryType {
-			if len(v) > limit/2 {
-				return OversizedCell, nil
-			}
-			return Cell{Kind: 3, Value: hex.EncodeToString(v)}, nil
+			return convertBinaryWithLimit(v, limit), nil
 		}
 		// Some drivers return VARCHAR/DECIMAL/JSON/UUID as []byte.
 		if !utf8.Valid(v) {
-			if len(v) > limit/2 {
-				return OversizedCell, nil
-			}
-			return Cell{Kind: 3, Value: hex.EncodeToString(v)}, nil
+			return convertBinaryWithLimit(v, limit), nil
 		}
-		if len(v) > limit {
-			return OversizedCell, nil
-		}
-		kind := uint8(0)
-		if isNumericType {
-			kind = 1
-		}
-		return Cell{Kind: kind, Value: string(v)}, nil
+		return convertTextWithLimit(string(v), isNumericType, limit), nil
 	case int64, int32, int16, int8, int, uint64, uint32, uint16, uint8, uint, float64, float32:
 		s := formatScalarString(v)
 		if len(s) > limit {
-			return OversizedCell, nil
+			return Cell{Kind: 4, Value: utf8SafePrefix(s, 65536)}, nil
 		}
 		return Cell{Kind: 1, Value: s}, nil
 	case bool:
@@ -715,40 +786,20 @@ func convertScannedCell(val any, dbType string, limit int) (Cell, error) {
 	case time.Time:
 		s := formatTimeValue(v, upperType)
 		if len(s) > limit {
-			return OversizedCell, nil
+			return Cell{Kind: 4, Value: utf8SafePrefix(s, 65536)}, nil
 		}
 		return Cell{Kind: 0, Value: s}, nil
 	case string:
 		if !utf8.ValidString(v) {
-			if len(v) > limit/2 {
-				return OversizedCell, nil
-			}
-			return Cell{Kind: 3, Value: hex.EncodeToString([]byte(v))}, nil
+			return convertBinaryWithLimit([]byte(v), limit), nil
 		}
-		if len(v) > limit {
-			return OversizedCell, nil
-		}
-		kind := uint8(0)
-		if isNumericType {
-			kind = 1
-		}
-		return Cell{Kind: kind, Value: v}, nil
+		return convertTextWithLimit(v, isNumericType, limit), nil
 	default:
 		s := formatScalarString(v)
 		if !utf8.ValidString(s) {
-			if len(s) > limit/2 {
-				return OversizedCell, nil
-			}
-			return Cell{Kind: 3, Value: hex.EncodeToString([]byte(s))}, nil
+			return convertBinaryWithLimit([]byte(s), limit), nil
 		}
-		if len(s) > limit {
-			return OversizedCell, nil
-		}
-		kind := uint8(0)
-		if isNumericType {
-			kind = 1
-		}
-		return Cell{Kind: kind, Value: s}, nil
+		return convertTextWithLimit(s, isNumericType, limit), nil
 	}
 }
 

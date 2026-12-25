@@ -1,0 +1,23 @@
+{
+  "sourceLanguage" : "zh-Hans",
+  "strings" : {
+    "NSLocalNetworkUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "FastShell needs local network access to connect to SSH hosts, databases, remote desktops, and API endpoints on your LAN."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "FastShell 需要访问局域网，以连接您配置的本地网段 SSH 主机、数据库、远程桌面与调试接口。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

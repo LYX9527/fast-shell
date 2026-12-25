@@ -24,9 +24,22 @@ struct APITextInput: View {
     }
 }
 
+@MainActor
+private final class APICodeMenuActionBox: NSObject {
+    let action: @MainActor () -> Void
+    init(_ action: @escaping @MainActor () -> Void) {
+        self.action = action
+    }
+    @objc func invoke(_ sender: NSMenuItem) {
+        action()
+    }
+}
+
 private final class APICodeTextView: NSTextView {
     var unfoldedText: String?
     var toggleFold: ((Bool?) -> Bool)?
+    var entityActions: ((String) -> [WorkbenchPopupItem])?
+    private var menuActionBoxes: [APICodeMenuActionBox] = []
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection([.command, .option, .shift, .control]) == [.command, .option],
@@ -41,6 +54,40 @@ private final class APICodeTextView: NSTextView {
             NSPasteboard.general.setString(unfoldedText, forType: .string)
         } else { super.copy(sender) }
     }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let baseMenu = super.menu(for: event)
+        menuActionBoxes.removeAll()
+        let range = selectedRange()
+        guard let entityActions, range.length > 0,
+              let storageLength = textStorage?.length,
+              NSMaxRange(range) <= storageLength else {
+            return baseMenu
+        }
+        let selectedText = (string as NSString).substring(with: range)
+        let extraItems = entityActions(selectedText)
+        guard !extraItems.isEmpty else { return baseMenu }
+
+        let menu = baseMenu ?? NSMenu()
+        if !menu.items.isEmpty {
+            menu.addItem(.separator())
+        }
+        for (idx, item) in extraItems.enumerated() {
+            if idx > 0 && item.separator {
+                menu.addItem(.separator())
+            }
+            let box = APICodeMenuActionBox(item.action)
+            menuActionBoxes.append(box)
+            let menuItem = NSMenuItem(title: item.title, action: #selector(APICodeMenuActionBox.invoke(_:)), keyEquivalent: "")
+            menuItem.target = box
+            menuItem.isEnabled = item.enabled
+            if let symbol = item.icon {
+                menuItem.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            }
+            menu.addItem(menuItem)
+        }
+        return menu
+    }
 }
 
 struct APICodeEditor: NSViewRepresentable {
@@ -50,6 +97,7 @@ struct APICodeEditor: NSViewRepresentable {
     var readOnly = false
     var folding: WorkbenchLineGutter.Folding?
     var unfoldedText: String?
+    var entityActions: ((String) -> [WorkbenchPopupItem])? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -96,6 +144,7 @@ struct APICodeEditor: NSViewRepresentable {
         let foldingChanged = coordinator.configure(folding: folding, input: input, locale: context.environment.locale)
         coordinator.syntax = syntax
         input.unfoldedText = unfoldedText
+        input.entityActions = entityActions
         input.setAccessibilityLabel(WorkbenchLocalization.string(label, locale: context.environment.locale))
         if input.string != text {
             let selection = input.selectedRange()
@@ -324,8 +373,10 @@ struct APIFieldRows: View {
     private func editRow(_ row: APIField, item: Binding<APIField>, adding: Bool) -> some View {
         columns {
             if !adding {
-                Toggle("启用\(row.key.isEmpty ? localized("字段") : row.key)", isOn: item.enabled)
-                    .labelsHidden().toggleStyle(.checkbox).controlSize(.small).tint(PanelPalette.accent)
+                WorkbenchCheckToggleButton(
+                    isOn: item.enabled,
+                    accessibilityLabel: "启用字段"
+                )
             } else { Image(systemName: "plus").foregroundStyle(PanelPalette.muted).accessibilityHidden(true) }
         } key: {
             APITableInput(label: "名称", text: item.key)

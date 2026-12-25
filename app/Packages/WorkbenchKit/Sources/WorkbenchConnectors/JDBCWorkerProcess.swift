@@ -10,7 +10,7 @@ final class JDBCWorkerProcess: @unchecked Sendable {
 
     private static let version: UInt8 = 3
     private static let headerBytes = 10
-    private static let maximumQueuedBytes = 16 * 1024 * 1024
+    private static let maximumQueuedBytes = 64 * 1024 * 1024
     private static let channelClosed = JDBCError(localizing: "数据库插件进程通道已关闭。")
     private static let workerExited = JDBCError(localizing: "数据库插件进程已退出。")
 

@@ -11,12 +11,16 @@ pub(super) const READ: u8 = 5;
 pub(super) const WRITE: u8 = 6;
 pub(super) const LSTAT: u8 = 7;
 pub(super) const FSTAT: u8 = 8;
+pub(super) const SETSTAT: u8 = 9;
 pub(super) const FSETSTAT: u8 = 10;
-const OPENDIR: u8 = 11;
-const READDIR: u8 = 12;
+pub(super) const OPENDIR: u8 = 11;
+pub(super) const READDIR: u8 = 12;
 pub(super) const REMOVE: u8 = 13;
 const MKDIR: u8 = 14;
-const REALPATH: u8 = 16;
+pub(super) const RMDIR: u8 = 15;
+pub(super) const REALPATH: u8 = 16;
+pub(super) const STAT: u8 = 17;
+pub(super) const RENAME: u8 = 18;
 pub(super) const STATUS: u8 = 101;
 pub(super) const HANDLE: u8 = 102;
 pub(super) const DATA: u8 = 103;
@@ -32,7 +36,7 @@ pub(super) const FXF_READ: u32 = 1;
 pub(super) const FXF_WRITE: u32 = 2;
 pub(super) const FXF_CREAT: u32 = 8;
 pub(super) const FXF_EXCL: u32 = 32;
-const HARDLINK: &[u8] = b"hardlink@openssh.com";
+pub(super) const HARDLINK: &[u8] = b"hardlink@openssh.com";
 pub(super) const POSIX_RENAME: &[u8] = b"posix-rename@openssh.com";
 
 const MAX_PACKET: usize = 256 * 1024;
@@ -188,6 +192,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         parse_attrs(reply.payload(ATTRS)?)
     }
 
+    pub(super) async fn stat(&mut self, path: &str) -> Result<Attrs> {
+        let reply = self.request(STAT, |p| string(p, path.as_bytes())).await?;
+        parse_attrs(reply.payload(ATTRS)?)
+    }
+
     async fn handle(&mut self, kind: u8, encode: impl FnOnce(&mut Vec<u8>)) -> Result<Vec<u8>> {
         let reply = self.request(kind, encode).await?;
         let mut reader = reply.payload(HANDLE)?;
@@ -213,6 +222,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     pub(super) async fn remove(&mut self, path: &str) -> Result<()> {
         self.status(REMOVE, |p| string(p, path.as_bytes())).await
+    }
+
+    pub(super) async fn rmdir(&mut self, path: &str) -> Result<()> {
+        self.status(RMDIR, |p| string(p, path.as_bytes())).await
+    }
+
+    pub(super) async fn standard_rename(&mut self, source: &str, dest: &str) -> Result<()> {
+        self.status(RENAME, |p| paths(p, source, dest)).await
     }
 
     pub(super) fn supports_hardlink(&self) -> bool {
@@ -244,6 +261,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     pub(super) async fn realpath(&mut self, path: &str) -> Result<Reply> {
         self.request(REALPATH, |p| string(p, path.as_bytes())).await
+    }
+
+    pub(super) async fn canonical_path(&mut self, path: &str) -> Result<String> {
+        let reply = self.realpath(path).await?;
+        let mut names = reply.payload(NAME)?;
+        if names.u32()? != 1 {
+            return Err(Error::Invalid);
+        }
+        let (canonical, _) = names.entry()?;
+        names.finish()?;
+        std::str::from_utf8(canonical)
+            .map(str::to_owned)
+            .map_err(|_| Error::Invalid)
     }
 
     pub(super) async fn opendir(&mut self, path: &str) -> Result<Vec<u8>> {
@@ -298,6 +328,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             string(p, handle);
             u32_field(p, 4);
             u32_field(p, mode);
+        })
+        .await
+    }
+
+    pub(super) async fn set_path_mode(&mut self, path: &str, mode: u32) -> Result<()> {
+        self.status(SETSTAT, |p| {
+            string(p, path.as_bytes());
+            u32_field(p, 4); // SSH_FILEXFER_ATTR_PERMISSIONS = 0x00000004
+            u32_field(p, mode & 0o7777);
         })
         .await
     }
@@ -540,7 +579,7 @@ fn parse_attrs(mut reader: Reader<'_>) -> Result<Attrs> {
     Ok(attrs)
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Attrs {
     pub(super) size: Option<u64>,
     pub(super) owner: Option<(u32, u32)>,

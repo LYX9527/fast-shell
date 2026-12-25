@@ -13,13 +13,21 @@ struct JDBCTransport {
     mutating func close() { lease = nil }
 
     mutating func exchange(_ op: UInt8, _ body: JDBCWire = JDBCWire(), seconds: Double? = nil) throws -> JDBCWire {
-        guard let lease else { throw JDBCError(localizing: "数据库连接已关闭。请重新打开。") }
+        guard let lease else {
+            throw JDBCError(localizing: "数据库连接已断开，请重新连接。", isConnectionLost: true)
+        }
         var reply: JDBCWire
         let status: UInt8
-        let nonDestructive = op == 5
-        let effectiveSeconds = seconds ?? (op == 5 ? 65 : op == 9 ? 40 : 30)
+        let nonDestructive = [5, 27, 29, 30, 31, 32, 33, 35, 36].contains(op)
+        let defaultSeconds: Double = switch op {
+        case 29, 30, 31: 1800
+        case 5, 27: 65
+        case 9: 45
+        default: 30
+        }
+        let effectiveSeconds = seconds ?? defaultSeconds
         do {
-            let limit = [4, 5, 9].contains(op) ? JDBCGridLimits.replyBytes : 1024 * 1024
+            let limit = [4, 5, 9, 27, 30, 32, 33, 35, 36].contains(op) ? JDBCGridLimits.replyBytes : 1024 * 1024
             reply = try lease.worker.exchange(session: lease.id, operation: op, payload: body.data,
                                               seconds: effectiveSeconds, replyLimit: limit,
                                               nonDestructiveCancel: nonDestructive)
@@ -30,14 +38,23 @@ struct JDBCTransport {
             throw CancellationError()
         } catch {
             close()
-            if error is CancellationError { throw JDBCError(localizing: "已取消。为避免重放请求，数据库连接已关闭。") }
+            if error is CancellationError {
+                throw JDBCError(localizing: "已取消。为避免重放请求，数据库连接已关闭。", isConnectionLost: true)
+            }
+            if let jdbcErr = error as? JDBCError {
+                throw JDBCError(jdbcErr.errorDescription ?? "数据库连接已中断。", isConnectionLost: op != 1)
+            }
             throw error
         }
         guard status != 0 else { return reply }
         if status == 23 {
             if nonDestructive && Task.isCancelled { throw CancellationError() }
+            let lostDetail = (try? reply.text(atMost: 512)) ?? ""
             close()
-            throw JDBCError(localizing: "数据库连接已关闭。请重新打开。")
+            if !lostDetail.isEmpty {
+                throw JDBCError(localizing: "数据库连接已中断：\(lostDetail)", isConnectionLost: true)
+            }
+            throw JDBCError(localizing: "数据库连接已中断，请检查网络或服务器状态后重新连接。", isConnectionLost: true)
         }
         let state = (try? reply.text()) ?? ""
         let vendorCode: Int32? = try? reply.integer()
@@ -46,6 +63,12 @@ struct JDBCTransport {
         if status == 4, !detail.isEmpty {
             let rejectedEdit = op == 11 || op == 24
             throw JDBCError("\(detail)\(sqlState)", requiresEditRefresh: rejectedEdit)
+        }
+        if status == 3, !detail.isEmpty {
+            if state.hasPrefix("28") {
+                throw JDBCError(localizing: "服务器拒绝账号认证\(sqlState)：\(detail)")
+            }
+            throw JDBCError(localizing: "无法连接数据库\(sqlState)：\(detail)")
         }
         let message: LocalizedStringResource = switch status {
         case 1: "数据库请求无效。"

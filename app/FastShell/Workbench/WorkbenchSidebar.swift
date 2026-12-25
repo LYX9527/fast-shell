@@ -15,35 +15,115 @@ extension WorkbenchView {
                 Spacer()
                 WorkbenchMenuButton(label: localized("新建"), items: {
                     [WorkbenchPopupItem(localized("新建连接"), icon: "server.rack", enabled: profileReady && !busy) { draft = ProfileDraft() },
-                     WorkbenchPopupItem(localized("新建 API 请求"), icon: "bolt.horizontal.circle") { openAPI() }]
+                     WorkbenchPopupItem(localized("新建 API 请求"), icon: "bolt.horizontal.circle") { openAPI() },
+                     WorkbenchPopupItem(localized("SSH 密钥保险库…"), icon: "key.fill", separator: true) {
+                         keyVaultDeploySessionID = (activePage == .terminal && selected?.isConnectedRemoteTerminal == true) ? selectedID : nil
+                         showingKeyVault = true
+                     }]
                 }) {
                     Image(systemName: "plus").font(.system(size: 13)).frame(width: 24, height: 24)
                 }.buttonStyle(WorkbenchButton(ink: accent))
                 iconButton("folder.badge.plus", localized("新建分组"), size: 24) { groupEdit = .create(parent: nil) }.disabled(!profileReady || busy)
+                iconButton("speedometer", localized("对当前列表按需测速 (TCP RTT)"), size: 24) {
+                    let targets = savedConnections.compactMap { item -> (id: UUID, host: String, port: UInt16)? in
+                        guard let ep = item.tcpEndpointForLatencyProbe else { return nil }
+                        return (item.connectionUUID, ep.host, ep.port)
+                    }
+                    latencyProber.probeBatch(targets)
+                }.disabled(!profileReady)
                 iconButton("square.and.arrow.down", localized("配置导入与导出"), size: 24) { migrationOpen = true }.disabled(!profileReady || busy)
                 connectionFilterButton
             }.padding(.horizontal, 9).frame(height: 35)
             rule
+            sidebarSearchBox
+            if !metadataStore.allTags.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 4) {
+                        ForEach(metadataStore.allTags, id: \.self) { tag in
+                            let active = activeTagFilter?.caseInsensitiveCompare(tag) == .orderedSame
+                            Button {
+                                activeTagFilter = active ? nil : tag
+                            } label: {
+                                Text(verbatim: "#\(tag)")
+                                    .font(.system(size: 10, weight: active ? .semibold : .regular))
+                                    .padding(.horizontal, 6)
+                                    .frame(height: 19)
+                            }
+                            .buttonStyle(WorkbenchButton(
+                                ink: active ? accent : muted,
+                                fill: active ? PanelPalette.selected : PanelPalette.listing
+                            ))
+                        }
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.bottom, 5)
+                }
+                .scrollIndicators(.hidden)
+            }
+            rule
             ScrollView {
                 LazyVStack(spacing: 4) {
-                    let localTabs = tabs.filter { $0.profile == nil && !$0.isExternalTerminal && $0.restoredEntry?.profileID == nil }
-                    groupHeader(localized("此 Mac"), count: localTabs.count, open: localGroupOpen) { localGroupOpen.toggle() }
-                    if localGroupOpen {
-                        ForEach(localTabs) { tab in
-                            localRow(tab.title, selected: activePage == .terminal && previewedProfileID == nil && tab.id == selectedID,
-                                     phase: tab.phase) { activate(tab.id) }
-                                .accessibilityValue(tab.phase.caption)
+                    let sidebarSearch = ConnectionSearch(sidebarQuery)
+                    let isSearching = !sidebarSearch.isEmpty
+                    if !isSearching {
+                        let pinnedList = pinnedSavedConnections
+                        if !pinnedList.isEmpty {
+                            HStack(spacing: 4) {
+                                Text("★ 置顶").font(.system(size: 10, weight: .semibold)).foregroundStyle(copper)
+                                Spacer()
+                                Text(verbatim: "\(pinnedList.count)").font(.system(size: 10, design: .monospaced)).foregroundStyle(dim)
+                            }
+                            .padding(.horizontal, 6).padding(.top, 2)
+                            ForEach(pinnedList) { item in
+                                connectionRow(item, depth: 0)
+                            }
+                        }
+                        let recentList = topRecentSavedConnections
+                        if !recentList.isEmpty {
+                            HStack(spacing: 4) {
+                                Text("🕘 最近连接").font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
+                                Spacer()
+                                Text(verbatim: "Top \(recentList.count)").font(.system(size: 10, design: .monospaced)).foregroundStyle(dim)
+                            }
+                            .padding(.horizontal, 6).padding(.top, 3)
+                            ForEach(recentList) { item in
+                                connectionRow(item, depth: 0)
+                            }
+                        }
+                    }
+                    let allLocalTabs = tabs.filter { $0.profile == nil && !$0.isExternalTerminal && $0.restoredEntry?.profileID == nil }
+                    let localTabs = isSearching
+                        ? allLocalTabs.filter { sidebarSearch.matches([$0.title, localized("此 Mac")]) }
+                        : allLocalTabs
+                    if !isSearching || !localTabs.isEmpty {
+                        let showLocal = isSearching ? true : localGroupOpen
+                        groupHeader(localized("此 Mac"), count: localTabs.count, open: showLocal) {
+                            if !isSearching { localGroupOpen.toggle() }
+                        }
+                        if showLocal {
+                            ForEach(localTabs) { tab in
+                                localRow(tab.title, selected: activePage == .terminal && previewedProfileID == nil && tab.id == selectedID,
+                                         phase: tab.phase) { activate(tab.id) }
+                                    .accessibilityValue(tab.phase.caption)
+                            }
                         }
                     }
                     let groupIDs = Set(groups.map(\.id))
-                    let itemsByGroup = Dictionary(grouping: savedConnections.filter(matchesFilter)) { item in
+                    let filteredSaved = savedConnections.filter { item in
+                        matchesFilter(item)
+                            && matchesActiveTag(item)
+                            && environmentStore.matchesActiveFilter(connectionID: item.connectionUUID, groupID: item.groupID, groups: groups)
+                            && matchesSidebarSearch(item, search: sidebarSearch)
+                    }
+                    let itemsByGroup = Dictionary(grouping: filteredSaved) { item in
                         item.groupID.flatMap { groupIDs.contains($0) ? $0 : nil }
                     }
-                    ForEach(connectionRows(itemsByGroup)) { row in
+                    ForEach(connectionRows(itemsByGroup, searching: isSearching)) { row in
                         switch row {
                         case let .group(group, count, depth, hasChildren):
                             profileGroup(group?.name ?? localized("未分组"), id: group?.id, count: count,
-                                         editable: group, depth: depth, hasChildren: hasChildren)
+                                         editable: group, depth: depth, hasChildren: hasChildren,
+                                         forceExpanded: isSearching)
                         case let .connection(item, depth): connectionRow(item, depth: depth)
                         }
                     }
@@ -56,6 +136,8 @@ extension WorkbenchView {
                         Text(failure).foregroundStyle(dim).padding(.horizontal, 5)
                     } else if let failure = vectorDBs.loadingFailure {
                         Text(failure).foregroundStyle(dim).padding(.horizontal, 5)
+                    } else if isSearching && filteredSaved.isEmpty && localTabs.isEmpty {
+                        Text("没有匹配的连接。").foregroundStyle(dim).padding(.horizontal, 5)
                     } else if !connectionFilter.isEmpty && itemsByGroup.isEmpty {
                         Text("没有符合筛选条件的连接").foregroundStyle(dim).padding(.horizontal, 5)
                     }
@@ -76,6 +158,7 @@ extension WorkbenchView {
                 }
             }
             rule
+            sidebarBatchActionBar
             HStack(spacing: 6) {
                 Text("\(savedConnectionCount) 个已保存连接").lineLimit(1)
                 Spacer(minLength: 4)
@@ -85,6 +168,11 @@ extension WorkbenchView {
             .modifier(sidebarDropTarget(nil))
             .help("拖到这里：分组移到顶层，连接移到未分组")
             .accessibilityHint("可将分组移到顶层，或将连接移到未分组")
+        }
+        .sheet(isPresented: Binding(get: { editingTagsTarget != nil }, set: { if !$0 { editingTagsTarget = nil } })) {
+            if let targetID = editingTagsTarget {
+                ConnectionTagsAndRoleSheet(connectionID: targetID)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("已保存的连接")
@@ -143,7 +231,70 @@ extension WorkbenchView {
         } + [WorkbenchPopupItem(localized("插件管理"), icon: "shippingbox", separator: true, action: showDrivers)]
     }
 
-    private func matchesFilter(_ item: SavedConnection) -> Bool {
+    private var sidebarSearchBox: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 10.5))
+                .foregroundStyle(sidebarQuery.isEmpty ? muted : accent)
+                .accessibilityHidden(true)
+            TextField(localized("搜索连接"), text: $sidebarQuery,
+                      prompt: Text(localized("搜索名称、主机、库名或分组…")).foregroundStyle(muted))
+                .textFieldStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(ink)
+            if !sidebarQuery.isEmpty {
+                Button {
+                    sidebarQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(muted)
+                }
+                .buttonStyle(.plain)
+                .help(localized("清除搜索"))
+                .accessibilityLabel(localized("清除搜索"))
+            }
+        }
+        .padding(.horizontal, 7)
+        .frame(height: 24)
+        .background(PanelPalette.field, in: RoundedRectangle(cornerRadius: 5))
+        .overlay {
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(sidebarQuery.isEmpty ? hair : accent.opacity(0.65))
+                .allowsHitTesting(false)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+    }
+
+    private func matchesSidebarSearch(_ item: SavedConnection, search: ConnectionSearch) -> Bool {
+        guard !search.isEmpty else { return true }
+        let tags = metadataStore.tags(for: item.connectionUUID).flatMap { [$0, "#\($0)"] }
+        var fields: [String] = [item.name, item.address, groupName(for: item), item.filter.title] + tags
+        switch item {
+        case let .ssh(p):
+            fields += [p.host, p.user]
+        case let .database(p):
+            fields += [p.host, p.database, p.user]
+            if let openDBs = connections.databases[p.id]?.databases {
+                fields += openDBs
+            }
+        case let .vectorDB(p):
+            fields += [p.host, p.database, p.username]
+            if let openDBs = connections.vectors[p.id]?.databases {
+                fields += openDBs
+            }
+        case let .rdp(p):
+            fields += [p.host, p.user, p.domain]
+        case let .service(p):
+            fields += [p.host, p.user]
+        case let .native(p):
+            fields += [p.host, p.user, p.device]
+        }
+        return search.matches(fields)
+    }
+
+    func matchesFilter(_ item: SavedConnection) -> Bool {
         connectionFilter.isEmpty || connectionFilter.contains(item.filter)
     }
 
@@ -191,32 +342,46 @@ extension WorkbenchView {
         }
     }
 
-    private func connectionRows(_ itemsByGroup: [UUID?: [SavedConnection]]) -> [SidebarConnectionRow] {
+    private func connectionRows(_ itemsByGroup: [UUID?: [SavedConnection]], searching: Bool = false) -> [SidebarConnectionRow] {
         let tree = groupTree
         let expanded = model.expandedConnectionGroups
+        var nonEmptyAncestors: Set<UUID> = []
+        if searching {
+            for groupID in itemsByGroup.keys.compactMap({ $0 }) where !(itemsByGroup[groupID] ?? []).isEmpty {
+                if let lineage = tree.lineage(groupID) {
+                    for ancestor in lineage { nonEmptyAncestors.insert(ancestor.id) }
+                }
+            }
+        }
         var rows: [SidebarConnectionRow] = []
-        for entry in tree.depthFirst(expanded: { expanded.contains($0) }) {
+        for entry in tree.depthFirst(expanded: { searching ? nonEmptyAncestors.contains($0) : expanded.contains($0) }) {
+            if searching && !nonEmptyAncestors.contains(entry.group.id) { continue }
             let items = itemsByGroup[entry.group.id] ?? []
+            let isOpen = searching ? true : expanded.contains(entry.group.id)
             rows.append(.group(entry.group, items.count, entry.depth, tree.children[entry.group.id] != nil))
-            if expanded.contains(entry.group.id) {
+            if isOpen {
                 rows.append(contentsOf: items.map { .connection($0, entry.depth) })
             }
         }
-        if let ungrouped = itemsByGroup[nil] {
+        if let ungrouped = itemsByGroup[nil], !ungrouped.isEmpty {
+            let isOpen = searching ? true : expanded.contains(nil)
             rows.append(.group(nil, ungrouped.count, 0, false))
-            if expanded.contains(nil) { rows.append(contentsOf: ungrouped.map { .connection($0, 0) }) }
+            if isOpen { rows.append(contentsOf: ungrouped.map { .connection($0, 0) }) }
         }
         return rows
     }
 
     @ViewBuilder private func profileGroup(_ title: String, id: UUID?, count: Int,
-                                           editable: ConnectionGroup? = nil, depth: Int = 0, hasChildren: Bool = false) -> some View {
-        let open = model.expandedConnectionGroups.contains(id)
+                                           editable: ConnectionGroup? = nil, depth: Int = 0,
+                                           hasChildren: Bool = false, forceExpanded: Bool = false) -> some View {
+        let open = forceExpanded || model.expandedConnectionGroups.contains(id)
         let leading = CGFloat(depth) * 10
-        let header = groupHeader(title, count: count, open: open, icon: editable?.icon ?? .folder) {
-            model.setConnectionGroup(id, expanded: !open)
+        let groupTier = editable.flatMap { environmentStore.directTier(forGroup: $0.id) }
+        let header = groupHeader(title, count: count, open: open, icon: editable?.icon ?? .folder, tier: groupTier) {
+            if !forceExpanded { model.setConnectionGroup(id, expanded: !open) }
         }
         if let editable {
+            let isProjectGrp = environmentStore.isProjectGroup(editable.id)
             header
                 .modifier(SidebarMoveSource(enabled: profileReady && !busy) { sidebarDragProvider(.group(editable.id)) })
                 .workbenchContextMenu(title) {
@@ -228,6 +393,14 @@ extension WorkbenchView {
                         },
                         WorkbenchPopupItem(localized("新建子分组"), icon: "folder.badge.plus", enabled: !busy && depth + 1 < ConnectionGroup.maxDepth) {
                             groupEdit = .create(parent: editable.id)
+                        },
+                        WorkbenchPopupItem(
+                            localized("项目环境矩阵分组 (Project Group)"),
+                            icon: "square.grid.3x2.fill",
+                            checked: isProjectGrp,
+                            separator: true
+                        ) {
+                            environmentStore.setProjectGroup(!isProjectGrp, for: editable.id)
                         },
                         WorkbenchPopupItem(localized("编辑分组"), icon: "pencil", enabled: !busy) { groupEdit = .edit(editable) },
                         WorkbenchPopupItem(localized("删除分组…"), icon: "trash", enabled: !busy && !hasChildren, destructive: true, separator: true) {
@@ -269,7 +442,16 @@ extension WorkbenchView {
             case let .native(profile):
                 externalRow(profile).modifier(sidebarConnectionSource(item))
             }
-        }.padding(.leading, CGFloat(depth) * 10)
+        }
+        .background(selectedConnectionIDs.contains(item.id) ? PanelPalette.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .overlay {
+            if selectedConnectionIDs.contains(item.id) {
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(accent.opacity(0.75), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .padding(.leading, CGFloat(depth) * 10)
     }
 
     private func sidebarConnectionSource(_ item: SavedConnection) -> SidebarMoveSource {
@@ -363,12 +545,18 @@ extension WorkbenchView {
 
     private func profileActions(_ profile: ConnectionProfile) -> [WorkbenchPopupItem] {
         let canConnect = !busy && model.sshAvailable && model.controlsEnabled
+        let activeSessionForProfile = tabs.first(where: { $0.profile?.id == profile.id && $0.isConnectedRemoteTerminal })?.id
         return [
             WorkbenchPopupItem(localized("连接"), icon: "bolt.horizontal", enabled: canConnect) { connect(profile) },
             WorkbenchPopupItem(localized("在新窗口连接"), icon: "macwindow.badge.plus", enabled: canConnect) { connectInNewWindow(profile) },
+            WorkbenchPopupItem(localized("SSH 密钥保险库 / 部署公钥…"), icon: "key.fill", enabled: !busy) {
+                keyVaultDeploySessionID = activeSessionForProfile
+                showingKeyVault = true
+            },
             WorkbenchPopupItem(localized("查看保存的配置"), icon: "info.circle", enabled: !busy && !showingConnectedSSH) { preview(profile) },
             WorkbenchPopupItem(localized("编辑"), icon: "pencil", enabled: !busy) { draft = ProfileDraft(profile) },
             WorkbenchPopupItem(localized("复制"), icon: "plus.square.on.square", enabled: !busy) { draft = ProfileDraft(profile, copying: true) },
+        ] + metadataMenuItems(for: profile.id, endpoint: (profile.host, profile.port)) + [
             WorkbenchPopupItem(localized("删除…"), icon: "trash", enabled: !busy, destructive: true, separator: true) {
                 removeCandidate = profile
             },
@@ -376,12 +564,14 @@ extension WorkbenchView {
     }
 
     private func groupHeader(_ title: String, count: Int, open: Bool, icon: ConnectionGroup.Icon = .folder,
+                             tier: EnvironmentTier? = nil,
                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold)).frame(width: 10)
                 Image(systemName: icon.symbol).font(.system(size: 14)).frame(width: 16).accessibilityHidden(true)
                 Text(title).lineLimit(1)
+                if let tier { EnvironmentBadge(tier: tier, compact: true) }
                 Spacer(minLength: 3)
                 Text("\(count)").font(.system(size: 11, design: .monospaced)).foregroundStyle(dim)
             }.padding(.horizontal, 5).frame(height: 27)
@@ -408,10 +598,14 @@ extension WorkbenchView {
 
     private func profileRow(_ profile: ConnectionProfile, selected: Bool, phase: LocalPhase?) -> some View {
         let canConnect = model.sshAvailable && model.controlsEnabled
-        return HStack(spacing: 7) {
+        let tier = environmentStore.effectiveTier(connectionID: profile.id, groupID: profile.groupID, groups: groups)
+        let item = SavedConnection.ssh(profile)
+        return HStack(spacing: 6) {
             ServerIconBadge(preset: profile.icon)
             Text(profile.name).lineLimit(1)
             Spacer(minLength: 1)
+            connectionMetadataBadges(for: profile.id)
+            if let tier { EnvironmentBadge(tier: tier, compact: true) }
             if let phase { phaseMark(phase) }
         }
         .padding(.leading, 19).padding(.trailing, 6).frame(height: 28)
@@ -429,6 +623,11 @@ extension WorkbenchView {
         .contentShape(Rectangle())
         .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { click in
             guard !busy else { return }
+            if NSEvent.modifierFlags.contains(.command) {
+                toggleMultiSelect(item)
+                return
+            }
+            if !selectedConnectionIDs.isEmpty { selectedConnectionIDs.removeAll() }
             switch click {
             case .first: if canConnect { connect(profile) } else { preview(profile) }
             case .second: preview(profile)
@@ -598,6 +797,16 @@ enum SavedConnection: Identifiable {
         case let .rdp(p): p.icon
         case let .service(p): p.icon
         case let .native(p): p.icon
+        }
+    }
+    var connectionUUID: UUID {
+        switch self {
+        case let .ssh(p): p.id
+        case let .database(p): p.id
+        case let .vectorDB(p): p.id
+        case let .rdp(p): p.id
+        case let .service(p): p.id
+        case let .native(p): p.id
         }
     }
     var filter: ConnectionFilter {

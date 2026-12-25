@@ -93,8 +93,8 @@ public struct JDBCMySQLAISample: Sendable {
 }
 
 public enum JDBCGridLimits {
-    public static let cellBytes = 4 * 1024 * 1024
-    static let replyBytes = 8 * 1024 * 1024
+    public static let cellBytes = 32 * 1024 * 1024
+    static let replyBytes = 48 * 1024 * 1024
 }
 
 public struct JDBCDDL: Equatable, Sendable {

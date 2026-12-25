@@ -1,7 +1,15 @@
 import React, { useMemo, useState } from "react";
 import { useI18n } from "../../i18n";
-import type { ConnectionGroup, GroupIconKind } from "../../types";
-import { type DropdownChoice, WorkbenchDropdown } from "./WorkbenchControls";
+import type { ConnectionGroup, EnvTierKind, GroupIconKind } from "../../types";
+import {
+  buildEnvTierChoices,
+  readStoredApiEnvironments,
+} from "../connection/ConnectionEnvTierRow";
+import {
+  type DropdownChoice,
+  WorkbenchDropdown,
+  WorkbenchSwitch,
+} from "./WorkbenchControls";
 import { buildGroupChoices, GroupIconGlyph } from "./WorkbenchIconsAndEditor";
 
 /* ============================================================================
@@ -32,8 +40,29 @@ export const ConnectionGroupModal: React.FC<{
   const [icon, setIcon] = useState<GroupIconKind>(
     initialGroup?.icon ?? "folder"
   );
+  const [envTier, setEnvTier] = useState<EnvTierKind>(
+    initialGroup?.envTier ?? ""
+  );
+  const [linkedApiEnvId, setLinkedApiEnvId] = useState<string>(
+    initialGroup?.linkedApiEnvId ?? ""
+  );
+  const [isProjectGroup, setIsProjectGroup] = useState<boolean>(
+    Boolean(initialGroup?.isProjectGroup)
+  );
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  const envTierChoices = useMemo(() => buildEnvTierChoices(t), [t]);
+  const apiEnvChoices = useMemo<DropdownChoice<string>[]>(
+    () => [
+      { value: "", label: t("env.noLinkedApiEnv") },
+      ...readStoredApiEnvironments().map((e) => ({
+        value: e.id,
+        label: e.name,
+      })),
+    ],
+    [t]
+  );
 
   const parentChoices = useMemo<DropdownChoice<string>[]>(
     () => [
@@ -97,6 +126,9 @@ export const ConnectionGroupModal: React.FC<{
         name: trimmed,
         parentId: parentId || null,
         icon,
+        envTier,
+        linkedApiEnvId: linkedApiEnvId || null,
+        isProjectGroup,
       });
       onClose();
     } catch (e) {
@@ -166,6 +198,45 @@ export const ConnectionGroupModal: React.FC<{
             leading={<GroupIconGlyph icon={icon} size={13} />}
             onChange={setIcon}
             ariaLabel={t("图标")}
+          />
+
+          <span>{t("env.label")}</span>
+          <WorkbenchDropdown
+            value={envTier}
+            choices={envTierChoices}
+            disabled={saving}
+            onChange={setEnvTier}
+            ariaLabel={t("env.label")}
+          />
+
+          {apiEnvChoices.length > 1 && (
+            <>
+              <span>{t("env.linkedApiEnv")}</span>
+              <WorkbenchDropdown
+                value={linkedApiEnvId}
+                choices={apiEnvChoices}
+                disabled={saving}
+                onChange={setLinkedApiEnvId}
+                ariaLabel={t("env.linkedApiEnv")}
+              />
+            </>
+          )}
+        </div>
+
+        <div
+          style={{
+            padding: "7px 9px",
+            borderRadius: 6,
+            background: "var(--fs-listing)",
+            border: "1px solid var(--fs-track)",
+            fontSize: 11.5,
+          }}
+        >
+          <WorkbenchSwitch
+            checked={isProjectGroup}
+            disabled={saving}
+            onChange={setIsProjectGroup}
+            label={t("env.projectGroupToggle")}
           />
         </div>
 

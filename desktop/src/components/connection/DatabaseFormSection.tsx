@@ -1,6 +1,6 @@
 import React from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { Database, Package } from "lucide-react";
+import { AlertTriangle, Database, Package } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ServerIconPreset } from "../../types";
@@ -9,6 +9,10 @@ import {
   WorkbenchCheckbox,
   WorkbenchDropdown,
 } from "../WorkbenchChrome";
+import {
+  K8sTunnelSelectorCard,
+  parseK8sTunnelJson,
+} from "../k8s/K8sTunnelSelectorCard";
 import { ConnectionModalFooter } from "./ConnectionModalFooter";
 import {
   type ConnectionFormSharedProps,
@@ -89,6 +93,22 @@ export const DatabaseFormSection: React.FC<ConnectionFormSharedProps> = (
       : draft.engine === "oracle"
       ? t("请填写 Oracle 服务名（例如 FREEPDB1）。")
       : null;
+
+  const cleanHostLower = draft.host
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  const isLoopbackTarget =
+    !cleanHostLower ||
+    cleanHostLower === "127.0.0.1" ||
+    cleanHostLower === "::1" ||
+    cleanHostLower === "localhost";
+  const violatesLoopbackPlain =
+    draft.engine !== "sqlite" &&
+    draft.engine !== "clickhouse" &&
+    !draft.sshTunnelProfileId &&
+    !isLoopbackTarget &&
+    draft.tlsMode === "plain";
 
   return (
     <div className="fs-modal-backdrop">
@@ -333,6 +353,14 @@ export const DatabaseFormSection: React.FC<ConnectionFormSharedProps> = (
                       )}
                     </div>
                   )}
+                  <K8sTunnelSelectorCard
+                    spec={parseK8sTunnelJson(draft.options.k8sTunnelJson)}
+                    k8sProfiles={shared.k8sProfiles || []}
+                    defaultRemotePort={draft.port || 5432}
+                    onChange={(spec) =>
+                      setOpt("k8sTunnelJson", spec ? JSON.stringify(spec) : "")
+                    }
+                  />
                 </div>
               )}
 
@@ -416,6 +444,44 @@ export const DatabaseFormSection: React.FC<ConnectionFormSharedProps> = (
                   label={t("加密保存密码")}
                 />
               )}
+
+              {violatesLoopbackPlain &&
+                renderLabeledFlexField(
+                  null,
+                  <div
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: 6,
+                      background: "var(--fs-listing)",
+                      border: "1px solid rgba(242, 203, 142, 0.45)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 7,
+                      fontSize: 11,
+                      color: "var(--fs-warning)",
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    <div style={{ display: "flex", gap: 6, alignItems: "flex-start" }}>
+                      <AlertTriangle
+                        size={13}
+                        style={{ flexShrink: 0, marginTop: 1 }}
+                      />
+                      <span>{t("db.loopbackPlainWarn")}</span>
+                    </div>
+                    <div>
+                      <button
+                        type="button"
+                        className="fs-btn fs-btn-primary compact"
+                        onClick={() =>
+                          setDraft({ ...draft, tlsMode: "automatic" })
+                        }
+                      >
+                        {t("db.switchToAutomaticTls")}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
               {renderLabeledFlexField(
                 null,

@@ -101,6 +101,16 @@ struct JDBCProfile: Codable, Identifiable, Equatable, Sendable {
               groupID: groupID, trustedCA: trustedCA, icon: icon, sshProfileID: sshProfileID, sqliteWritable: sqliteWritable)
     }
 
+    func withSSHProfile(_ sshProfileID: UUID?) -> Self {
+        .init(id: id, name: name, engine: engine, host: host, port: port, database: database, user: user, tls: tls,
+              groupID: groupID, trustedCA: trustedCA, icon: icon, sshProfileID: sshProfileID, sqliteWritable: sqliteWritable)
+    }
+
+    func reimported(id: UUID, groupID: UUID?, sshProfileID: UUID?) -> Self {
+        .init(id: id, name: name, engine: engine, host: host, port: port, database: database, user: user, tls: tls,
+              groupID: groupID, trustedCA: trustedCA, icon: icon, sshProfileID: sshProfileID, sqliteWritable: sqliteWritable)
+    }
+
     static func validate(id: UUID, name: String, engine: JDBCEngine, host: String, port: String, database: String,
                          user: String, tls: TLS, groupID: UUID? = nil, trustedCA: Data? = nil,
                          icon: ServerIconPreset = .database, sshProfileID: UUID? = nil,
@@ -124,9 +134,6 @@ struct JDBCProfile: Codable, Identifiable, Equatable, Sendable {
         let input = host.trimmingCharacters(in: .whitespaces)
         guard let normalized = ProfileDraft.normalizedHost(input), let number = UInt16(port), number > 0 else {
             throw JDBCError(localizing: "请检查主机名和端口（1–65535）。")
-        }
-        guard tls != .local || sshProfileID != nil || ["127.0.0.1", "::1"].contains(normalized) else {
-            throw JDBCError(localizing: "只有回环地址或已绑定 SSH 隧道的连接可以不使用数据库 TLS。")
         }
         guard engine.connectionTLSModes.contains(tls) else { throw JDBCError(localizing: "此数据库不支持所选的连接加密模式。") }
         if trustedCA != nil && !engine.acceptsCustomCA { throw JDBCError(localizing: "此数据库不支持自定义 CA。") }
@@ -412,7 +419,7 @@ extension JDBCTLS {
     var title: String {
         switch self {
         case .verify: WorkbenchLocalization.string("验证证书与主机名")
-        case .local: WorkbenchLocalization.string("不使用数据库 TLS（仅回环或 SSH 隧道）")
+        case .local: WorkbenchLocalization.string("不使用数据库 TLS（明文 / HTTP）")
         case .encryptOnly: WorkbenchLocalization.string("仅加密，不验证服务器身份")
         case .automatic: WorkbenchLocalization.string("自动（默认）")
         }

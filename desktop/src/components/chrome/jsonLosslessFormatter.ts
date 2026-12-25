@@ -394,6 +394,230 @@ export function parseLosslessJsonOutline(
   }
 }
 
+export interface LosslessJsonPathHit {
+  found: true;
+  kind: "object" | "array" | "string" | "number" | "boolean" | "null";
+  /** Exact raw JSON token/slice from the wire (e.g. `"1872394872394872399"` or `"\"hello\""`) */
+  raw: string;
+  /** Decoded string value for string tokens, or exact raw literal/JSON slice for numbers, booleans, null, objects, and arrays */
+  textValue: string;
+}
+
+/**
+ * Lossless dot-path lookup over raw JSON tokens without converting 64-bit Snowflake IDs
+ * or high-precision decimals into IEEE-754 JS `number`.
+ */
+export function resolveLosslessJsonDotPath(
+  source: string,
+  rawPath: string
+): LosslessJsonPathHit | { found: false } {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return { found: false };
+  const scanned = scanJsonTokens(source);
+  if (!scanned.ok) return { found: false };
+  const { tokens } = scanned;
+
+  const segments: string[] = [];
+  if (trimmed !== "$") {
+    const normalized = (trimmed.startsWith("$.") ? trimmed.slice(2) : trimmed.startsWith("$[") ? trimmed.slice(1) : trimmed)
+      .replace(/\[(\d+)\]/g, ".$1")
+      .replace(/^\./, "");
+    if (normalized) {
+      for (const seg of normalized.split(".")) {
+        if (!seg) return { found: false };
+        segments.push(seg);
+      }
+    }
+  }
+
+  const decodeJsonString = (rawStr: string): string => {
+    try {
+      return JSON.parse(rawStr) as string;
+    } catch {
+      return rawStr.slice(1, -1);
+    }
+  };
+
+  let cursor = 0;
+
+  const tokenEndOffset = (tok: JsonScanToken): number => tok.pos + tok.raw.length;
+
+  const skipSubtree = (): number => {
+    const first = tokens[cursor++];
+    if (!first) return source.length;
+    if (first.type !== "lbrace" && first.type !== "lbracket") {
+      return tokenEndOffset(first);
+    }
+    let depth = 1;
+    let lastEnd = tokenEndOffset(first);
+    while (cursor < tokens.length && depth > 0) {
+      const t = tokens[cursor++];
+      lastEnd = tokenEndOffset(t);
+      if (t.type === "lbrace" || t.type === "lbracket") depth++;
+      else if (t.type === "rbrace" || t.type === "rbracket") depth--;
+    }
+    return lastEnd;
+  };
+
+  const captureCurrentNode = (): LosslessJsonPathHit | { found: false } => {
+    const tok = tokens[cursor];
+    if (!tok) return { found: false };
+    if (tok.type === "number") {
+      cursor++;
+      return { found: true, kind: "number", raw: tok.raw, textValue: tok.raw };
+    }
+    if (tok.type === "string") {
+      cursor++;
+      return {
+        found: true,
+        kind: "string",
+        raw: tok.raw,
+        textValue: decodeJsonString(tok.raw),
+      };
+    }
+    if (tok.type === "literal") {
+      cursor++;
+      return {
+        found: true,
+        kind: tok.raw === "null" ? "null" : "boolean",
+        raw: tok.raw,
+        textValue: tok.raw,
+      };
+    }
+    if (tok.type === "lbrace" || tok.type === "lbracket") {
+      const startPos = tok.pos;
+      const kind = tok.type === "lbrace" ? "object" : "array";
+      const endPos = skipSubtree();
+      const rawSlice = source.slice(startPos, endPos);
+      return {
+        found: true,
+        kind,
+        raw: rawSlice,
+        textValue: rawSlice,
+      };
+    }
+    return { found: false };
+  };
+
+  const descend = (segIdx: number): LosslessJsonPathHit | { found: false } => {
+    if (segIdx >= segments.length) {
+      return captureCurrentNode();
+    }
+    const want = segments[segIdx];
+    const tok = tokens[cursor];
+    if (!tok) return { found: false };
+
+    if (tok.type === "lbrace") {
+      cursor++;
+      if (tokens[cursor]?.type === "rbrace") {
+        cursor++;
+        return { found: false };
+      }
+      let matchedHit: LosslessJsonPathHit | null = null;
+      while (cursor < tokens.length) {
+        const keyTok = tokens[cursor++];
+        if (!keyTok || keyTok.type !== "string") return { found: false };
+        if (tokens[cursor++]?.type !== "colon") return { found: false };
+        const keyName = decodeJsonString(keyTok.raw);
+        if (keyName === want) {
+          const sub = descend(segIdx + 1);
+          if (sub.found) matchedHit = sub;
+        } else {
+          skipSubtree();
+        }
+        const sep = tokens[cursor++];
+        if (sep?.type === "comma") continue;
+        if (sep?.type === "rbrace") break;
+        return { found: false };
+      }
+      return matchedHit ?? { found: false };
+    }
+
+    if (tok.type === "lbracket") {
+      if (!/^\d+$/.test(want)) return { found: false };
+      const targetIdx = Number(want);
+      cursor++;
+      if (tokens[cursor]?.type === "rbracket") {
+        cursor++;
+        return { found: false };
+      }
+      let idx = 0;
+      while (cursor < tokens.length) {
+        if (idx === targetIdx) {
+          return descend(segIdx + 1);
+        }
+        skipSubtree();
+        idx++;
+        const sep = tokens[cursor++];
+        if (sep?.type === "comma") continue;
+        if (sep?.type === "rbracket") break;
+        return { found: false };
+      }
+      return { found: false };
+    }
+
+    return { found: false };
+  };
+
+  try {
+    return descend(0);
+  } catch {
+    return { found: false };
+  }
+}
+
+export function compareLosslessJsonExpected(
+  hit: LosslessJsonPathHit,
+  expectedRaw: string
+): boolean {
+  const trimmedExpected = expectedRaw.trim();
+  if (hit.kind === "number") {
+    const unquotedExpected =
+      trimmedExpected.startsWith('"') && trimmedExpected.endsWith('"')
+        ? trimmedExpected.slice(1, -1).trim()
+        : trimmedExpected;
+    if (hit.raw === unquotedExpected) return true;
+    // Never coerce integers outside safe JS range; only allow decimal/scientific equivalence when safe
+    const isIntA = /^-?\d+$/.test(hit.raw);
+    const isIntB = /^-?\d+$/.test(unquotedExpected);
+    if (isIntA && isIntB) {
+      return hit.raw.replace(/^(-?)0+(?=\d)/, "$1") ===
+        unquotedExpected.replace(/^(-?)0+(?=\d)/, "$1");
+    }
+    const numA = Number(hit.raw);
+    const numB = Number(unquotedExpected);
+    if (
+      Number.isFinite(numA) &&
+      Number.isFinite(numB) &&
+      Math.abs(numA) <= Number.MAX_SAFE_INTEGER &&
+      Math.abs(numB) <= Number.MAX_SAFE_INTEGER
+    ) {
+      return numA === numB;
+    }
+    return false;
+  }
+  if (hit.kind === "string") {
+    if (hit.textValue === expectedRaw || hit.raw === trimmedExpected) return true;
+    if (trimmedExpected.startsWith('"') && trimmedExpected.endsWith('"')) {
+      try {
+        return hit.textValue === JSON.parse(trimmedExpected);
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+  if (hit.kind === "boolean" || hit.kind === "null") {
+    return hit.raw === trimmedExpected;
+  }
+  const fmtActual = formatJsonLossless(hit.raw, 0);
+  const fmtExpected = formatJsonLossless(trimmedExpected, 0);
+  if (fmtActual.ok && fmtExpected.ok) {
+    return fmtActual.formatted === fmtExpected.formatted;
+  }
+  return hit.raw.trim() === trimmedExpected;
+}
+
 export function computeJsonFoldRanges(text: string): Map<number, JsonFoldRange> {
   const lines = text.split("\n");
   const stack: {

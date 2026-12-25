@@ -49,3 +49,4 @@
 *.key
 *.p12
 /.claude/
+/website/

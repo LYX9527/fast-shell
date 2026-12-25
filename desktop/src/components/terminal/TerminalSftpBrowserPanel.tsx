@@ -42,6 +42,7 @@ import {
   SftpBrowserContextMenu,
   SftpPathFollowControl,
 } from "./TerminalSftpContextMenuAndFollow";
+import { formatSftpModeBadge, SftpChmodModal } from "./SftpChmodModal";
 
 export interface SftpContextMenuState {
   x: number;
@@ -112,6 +113,7 @@ export const TerminalSftpBrowserPanel: React.FC<
     getLatestSessionCwd(sshSessionId)
   );
   const [autoFollowCwd, setAutoFollowCwd] = useState(false);
+  const [chmodEntry, setChmodEntry] = useState<SftpEntry | null>(null);
   const [clipboard, setClipboardState] = useState<RemoteClipboardState | null>(
     () => getRemoteClipboard()
   );
@@ -569,6 +571,21 @@ export const TerminalSftpBrowserPanel: React.FC<
                     >
                       {entry.name}
                     </span>
+                    {!isSymlink && entry.mode && formatSftpModeBadge(entry.mode) && (
+                      <span
+                        className="fs-mono"
+                        style={{
+                          fontSize: 9.5,
+                          color: "var(--fs-muted)",
+                          padding: "0 4px",
+                          borderRadius: 3,
+                          background: "var(--fs-raised)",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {formatSftpModeBadge(entry.mode)}
+                      </span>
+                    )}
                     {isSymlink ? (
                       <span
                         style={{
@@ -690,6 +707,7 @@ export const TerminalSftpBrowserPanel: React.FC<
           onCopyEntries={copyEntriesToClipboard}
           onPasteToDir={onPasteRemoteClipboard}
           onOpenRename={onOpenRename}
+          onOpenChmod={(entry) => setChmodEntry(entry)}
           onOpenMkdir={onOpenMkdir}
           onConfirmDelete={onConfirmDelete}
           onOpenRemoteText={onOpenRemoteText}
@@ -697,6 +715,14 @@ export const TerminalSftpBrowserPanel: React.FC<
           onToast={onToast}
         />
       )}
+
+      <SftpChmodModal
+        sessionId={sshSessionId}
+        entry={chmodEntry}
+        onClose={() => setChmodEntry(null)}
+        onSaved={() => onLoadRemotePath(remoteDir?.canonicalPath || "")}
+        onToast={onToast}
+      />
     </>
   );
 };

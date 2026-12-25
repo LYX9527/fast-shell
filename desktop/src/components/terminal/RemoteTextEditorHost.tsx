@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
+  Eye,
   FileCode2,
   RefreshCw,
   Save,
+  Search,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -20,6 +22,7 @@ import {
   WorkbenchConfirmAlert,
   WorkbenchDropdown,
 } from "../WorkbenchChrome";
+import { buildCompactLineDiff } from "./terminalOutputEnhancer";
 
 /* ============================================================================
    Non-Blocking Multi-File Syntax Remote Text Editor (760×540 floating window)
@@ -130,6 +133,14 @@ export const RemoteTextEditorHost: React.FC<RemoteTextEditorHostProps> = ({
 }) => {
   const { t } = useI18n();
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const [size, setSize] = useState<{ w: number; h: number }>({
+    w: 780,
+    h: 560,
+  });
+  const [showFindBar, setShowFindBar] = useState(false);
+  const [findText, setFindText] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [showDiffPreview, setShowDiffPreview] = useState(false);
   const [pendingDiscard, setPendingDiscard] = useState<
     { kind: "tab"; id: string } | { kind: "all" } | null
   >(null);
@@ -295,8 +306,8 @@ export const RemoteTextEditorHost: React.FC<RemoteTextEditorHostProps> = ({
           left,
           top,
           zIndex: 250,
-          width: 760,
-          height: 540,
+          width: size.w,
+          height: size.h,
           maxWidth: "95vw",
           maxHeight: "90vh",
           display: "flex",
@@ -306,7 +317,11 @@ export const RemoteTextEditorHost: React.FC<RemoteTextEditorHostProps> = ({
           if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
             e.preventDefault();
             e.stopPropagation();
-            void handleSave(activeDoc);
+            if (activeDirty) setShowDiffPreview(true);
+          } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+            e.preventDefault();
+            e.stopPropagation();
+            setShowFindBar((v) => !v);
           }
         }}
       >
@@ -455,6 +470,15 @@ export const RemoteTextEditorHost: React.FC<RemoteTextEditorHostProps> = ({
 
           <button
             type="button"
+            className={`fs-btn compact ${showFindBar ? "fs-btn-primary" : ""}`}
+            onClick={() => setShowFindBar((v) => !v)}
+          >
+            <Search size={11} />
+            <span>Ctrl+F</span>
+          </button>
+
+          <button
+            type="button"
             className="fs-btn compact"
             disabled={Boolean(activeDoc.saving || activeDoc.reloading)}
             onClick={() => void handleReload(activeDoc, !activeDoc.hasMore)}
@@ -465,12 +489,29 @@ export const RemoteTextEditorHost: React.FC<RemoteTextEditorHostProps> = ({
 
           <button
             type="button"
+            className="fs-btn compact"
+            disabled={!activeDirty}
+            onClick={() => setShowDiffPreview((v) => !v)}
+          >
+            <Eye size={11} />
+            <span>Diff</span>
+          </button>
+
+          <button
+            type="button"
             className="fs-btn fs-btn-primary compact"
             disabled={Boolean(
               activeDoc.saving || activeDoc.reloading || activeDoc.hasMore
             )}
             title="Ctrl/Cmd+S"
-            onClick={() => void handleSave(activeDoc)}
+            onClick={() => {
+              if (activeDirty && !showDiffPreview) {
+                setShowDiffPreview(true);
+              } else {
+                setShowDiffPreview(false);
+                void handleSave(activeDoc);
+              }
+            }}
           >
             <Save size={11} />
             <span>{t("common.save")}</span>
@@ -539,7 +580,61 @@ export const RemoteTextEditorHost: React.FC<RemoteTextEditorHostProps> = ({
           <div className="fs-activity-line" />
         )}
 
-        {/* Syntax Code Editor Body */}
+        {showFindBar && (
+          <div
+            style={{
+              padding: "6px 14px",
+              borderBottom: "1px solid var(--fs-track)",
+              background: "var(--fs-listing)",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <input
+              className="fs-input"
+              style={{ height: 24, width: 180 }}
+              placeholder="Find…"
+              value={findText}
+              onChange={(e) => setFindText(e.target.value)}
+            />
+            <input
+              className="fs-input"
+              style={{ height: 24, width: 180 }}
+              placeholder="Replace…"
+              value={replaceText}
+              onChange={(e) => setReplaceText(e.target.value)}
+            />
+            <button
+              type="button"
+              className="fs-btn compact"
+              disabled={!findText}
+              onClick={() => {
+                if (!findText) return;
+                const next = activeDoc.content.replace(findText, replaceText);
+                onUpdateDoc(activeDoc.id, { content: next });
+              }}
+            >
+              Replace
+            </button>
+            <button
+              type="button"
+              className="fs-btn compact"
+              disabled={!findText}
+              onClick={() => {
+                if (!findText) return;
+                const next = activeDoc.content
+                  .split(findText)
+                  .join(replaceText);
+                onUpdateDoc(activeDoc.id, { content: next });
+              }}
+            >
+              Replace All
+            </button>
+          </div>
+        )}
+
+        {/* Syntax Code Editor Body or Pre-Save Diff Preview */}
         <div
           style={{
             flex: 1,
@@ -550,33 +645,105 @@ export const RemoteTextEditorHost: React.FC<RemoteTextEditorHostProps> = ({
             background: "var(--fs-surface)",
           }}
         >
-          <SyntaxCodeEditor
-            value={activeDoc.content}
-            language={activeDoc.language}
-            readOnly={Boolean(
-              activeDoc.hasMore || activeDoc.saving || activeDoc.reloading
-            )}
-            style={{ flex: 1, minHeight: 0 }}
-            onChange={(next) => {
-              onUpdateDoc(activeDoc.id, {
-                content: next,
-                totalLines: Math.max(1, next.split("\n").length),
-              });
-            }}
-            onCursorChange={(info) => {
-              if (
-                info.line !== activeDoc.cursorLine ||
-                info.column !== activeDoc.cursorCol ||
-                info.totalLines !== activeDoc.totalLines
-              ) {
+          {showDiffPreview ? (
+            <div
+              style={{
+                flex: 1,
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                minHeight: 0,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  fontSize: 12,
+                }}
+              >
+                <strong>{t("sftp.preSaveDiffTitle")}</strong>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    onClick={() => setShowDiffPreview(false)}
+                  >
+                    {t("common.back")}
+                  </button>
+                  <button
+                    type="button"
+                    className="fs-btn fs-btn-primary compact"
+                    onClick={() => {
+                      setShowDiffPreview(false);
+                      void handleSave(activeDoc);
+                    }}
+                  >
+                    {t("sftp.confirmOverwriteSave")}
+                  </button>
+                </div>
+              </div>
+              <div
+                className="fs-mono"
+                style={{
+                  flex: 1,
+                  overflow: "auto",
+                  padding: 10,
+                  borderRadius: 6,
+                  background: "var(--fs-listing)",
+                  fontSize: 11,
+                }}
+              >
+                {buildCompactLineDiff(
+                  activeDoc.savedContent,
+                  activeDoc.content
+                ).map((r, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      color:
+                        r.kind === "add"
+                          ? "var(--fs-good)"
+                          : r.kind === "del"
+                          ? "var(--fs-error)"
+                          : "var(--fs-muted)",
+                    }}
+                  >
+                    {r.text}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <SyntaxCodeEditor
+              value={activeDoc.content}
+              language={activeDoc.language}
+              readOnly={Boolean(
+                activeDoc.hasMore || activeDoc.saving || activeDoc.reloading
+              )}
+              style={{ flex: 1, minHeight: 0 }}
+              onChange={(next) => {
                 onUpdateDoc(activeDoc.id, {
-                  cursorLine: info.line,
-                  cursorCol: info.column,
-                  totalLines: info.totalLines,
+                  content: next,
+                  totalLines: Math.max(1, next.split("\n").length),
                 });
-              }
-            }}
-          />
+              }}
+              onCursorChange={(info) => {
+                if (
+                  info.line !== activeDoc.cursorLine ||
+                  info.column !== activeDoc.cursorCol ||
+                  info.totalLines !== activeDoc.totalLines
+                ) {
+                  onUpdateDoc(activeDoc.id, {
+                    cursorLine: info.line,
+                    cursorCol: info.column,
+                    totalLines: info.totalLines,
+                  });
+                }
+              }}
+            />
+          )}
         </div>
 
         {/* Footer Status Strip */}
@@ -620,6 +787,38 @@ export const RemoteTextEditorHost: React.FC<RemoteTextEditorHostProps> = ({
           <span>|</span>
           <span className="fs-mono">{activeDoc.lineEnding.toUpperCase()}</span>
         </div>
+
+        {/* Bottom-Right Resizable Grip */}
+        <div
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const sx = e.clientX;
+            const sy = e.clientY;
+            const sw = size.w;
+            const sh = size.h;
+            const onMove = (ev: MouseEvent) => {
+              setSize({
+                w: Math.max(520, Math.min(window.innerWidth - 30, sw + (ev.clientX - sx))),
+                h: Math.max(360, Math.min(window.innerHeight - 50, sh + (ev.clientY - sy))),
+              });
+            };
+            const onUp = () => {
+              window.removeEventListener("mousemove", onMove);
+              window.removeEventListener("mouseup", onUp);
+            };
+            window.addEventListener("mousemove", onMove);
+            window.addEventListener("mouseup", onUp);
+          }}
+          style={{
+            position: "absolute",
+            right: 0,
+            bottom: 0,
+            width: 14,
+            height: 14,
+            cursor: "nwse-resize",
+          }}
+        />
       </div>
 
       {/* Unsaved Changes Guard */}

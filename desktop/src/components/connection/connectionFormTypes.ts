@@ -90,10 +90,36 @@ export const VDB_ENGINES = [
     secretPlaceholder: "可选密码或 Base64 API Key",
     hint: "连接 Elasticsearch 8+ 向量索引与 kNN 检索接口（默认端口 9200）。",
   },
+  {
+    id: "chroma",
+    label: "Chroma",
+    defaultPort: 8000,
+    tlsPort: 443,
+    supportsUser: false,
+    supportsDb: true,
+    defaultDb: "default_database",
+    userPlaceholder: "",
+    secretLabel: "API Key / Token",
+    secretPlaceholder: "可选 Bearer / X-Chroma-Token",
+    hint: "vdb.chromaHint",
+  },
+  {
+    id: "pinecone",
+    label: "Pinecone",
+    defaultPort: 443,
+    tlsPort: 443,
+    supportsUser: false,
+    supportsDb: false,
+    defaultDb: "",
+    userPlaceholder: "",
+    secretLabel: "API Key",
+    secretPlaceholder: "pcsk_...",
+    hint: "vdb.pineconeHint",
+  },
 ];
 
 export const SERIAL_BAUD_RATES = [
-  1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400,
+  1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600,
 ];
 
 export interface ConnectionModalProps {
@@ -102,6 +128,7 @@ export interface ConnectionModalProps {
   initialKind?: ConnectionKind | null;
   groups: ConnectionGroup[];
   sshProfiles: ConnectionProfile[];
+  k8sProfiles?: ConnectionProfile[];
   plugins: PluginStatusItem[];
   onOpenPlugins: (cat: "database" | "messaging") => void;
   onPluginsChanged: (next: PluginStatusItem[]) => void;
@@ -144,6 +171,7 @@ export interface ConnectionFormSharedProps {
   groupChoices: DropdownChoice<string>[];
   sshJumpChoices: DropdownChoice<string>[];
   sshTunnelChoices: DropdownChoice<string>[];
+  k8sProfiles?: ConnectionProfile[];
   plugins: PluginStatusItem[];
   onPluginsChanged: (next: PluginStatusItem[]) => void;
   onManageDrivers: (cat: "database" | "messaging") => void;
@@ -181,6 +209,12 @@ export function makeBlankProfile(
       ? 1883
       : kind === "kafka"
       ? 9092
+      : kind === "mongodb"
+      ? 27017
+      : kind === "kubernetes"
+      ? 6443
+      : kind === "s3"
+      ? 443
       : 0;
   const engine =
     kind === "database" ? "postgres" : kind === "vectordb" ? "milvus" : "";
@@ -286,6 +320,10 @@ export function buildFinalConnectionProfile(
   const fallbackName =
     draft.kind === "database" && draft.engine === "sqlite"
       ? draft.filePath.split(/[\\/]/).pop() || "SQLite"
+      : draft.kind === "kubernetes"
+      ? draft.options.k8sContext || "Kubernetes"
+      : draft.kind === "s3"
+      ? draft.database || draft.host || "S3"
       : draft.kind === "serial"
       ? draft.filePath || serialFallbackTitle
       : draft.host || draft.engine || draft.kind.toUpperCase();

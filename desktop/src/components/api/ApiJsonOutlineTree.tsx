@@ -10,7 +10,9 @@ import { useI18n } from "../../i18n";
 import {
   type JsonOutlineNode,
   parseLosslessJsonOutline,
+  WorkbenchFloatingContextMenu,
 } from "../WorkbenchChrome";
+import { SmartEntityLensFloatingItems } from "../workbench/smartEntityLens";
 
 export interface ApiJsonOutlineTreeProps {
   source: string;
@@ -54,6 +56,14 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
     [source]
   );
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  const [nodeCtxMenu, setNodeCtxMenu] = useState<{
+    x: number;
+    y: number;
+    path: string;
+    value: string;
+    fieldHint?: string;
+    isScalar: boolean;
+  } | null>(null);
 
   const allContainerIds = useMemo(() => {
     if (!parsed.ok) return [] as string[];
@@ -96,7 +106,8 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
   const renderNode = (
     node: JsonOutlineNode,
     depth: number,
-    path: string
+    path: string,
+    parentKeyHint?: string
   ): React.ReactNode => {
     if (!matchesSearch(node)) return null;
     const hasChildren = Boolean(node.children && node.children.length > 0);
@@ -111,11 +122,32 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
             }
           })()
         : node.valuePreview;
+    const isArrayIndexKey = Boolean(
+      node.keyLabel && node.keyLabel.startsWith("[") && node.keyLabel.endsWith("]")
+    );
+    const effectiveFieldHint = !isArrayIndexKey
+      ? node.keyLabel || parentKeyHint
+      : parentKeyHint;
 
     return (
       <React.Fragment key={node.id}>
         <div
           className="fs-mono"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setNodeCtxMenu({
+              x: e.clientX,
+              y: e.clientY,
+              path,
+              value: copyableValue,
+              fieldHint: effectiveFieldHint || undefined,
+              isScalar:
+                node.valueKind !== "object" &&
+                node.valueKind !== "array" &&
+                node.valueKind !== "null",
+            });
+          }}
           style={{
             display: "flex",
             alignItems: "center",
@@ -210,7 +242,8 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
             renderNode(
               child,
               depth + 1,
-              buildJsonDotPath(path, child.keyLabel)
+              buildJsonDotPath(path, child.keyLabel),
+              effectiveFieldHint
             )
           )}
       </React.Fragment>
@@ -283,9 +316,50 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
         </div>
       )}
 
-      <div style={{ flex: 1, overflowY: "auto", padding: "4px 0" }}>
+      <div
+        style={{ flex: 1, overflowY: "auto", padding: "4px 0" }}
+        onClick={() => setNodeCtxMenu(null)}
+      >
         {renderNode(parsed.root, 0, "$")}
       </div>
+
+      {nodeCtxMenu && (
+        <WorkbenchFloatingContextMenu
+          x={nodeCtxMenu.x}
+          y={nodeCtxMenu.y}
+          onClose={() => setNodeCtxMenu(null)}
+        >
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={async () => {
+              await writeText(nodeCtxMenu.value);
+              onToast(t("common.copied"));
+              setNodeCtxMenu(null);
+            }}
+          >
+            <span>{t("common.copy")}</span>
+          </button>
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={async () => {
+              await writeText(nodeCtxMenu.path);
+              onToast(`${t("common.copied")}: ${nodeCtxMenu.path}`);
+              setNodeCtxMenu(null);
+            }}
+          >
+            <span>{`${t("复制路径")} (${nodeCtxMenu.path})`}</span>
+          </button>
+          {nodeCtxMenu.isScalar && nodeCtxMenu.value.trim() && (
+            <SmartEntityLensFloatingItems
+              value={nodeCtxMenu.value}
+              fieldHint={nodeCtxMenu.fieldHint}
+              onAfterSelect={() => setNodeCtxMenu(null)}
+            />
+          )}
+        </WorkbenchFloatingContextMenu>
+      )}
     </div>
   );
 };

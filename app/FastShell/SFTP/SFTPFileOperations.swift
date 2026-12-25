@@ -100,6 +100,8 @@ extension RemoteFilesPanel {
                     try await remoteDirectoryService.performOperation(.init(.createDirectory(path: path)))
                 case let .rename(source, dest):
                     try await remoteDirectoryService.performOperation(.init(.rename(from: source, to: dest)))
+                case let .chmod(path, modeOctal):
+                    try await remoteDirectoryService.performOperation(.init(.chmod(path: path, modeOctal: modeOctal)))
                 case let .editText(name, path):
                     let fileSession = browser
                     try await SFTPTextEditor.open(in: model, session: session, host: hostName, path: path, name: name,
@@ -160,6 +162,7 @@ extension RemoteFilesPanel {
         if directory?.cursor != nil { browser.pageInterrupted = true }
         let parsed = try await remoteDirectoryService.executeQuery(.directory(path: path))
         guard connected else { throw CancellationError() }
+        if path.isEmpty { browser.remoteHomeDirectory = parsed.path }
         browser.directory = parsed
         model.rememberRemoteDirectory(parsed.path, for: session)
         browser.pageInterrupted = false
@@ -206,6 +209,9 @@ extension RemoteFilesPanel {
                 try await remoteDirectoryService.performOperation(.init(.copy(from: item.path, to: dest)) { progress in
                     transferStatus?.progress = progress
                 })
+            } else if item.isDirectory {
+                let session = try remoteDirectoryService
+                try await SFTPDirectoryTransfer.removeDirectoryRecursively(path: item.path, service: session.directoryAccess)
             } else {
                 try await remoteDirectoryService.performOperation(.init(.remove(path: item.path)))
             }

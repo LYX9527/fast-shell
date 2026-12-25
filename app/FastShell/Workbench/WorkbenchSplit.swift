@@ -30,13 +30,8 @@ extension WorkbenchView {
                         .frame(width: frame.width, height: frame.height)
                         .clipped().offset(x: frame.minX, y: frame.minY)
                 }
-                if let rows = geometry.rows {
-                    splitDivider(rows, vertical: false, length: size.width)
-                        .offset(y: rows.first)
-                }
-                if let columns = geometry.columns {
-                    splitDivider(columns, vertical: true, length: size.height)
-                        .offset(x: columns.first)
+                ForEach(geometry.dividers) { divider in
+                    treeSplitDivider(divider)
                 }
 
                 connectionOverlays(in: geometry)
@@ -48,28 +43,44 @@ extension WorkbenchView {
                 ForEach(serviceTabs.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
                     if let tab = serviceTabs[id] {
                         let page = WorkbenchContent.service(id)
+                        let realProfileID = connections.resolvedProfileID(forTab: id)
+                        let saved = serviceProfiles.first { $0.id == realProfileID }
+                        let tier = environmentStore.effectiveTier(connectionID: realProfileID, groupID: saved?.groupID ?? tab.profile.groupID, groups: groups)
                         paneOverlay(page, geometry: geometry) {
-                            ServiceWorkbenchPage(tab: tab, savedProfile: serviceProfiles.first { $0.id == id },
-                                                 disconnecting: content.services.isDisconnecting(id), connect: {
-                                guard model.controlsEnabled, let profile = serviceProfiles.first(where: { $0.id == id }) else { return }
-                                content.services.connect(profile, using: store, drivers: databases)
+                            ServiceWorkbenchPage(tab: tab, savedProfile: saved ?? tab.profile,
+                                                 disconnecting: connections.isDisconnectingService(tabID: id, router: content), connect: {
+                                guard model.controlsEnabled else { return }
+                                let profile = serviceProfiles.first(where: { $0.id == realProfileID }) ?? tab.profile
+                                connections.connectService(tabID: id, profile: profile, router: content, store: store, drivers: databases)
                             }, disconnect: {
-                                content.services.disconnect(id)
-                            }, showKafkaDrivers: { showDrivers(.messaging) }).id(ObjectIdentifier(tab))
+                                connections.disconnectService(tabID: id, router: content)
+                            }, showKafkaDrivers: { showDrivers(.messaging) })
+                                .environmentSafetyChrome(tier)
+                                .id(ObjectIdentifier(tab))
                         }
                     }
                 }
                 ForEach(content.apiTabs.tabs.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
                     if let tab = content.apiTabs.tabs[id] {
                         paneOverlay(.api(id), geometry: geometry) {
-                            APIWorkbench(session: tab, open: { openAPI($0) })
+                            APIWorkbench(
+                                session: tab,
+                                open: { openAPI($0) },
+                                entityActions: { [weak model] selectedText in
+                                    model?.crossPaneEntityActions(rawText: selectedText, sourceKind: .api, in: windowID) ?? []
+                                }
+                            )
                         }
                     }
                 }
                 ForEach(nativeDesktops.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
                     let page = WorkbenchContent.vnc(id)
                     if let desktop = nativeDesktops[id], let pane = layout.pane(for: page), layout.content(in: pane) == page {
-                        paneOverlay(page, geometry: geometry) { VNCWorkbench(session: desktop.session) }
+                        let tier = environmentStore.effectiveTier(connectionID: id, groupID: desktop.profile.groupID, groups: groups)
+                        paneOverlay(page, geometry: geometry) {
+                            VNCWorkbench(session: desktop.session)
+                                .environmentSafetyChrome(tier)
+                        }
                     }
                 }
                 tabDropPreview(in: geometry)
@@ -87,22 +98,30 @@ extension WorkbenchView {
             switch page {
             case let .database(id):
                 if let session = connections.databases[id] {
+                    let tier = environmentStore.effectiveTier(connectionID: id, groupID: session.profile?.groupID, groups: groups)
                     paneOverlay(page, geometry: geometry) {
                         JDBCWorkspace(session: session, showDrivers: { showDrivers(.database) })
+                            .environmentSafetyChrome(tier)
                             .id(ObjectIdentifier(session))
                     }
                 }
             case let .vectorDB(id):
                 if let session = connections.vectors[id] {
+                    let tier = environmentStore.effectiveTier(connectionID: id, groupID: session.profile?.groupID, groups: groups)
                     paneOverlay(page, geometry: geometry) {
-                        VectorDBWorkspace(session: session).id(ObjectIdentifier(session))
+                        VectorDBWorkspace(session: session)
+                            .environmentSafetyChrome(tier)
+                            .id(ObjectIdentifier(session))
                     }
                 }
             case let .rdp(id):
                 // Disappearing clears login input and stops polling desktop frames, not connection state.
                 if let session = connections.rdp[id], let pane = layout.pane(for: page), layout.content(in: pane) == page {
+                    let tier = environmentStore.effectiveTier(connectionID: id, groupID: session.profile?.groupID, groups: groups)
                     paneOverlay(page, geometry: geometry) {
-                        RDPWorkbench(session: session).id(ObjectIdentifier(session))
+                        RDPWorkbench(session: session)
+                            .environmentSafetyChrome(tier)
+                            .id(ObjectIdentifier(session))
                     }
                 }
             default: EmptyView()
@@ -111,8 +130,7 @@ extension WorkbenchView {
     }
 
     func paneGeometry(for size: CGSize) -> WorkbenchPaneGeometry {
-        WorkbenchPaneGeometry(size: size, split: layout.isSplit, grid: layout.isGrid,
-                              columnFraction: splitFraction, rowFraction: rowSplitFraction)
+        WorkbenchPaneGeometry(size: size, tree: layout.splitTree)
     }
 
     func tabDestination(at point: CGPoint, from pane: SessionPane) -> WorkbenchTabDropTarget? {
@@ -137,7 +155,7 @@ extension WorkbenchView {
                 }
                 let target = proposed.dropFrame(for: destination.pane)
                 TabDropHighlight(title: layout.title(for: destination.pane),
-                                 splitting: !layout.isSplit || destination.createsGrid, grid: proposed.rows != nil)
+                                 splitting: !layout.isSplit || destination.createsGrid, grid: destination.createsGrid || layout.isGrid)
                     .frame(width: target.width, height: target.height).clipped()
                     .offset(x: target.minX, y: target.minY)
             }
@@ -174,48 +192,26 @@ extension WorkbenchView {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func splitDivider(_ axis: WorkbenchSplitAxis, vertical: Bool, length: CGFloat) -> some View {
-        let hovered = vertical ? $dividerHovered : $rowDividerHovered
-        let fraction = vertical ? $splitFraction : $rowSplitFraction
-        let line: CGFloat = hovered.wrappedValue ? 2 : 1
-        let percent = Double(axis.fraction(for: axis.first)).formatted(.percent.precision(.fractionLength(0)))
-        return Rectangle().fill(surface)
-            .overlay {
-                Rectangle().fill(hovered.wrappedValue ? accent : hair)
-                    .frame(width: vertical ? line : nil, height: vertical ? nil : line)
-            }
-            .frame(width: vertical ? axis.divider : length, height: vertical ? length : axis.divider)
-            .contentShape(Rectangle())
-            .onHover { inside in
-                hovered.wrappedValue = inside
-                updateSplitCursor()
-            }
-            .onDisappear {
-                if hovered.wrappedValue { hovered.wrappedValue = false; updateSplitCursor() }
-            }
-            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("terminal-split")).onChanged { value in
-                let position = vertical ? value.location.x : value.location.y
-                fraction.wrappedValue = axis.fraction(for: position - axis.divider / 2)
-            })
-            .onTapGesture(count: 2) { fraction.wrappedValue = 0.5 }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(vertical ? Text("分屏分隔线") : Text("网格行分隔线"))
-            .accessibilityValue(vertical ? Text("左栏 \(percent)") : Text("上排 \(percent)"))
-            .accessibilityHint(vertical ? Text("可调整左右栏宽度，连按两次恢复等宽") : Text("可调整上下排高度，连按两次恢复等高"))
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: fraction.wrappedValue = axis.fraction(for: axis.first + axis.contentLength * 0.10)
-                case .decrement: fraction.wrappedValue = axis.fraction(for: axis.first - axis.contentLength * 0.10)
-                @unknown default: break
+    private func treeSplitDivider(_ spec: WorkbenchTreeDividerSpec) -> some View {
+        let isHorizontalColumns = spec.axis == .horizontal
+        return WorkbenchTreeDividerView(
+            spec: spec,
+            surface: surface,
+            hair: hair,
+            accent: accent,
+            onDragFraction: { nextFraction in
+                model.updateSplitNodeFraction(spec.id, fraction: nextFraction, in: windowID)
+                if isHorizontalColumns {
+                    splitFraction = nextFraction
+                } else {
+                    rowSplitFraction = nextFraction
                 }
+            },
+            onReset: {
+                model.updateSplitNodeFraction(spec.id, fraction: 0.5, in: windowID)
+                if isHorizontalColumns { splitFraction = 0.5 } else { rowSplitFraction = 0.5 }
             }
-            .accessibilityAction(named: vertical ? Text("恢复等宽") : Text("恢复等高")) { fraction.wrappedValue = 0.5 }
-    }
-
-    private func updateSplitCursor() {
-        if dividerHovered { NSCursor.resizeLeftRight.set() }
-        else if rowDividerHovered { NSCursor.resizeUpDown.set() }
-        else { NSCursor.arrow.set() }
+        )
     }
 
     private func terminalPane(_ pane: SessionPane) -> some View {
@@ -228,20 +224,28 @@ extension WorkbenchView {
             }
             if let tab {
                 if let entry = tab.restoredEntry {
-                    let profile = profiles.first { $0.id == entry.profileID }
+                    let kind = entry.resolvedKind
+                    let isExternalShell = kind == .mosh || kind == .telnet || kind == .serial
+                    let sshProfile = kind == .ssh ? profiles.first { $0.id == entry.profileID } : nil
+                    let extProfile = isExternalShell ? externalProfiles.first { $0.id == entry.profileID } : nil
+                    let resolvedTitle = sshProfile?.name ?? extProfile?.name ?? entry.title
+                    let resolvedAddress = sshProfile?.address ?? extProfile?.address
+                    let symbol = kind == .local ? "terminal" : (extProfile?.kind.symbol ?? "server.rack")
+                    let missingProfile = kind != .local && profileReady && sshProfile == nil && extProfile == nil
+                    let requiresSSH = kind == .ssh || extProfile?.kind == .mosh || kind == .mosh
                     VStack(spacing: 9) {
-                        Image(systemName: entry.profileID == nil ? "terminal" : "server.rack")
+                        Image(systemName: symbol)
                             .font(.system(size: 23, weight: .light)).foregroundStyle(accent).accessibilityHidden(true)
-                        Text(verbatim: profile?.name ?? entry.title).font(.system(size: 16, weight: .semibold))
-                        Text(entry.profileID == nil ? localized("已恢复标签位置，尚未启动本地 Shell。") : (profile == nil && profileReady ? localized("此连接配置已不存在。") : localized("已恢复标签位置，尚未连接服务器。")))
+                        Text(verbatim: resolvedTitle).font(.system(size: 16, weight: .semibold))
+                        Text(kind == .local ? localized("已恢复标签位置，尚未启动本地 Shell。") : (missingProfile ? localized("此连接配置已不存在。") : localized("已恢复标签位置，尚未连接服务器。")))
                             .font(.system(size: 11)).foregroundStyle(muted).multilineTextAlignment(.center)
-                        if let profile {
-                            Text(verbatim: profile.address).font(.system(size: 11, design: .monospaced)).foregroundStyle(muted)
+                        if let resolvedAddress {
+                            Text(verbatim: resolvedAddress).font(.system(size: 11, design: .monospaced)).foregroundStyle(muted)
                         }
-                        WorkbenchAction(entry.profileID == nil ? "启动本地终端" : "确认并连接", primary: true) {
+                        WorkbenchAction(kind == .local ? "启动本地终端" : "确认并连接", primary: true) {
                             focusPane(pane)
                             model.openRestored(tab.id)
-                        }.disabled(!model.controlsEnabled || (entry.profileID != nil && (profile == nil || !model.sshAvailable)))
+                        }.disabled(!model.controlsEnabled || (kind != .local && (missingProfile || (requiresSSH && !model.sshAvailable))))
                     }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .simultaneousGesture(TapGesture().onEnded { focusPane(pane) })
                 } else if !tab.shellOpened, let profile = tab.profile ?? tab.route.last {
@@ -322,12 +326,26 @@ extension WorkbenchView {
     }
 
     private func terminalCanvas(_ tab: SessionTab, pane: SessionPane, focused: Bool) -> some View {
-        TerminalHost(terminal: tab.surface.view, focused: focused, onClipboard: toasts.show) {
+        let connID = tab.profile?.id ?? tab.externalProfile?.id
+        let grpID = tab.profile?.groupID ?? tab.externalProfile?.groupID
+        let tier = environmentStore.effectiveTier(connectionID: connID, groupID: grpID, groups: groups)
+        let broadcasting = model.isLiveBroadcasting(tab.id, in: windowID)
+        let prodBroadcast = broadcasting && model.liveBroadcastHasProdTarget(in: windowID, groups: groups)
+        return TerminalHost(
+            terminal: tab.surface.view,
+            focused: focused,
+            onClipboard: toasts.show,
+            entityActions: { [weak model] selectedText in
+                model?.crossPaneEntityActions(for: selectedText, in: windowID) ?? []
+            }
+        ) {
             let current = model.layout(in: windowID)
             guard current[pane] == tab.id, current.focused != pane || previewedProfileID != nil else { return }
             showSessionDetails()
             model.focus(pane, in: windowID)
         }
+        .environmentSafetyChrome(tier)
+        .modifier(LiveBroadcastBorderModifier(active: broadcasting, hasProdTarget: prodBroadcast))
         .id(tab.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -387,6 +405,11 @@ extension WorkbenchView {
             }
             if let tab, tab.shellOpened, focused {
                 if tab.phase.allowsInput {
+                    if tab.profile != nil || tab.dockerTarget != nil {
+                        iconButton("arrow.up.doc", localized("流式传文件到当前目录…"), size: 24) {
+                            TerminalStreamUploader.chooseAndStream(sessionID: tab.id, in: windowID, model: model, toasts: toasts, locale: interfaceLocale)
+                        }
+                    }
                     iconButton("sparkles", localized("终端助手"), size: 24, action: tab.surface.openShellAI)
                         .accessibilityIdentifier("terminal-assistant-open")
                 }
@@ -406,72 +429,153 @@ struct WorkbenchTabDropTarget {
     let createsGrid: Bool
 }
 
-/// Rendered panes, auxiliary overlays and drag targets all use the same geometry.
+struct WorkbenchTreeDividerSpec: Identifiable {
+    let id: UUID
+    let axis: SplitAxis
+    let frame: CGRect
+    let containerOrigin: CGFloat
+    let axisCalc: WorkbenchSplitAxis
+}
+
+private struct WorkbenchTreeDividerView: View {
+    let spec: WorkbenchTreeDividerSpec
+    let surface: Color
+    let hair: Color
+    let accent: Color
+    let onDragFraction: (CGFloat) -> Void
+    let onReset: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        let isVerticalLine = spec.axis == .horizontal
+        let line: CGFloat = hovered ? 2 : 1
+        Rectangle()
+            .fill(surface)
+            .overlay {
+                Rectangle()
+                    .fill(hovered ? accent : hair)
+                    .frame(width: isVerticalLine ? line : nil, height: isVerticalLine ? nil : line)
+            }
+            .frame(width: spec.frame.width, height: spec.frame.height)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                hovered = inside
+                if inside {
+                    (isVerticalLine ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).set()
+                } else {
+                    NSCursor.arrow.set()
+                }
+            }
+            .onDisappear {
+                if hovered {
+                    hovered = false
+                    NSCursor.arrow.set()
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .named("terminal-split"))
+                    .onChanged { value in
+                        let coord = isVerticalLine ? value.location.x : value.location.y
+                        let localPos = coord - spec.containerOrigin - spec.axisCalc.divider / 2
+                        onDragFraction(spec.axisCalc.fraction(for: localPos))
+                    }
+            )
+            .onTapGesture(count: 2, perform: onReset)
+            .offset(x: spec.frame.minX, y: spec.frame.minY)
+            .accessibilityLabel(isVerticalLine ? Text("左右分屏分隔线") : Text("上下分屏分隔线"))
+    }
+}
+
+/// Recursive binary-tree pane geometry computing leaf frames, draggable dividers, and drop previews.
 struct WorkbenchPaneGeometry {
     let size: CGSize
-    let columns: WorkbenchSplitAxis?
-    let rows: WorkbenchSplitAxis?
+    let tree: SplitNode
+    private(set) var leafFrames: [SessionPane: CGRect] = [:]
+    private(set) var dividers: [WorkbenchTreeDividerSpec] = []
 
-    init(size: CGSize, split: Bool, grid: Bool, columnFraction: CGFloat, rowFraction: CGFloat) {
-        self.init(size: size,
-                  columns: split ? Self.columnAxis(size.width, fraction: columnFraction) : nil,
-                  rows: grid ? Self.rowAxis(size.height, fraction: rowFraction) : nil)
-    }
-
-    private init(size: CGSize, columns: WorkbenchSplitAxis?, rows: WorkbenchSplitAxis?) {
+    init(size: CGSize, tree: SplitNode) {
         self.size = size
-        self.columns = columns
-        self.rows = rows
+        self.tree = tree
+        var frames: [SessionPane: CGRect] = [:]
+        var divs: [WorkbenchTreeDividerSpec] = []
+        Self.resolve(node: tree, in: CGRect(origin: .zero, size: size), frames: &frames, dividers: &divs)
+        self.leafFrames = frames
+        self.dividers = divs
     }
 
-    private static func columnAxis(_ width: CGFloat, fraction: CGFloat) -> WorkbenchSplitAxis {
-        WorkbenchSplitAxis(length: width, fraction: fraction, preferredMinimum: 176)
+    init(size: CGSize, split: Bool, grid: Bool, vertical: Bool = false, columnFraction: CGFloat, rowFraction: CGFloat) {
+        var layout = SessionLayout()
+        if grid {
+            layout.applyPreset(.grid2x2, colFraction: Double(columnFraction), rowFraction: Double(rowFraction))
+        } else if split {
+            layout.applyPreset(vertical ? .stacked : .sideBySide, colFraction: Double(columnFraction), rowFraction: Double(rowFraction))
+        }
+        self.init(size: size, tree: layout.splitTree)
     }
 
-    private static func rowAxis(_ height: CGFloat, fraction: CGFloat) -> WorkbenchSplitAxis {
-        WorkbenchSplitAxis(length: height, fraction: fraction, preferredMinimum: 154)
+    private static func resolve(
+        node: SplitNode,
+        in rect: CGRect,
+        frames: inout [SessionPane: CGRect],
+        dividers: inout [WorkbenchTreeDividerSpec]
+    ) {
+        switch node {
+        case let .leaf(pane):
+            frames[pane] = rect
+        case let .split(id, axis, fraction, first, second):
+            switch axis {
+            case .horizontal:
+                let calc = WorkbenchSplitAxis(length: rect.width, fraction: CGFloat(fraction), preferredMinimum: 164)
+                let leftRect = CGRect(x: rect.minX, y: rect.minY, width: calc.first, height: rect.height)
+                let divRect = CGRect(x: rect.minX + calc.first, y: rect.minY, width: calc.divider, height: rect.height)
+                let rightRect = CGRect(x: divRect.maxX, y: rect.minY, width: calc.second, height: rect.height)
+                dividers.append(WorkbenchTreeDividerSpec(id: id, axis: axis, frame: divRect, containerOrigin: rect.minX, axisCalc: calc))
+                resolve(node: first, in: leftRect, frames: &frames, dividers: &dividers)
+                resolve(node: second, in: rightRect, frames: &frames, dividers: &dividers)
+            case .vertical:
+                let calc = WorkbenchSplitAxis(length: rect.height, fraction: CGFloat(fraction), preferredMinimum: 140)
+                let topRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: calc.first)
+                let divRect = CGRect(x: rect.minX, y: rect.minY + calc.first, width: rect.width, height: calc.divider)
+                let bottomRect = CGRect(x: rect.minX, y: divRect.maxY, width: rect.width, height: calc.second)
+                dividers.append(WorkbenchTreeDividerSpec(id: id, axis: axis, frame: divRect, containerOrigin: rect.minY, axisCalc: calc))
+                resolve(node: first, in: topRect, frames: &frames, dividers: &dividers)
+                resolve(node: second, in: bottomRect, frames: &frames, dividers: &dividers)
+            }
+        }
     }
 
     var gridPreview: Self {
-        // A new split starts at 50%; a dual canvas keeps its current columns.
-        Self(size: size, columns: columns ?? Self.columnAxis(size.width, fraction: 0.5),
-             rows: rows ?? Self.rowAxis(size.height, fraction: 0.5))
+        var previewLayout = SessionLayout()
+        previewLayout.applyPreset(.grid2x2)
+        return Self(size: size, tree: previewLayout.splitTree)
     }
 
     func tabDropTarget(at point: CGPoint, from source: SessionPane) -> WorkbenchTabDropTarget? {
         guard CGRect(origin: .zero, size: size).contains(point) else { return nil }
-        if rows == nil {
-            let proposed = gridPreview
-            if let rows = proposed.rows, let columns = proposed.columns,
-               rows.contentLength > 0, columns.contentLength > 0, point.y >= rows.first {
-                // The proposed row and column dividers are not drop zones.
-                return [SessionPane.bottomLeft, .bottomRight]
-                    .first { proposed.frame(for: $0).contains(point) }
-                    .map { WorkbenchTabDropTarget(pane: $0, createsGrid: true) }
+        let leaves = tree.leaves
+        if leaves.count == 1 {
+            // Do not hijack top tab-bar horizontal reordering as a split drop.
+            if point.y <= WorkbenchView.paneTabHeight + 6 { return nil }
+            let pane: SessionPane = point.x < size.width / 2 ? .left : .right
+            return pane == source ? nil : WorkbenchTabDropTarget(pane: pane, createsGrid: false)
+        }
+        for pane in leaves where pane != source {
+            if let rect = leafFrames[pane], rect.contains(point) {
+                // Ignore points inside the source pane's own tab strip
+                return WorkbenchTabDropTarget(pane: pane, createsGrid: false)
             }
         }
-        if columns == nil {
-            let pane: SessionPane = point.x < size.width / 2 ? .left : .right
-            return WorkbenchTabDropTarget(pane: pane, createsGrid: false)
-        }
-        let panes: [SessionPane] = rows == nil ? [.left, .right] : SessionPane.allCases
-        return panes.first { $0 != source && frame(for: $0).contains(point) }
-            .map { WorkbenchTabDropTarget(pane: $0, createsGrid: false) }
+        return nil
     }
 
     func frame(for pane: SessionPane) -> CGRect {
-        let trailing = pane == .right || pane == .bottomRight
-        let bottom = pane == .bottomLeft || pane == .bottomRight
-        let x = trailing ? columns.map { $0.first + $0.divider } ?? 0 : 0
-        let y = bottom ? rows.map { $0.first + $0.divider } ?? 0 : 0
-        let width = columns.map { trailing ? $0.second : $0.first } ?? size.width
-        let height = rows.map { bottom ? $0.second : $0.first } ?? size.height
-        return CGRect(x: x, y: y, width: width, height: height)
+        leafFrames[pane] ?? CGRect(origin: .zero, size: size)
     }
 
     func dropFrame(for pane: SessionPane) -> CGRect {
-        guard columns == nil else { return frame(for: pane) }
-        // Single-pane dragging previews a side-by-side split.
+        if let existing = leafFrames[pane], tree.leaves.count > 1 {
+            return existing
+        }
         let half = size.width / 2
         return CGRect(x: pane == .left ? 0 : half, y: 0, width: half, height: size.height)
     }

@@ -1,12 +1,23 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Info, Layers, Lock } from "lucide-react";
-import { callBackend } from "../../api";
+import { Backend, callBackend, callBackendWithFallback } from "../../api";
 import { useI18n } from "../../i18n";
-import type { ConnectionProfile, PluginStatusItem } from "../../types";
+import type {
+  ConnectionProfile,
+  EnvTierKind,
+  PluginStatusItem,
+} from "../../types";
 import { formatJsonLossless, WorkbenchSegmented } from "../WorkbenchChrome";
+import { resolveProfileEnvTier } from "../workbench/envContextHelpers";
+import {
+  KafkaAlterConfigsModal,
+  KafkaExpandPartitionsModal,
+  KafkaResetOffsetsModal,
+} from "./KafkaAdminModals";
 import { KafkaWriteSheetModal } from "./KafkaModals";
 import { KafkaDisconnectedSetupCard } from "./KafkaRecordDetailPane";
 import { KafkaSidebarBrowser } from "./KafkaSidebarBrowser";
+import { KafkaStreamingSearchBar } from "./KafkaSearchAndReplayBar";
 import { KafkaTopicMessagesView } from "./KafkaTopicMessagesView";
 import {
   KafkaBrokersDetailView,
@@ -14,6 +25,7 @@ import {
   KafkaTopicMetaTabsView,
 } from "./KafkaTopicMetaAndGroupView";
 import {
+  formatKafkaHeadersSearchText,
   type KafkaConsumerGroupItem,
   type KafkaGroupDetail,
   type KafkaHealthInfo,
@@ -32,8 +44,15 @@ import {
 } from "./ServicePageHeader";
 
 export interface KafkaWorkbenchPaneProps {
+  tabId?: string;
   profile: ConnectionProfile;
+  envTier?: EnvTierKind;
   plugins: PluginStatusItem[];
+  externalFilter?: {
+    value: string;
+    fieldHint?: string;
+    nonce: number;
+  } | null;
   onPluginsChanged?: (next: PluginStatusItem[]) => void;
   onOpenPluginCenter: () => void;
   onStatusMessage: (msg: string) => void;
@@ -48,13 +67,17 @@ function defaultLocalDateTimeInput(minutesAgo = 15): string {
 }
 
 export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
+  tabId,
   profile,
+  envTier,
   plugins,
+  externalFilter,
   onPluginsChanged,
   onOpenPluginCenter,
   onStatusMessage,
 }) => {
   const { t } = useI18n();
+  const isProd = (envTier || resolveProfileEnvTier(profile)) === "prod";
   const kafkaReady = Boolean(plugins.find((p) => p.id === "kafka")?.installed);
   const [connected, setConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -86,6 +109,7 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
   const [records, setRecords] = useState<KafkaRecordItem[]>([]);
   const [recordFilter, setRecordFilter] = useState("");
   const [selectedRecordKey, setSelectedRecordKey] = useState<string | null>(null);
+  const receiveCursorsRef = useRef<Record<string, number>>({});
 
   const [showMsgFilterPopover, setShowMsgFilterPopover] = useState(false);
   const [msgFilter, setMsgFilter] = useState<KafkaMsgFilterState>({
@@ -99,6 +123,46 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
   const [selectedGroup, setSelectedGroup] = useState<string>("");
   const [groupDetail, setGroupDetail] = useState<KafkaGroupDetail | null>(null);
   const [writeDraft, setWriteDraft] = useState<KafkaWriteDraftState | null>(null);
+  const [showExpandPartitions, setShowExpandPartitions] = useState(false);
+  const [showAlterConfigs, setShowAlterConfigs] = useState(false);
+  const [showResetOffsets, setShowResetOffsets] = useState(false);
+
+  const reloadActiveTopicDescribe = async () => {
+    if (!connected || !selectedTopic) return;
+    try {
+      const [p, rawCfg] = await callBackend<[KafkaPartitionInfo[], unknown[]]>(
+        "kafka_describe_topic",
+        {
+          profileId: profile.id,
+          topic: selectedTopic,
+        }
+      );
+      setPartitions(p);
+      if (Array.isArray(rawCfg) && rawCfg.length > 0) {
+        setTopicConfigs(
+          rawCfg.map((item) => {
+            if (Array.isArray(item)) {
+              return {
+                name: String(item[0] ?? ""),
+                value: String(item[1] ?? ""),
+                source: String(item[2] ?? "DEFAULT_CONFIG"),
+                sensitive: Boolean(item[3]),
+              };
+            }
+            const obj = item as Record<string, unknown>;
+            return {
+              name: String(obj.name ?? obj.key ?? ""),
+              value: String(obj.value ?? ""),
+              source: String(obj.source ?? "DEFAULT_CONFIG"),
+              sensitive: Boolean(obj.sensitive),
+            };
+          })
+        );
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const connectCluster = async () => {
     if (!kafkaReady) return;
@@ -166,7 +230,21 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
       .catch(() => {});
   }, [selectedTopic, connected, profile.id]);
 
-  const fetchTopicMessages = async () => {
+  useEffect(() => {
+    receiveCursorsRef.current = {};
+  }, [selectedTopic, fetchPartition, fetchStart, fetchOffset, fetchTimestampInput]);
+
+  useEffect(() => {
+    if (!externalFilter) return;
+    setSection("topics");
+    setTopicPage("messages");
+    setRecordFilter(externalFilter.value);
+    if (connected && selectedTopic && records.length === 0 && !fetching) {
+      void fetchTopicMessages(false);
+    }
+  }, [externalFilter?.nonce]);
+
+  const fetchTopicMessages = async (incremental = false) => {
     if (!selectedTopic) return;
     setIssue(null);
     setFetching(true);
@@ -184,22 +262,77 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
         }
         position = String(Math.floor(parsedMs));
       }
-      const list = await callBackend<KafkaRecordItem[]>("kafka_fetch_messages", {
+
+      if (!incremental) {
+        receiveCursorsRef.current = {};
+      }
+      const activeCursors =
+        incremental && Object.keys(receiveCursorsRef.current).length > 0
+          ? receiveCursorsRef.current
+          : undefined;
+
+      const rawRes = await callBackendWithFallback<
+        | KafkaRecordItem[]
+        | {
+            records?: KafkaRecordItem[];
+            cursors?: Record<string, number>;
+            nextCursors?: Record<string, number>;
+          }
+      >("kafka_receive", "kafka_fetch_messages", {
+        profile,
         profileId: profile.id,
         topic: selectedTopic,
         partition: fetchPartition ? Number(fetchPartition) : null,
         mode: fetchStart,
         position,
         limit: limitNum,
+        cursors: activeCursors ?? null,
       });
-      setRecords(list);
-      setSelectedRecordKey((prev) =>
-        prev && list.some((r) => `P${r.partition}/${r.offset}` === prev)
-          ? prev
-          : list[0]
-          ? `P${list[0].partition}/${list[0].offset}`
-          : null
-      );
+
+      const list = Array.isArray(rawRes) ? rawRes : rawRes.records || [];
+      const returnedCursors = !Array.isArray(rawRes)
+        ? rawRes.cursors ?? rawRes.nextCursors
+        : undefined;
+      if (returnedCursors) {
+        receiveCursorsRef.current = {
+          ...receiveCursorsRef.current,
+          ...returnedCursors,
+        };
+      } else {
+        for (const rec of list) {
+          const pKey = String(rec.partition);
+          const nextOff = rec.offset + 1;
+          if (
+            receiveCursorsRef.current[pKey] === undefined ||
+            nextOff > receiveCursorsRef.current[pKey]
+          ) {
+            receiveCursorsRef.current[pKey] = nextOff;
+          }
+        }
+      }
+
+      setRecords((prev) => {
+        const combined = incremental ? [...prev, ...list] : list;
+        const seen = new Set<string>();
+        const deduped: KafkaRecordItem[] = [];
+        for (const r of combined) {
+          const k = `P${r.partition}/${r.offset}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            deduped.push(r);
+          }
+        }
+        const capped =
+          deduped.length > limitNum ? deduped.slice(-limitNum) : deduped;
+        setSelectedRecordKey((prevKey) =>
+          prevKey && capped.some((r) => `P${r.partition}/${r.offset}` === prevKey)
+            ? prevKey
+            : capped[0]
+            ? `P${capped[0].partition}/${capped[0].offset}`
+            : null
+        );
+        return capped;
+      });
     } catch (err) {
       setIssue(String(err));
       setLivePolling(false);
@@ -210,7 +343,7 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
 
   useEffect(() => {
     if (!connected || !selectedTopic || !livePolling) return;
-    const timer = window.setInterval(() => void fetchTopicMessages(), 2500);
+    const timer = window.setInterval(() => void fetchTopicMessages(true), 2500);
     return () => window.clearInterval(timer);
   }, [
     connected,
@@ -252,7 +385,8 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
         String(r.partition).includes(q) ||
         (r.key || "").toLowerCase().includes(q) ||
         (r.value || "").toLowerCase().includes(q) ||
-        (r.headers || "").toLowerCase().includes(q)
+        (r.decodedJson || "").toLowerCase().includes(q) ||
+        formatKafkaHeadersSearchText(r.headers).toLowerCase().includes(q)
       );
     });
   }, [records, recordFilter, msgFilter, msgFilterActive]);
@@ -279,11 +413,16 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
       valueNull: false,
       value: '{\n  "event": "ping"\n}',
       valueEncoding: "JSON",
+      headers: [],
       pendingSummary:
         kind === "deleteTopic"
-          ? `${t("目标主题")}：${targetName}`
+          ? `${isProd ? `[PROD] ${t("env.prodWriteConfirmTitle")}\n` : ""}${t(
+              "目标主题"
+            )}：${targetName}`
           : kind === "deleteGroup"
-          ? `${t("目标消费组")}：${targetName}`
+          ? `${isProd ? `[PROD] ${t("env.prodWriteConfirmTitle")}\n` : ""}${t(
+              "目标消费组"
+            )}：${targetName}`
           : null,
       validation: null,
     });
@@ -403,24 +542,53 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
         setWriteDraft(null);
         await connectCluster();
       } else if (writeDraft.kind === "publish") {
-        const encKey = writeDraft.keyNull
+        // FIX: Preserve lossless Base64 / Hex binary bytes without utf8Lossy corruption!
+        const keyEncoded = writeDraft.keyNull
           ? null
-          : (() => {
-              const r = textToEncodedBytes(writeDraft.key, writeDraft.keyEncoding);
-              return r.ok ? r.utf8Lossy : writeDraft.key;
-            })();
-        const encVal = writeDraft.valueNull
+          : textToEncodedBytes(writeDraft.key, writeDraft.keyEncoding);
+        const valEncoded = writeDraft.valueNull
           ? null
-          : (() => {
-              const r = textToEncodedBytes(writeDraft.value, writeDraft.valueEncoding);
-              return r.ok ? r.utf8Lossy : writeDraft.value;
-            })();
+          : textToEncodedBytes(writeDraft.value, writeDraft.valueEncoding);
+        const isKeyBinary =
+          writeDraft.keyEncoding === "Base64" ||
+          writeDraft.keyEncoding === "Hex";
+        const isValBinary =
+          writeDraft.valueEncoding === "Base64" ||
+          writeDraft.valueEncoding === "Hex";
+        const customHeaders = (writeDraft.headers || [])
+          .filter((h) => h.key.trim().length > 0)
+          .map((h) => ({
+            key: h.key.trim(),
+            value: h.value,
+            encoding: h.encoding || "utf8",
+          }));
         await callBackend("kafka_produce_message", {
           profileId: profile.id,
           topic: writeDraft.targetName,
           partition: writeDraft.partition ? Number(writeDraft.partition) : null,
-          key: encKey,
-          value: encVal,
+          key:
+            keyEncoded && keyEncoded.ok
+              ? isKeyBinary
+                ? null
+                : writeDraft.key
+              : null,
+          keyBase64:
+            keyEncoded && keyEncoded.ok && isKeyBinary
+              ? keyEncoded.base64
+              : null,
+          keyEncoding: writeDraft.keyEncoding.toLowerCase(),
+          value:
+            valEncoded && valEncoded.ok
+              ? isValBinary
+                ? null
+                : writeDraft.value
+              : null,
+          valueBase64:
+            valEncoded && valEncoded.ok && isValBinary
+              ? valEncoded.base64
+              : null,
+          valueEncoding: writeDraft.valueEncoding.toLowerCase(),
+          headers: customHeaders.length > 0 ? customHeaders : undefined,
         });
         setNotice(`${t("已发布消息到")} ${writeDraft.targetName}`);
         setWriteDraft(null);
@@ -434,17 +602,18 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
         setWriteDraft(null);
         await connectCluster();
       } else if (writeDraft.kind === "deleteGroup") {
-        await callBackend("kafka_delete_group", {
-          profileId: profile.id,
-          groupId: writeDraft.targetName,
-        }).catch(() => {});
+        const deletedGroup = writeDraft.targetName;
+        await Backend.kafkaDeleteGroup(profile, deletedGroup);
         setSelectedGroup("");
         setGroupDetail(null);
         setWriteDraft(null);
         await connectCluster();
+        setNotice(t("kafka.groupDeleted", deletedGroup));
       }
     } catch (e) {
-      setIssue(String(e));
+      const errMsg = String(e);
+      setIssue(errMsg);
+      onStatusMessage(errMsg);
       setWriteDraft(null);
     }
   };
@@ -599,8 +768,41 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
                   />
 
                   {topicPage === "messages" ? (
-                    <KafkaTopicMessagesView
-                      partitions={partitions}
+                    <>
+                      <KafkaStreamingSearchBar
+                        profileId={profile.id}
+                        topic={selectedTopic}
+                        onSearchResults={(found) => setRecords(found)}
+                        onAttachSchemaText={async (schemaKind, schemaText) => {
+                          const next = await Promise.all(
+                            records.map(async (rec) => {
+                              try {
+                                const decoded =
+                                  await Backend.kafkaDecodePayload({
+                                    profileId: profile.id,
+                                    params: {
+                                      schemaKind,
+                                      schemaText,
+                                      valueBase64: rec.valueBase64 || null,
+                                      value: rec.value || "",
+                                    },
+                                  });
+                                return { ...rec, decodedJson: decoded };
+                              } catch {
+                                return rec;
+                              }
+                            })
+                          );
+                          setRecords(next);
+                        }}
+                        onStatusMessage={onStatusMessage}
+                      />
+                      <KafkaTopicMessagesView
+                        tabId={tabId}
+                        profileId={profile.id}
+                        topic={selectedTopic}
+                        allTopics={topics.map((tp) => tp.name)}
+                        partitions={partitions}
                       fetchPartition={fetchPartition}
                       setFetchPartition={setFetchPartition}
                       fetchStart={fetchStart}
@@ -629,12 +831,18 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
                       inspectedRecord={inspectedRecord}
                       onStatusMessage={onStatusMessage}
                     />
+                    </>
                   ) : (
                     <KafkaTopicMetaTabsView
                       topicPage={topicPage}
                       partitions={partitions}
                       topicConfigs={topicConfigs}
                       records={records}
+                      isInternalTopic={isInternalTopic}
+                      onOpenExpandPartitions={() =>
+                        setShowExpandPartitions(true)
+                      }
+                      onOpenAlterConfigs={() => setShowAlterConfigs(true)}
                     />
                   )}
                 </>
@@ -649,6 +857,7 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
                 groups={groups}
                 selectedGroup={selectedGroup}
                 groupDetail={groupDetail}
+                onOpenResetOffsets={() => setShowResetOffsets(true)}
               />
             )}
           </div>
@@ -666,6 +875,50 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
           executeWriteDraft={executeWriteDraft}
         />
       )}
+
+      <KafkaExpandPartitionsModal
+        open={showExpandPartitions && Boolean(selectedTopic)}
+        profile={profile}
+        topic={selectedTopic}
+        currentCount={partitions.length}
+        isProd={isProd}
+        onClose={() => setShowExpandPartitions(false)}
+        onCompleted={reloadActiveTopicDescribe}
+        onStatusMessage={onStatusMessage}
+      />
+
+      <KafkaAlterConfigsModal
+        open={showAlterConfigs && Boolean(selectedTopic)}
+        profile={profile}
+        topic={selectedTopic}
+        existingConfigs={topicConfigs}
+        isProd={isProd}
+        onClose={() => setShowAlterConfigs(false)}
+        onCompleted={reloadActiveTopicDescribe}
+        onStatusMessage={onStatusMessage}
+      />
+
+      <KafkaResetOffsetsModal
+        open={showResetOffsets && Boolean(selectedGroup)}
+        profile={profile}
+        groupId={selectedGroup}
+        groupDetail={groupDetail}
+        topics={topics}
+        isProd={isProd}
+        onClose={() => setShowResetOffsets(false)}
+        onCompleted={async () => {
+          if (!selectedGroup) return;
+          const detail = await callBackend<KafkaGroupDetail>(
+            "kafka_describe_group",
+            {
+              profileId: profile.id,
+              groupId: selectedGroup,
+            }
+          ).catch(() => null);
+          if (detail) setGroupDetail(detail);
+        }}
+        onStatusMessage={onStatusMessage}
+      />
     </div>
   );
 };

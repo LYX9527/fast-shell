@@ -5,8 +5,10 @@ import {
   ChevronRight,
   Cpu,
   Database,
+  HardDrive,
   Layers,
   Monitor,
+  Network,
   Radio,
   RadioTower,
   Server,
@@ -29,6 +31,7 @@ import {
   createInitialDraftProfile,
   makeBlankProfile,
 } from "./connectionFormTypes";
+import { CloudAndMongoFormSection } from "./CloudAndMongoFormSection";
 import { DatabaseFormSection } from "./DatabaseFormSection";
 import {
   MessagingFormSection,
@@ -46,6 +49,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   initialKind = null,
   groups,
   sshProfiles,
+  k8sProfiles = [],
   plugins,
   onPluginsChanged,
   onCopySavedPassword,
@@ -222,6 +226,29 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
             title: "Kafka",
             caption: t("浏览节点、主题、分区与消费组"),
             icon: <Layers size={15} color="var(--fs-accent)" />,
+          },
+        ],
+      },
+      {
+        title: t("conn.cloudAndDocSection"),
+        items: [
+          {
+            kind: "kubernetes",
+            title: t("k8s.kindTitle"),
+            caption: t("conn.k8sCaption"),
+            icon: <Network size={15} color="var(--fs-accent)" />,
+          },
+          {
+            kind: "mongodb",
+            title: t("mongo.kindTitle"),
+            caption: t("conn.mongoCaption"),
+            icon: <Database size={15} color="var(--fs-accent)" />,
+          },
+          {
+            kind: "s3",
+            title: t("s3.kindTitle"),
+            caption: t("conn.s3Caption"),
+            icon: <HardDrive size={15} color="var(--fs-accent)" />,
           },
         ],
       },
@@ -560,6 +587,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     groupChoices,
     sshJumpChoices,
     sshTunnelChoices,
+    k8sProfiles,
     plugins,
     onPluginsChanged,
     onManageDrivers: setManagingDrivers,
@@ -587,6 +615,12 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
     sectionView = <DatabaseFormSection {...sharedProps} />;
   } else if (draft.kind === "vectordb") {
     sectionView = <VectorDbFormSection {...sharedProps} />;
+  } else if (
+    draft.kind === "kubernetes" ||
+    draft.kind === "mongodb" ||
+    draft.kind === "s3"
+  ) {
+    sectionView = <CloudAndMongoFormSection {...sharedProps} />;
   } else {
     sectionView = <MessagingFormSection {...sharedProps} />;
   }

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import MachO
 import Security
 
 /// Stages a verified DMG's app on the destination volume, then atomically swaps bundles.
@@ -119,10 +120,13 @@ actor MacUpdateInstaller {
     private static func validate(_ prepared: Prepared) throws {
         let installedURL = prepared.destination.url
         // Read on-disk identity anew in case another update ran while this one was staged.
+        let allowedInstalledIDs: Set<String> = [prepared.destination.bundleID, "com.fastshell.workbench", "org.yltf.fastshell"]
+        let allowedCandidateIDs: Set<String> = [prepared.destination.bundleID, "org.yltf.fastshell"]
         guard let installed = directoryInfo(installedURL),
               installed.st_dev == prepared.destination.device, installed.st_ino == prepared.destination.inode,
               let oldInfo = NSDictionary(contentsOf: installedURL.appending(path: "Contents/Info.plist")),
-              oldInfo["CFBundleIdentifier"] as? String == prepared.destination.bundleID,
+              let oldBundleID = oldInfo["CFBundleIdentifier"] as? String,
+              allowedInstalledIDs.contains(oldBundleID),
               oldInfo["FastShellUpdatePublicKey"] as? String == prepared.publicKey,
               let currentVersion = (oldInfo["CFBundleShortVersionString"] as? String).flatMap(UpdateVersion.init),
               let currentBuild = (oldInfo["CFBundleVersion"] as? String).flatMap(Int.init),
@@ -133,7 +137,8 @@ actor MacUpdateInstaller {
         let plist = app.appending(path: "Contents/Info.plist")
         guard directoryInfo(app) != nil, let info = NSDictionary(contentsOf: plist),
               info["CFBundlePackageType"] as? String == "APPL",
-              info["CFBundleIdentifier"] as? String == prepared.destination.bundleID,
+              let candidateBundleID = info["CFBundleIdentifier"] as? String,
+              allowedCandidateIDs.contains(candidateBundleID),
               info["CFBundleShortVersionString"] as? String == prepared.version,
               info["CFBundleVersion"] as? String == String(prepared.build),
               info["FastShellUpdatePublicKey"] as? String == prepared.publicKey,
@@ -152,10 +157,62 @@ actor MacUpdateInstaller {
         }
         let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSCheckAllArchitectures)
         guard SecStaticCodeCheckValidity(candidate, flags, requirement) == errSecSuccess else { throw Failure.application }
-        guard let bundle = Bundle(url: app),
-              bundle.executableArchitectures?.contains(NSNumber(value: CPU_TYPE_ARM64)) == true,
+        guard supportsCurrentArchitecture(app),
               let minimum = info["LSMinimumSystemVersion"] as? String,
               supports(minimum: minimum) else { throw Failure.incompatible }
+    }
+
+    private static var currentCPUType: cpu_type_t {
+        #if arch(x86_64)
+        CPU_TYPE_X86_64
+        #else
+        CPU_TYPE_ARM64
+        #endif
+    }
+
+    private static func supportsCurrentArchitecture(_ app: URL) -> Bool {
+        guard let bundle = Bundle(url: app) else { return false }
+        let expected = currentCPUType
+        if let architectures = bundle.executableArchitectures,
+           architectures.contains(NSNumber(value: expected)) {
+            return true
+        }
+        guard let executable = bundle.executableURL else { return false }
+        return machOBinaryContains(expected, at: executable)
+    }
+
+    private static func machOBinaryContains(_ expected: cpu_type_t, at executable: URL) -> Bool {
+        let fd = open(executable.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard let header = try? handle.read(upToCount: 4_096), header.count >= 8 else { return false }
+        func u32BE(_ offset: Int) -> UInt32 {
+            UInt32(header[offset]) << 24 | UInt32(header[offset + 1]) << 16
+                | UInt32(header[offset + 2]) << 8 | UInt32(header[offset + 3])
+        }
+        func u32LE(_ offset: Int) -> UInt32 {
+            UInt32(header[offset]) | UInt32(header[offset + 1]) << 8
+                | UInt32(header[offset + 2]) << 16 | UInt32(header[offset + 3]) << 24
+        }
+        let magicBE = u32BE(0)
+        let magicLE = u32LE(0)
+        if magicLE == MH_MAGIC_64 || magicLE == MH_MAGIC {
+            return cpu_type_t(bitPattern: u32LE(4)) == expected
+        }
+        if magicBE == MH_MAGIC_64 || magicBE == MH_MAGIC {
+            return cpu_type_t(bitPattern: u32BE(4)) == expected
+        }
+        if magicBE == FAT_MAGIC || magicBE == FAT_MAGIC_64 {
+            let is64 = magicBE == FAT_MAGIC_64
+            let stride = is64 ? 32 : 20
+            let count = Int(u32BE(4))
+            guard (1...16).contains(count), header.count >= 8 + count * stride else { return false }
+            for index in 0..<count {
+                let cpu = cpu_type_t(bitPattern: u32BE(8 + index * stride))
+                if cpu == expected { return true }
+            }
+        }
+        return false
     }
 
     private static func supports(minimum: String) -> Bool {

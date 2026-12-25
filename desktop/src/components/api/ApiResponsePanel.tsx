@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
@@ -7,6 +7,9 @@ import {
   ChevronsDownUp,
   Copy,
   FileArchive,
+  GitCompare,
+  Pin,
+  Sparkles,
   XCircle,
 } from "lucide-react";
 import { Backend } from "../../api";
@@ -16,8 +19,14 @@ import {
   SyntaxCodeEditor,
   type SyntaxLanguage,
   WorkbenchDropdown,
+  WorkbenchFloatingContextMenu,
   WorkbenchMenuButton,
 } from "../WorkbenchChrome";
+import { publishActiveApiRequestId } from "../logstream/logLineParser";
+import {
+  inferJsonFieldHintFromText,
+  SmartEntityLensFloatingItems,
+} from "../workbench/smartEntityLens";
 import { ApiJsonOutlineTree } from "./ApiJsonOutlineTree";
 import type { ApiResponseData, ApiResponseTab } from "./apiModels";
 
@@ -70,6 +79,9 @@ export const ApiResponsePanel: React.FC<{
   >;
   onCrossPaneFilterSql?: (value: string) => void;
   onCrossPaneLocateRedis?: (key: string) => void;
+  onOpenDiff?: () => void;
+  onOpenAiDiag?: () => void;
+  onPinIncident?: () => void;
   onToast: (msg: string) => void;
 }> = ({
   running,
@@ -79,6 +91,9 @@ export const ApiResponsePanel: React.FC<{
   onSetCtxMenu,
   onCrossPaneFilterSql,
   onCrossPaneLocateRedis,
+  onOpenDiff,
+  onOpenAiDiag,
+  onPinIncident,
   onToast,
 }) => {
   const { t } = useI18n();
@@ -91,6 +106,20 @@ export const ApiResponsePanel: React.FC<{
     action: "collapseAll" | "expandAll";
     seq: number;
   } | null>(null);
+  const [showWaterfall, setShowWaterfall] = useState(false);
+
+  // Auto-broadcast X-Request-Id / Trace-Id to Live Log Stream tabs for instant cross-pane correlation!
+  useEffect(() => {
+    if (!response) return;
+    const hit = response.headers.find(([k]) =>
+      /^(x-request-id|x-trace-id|trace-id|x-correlation-id|request-id)$/i.test(
+        k.trim()
+      )
+    );
+    if (hit && hit[1]?.trim()) {
+      publishActiveApiRequestId(hit[1].trim());
+    }
+  }, [response]);
 
   const losslessJson = useMemo(() => {
     if (!response || response.isBinary || !response.body.trim()) return null;
@@ -176,6 +205,46 @@ export const ApiResponsePanel: React.FC<{
           <div style={{ flex: 1 }} />
           {response && (
             <>
+              {(response.status >= 400 ||
+                response.verdicts.some((v) => !v.passed)) &&
+                onOpenAiDiag && (
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    style={{
+                      height: 22,
+                      color: "var(--fs-accent)",
+                      borderColor: "var(--fs-accent)",
+                    }}
+                    onClick={onOpenAiDiag}
+                  >
+                    <Sparkles size={11} />
+                    <span>{t("api.aiCrossDiagBtn")}</span>
+                  </button>
+                )}
+              {onOpenDiff && (
+                <button
+                  type="button"
+                  className="fs-btn compact"
+                  style={{ height: 22 }}
+                  onClick={onOpenDiff}
+                >
+                  <GitCompare size={11} />
+                  <span>{t("api.jsonDiffTab")}</span>
+                </button>
+              )}
+              {onPinIncident && (
+                <button
+                  type="button"
+                  className="fs-btn compact"
+                  style={{ height: 22 }}
+                  onClick={onPinIncident}
+                  title={t("inc.pinBtn")}
+                >
+                  <Pin size={11} />
+                  <span>{t("inc.pinBtn")}</span>
+                </button>
+              )}
               <span
                 style={{
                   color:
@@ -192,7 +261,14 @@ export const ApiResponsePanel: React.FC<{
               </span>
               <span
                 className="fs-mono"
-                style={{ fontSize: 11, color: "var(--fs-muted)" }}
+                style={{
+                  fontSize: 11,
+                  color: "var(--fs-muted)",
+                  position: "relative",
+                  cursor: response.timing ? "pointer" : "default",
+                }}
+                onMouseEnter={() => setShowWaterfall(true)}
+                onMouseLeave={() => setShowWaterfall(false)}
               >
                 {response.elapsedMs} ms ·{" "}
                 {response.sizeBytes >= 1024 * 1024
@@ -200,6 +276,113 @@ export const ApiResponsePanel: React.FC<{
                   : response.sizeBytes >= 1024
                   ? `${(response.sizeBytes / 1024).toFixed(1)} KB`
                   : `${response.sizeBytes} B`}
+
+                {showWaterfall && response.timing && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: 22,
+                      right: 0,
+                      width: 248,
+                      padding: 10,
+                      borderRadius: 6,
+                      background: "var(--fs-popup)",
+                      border: "1px solid var(--fs-edge)",
+                      boxShadow: "var(--fs-shadow)",
+                      zIndex: 180,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                      color: "var(--fs-ink)",
+                    }}
+                  >
+                    <strong style={{ fontSize: 11.5 }}>
+                      {t("api.timingWaterfall")}
+                    </strong>
+                    {(
+                      [
+                        {
+                          label: t("api.timingConnect"),
+                          ms: response.timing.connectMs,
+                          color: "#38bdf8",
+                        },
+                        {
+                          label: t("api.timingTtfb"),
+                          ms: response.timing.ttfbMs,
+                          color: "#f59e0b",
+                        },
+                        {
+                          label: t("api.timingDownload"),
+                          ms: response.timing.downloadMs,
+                          color: "#10b981",
+                        },
+                      ] as const
+                    ).map((ph) => {
+                      const total = Math.max(
+                        1,
+                        response.timing?.totalMs || response.elapsedMs
+                      );
+                      const pct = Math.min(
+                        100,
+                        Math.max(3, Math.round((ph.ms / total) * 100))
+                      );
+                      return (
+                        <div
+                          key={ph.label}
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 2,
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              fontSize: 10.5,
+                            }}
+                          >
+                            <span style={{ color: "var(--fs-muted)" }}>
+                              {ph.label}
+                            </span>
+                            <span>{`${ph.ms} ms`}</span>
+                          </div>
+                          <div
+                            style={{
+                              height: 4,
+                              borderRadius: 2,
+                              background: "var(--fs-track)",
+                              overflow: "hidden",
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: `${pct}%`,
+                                height: "100%",
+                                background: ph.color,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        paddingTop: 4,
+                        borderTop: "1px solid var(--fs-track)",
+                        fontSize: 11,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <span>{t("api.timingTotal")}</span>
+                      <span>
+                        {`${response.timing.totalMs || response.elapsedMs} ms`}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </span>
             </>
           )}
@@ -350,7 +533,9 @@ export const ApiResponsePanel: React.FC<{
                   </button>
                   <button
                     className="fs-btn compact"
-                    disabled={response.reachedDownloadLimit}
+                    disabled={
+                      response.reachedDownloadLimit && !response.cachedBinaryId
+                    }
                     onClick={async () => {
                       const ext =
                         losslessJson !== null
@@ -364,7 +549,12 @@ export const ApiResponsePanel: React.FC<{
                         defaultPath: `response.${ext}`,
                       });
                       if (out) {
-                        if (response.rawBase64) {
+                        if (response.cachedBinaryId) {
+                          await Backend.apiSaveBinaryResponse(
+                            response.cachedBinaryId,
+                            out
+                          );
+                        } else if (response.rawBase64) {
                           await Backend.writeLocalBinaryBase64(
                             out,
                             response.rawBase64
@@ -618,45 +808,32 @@ export const ApiResponsePanel: React.FC<{
         )}
       </div>
 
-      {/* Cross-Pane Context Menu on Response Body */}
+      {/* Cross-Pane Smart Entity Lens Context Menu on Response Body */}
       {ctxMenu && (
-        <div
-          className="fs-ctx-menu"
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          onClick={(e) => e.stopPropagation()}
+        <WorkbenchFloatingContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          onClose={() => onSetCtxMenu(null)}
         >
           <button
             className="fs-ctx-item"
             onClick={() => {
               void writeText(ctxMenu.text);
+              onToast(t("common.copied"));
               onSetCtxMenu(null);
             }}
           >
             {t("common.copy")}
           </button>
-          {onCrossPaneFilterSql && (
-            <button
-              className="fs-ctx-item"
-              onClick={() => {
-                onCrossPaneFilterSql(ctxMenu.text);
-                onSetCtxMenu(null);
-              }}
-            >
-              {t("term.filterInSql")}
-            </button>
-          )}
-          {onCrossPaneLocateRedis && (
-            <button
-              className="fs-ctx-item"
-              onClick={() => {
-                onCrossPaneLocateRedis(ctxMenu.text);
-                onSetCtxMenu(null);
-              }}
-            >
-              {t("term.locateInRedis")}
-            </button>
-          )}
-        </div>
+          <SmartEntityLensFloatingItems
+            value={ctxMenu.text}
+            fieldHint={inferJsonFieldHintFromText(
+              response?.body || "",
+              ctxMenu.text
+            )}
+            onAfterSelect={() => onSetCtxMenu(null)}
+          />
+        </WorkbenchFloatingContextMenu>
       )}
     </>
   );

@@ -1,13 +1,18 @@
-import React, { useMemo } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, Trash2 } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { ArrowDown, ArrowUp, ChevronDown, Plus, Trash2 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
   CreateTableColumnDraft,
   CreateTableDraft,
+  CreateTableIndexDraft,
   DbSessionSummary,
 } from "../../types";
-import { WorkbenchCheckbox, WorkbenchMenuButton } from "../WorkbenchChrome";
+import {
+  WorkbenchCheckbox,
+  WorkbenchMenuButton,
+  WorkbenchSegmented,
+} from "../WorkbenchChrome";
 import {
   commonTypesForEngine,
   qualifiedRelation,
@@ -45,6 +50,9 @@ export const CreateTableDesignerModal: React.FC<
   onStatusMessage,
 }) => {
   const { t } = useI18n();
+  const [designerTab, setDesignerTab] = useState<"columns" | "indexes">(
+    "columns"
+  );
 
   const liveCreateTableDdl = useMemo(() => {
     const tbl = tableDraft.tableName.trim();
@@ -120,7 +128,22 @@ export const CreateTableDesignerModal: React.FC<
           : "tuple()";
       ddl += ` ENGINE = MergeTree ORDER BY ${ord}`;
     }
-    return `${ddl};`;
+    const idxStmts: string[] = [];
+    for (const ix of tableDraft.indexes || []) {
+      const ixName = ix.name.trim();
+      const ixCols = (ix.columns || []).filter((c) => c.trim().length > 0);
+      if (ixName && ixCols.length > 0) {
+        idxStmts.push(
+          `CREATE ${ix.unique ? "UNIQUE " : ""}INDEX ${quoteIdent(
+            ixName,
+            engine
+          )} ON ${qual} (${ixCols.map((c) => quoteIdent(c, engine)).join(", ")});`
+        );
+      }
+    }
+    return idxStmts.length > 0
+      ? `${ddl};\n${idxStmts.join("\n")}`
+      : `${ddl};`;
   }, [tableDraft, session.database, engine]);
 
   return (
@@ -157,35 +180,78 @@ export const CreateTableDesignerModal: React.FC<
               }（${engine.toUpperCase()}）`}
             </div>
           </div>
-          <button
-            type="button"
-            className="fs-btn compact"
-            onClick={() => {
-              const types = commonTypesForEngine(engine);
-              const def =
-                types.find(
-                  (c) =>
-                    c.toLowerCase().includes("char") ||
-                    c === "TEXT" ||
-                    c === "String"
-                ) || "varchar(64)";
-              const nextCol: CreateTableColumnDraft = {
-                name: `col_${tableDraft.columns.length + 1}`,
-                dataType: def,
-                nullable: true,
-                primaryKey: false,
-                autoIncrement: false,
-                defaultExpr: "",
-                comment: "",
-              };
-              setTableDraft({
-                ...tableDraft,
-                columns: [...tableDraft.columns, nextCol],
-              });
-            }}
-          >
-            {t("添加字段")}
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <WorkbenchSegmented
+              value={designerTab}
+              onChange={setDesignerTab}
+              items={[
+                {
+                  value: "columns",
+                  label: `${t("db.tabColumns")} (${tableDraft.columns.length})`,
+                },
+                {
+                  value: "indexes",
+                  label: `${t("db.tabIndexes")} (${
+                    (tableDraft.indexes || []).length
+                  })`,
+                },
+              ]}
+            />
+            {designerTab === "columns" ? (
+              <button
+                type="button"
+                className="fs-btn compact"
+                onClick={() => {
+                  const types = commonTypesForEngine(engine);
+                  const def =
+                    types.find(
+                      (c) =>
+                        c.toLowerCase().includes("char") ||
+                        c === "TEXT" ||
+                        c === "String"
+                    ) || "varchar(64)";
+                  const nextCol: CreateTableColumnDraft = {
+                    name: `col_${tableDraft.columns.length + 1}`,
+                    dataType: def,
+                    nullable: true,
+                    primaryKey: false,
+                    autoIncrement: false,
+                    defaultExpr: "",
+                    comment: "",
+                  };
+                  setTableDraft({
+                    ...tableDraft,
+                    columns: [...tableDraft.columns, nextCol],
+                  });
+                }}
+              >
+                <Plus size={11} />
+                <span>{t("添加字段")}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="fs-btn compact"
+                onClick={() => {
+                  const firstCol = tableDraft.columns[0]?.name || "";
+                  const nextIdx: CreateTableIndexDraft = {
+                    name: `idx_${tableDraft.tableName.trim() || "tbl"}_${
+                      (tableDraft.indexes || []).length + 1
+                    }`,
+                    columns: firstCol ? [firstCol] : [],
+                    unique: false,
+                  };
+                  setTableDraft({
+                    ...tableDraft,
+                    indexes: [...(tableDraft.indexes || []), nextIdx],
+                  });
+                }}
+              >
+                <Plus size={11} />
+                <span>{t("db.addIndex")}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Schema / Table Name / Table Comment */}
@@ -257,7 +323,141 @@ export const CreateTableDesignerModal: React.FC<
           )}
         </div>
 
-        {/* Column Designer Table Card (`#3b334b` selected header) */}
+        {/* Column or Index Designer Table Card */}
+        {designerTab === "indexes" ? (
+          <div
+            style={{
+              borderRadius: 5,
+              border: "1px solid var(--fs-track)",
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                height: 24,
+                padding: "0 8px",
+                background: "var(--fs-selected)",
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 10,
+                fontWeight: 600,
+                color: "var(--fs-muted)",
+              }}
+            >
+              <span style={{ width: 170 }}>{t("db.indexName")}</span>
+              <span style={{ flex: 1 }}>{t("db.indexColumns")}</span>
+              <span style={{ width: 70, textAlign: "center" }}>UNIQUE</span>
+              <span style={{ width: 32 }} />
+            </div>
+            <div
+              style={{
+                minHeight: 150,
+                maxHeight: 220,
+                overflowY: "auto",
+                background: "var(--fs-listing)",
+              }}
+            >
+              {(tableDraft.indexes || []).length === 0 ? (
+                <div
+                  style={{
+                    padding: 24,
+                    textAlign: "center",
+                    fontSize: 11.5,
+                    color: "var(--fs-muted)",
+                  }}
+                >
+                  {t("db.noIndexes")}
+                </div>
+              ) : (
+                (tableDraft.indexes || []).map((ix, ixIdx) => (
+                  <div
+                    key={ixIdx}
+                    style={{
+                      padding: "6px 8px",
+                      background:
+                        ixIdx % 2 === 0
+                          ? "var(--fs-surface)"
+                          : "var(--fs-listing)",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                    }}
+                  >
+                    <input
+                      className="fs-input fs-mono"
+                      style={{ width: 170, height: 25 }}
+                      value={ix.name}
+                      onChange={(e) => {
+                        const next = [...tableDraft.indexes];
+                        next[ixIdx] = { ...ix, name: e.target.value };
+                        setTableDraft({ ...tableDraft, indexes: next });
+                      }}
+                    />
+                    <div
+                      style={{
+                        flex: 1,
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 8,
+                      }}
+                    >
+                      {tableDraft.columns
+                        .filter((c) => c.name.trim().length > 0)
+                        .map((c) => (
+                          <WorkbenchCheckbox
+                            key={c.name}
+                            checked={ix.columns.includes(c.name)}
+                            onChange={(chk) => {
+                              const next = [...tableDraft.indexes];
+                              next[ixIdx] = {
+                                ...ix,
+                                columns: chk
+                                  ? [...ix.columns, c.name]
+                                  : ix.columns.filter((x) => x !== c.name),
+                              };
+                              setTableDraft({ ...tableDraft, indexes: next });
+                            }}
+                            label={c.name}
+                          />
+                        ))}
+                    </div>
+                    <div
+                      style={{
+                        width: 70,
+                        display: "flex",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <WorkbenchCheckbox
+                        checked={ix.unique}
+                        onChange={(unique) => {
+                          const next = [...tableDraft.indexes];
+                          next[ixIdx] = { ...ix, unique };
+                          setTableDraft({ ...tableDraft, indexes: next });
+                        }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="fs-btn-icon sm"
+                      onClick={() =>
+                        setTableDraft({
+                          ...tableDraft,
+                          indexes: tableDraft.indexes.filter(
+                            (_, i) => i !== ixIdx
+                          ),
+                        })
+                      }
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        ) : (
         <div
           style={{
             borderRadius: 5,
@@ -494,6 +694,7 @@ export const CreateTableDesignerModal: React.FC<
             })}
           </div>
         </div>
+        )}
 
         {/* Live DDL Preview (105px) */}
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>

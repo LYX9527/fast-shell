@@ -5,16 +5,24 @@ import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { RotateCw } from "lucide-react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { Radio, RotateCw } from "lucide-react";
 import { Backend, base64ToUint8Array } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
   CommandSnippet,
   ConnectionProfile,
+  EnvTierKind,
   SshChallengePayload,
   WorkbenchSettings,
   WorkspaceTab,
 } from "../../types";
+import { WorkbenchConfirmAlert } from "../WorkbenchChrome";
+import {
+  detectDangerousShellCommand,
+  resolveProfileEnvTier,
+  workbenchSplitContextStore,
+} from "../workbench/envContextHelpers";
 import { recordSessionCwd } from "./sftpDropHooks";
 import { TerminalAiAssistantDock } from "./TerminalAiAssistantDock";
 import {
@@ -27,17 +35,33 @@ import {
 import {
   buildXtermTheme,
   DEFAULT_MONO_FONT,
-  extractCwdFromChunk,
   readRecentXtermExcerpt,
   resolveTerminalIsLight,
   SEARCH_DECORATIONS,
   TerminalContextMenuPopup,
   TerminalSessionRouteBar,
 } from "./TerminalSessionChrome";
+import {
+  highlightTerminalLogChunk,
+  registerTerminalOscHandlers,
+} from "./terminalOutputEnhancer";
+import {
+  liveBroadcastStore,
+  TerminalStreamUploadModal,
+  useLiveBroadcastState,
+} from "./TerminalSnippetParamAndUploadModals";
+import {
+  openBackendTerminalSession,
+  startSshAutoForwards,
+  useTerminalAppearanceAndEvents,
+} from "./useTerminalAppearanceAndHelpers";
 
 export interface TerminalPaneProps {
   tab: WorkspaceTab;
   profile?: ConnectionProfile;
+  profiles?: ConnectionProfile[];
+  envTier?: EnvTierKind;
+  isSplitLayout?: boolean;
   settings: WorkbenchSettings;
   focused?: boolean;
   allRemoteTabs: WorkspaceTab[];
@@ -46,6 +70,7 @@ export interface TerminalPaneProps {
   onCloseTerminalTools: () => void;
   onSaveSnippets: (next: CommandSnippet[]) => void;
   onUpdateTab: (patch: Partial<WorkspaceTab>) => void;
+  onEditProfile?: (profile: ConnectionProfile) => void;
   onCrossPaneFilterSql?: (value: string) => void;
   onCrossPaneLocateRedis?: (key: string) => void;
   onStatusMessage: (msg: string) => void;
@@ -54,6 +79,9 @@ export interface TerminalPaneProps {
 export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
   tab,
   profile,
+  profiles = [],
+  envTier,
+  isSplitLayout = false,
   settings,
   focused = true,
   allRemoteTabs,
@@ -62,6 +90,7 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
   onCloseTerminalTools,
   onSaveSnippets,
   onUpdateTab,
+  onEditProfile,
   onCrossPaneFilterSql,
   onCrossPaneLocateRedis,
   onStatusMessage,
@@ -75,6 +104,44 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
   const sessionIdRef = useRef<number | null>(tab.terminalSessionId ?? null);
   const rollingOutputRef = useRef<string>("");
   const lastCwdRef = useRef<string | null>(tab.lastRemoteDirectory ?? null);
+  const autoForwardsStartedRef = useRef<number | null>(null);
+  const inputLineBufRef = useRef<string>("");
+  const lastSplitSyncAtRef = useRef<number>(0);
+  const cwdProbeTimerRef = useRef<number | null>(null);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const publishDetectedCwd = (cwd: string) => {
+    if (!cwd || !cwd.startsWith("/") || cwd === lastCwdRef.current) return;
+    lastCwdRef.current = cwd;
+    if (sessionIdRef.current != null) {
+      recordSessionCwd(sessionIdRef.current, cwd);
+    }
+    if (tab.kind === "ssh") {
+      onUpdateTab({ lastRemoteDirectory: cwd });
+    }
+    window.dispatchEvent(
+      new CustomEvent("fastshell:terminal-cwd", {
+        detail: {
+          tabId: tab.id,
+          sessionId: sessionIdRef.current,
+          cwd,
+        },
+      })
+    );
+  };
+
+  const resolvedTier = envTier || resolveProfileEnvTier(profile);
+  const isProdHost = resolvedTier === "prod";
+  const isProdRef = useRef(isProdHost);
+  isProdRef.current = isProdHost;
+
+  const liveBroadcast = useLiveBroadcastState();
+  const isLiveBroadcastTarget =
+    liveBroadcast.active &&
+    liveBroadcast.masterTabId !== tab.id &&
+    sessionIdRef.current != null &&
+    liveBroadcast.targetSessionIds.includes(sessionIdRef.current);
 
   const [shellOpened, setShellOpened] = useState<boolean>(
     tab.kind === "localTerminal" || tab.kind === "dockerExec"
@@ -112,6 +179,13 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
   const [pendingMultilinePaste, setPendingMultilinePaste] = useState<
     string | null
   >(null);
+  const [showStreamUpload, setShowStreamUpload] = useState(false);
+  const [pendingProdRiskCmd, setPendingProdRiskCmd] = useState<{
+    pattern: string;
+    commandPreview: string;
+    payloadToSend: string;
+    mirrorSessions: number[];
+  } | null>(null);
 
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
@@ -119,12 +193,64 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
     selection: string;
   } | null>(null);
 
+  const writePayloadWithLiveMirror = (payload: string) => {
+    const sid = sessionIdRef.current;
+    if (sid != null) {
+      void Backend.writeTerminal(sid, payload);
+    }
+    const lb = liveBroadcastStore.getState();
+    if (
+      lb.active &&
+      lb.masterTabId === tab.id &&
+      lb.targetSessionIds.length > 0
+    ) {
+      const others = lb.targetSessionIds.filter((id) => id !== sid);
+      if (others.length > 0) {
+        void Backend.broadcastTerminal(others, payload);
+      }
+    }
+  };
+
+  const hasProdBroadcastTarget = () => {
+    const lb = liveBroadcastStore.getState();
+    if (!lb.active || lb.masterTabId !== tab.id) return false;
+    return allRemoteTabs.some((rt) => {
+      if (
+        !rt.terminalSessionId ||
+        !lb.targetSessionIds.includes(rt.terminalSessionId)
+      ) {
+        return false;
+      }
+      const p = rt.profileId
+        ? profiles.find((x) => x.id === rt.profileId)
+        : undefined;
+      return resolveProfileEnvTier(p) === "prod";
+    });
+  };
+
   const requestPasteText = (rawText: string) => {
     if (!rawText) return;
+    if (isProdRef.current || hasProdBroadcastTarget()) {
+      const hit = detectDangerousShellCommand(rawText);
+      if (hit) {
+        const lb = liveBroadcastStore.getState();
+        const others =
+          lb.active && lb.masterTabId === tab.id
+            ? lb.targetSessionIds.filter((id) => id !== sessionIdRef.current)
+            : [];
+        setPendingProdRiskCmd({
+          pattern: hit,
+          commandPreview: rawText.trim(),
+          payloadToSend: rawText,
+          mirrorSessions: others,
+        });
+        return;
+      }
+    }
     if (rawText.replace(/\r\n/g, "\n").includes("\n")) {
       setPendingMultilinePaste(rawText);
-    } else if (sessionIdRef.current != null) {
-      void Backend.writeTerminal(sessionIdRef.current, rawText);
+    } else {
+      writePayloadWithLiveMirror(rawText);
     }
   };
 
@@ -165,7 +291,8 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
       : DEFAULT_MONO_FONT;
 
     const term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: settings.terminalCursorBlink ?? true,
+      cursorStyle: settings.terminalCursorStyle || "block",
       fontSize: settings.terminalFontSize || 13,
       fontFamily,
       scrollback: settings.terminalScrollback || 10000,
@@ -193,16 +320,49 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
     searchRef.current = searchAddon;
 
     term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== "keydown") return true;
+      const lowerKey = ev.key.toLowerCase();
+
+      // macOS: Cmd+F opens terminal find bar
+      if (ev.metaKey && !ev.ctrlKey && !ev.altKey && lowerKey === "f") {
+        ev.preventDefault();
+        setShowFindBar(true);
+        return false;
+      }
+
+      // Windows/Linux: Ctrl+Shift+F opens terminal find bar (plain Ctrl+F passes straight to shell!)
       if (
-        ev.type === "keydown" &&
-        (ev.metaKey || ev.ctrlKey) &&
+        !ev.metaKey &&
+        ev.ctrlKey &&
+        ev.shiftKey &&
         !ev.altKey &&
-        ev.key.toLowerCase() === "f"
+        lowerKey === "f"
       ) {
         ev.preventDefault();
         setShowFindBar(true);
         return false;
       }
+
+      // Prevent global workbench shortcuts (Ctrl+Shift+<Letter>, Ctrl+\, Ctrl+1..9) from feeding escape sequences into PTY
+      if (
+        (!ev.metaKey &&
+          ev.ctrlKey &&
+          ev.shiftKey &&
+          !ev.altKey &&
+          ["d", "w", "t", "b", "k", "n", "i"].includes(lowerKey)) ||
+        (!ev.metaKey &&
+          ev.ctrlKey &&
+          !ev.altKey &&
+          (ev.key === "\\" || ev.code === "Backslash")) ||
+        ((ev.metaKey || ev.ctrlKey) &&
+          !ev.shiftKey &&
+          !ev.altKey &&
+          ev.key >= "1" &&
+          ev.key <= "9")
+      ) {
+        return false;
+      }
+
       return true;
     });
 
@@ -210,9 +370,164 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
       setFindMatchInfo(info);
     });
 
+    const oscDisposables = registerTerminalOscHandlers(term, publishDetectedCwd);
+
+    const selDisp = term.onSelectionChange(() => {
+      if (settingsRef.current.terminalCopyOnSelect === false) return;
+      const sel = term.getSelection();
+      if (sel) {
+        void writeText(sel).catch(() => {
+          void navigator.clipboard?.writeText(sel).catch(() => {});
+        });
+      }
+    });
+
+    const dataDisp = term.onData((data) => {
+      if (disconnectedRef.current) {
+        if (data === "\r" || data === "\n") {
+          triggerInPlaceReconnect();
+        }
+        return;
+      }
+
+      // Schedule 350ms accurate CWD probe via `Backend.sshProbeCwd` (`op = 23`) after Enter in normal buffer
+      if (
+        (data === "\r" || data === "\n") &&
+        tab.kind === "ssh" &&
+        term.buffer.active.type !== "alternate"
+      ) {
+        if (cwdProbeTimerRef.current != null) {
+          window.clearTimeout(cwdProbeTimerRef.current);
+        }
+        cwdProbeTimerRef.current = window.setTimeout(() => {
+          const sid = sessionIdRef.current;
+          if (sid != null) {
+            void Backend.sshProbeCwd({ sessionId: sid })
+              .then((probed) => {
+                if (probed) publishDetectedCwd(probed);
+              })
+              .catch(() => {});
+          }
+        }, 350);
+      }
+
+      // Track line buffer for PROD dangerous shell command interception
+      if (data === "\r" || data === "\n") {
+        const currentLine = inputLineBufRef.current;
+        inputLineBufRef.current = "";
+        const lb = liveBroadcastStore.getState();
+        const isMaster = lb.active && lb.masterTabId === tab.id;
+        const hitsProd =
+          isProdRef.current ||
+          (isMaster &&
+            allRemoteTabs.some(
+              (rt) =>
+                rt.terminalSessionId &&
+                lb.targetSessionIds.includes(rt.terminalSessionId) &&
+                resolveProfileEnvTier(
+                  profiles.find((p) => p.id === rt.profileId)
+                ) === "prod"
+            ));
+        if (hitsProd) {
+          const risk = detectDangerousShellCommand(currentLine);
+          if (risk) {
+            const others = isMaster
+              ? lb.targetSessionIds.filter((id) => id !== sessionIdRef.current)
+              : [];
+            setPendingProdRiskCmd({
+              pattern: risk,
+              commandPreview: currentLine.trim(),
+              payloadToSend: data,
+              mirrorSessions: others,
+            });
+            return;
+          }
+        }
+      } else if (data === "\x7f" || data === "\b") {
+        inputLineBufRef.current = inputLineBufRef.current.slice(0, -1);
+      } else if (data === "\x03" || data === "\x15") {
+        inputLineBufRef.current = "";
+      } else if (!data.startsWith("\x1b")) {
+        inputLineBufRef.current = (inputLineBufRef.current + data).slice(-512);
+      }
+
+      if (sessionIdRef.current != null) {
+        void Backend.writeTerminal(sessionIdRef.current, data);
+      }
+      const lb = liveBroadcastStore.getState();
+      if (
+        lb.active &&
+        lb.masterTabId === tab.id &&
+        lb.targetSessionIds.length > 0
+      ) {
+        const others = lb.targetSessionIds.filter(
+          (id) => id !== sessionIdRef.current
+        );
+        if (others.length > 0) {
+          void Backend.broadcastTerminal(others, data);
+        }
+      }
+    });
+
+    const el = containerRef.current;
+    const resizeObs = new ResizeObserver(() => {
+      if (!el || el.clientWidth === 0 || el.clientHeight === 0) {
+        return;
+      }
+      if (stageWrapRef.current) {
+        setStageWidth(stageWrapRef.current.clientWidth);
+      }
+      try {
+        fitAddon.fit();
+        if (sessionIdRef.current != null && term.rows > 0 && term.cols > 0) {
+          void Backend.resizeTerminal(
+            sessionIdRef.current,
+            term.rows,
+            term.cols
+          );
+        }
+      } catch {
+        // ignore transient resize error
+      }
+    });
+    resizeObs.observe(el);
+    if (stageWrapRef.current) resizeObs.observe(stageWrapRef.current);
+
+    return () => {
+      if (cwdProbeTimerRef.current != null) {
+        window.clearTimeout(cwdProbeTimerRef.current);
+      }
+      for (const d of oscDisposables) d.dispose();
+      selDisp.dispose();
+      resultsDisp.dispose();
+      dataDisp.dispose();
+      resizeObs.disconnect();
+      workbenchSplitContextStore.removeTab(tab.id);
+      requestAnimationFrame(() => {
+        try {
+          term.dispose();
+        } catch {
+          // ignore post-unmount xterm cleanup
+        }
+      });
+    };
+  }, [tab.id]);
+
+  // Separate Session Effect: Reconnects IN-PLACE without EVER disposing xterm scrollback buffer!
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+
     let cancelled = false;
     let unlisten: (() => void) | null = null;
     const textDecoder = new TextDecoder("utf-8");
+    const isReconnect = reconnectSeq > 0 || Boolean(tab.reconnectNonce);
+
+    if (isReconnect) {
+      term.writeln(
+        `\r\n\x1b[33m━━ ${t("term.reconnectingInPlace")} ━━\x1b[0m\r\n`
+      );
+    }
 
     const boot = async () => {
       unlisten = await Backend.onTerminalEvent((ev) => {
@@ -223,32 +538,52 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
           setDisconnected(false);
           setShellOpened(true);
           onUpdateTab({ connected: true });
+          if (tab.kind === "ssh" && sessionIdRef.current != null) {
+            const sidNow = sessionIdRef.current;
+            void Backend.sshProbeCwd({ sessionId: sidNow })
+              .then((probed) => {
+                if (probed) publishDetectedCwd(probed);
+              })
+              .catch(() => {});
+          }
+          if (
+            tab.kind === "ssh" &&
+            sessionIdRef.current != null &&
+            autoForwardsStartedRef.current !== sessionIdRef.current &&
+            profile?.options?.autoForwardsJson
+          ) {
+            autoForwardsStartedRef.current = sessionIdRef.current;
+            void startSshAutoForwards(
+              sessionIdRef.current,
+              profile.options?.autoForwardsJson,
+              onStatusMessage,
+              t
+            );
+          }
         } else if (ev.kind === "output" && ev.dataBase64) {
           setShellOpened(true);
           setDisconnected(false);
           const bytes = base64ToUint8Array(ev.dataBase64);
-          term.write(bytes);
-
           const decoded = textDecoder.decode(bytes, { stream: true });
+          const isAlt = term.buffer.active.type === "alternate";
+          if (
+            !isAlt &&
+            settingsRef.current.terminalKeywordHighlight !== false
+          ) {
+            term.write(highlightTerminalLogChunk(decoded));
+          } else {
+            term.write(bytes);
+          }
+
           const nextRolling = (rollingOutputRef.current + decoded).slice(-2048);
           rollingOutputRef.current = nextRolling;
-          const detectedCwd = extractCwdFromChunk(nextRolling);
-          if (detectedCwd && detectedCwd !== lastCwdRef.current) {
-            lastCwdRef.current = detectedCwd;
-            if (sessionIdRef.current != null) {
-              recordSessionCwd(sessionIdRef.current, detectedCwd);
-            }
-            if (tab.kind === "ssh") {
-              onUpdateTab({ lastRemoteDirectory: detectedCwd });
-            }
-            window.dispatchEvent(
-              new CustomEvent("fastshell:terminal-cwd", {
-                detail: {
-                  tabId: tab.id,
-                  sessionId: sessionIdRef.current,
-                  cwd: detectedCwd,
-                },
-              })
+          const nowMs = Date.now();
+          if (nowMs - lastSplitSyncAtRef.current > 1500) {
+            lastSplitSyncAtRef.current = nowMs;
+            workbenchSplitContextStore.recordTerminalLines(
+              tab.id,
+              tab.title,
+              readRecentXtermExcerpt(term)
             );
           }
         } else if (ev.kind === "challenge" && ev.challenge) {
@@ -281,48 +616,24 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
       const rows = Math.max(term.rows, 24);
       const cols = Math.max(term.cols, 80);
       try {
-        const preOpenedDockerStream =
-          tab.kind === "dockerExec"
-            ? (tab as WorkspaceTab & { dockerStreamId?: number })
-                .dockerStreamId ??
-              (reconnectSeq === 0 ? tab.terminalSessionId : undefined)
-            : undefined;
-
-        let sid: number;
-        if (tab.kind === "dockerExec") {
-          if (preOpenedDockerStream != null) {
-            sid = preOpenedDockerStream;
-          } else if (tab.dockerParentSessionId && tab.dockerContainerId) {
-            sid = await Backend.dockerOpenStream(
-              tab.dockerParentSessionId,
-              tab.dockerContainerId,
-              tab.dockerSocket || "system",
-              true,
-              rows,
-              cols
-            );
-          } else {
-            throw new Error(t("缺少容器会话参数"));
-          }
-          setShellOpened(true);
-        } else if (tab.kind === "ssh" && tab.profileId) {
-          setShellOpened(false);
-          sid = await Backend.openSshTerminal(tab.profileId, rows, cols);
-        } else {
-          sid = await Backend.openLocalTerminal(
-            rows,
-            cols,
-            tab.shellOverride || settings.defaultShell
-          );
-        }
-
+        const { sid, openedImmediately } = await openBackendTerminalSession({
+          tab,
+          profile,
+          settings,
+          reconnectSeq,
+          rows,
+          cols,
+          setShellOpened,
+          t,
+        });
         sessionIdRef.current = sid;
         onUpdateTab({
           terminalSessionId: sid,
-          connected: tab.kind !== "ssh",
+          connected: openedImmediately,
         });
       } catch (err) {
         setDisconnected(true);
+        onUpdateTab({ connected: false });
         setStatusError(String(err));
         term.writeln(`\x1b[31m${String(err)}\x1b[0m`);
       }
@@ -330,125 +641,31 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
 
     void boot();
 
-    const dataDisp = term.onData((data) => {
-      if (disconnectedRef.current) {
-        if (data === "\r" || data === "\n") {
-          triggerInPlaceReconnect();
-        }
-        return;
-      }
-      if (sessionIdRef.current != null) {
-        void Backend.writeTerminal(sessionIdRef.current, data);
-      }
-    });
-
-    const el = containerRef.current;
-    const resizeObs = new ResizeObserver(() => {
-      if (cancelled || !el || el.clientWidth === 0 || el.clientHeight === 0) {
-        return;
-      }
-      if (stageWrapRef.current) {
-        setStageWidth(stageWrapRef.current.clientWidth);
-      }
-      try {
-        fitAddon.fit();
-        if (sessionIdRef.current != null && term.rows > 0 && term.cols > 0) {
-          void Backend.resizeTerminal(
-            sessionIdRef.current,
-            term.rows,
-            term.cols
-          );
-        }
-      } catch {
-        // ignore transient resize error
-      }
-    });
-    resizeObs.observe(el);
-    if (stageWrapRef.current) resizeObs.observe(stageWrapRef.current);
-
     return () => {
       cancelled = true;
-      resultsDisp.dispose();
-      dataDisp.dispose();
-      resizeObs.disconnect();
       if (unlisten) unlisten();
       if (sessionIdRef.current != null) {
+        liveBroadcastStore.removeTargetSession(sessionIdRef.current);
         void Backend.closeTerminal(sessionIdRef.current);
         sessionIdRef.current = null;
       }
-      requestAnimationFrame(() => {
-        try {
-          term.dispose();
-        } catch {
-          // ignore post-unmount xterm cleanup
-        }
-      });
     };
-  }, [tab.id, reconnectSeq]);
+  }, [tab.id, reconnectSeq, tab.reconnectNonce]);
 
-  // Live Terminal Appearance Sync without reopening tabs
-  useEffect(() => {
-    const applyAppearance = (override?: Partial<WorkbenchSettings>) => {
-      const term = termRef.current;
-      if (!term) return;
-      const merged = override ? { ...settings, ...override } : settings;
-      term.options.fontFamily = merged.terminalFontFamily?.trim()
-        ? `${merged.terminalFontFamily}, ${DEFAULT_MONO_FONT}`
-        : DEFAULT_MONO_FONT;
-      term.options.fontSize = merged.terminalFontSize || 13;
-      term.options.scrollback = merged.terminalScrollback || 10000;
-      term.options.theme = buildXtermTheme(merged);
-      try {
-        fitRef.current?.fit();
-        if (sessionIdRef.current != null && term.rows > 0 && term.cols > 0) {
-          void Backend.resizeTerminal(
-            sessionIdRef.current,
-            term.rows,
-            term.cols
-          );
-        }
-      } catch {
-        // ignore
-      }
-    };
-
-    applyAppearance();
-
-    const onCustomAppearance = (ev: Event) => {
-      const detail = (ev as CustomEvent<Partial<WorkbenchSettings>>).detail;
-      applyAppearance(detail);
-    };
-    window.addEventListener("fastshell:terminal-appearance", onCustomAppearance);
-    return () =>
-      window.removeEventListener(
-        "fastshell:terminal-appearance",
-        onCustomAppearance
-      );
-  }, [
-    settings.theme,
-    settings.terminalFontFamily,
-    settings.terminalFontSize,
-    settings.terminalScrollback,
-    settings.terminalColorsJson,
-  ]);
-
-  useEffect(() => {
-    const id = setTimeout(() => {
-      try {
-        fitRef.current?.fit();
-        if (sessionIdRef.current != null && termRef.current) {
-          void Backend.resizeTerminal(
-            sessionIdRef.current,
-            termRef.current.rows,
-            termRef.current.cols
-          );
-        }
-      } catch {
-        // ignore
-      }
-    }, 50);
-    return () => clearTimeout(id);
-  }, [showTerminalTools, showFindBar, showAiDock, shellOpened, disconnected]);
+  useTerminalAppearanceAndEvents({
+    termRef,
+    fitRef,
+    sessionIdRef,
+    settings,
+    isSplitLayout,
+    shellOpened,
+    focused,
+    showTerminalTools,
+    showFindBar,
+    showAiDock,
+    disconnected,
+    setShowFindBar,
+  });
 
   const submitChallenge = async (rememberHost = true) => {
     if (!challenge || sessionIdRef.current == null) return;
@@ -513,6 +730,7 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
 
   return (
     <div
+      className={isLiveBroadcastTarget ? "fs-live-broadcast-frame" : undefined}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -523,6 +741,40 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
       }}
       onClick={() => setCtxMenu(null)}
     >
+      {isLiveBroadcastTarget && sessionIdRef.current != null && (
+        <div
+          style={{
+            height: 25,
+            padding: "0 10px",
+            background: "rgba(245, 158, 11, 0.16)",
+            borderBottom: "1px solid rgba(245, 158, 11, 0.45)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            fontSize: 11,
+            color: "#fbbf24",
+            fontWeight: 600,
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <Radio size={12} />
+            <span>{t("term.liveBroadcastBanner")}</span>
+          </span>
+          <button
+            type="button"
+            className="fs-btn compact"
+            style={{ height: 19, padding: "0 7px", fontSize: 10.5 }}
+            onClick={() => {
+              if (sessionIdRef.current != null) {
+                liveBroadcastStore.removeTargetSession(sessionIdRef.current);
+              }
+            }}
+          >
+            {t("term.stopLiveBroadcast")}
+          </button>
+        </div>
+      )}
+
       <TerminalSessionRouteBar
         tab={tab}
         profile={profile}
@@ -537,6 +789,13 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
             return !v;
           })
         }
+        onOpenStreamUpload={() => {
+          if (termRef.current?.buffer.active.type === "alternate") {
+            onStatusMessage(t("term.tuiGuardBlocked"));
+            return;
+          }
+          setShowStreamUpload(true);
+        }}
       />
 
       {disconnected && shellOpened && (
@@ -598,6 +857,10 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
         onChangeRememberSecret={setRememberSecret}
         onCancelChallenge={() => setChallenge(null)}
         onSubmitChallenge={submitChallenge}
+        onRetryConnect={triggerInPlaceReconnect}
+        onEditProfile={
+          profile && onEditProfile ? () => onEditProfile(profile) : undefined
+        }
       />
 
       <div
@@ -621,7 +884,17 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
           }}
           onPasteCapture={(e) => {
             const pasted = e.clipboardData?.getData("text") ?? "";
-            if (pasted && pasted.replace(/\r\n/g, "\n").includes("\n")) {
+            if (!pasted) return;
+            if (isProdRef.current || hasProdBroadcastTarget()) {
+              const hit = detectDangerousShellCommand(pasted);
+              if (hit) {
+                e.preventDefault();
+                e.stopPropagation();
+                requestPasteText(pasted);
+                return;
+              }
+            }
+            if (pasted.replace(/\r\n/g, "\n").includes("\n")) {
               e.preventDefault();
               e.stopPropagation();
               setPendingMultilinePaste(pasted);
@@ -629,7 +902,23 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
           }}
           onContextMenu={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             const sel = termRef.current?.getSelection() ?? "";
+            if (settingsRef.current.terminalRightClickPaste && !e.shiftKey) {
+              if (sel) {
+                void writeText(sel).catch(() => {});
+                termRef.current?.clearSelection();
+                onStatusMessage(t("common.copied"));
+              } else {
+                void navigator.clipboard
+                  .readText()
+                  .then((clip) => {
+                    if (clip) requestPasteText(clip);
+                  })
+                  .catch(() => {});
+              }
+              return;
+            }
             const clampedX = Math.min(e.clientX, window.innerWidth - 210);
             const clampedY = Math.min(e.clientY, window.innerHeight - 180);
             setCtxMenu({ x: clampedX, y: clampedY, selection: sel });
@@ -652,14 +941,32 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
 
       <TerminalToolsDrawer
         visible={Boolean(
-          tab.kind === "ssh" && tab.connected && showTerminalTools
+          (tab.kind === "ssh" ||
+            tab.kind === "localTerminal" ||
+            tab.kind === "dockerExec" ||
+            tab.kind === "mosh" ||
+            tab.kind === "telnet" ||
+            tab.kind === "serial") &&
+            tab.connected &&
+            showTerminalTools
         )}
+        tabId={tab.id}
+        tabKind={tab.kind}
+        profiles={profiles}
         snippets={snippets}
         allRemoteTabs={allRemoteTabs}
         isRecording={isRecording}
         lastRecordingCast={lastRecordingCast}
         isLightTheme={resolveTerminalIsLight(settings.theme)}
         getSessionId={() => sessionIdRef.current}
+        onOpenStreamUpload={() => {
+          if (termRef.current?.buffer.active.type === "alternate") {
+            onStatusMessage(t("term.tuiGuardBlocked"));
+            return;
+          }
+          setShowStreamUpload(true);
+        }}
+        onSendSnippetPayload={(cmd) => requestPasteText(cmd)}
         onToggleRecording={handleToggleRecording}
         onSaveSnippets={onSaveSnippets}
         onCloseTerminalTools={onCloseTerminalTools}
@@ -686,12 +993,47 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
           onCancel={() => setPendingMultilinePaste(null)}
           onConfirm={(finalText) => {
             setPendingMultilinePaste(null);
+            writePayloadWithLiveMirror(finalText);
+          }}
+        />
+      )}
+
+      {pendingProdRiskCmd && (
+        <WorkbenchConfirmAlert
+          title={t("env.prodShellRiskTitle")}
+          message={t(
+            "env.prodShellRiskDesc",
+            pendingProdRiskCmd.pattern,
+            pendingProdRiskCmd.commandPreview
+          )}
+          confirmLabel={t("env.confirmExecuteProd")}
+          danger
+          onCancel={() => setPendingProdRiskCmd(null)}
+          onConfirm={() => {
+            const act = pendingProdRiskCmd;
+            setPendingProdRiskCmd(null);
             if (sessionIdRef.current != null) {
-              void Backend.writeTerminal(sessionIdRef.current, finalText);
+              void Backend.writeTerminal(
+                sessionIdRef.current,
+                act.payloadToSend
+              );
+            }
+            if (act.mirrorSessions.length > 0) {
+              void Backend.broadcastTerminal(
+                act.mirrorSessions,
+                act.payloadToSend
+              );
             }
           }}
         />
       )}
+
+      <TerminalStreamUploadModal
+        open={showStreamUpload}
+        sessionId={sessionIdRef.current}
+        onClose={() => setShowStreamUpload(false)}
+        onStatusMessage={onStatusMessage}
+      />
     </div>
   );
 };

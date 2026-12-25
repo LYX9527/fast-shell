@@ -1,14 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
+  Activity,
   ArrowDownToLine,
   ArrowUpDown,
   ArrowUpToLine,
   Columns2,
+  Database,
+  Edit3,
   Eye,
   EyeOff,
   Laptop,
+  Link2,
   Server,
+  Shield,
+  Trash2,
 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
@@ -19,7 +26,12 @@ import type {
   SftpEntry,
   WorkspaceTab,
 } from "../../types";
-import { WorkbenchMenuButton } from "../WorkbenchChrome";
+import {
+  WorkbenchConfirmAlert,
+  WorkbenchFloatingContextMenu,
+  WorkbenchMenuButton,
+} from "../WorkbenchChrome";
+import { SftpChmodModal } from "./SftpChmodModal";
 import {
   useSftpHideHiddenFiles,
   useSftpOSFileDropZone,
@@ -118,6 +130,18 @@ export const SftpDualPaneManagerModal: React.FC<SftpDualPaneManagerModalProps> =
   const [activeTransferCount, setActiveTransferCount] = useState(0);
 
   const localZoneRef = useRef<HTMLDivElement | null>(null);
+  const [remoteCtx, setRemoteCtx] = useState<{
+    x: number;
+    y: number;
+    entry: SftpEntry;
+  } | null>(null);
+  const [chmodEntry, setChmodEntry] = useState<SftpEntry | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{
+    entry: SftpEntry;
+    newName: string;
+  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SftpEntry | null>(null);
+
   const remoteZoneRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -515,6 +539,11 @@ export const SftpDualPaneManagerModal: React.FC<SftpDualPaneManagerModalProps> =
             onRowPointerDown={(e, entry) =>
               beginRowPointerDrag(e, "remote", entry)
             }
+            onRowContextMenu={(e, entry) => {
+              if (entry.kind !== "symlink") {
+                setRemoteCtx({ x: e.clientX, y: e.clientY, entry });
+              }
+            }}
             sort={remoteSort}
             onSortCol={(col) => toggleSort(setRemoteSort, col)}
             rows={remoteRows}
@@ -571,6 +600,259 @@ export const SftpDualPaneManagerModal: React.FC<SftpDualPaneManagerModalProps> =
           </span>
         </div>
       )}
+
+      {remoteCtx && (
+        <WorkbenchFloatingContextMenu
+          x={remoteCtx.x}
+          y={remoteCtx.y}
+          onClose={() => setRemoteCtx(null)}
+        >
+          {remoteCtx.entry.kind === "dir" ? (
+            <button
+              type="button"
+              className="fs-ctx-item"
+              onClick={() => {
+                const p = remoteCtx.entry.path;
+                setRemoteCtx(null);
+                void onLoadRemotePath(p);
+              }}
+            >
+              <span>{t("打开文件夹")}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="fs-ctx-item"
+              onClick={async () => {
+                const target = remoteCtx.entry;
+                setRemoteCtx(null);
+                if (!sshSessionId) return;
+                if (onRequestOpenRemoteFile) {
+                  await onRequestOpenRemoteFile(target.path);
+                  return;
+                }
+                try {
+                  const snap = await Backend.sftpReadText(
+                    sshSessionId,
+                    target.path
+                  );
+                  onOpenRemoteText(snap);
+                } catch (err) {
+                  onToast(String(err));
+                }
+              }}
+            >
+              <span>{t("以文本打开")}</span>
+              <Edit3 size={11} color="var(--fs-accent)" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="fs-ctx-item"
+            disabled={!localDir?.canonicalPath}
+            onClick={() => {
+              const target = remoteCtx.entry;
+              setRemoteCtx(null);
+              if (localDir?.canonicalPath) {
+                onDownloadEntriesToLocal([target], localDir.canonicalPath);
+              }
+            }}
+          >
+            <span>{t("下载")}</span>
+            <ArrowDownToLine size={11} color="var(--fs-accent)" />
+          </button>
+
+          {remoteCtx.entry.kind === "file" && (
+            <>
+              <button
+                type="button"
+                className="fs-ctx-item"
+                onClick={() => {
+                  const target = remoteCtx.entry;
+                  setRemoteCtx(null);
+                  if (!sshSessionId) return;
+                  window.dispatchEvent(
+                    new CustomEvent("fastshell:open-logstream", {
+                      detail: {
+                        sourceKind: "sftp",
+                        title: `Tail · ${target.name}`,
+                        sshSessionId,
+                        remotePath: target.path,
+                      },
+                    })
+                  );
+                  onClose();
+                }}
+              >
+                <span>{t("sftp.liveTailLog")}</span>
+                <Activity size={11} color="var(--fs-copper, #F39C75)" />
+              </button>
+              <button
+                type="button"
+                className="fs-ctx-item"
+                onClick={() => {
+                  const target = remoteCtx.entry;
+                  setRemoteCtx(null);
+                  if (!sshSessionId) return;
+                  window.dispatchEvent(
+                    new CustomEvent("fastshell:open-filesql-sftp", {
+                      detail: {
+                        sshSessionId,
+                        remotePath: target.path,
+                      },
+                    })
+                  );
+                  onClose();
+                }}
+              >
+                <span>{t("sftp.analyzeWithFileSql")}</span>
+                <Database size={11} color="var(--fs-accent)" />
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={() => {
+              const target = remoteCtx.entry;
+              setRemoteCtx(null);
+              setRenameTarget({ entry: target, newName: target.name });
+            }}
+          >
+            <span>{t("重命名")}</span>
+          </button>
+
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={async () => {
+              const p = remoteCtx.entry.path;
+              setRemoteCtx(null);
+              await writeText(p);
+              onToast(t("已复制路径"));
+            }}
+          >
+            <span>{t("复制路径")}</span>
+            <Link2 size={11} color="var(--fs-accent)" />
+          </button>
+
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={() => {
+              const target = remoteCtx.entry;
+              setRemoteCtx(null);
+              setChmodEntry(target);
+            }}
+          >
+            <span>{t("sftp.chmodMenu")}</span>
+            <Shield size={11} color="var(--fs-accent)" />
+          </button>
+
+          <div className="fs-ctx-sep" />
+
+          <button
+            type="button"
+            className="fs-ctx-item danger"
+            onClick={() => {
+              const target = remoteCtx.entry;
+              setRemoteCtx(null);
+              setDeleteTarget(target);
+            }}
+          >
+            <span>{t("删除…")}</span>
+            <Trash2 size={11} />
+          </button>
+        </WorkbenchFloatingContextMenu>
+      )}
+
+      {renameTarget && (
+        <div
+          className="fs-modal-backdrop"
+          onClick={() => setRenameTarget(null)}
+        >
+          <div
+            className="fs-modal"
+            style={{ width: 340, padding: 14, gap: 10 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <strong style={{ fontSize: 14 }}>{t("重命名")}</strong>
+            <input
+              autoFocus
+              className="fs-input"
+              value={renameTarget.newName}
+              onChange={(e) =>
+                setRenameTarget({ ...renameTarget, newName: e.target.value })
+              }
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+              <button
+                type="button"
+                className="fs-btn"
+                onClick={() => setRenameTarget(null)}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                className="fs-btn fs-btn-primary"
+                onClick={async () => {
+                  if (!sshSessionId || !renameTarget.newName.trim()) return;
+                  const parent =
+                    parentOfRemotePath(renameTarget.entry.path) || "/";
+                  const toPath =
+                    parent === "/"
+                      ? `/${renameTarget.newName.trim()}`
+                      : `${parent}/${renameTarget.newName.trim()}`;
+                  try {
+                    await Backend.sftpRename(
+                      sshSessionId,
+                      renameTarget.entry.path,
+                      toPath
+                    );
+                    setRenameTarget(null);
+                    await onLoadRemotePath(remoteDir?.canonicalPath || "");
+                  } catch (err) {
+                    onToast(String(err));
+                  }
+                }}
+              >
+                {t("common.save")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <WorkbenchConfirmAlert
+          title={`${t("common.delete")}「${deleteTarget.name}」？`}
+          confirmLabel={t("common.delete")}
+          danger
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={async () => {
+            const target = deleteTarget;
+            setDeleteTarget(null);
+            if (!sshSessionId) return;
+            try {
+              await Backend.sftpDelete(sshSessionId, target.path);
+              await onLoadRemotePath(remoteDir?.canonicalPath || "");
+            } catch (err) {
+              onToast(String(err));
+            }
+          }}
+        />
+      )}
+
+      <SftpChmodModal
+        sessionId={sshSessionId}
+        entry={chmodEntry}
+        onClose={() => setChmodEntry(null)}
+        onSaved={() => onLoadRemotePath(remoteDir?.canonicalPath || "")}
+        onToast={onToast}
+      />
     </div>
   );
 };

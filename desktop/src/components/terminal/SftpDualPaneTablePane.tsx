@@ -16,6 +16,7 @@ import {
 import { useI18n } from "../../i18n";
 import type { SftpEntry } from "../../types";
 import { WorkbenchCheckbox } from "../WorkbenchChrome";
+import { formatSftpModeBadge } from "./SftpChmodModal";
 import { formatBytesHuman } from "./sftpTransferQueue";
 
 export type SftpSortColumn = "name" | "modified" | "size" | "kind";
@@ -120,6 +121,7 @@ export interface SftpSortablePaneProps {
   onToggleRowSelection: (entry: SftpEntry, additive: boolean) => void;
   onDoubleClickFile?: (entry: SftpEntry) => void;
   onRowPointerDown: (e: React.MouseEvent, entry: SftpEntry) => void;
+  onRowContextMenu?: (e: React.MouseEvent, entry: SftpEntry) => void;
   sort: SftpSortSpec;
   onSortCol: (col: SftpSortColumn) => void;
   rows: SftpEntry[];
@@ -163,6 +165,7 @@ export const SftpSortablePane: React.FC<SftpSortablePaneProps> = ({
   onToggleRowSelection,
   onDoubleClickFile,
   onRowPointerDown,
+  onRowContextMenu,
   sort,
   onSortCol,
   rows,
@@ -317,11 +320,14 @@ export const SftpSortablePane: React.FC<SftpSortablePaneProps> = ({
         </button>
       </div>
 
-      {/* 4-Column Sortable Table Header */}
+      {/* Sortable Table Header */}
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "1fr 118px 74px 62px",
+          gridTemplateColumns:
+            zoneKind === "remote"
+              ? "1fr 104px 112px 68px 58px"
+              : "1fr 118px 74px 62px",
           alignItems: "center",
           gap: 6,
           height: 26,
@@ -335,24 +341,32 @@ export const SftpSortablePane: React.FC<SftpSortablePaneProps> = ({
         }}
       >
         {(
-          [
-            { col: "name", label: t("名称"), align: "left" },
-            { col: "modified", label: t("修改日期"), align: "left" },
-            { col: "size", label: t("大小"), align: "right" },
-            { col: "kind", label: t("类型"), align: "left" },
-          ] as const
-        ).map((h) => (
+          zoneKind === "remote"
+            ? ([
+                { col: "name", label: t("名称"), align: "left", sortable: true },
+                { col: "name", label: t("sftp.permCol"), align: "left", sortable: false },
+                { col: "modified", label: t("修改日期"), align: "left", sortable: true },
+                { col: "size", label: t("大小"), align: "right", sortable: true },
+                { col: "kind", label: t("类型"), align: "left", sortable: true },
+              ] as const)
+            : ([
+                { col: "name", label: t("名称"), align: "left", sortable: true },
+                { col: "modified", label: t("修改日期"), align: "left", sortable: true },
+                { col: "size", label: t("大小"), align: "right", sortable: true },
+                { col: "kind", label: t("类型"), align: "left", sortable: true },
+              ] as const)
+        ).map((h, hIdx) => (
           <button
-            key={h.col}
+            key={`${h.col}-${hIdx}`}
             type="button"
-            onClick={() => onSortCol(h.col)}
+            onClick={() => h.sortable && onSortCol(h.col)}
             style={{
               border: "none",
               background: "transparent",
               color: "inherit",
               font: "inherit",
               padding: 0,
-              cursor: "pointer",
+              cursor: h.sortable ? "pointer" : "default",
               textAlign: h.align,
               display: "inline-flex",
               alignItems: "center",
@@ -361,7 +375,9 @@ export const SftpSortablePane: React.FC<SftpSortablePaneProps> = ({
             }}
           >
             <span>{h.label}</span>
-            {sort.col === h.col && <span>{sort.asc ? "▲" : "▼"}</span>}
+            {h.sortable && sort.col === h.col && (
+              <span>{sort.asc ? "▲" : "▼"}</span>
+            )}
           </button>
         ))}
       </div>
@@ -391,12 +407,22 @@ export const SftpSortablePane: React.FC<SftpSortablePaneProps> = ({
               className={`fs-tree-row ${selected ? "selected" : ""}`}
               style={{
                 display: "grid",
-                gridTemplateColumns: "1fr 118px 74px 62px",
+                gridTemplateColumns:
+                  zoneKind === "remote"
+                    ? "1fr 104px 112px 68px 58px"
+                    : "1fr 118px 74px 62px",
                 gap: 6,
                 opacity: isSymlink ? 0.6 : 1,
               }}
               title={isSymlink ? t("符号链接，不跟随") : entry.path}
               onMouseDown={(e) => onRowPointerDown(e, entry)}
+              onContextMenu={(e) => {
+                if (onRowContextMenu) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onRowContextMenu(e, entry);
+                }
+              }}
               onClick={(e) => {
                 if (isSymlink) return;
                 if (batchMode || e.metaKey || e.ctrlKey) {
@@ -444,6 +470,21 @@ export const SftpSortablePane: React.FC<SftpSortablePaneProps> = ({
                   {entry.name}
                 </span>
               </div>
+              {zoneKind === "remote" && (
+                <span
+                  className="fs-mono"
+                  style={{
+                    fontSize: 9.5,
+                    color: "var(--fs-muted)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                  title={formatSftpModeBadge(entry.mode)}
+                >
+                  {formatSftpModeBadge(entry.mode) || "—"}
+                </span>
+              )}
               <span
                 className="fs-mono"
                 style={{ fontSize: 10, color: "var(--fs-muted)" }}

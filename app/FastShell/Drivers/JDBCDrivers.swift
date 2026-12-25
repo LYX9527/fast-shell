@@ -7,11 +7,13 @@ import WorkbenchConnectors
 enum NativePluginID: String, CaseIterable, Codable, Sendable {
     case sql
     case kafka
+    case mongo
 
     var titleResource: LocalizedStringResource {
         switch self {
         case .sql: "关系型数据库插件"
         case .kafka: "Kafka 消息插件"
+        case .mongo: "MongoDB 文档数据库插件"
         }
     }
 
@@ -22,6 +24,7 @@ enum NativePluginID: String, CaseIterable, Codable, Sendable {
         switch self {
         case .sql: 4
         case .kafka: 1
+        case .mongo: 1
         }
     }
 
@@ -29,6 +32,7 @@ enum NativePluginID: String, CaseIterable, Codable, Sendable {
         switch self {
         case .sql: "fastshell-plugin-sql"
         case .kafka: "fastshell-plugin-kafka"
+        case .mongo: "fastshell-plugin-mongo"
         }
     }
 
@@ -40,6 +44,8 @@ enum NativePluginID: String, CaseIterable, Codable, Sendable {
             "支持 PostgreSQL、MySQL、MariaDB、SQL Server、Oracle、达梦 DM8 与人大金仓 KingbaseES。"
         case .kafka:
             "支持 Broker 节点、主题分区、消费组积压查看、消息预览发布与 Schema Registry。"
+        case .mongo:
+            "支持 MongoDB 副本集、分片集群、SRV 连接、BSON 文档查询编辑、聚合管道与索引管理。"
         }
     }
 }

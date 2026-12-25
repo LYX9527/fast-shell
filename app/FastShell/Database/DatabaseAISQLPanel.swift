@@ -14,7 +14,7 @@ struct DatabaseAISQLAction: View {
     var body: some View {
         WorkbenchAction("AI 生成 SQL", compact: true) { presented = scope }
             .disabled(scope == nil)
-            .help(dialect == nil ? "AI SQL 暂仅支持 SQLite、PostgreSQL、MySQL 和 MariaDB。" : "输入业务需求，发现表结构并生成 SQL。")
+            .help("零信任 AI SQL 助手（支持全部 9 种数据库引擎，原始行数据不外发）。")
             .accessibilityIdentifier("database-ai-sql")
             .sheet(item: $presented) { scope in
                 DatabaseAISQLPanel(scope: scope, connectionTitle: connectionTitle, databaseTitle: databaseTitle,
@@ -108,22 +108,22 @@ struct DatabaseAISQLPanel: View {
             DatabaseAIScopePicker(table: $table, columns: $columns, enabled: job == nil,
                                   current: current, open: open)
             if table != nil {
-                Toggle("只查已选表，不寻找关联表", isOn: $lockTable).toggleStyle(.checkbox)
+                WorkbenchCheckbox("只查已选表，不寻找关联表", isOn: $lockTable)
                     .disabled(job != nil).accessibilityIdentifier("database-ai-lock-table")
             }
             if scope.dialect != .sqlite {
-                Toggle("向模型提供有限的表列注释", isOn: $includeComments).toggleStyle(.checkbox)
+                WorkbenchCheckbox("向模型提供有限的表列注释", isOn: $includeComments)
                     .disabled(job != nil).accessibilityIdentifier("database-ai-include-comments")
             }
             if scope.dialect == .sqlite && !DatabaseAIAgent.asksForView(task) {
-                Toggle("允许本任务运行一条只读查询", isOn: $allowRead)
-                    .toggleStyle(.checkbox).disabled(job != nil).accessibilityIdentifier("database-ai-allow-read")
+                WorkbenchCheckbox("允许本任务运行一条只读查询", isOn: $allowRead)
+                    .disabled(job != nil).accessibilityIdentifier("database-ai-allow-read")
             } else {
                 PanelNote(capabilityNote)
             }
-            if scope.dialect == .mysql {
-                Toggle("允许按需只读分析数据", isOn: $allowSampling)
-                    .toggleStyle(.checkbox).disabled(job != nil).accessibilityIdentifier("database-ai-allow-sampling")
+            if scope.dialect != .sqlite {
+                WorkbenchCheckbox("允许按需只读分析数据", isOn: $allowSampling)
+                    .disabled(job != nil).accessibilityIdentifier("database-ai-allow-sampling")
                 PanelNote("模型可按需检查相关字段、加深分析。原始行和精确统计留在本机；模型仅收到 NULL、取值变化和正负等定性结果。")
             }
             switch store.generationReadiness {
@@ -147,8 +147,7 @@ struct DatabaseAISQLPanel: View {
     private var capabilityNote: LocalizedStringResource {
         switch scope.dialect {
         case .sqlite: "SQL 查询只读；创建视图只生成草稿。"
-        case .mysql: "MySQL 支持同库联表草稿，不执行生成的查询或 DDL。"
-        case .postgres, .mariadb: "此数据库仅生成单表 SQL 草稿，不运行查询或 DDL。"
+        default: "支持零信任结构发现、外键联表与本地定性采样，只生成 SQL 草稿，不自动执行写入或 DDL。"
         }
     }
 
@@ -506,11 +505,10 @@ private struct DatabaseAIScopePicker: View {
                             LazyVStack(alignment: .leading, spacing: 3) {
                                 ForEach(columnShape.columns, id: \.id) { column in
                                     let bytes = Data(column.name.utf8)
-                                    Toggle(isOn: Binding(get: { columns.contains(bytes) }, set: { selected in
+                                    WorkbenchCheckbox(verbatim: column.name, isOn: Binding(get: { columns.contains(bytes) }, set: { selected in
                                         if selected && columns.count < DatabaseAINarrowing.maxColumns { columns.insert(bytes) }
                                         else if !selected { columns.remove(bytes) }
-                                    })) { Text(verbatim: column.name).lineLimit(1) }
-                                    .toggleStyle(.checkbox)
+                                    }), compact: true)
                                     .disabled(!columns.contains(bytes) && columns.count >= DatabaseAINarrowing.maxColumns)
                                     .accessibilityIdentifier("database-ai-column-option")
                                 }

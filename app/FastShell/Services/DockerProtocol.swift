@@ -91,8 +91,55 @@ enum DockerState: String, Sendable {
 }
 
 enum DockerChange: Equatable, Sendable {
-    case start, stop
-    var title: LocalizedStringResource { self == .start ? "启动" : "停止" }
+    case start, stop, restart
+    var title: LocalizedStringResource {
+        switch self {
+        case .start: "启动"
+        case .stop: "停止"
+        case .restart: "重启"
+        }
+    }
+}
+
+struct DockerContainerStats: Equatable, Sendable {
+    let cpuPercent: Double
+    let memUsedBytes: UInt64
+    let memLimitBytes: UInt64
+
+    var memSummary: String {
+        let used = ByteCountFormatter.string(fromByteCount: Int64(clamping: memUsedBytes), countStyle: .memory)
+        if memLimitBytes > 0 {
+            let pct = Double(memUsedBytes) / Double(memLimitBytes) * 100
+            return String(format: "%@ (%.0f%%)", used, pct)
+        }
+        return used
+    }
+
+    static func parseNDJSON(_ bytes: [UInt8]) -> [String: DockerContainerStats] {
+        struct Row: Decodable {
+            let id: String?
+            let ID: String?
+            let cpuPercent: Double?
+            let cpu_percent: Double?
+            let memUsed: UInt64?
+            let mem_used: UInt64?
+            let memoryUsage: UInt64?
+            let memLimit: UInt64?
+            let mem_limit: UInt64?
+            let memoryLimit: UInt64?
+        }
+        let decoder = JSONDecoder()
+        var out: [String: DockerContainerStats] = [:]
+        for line in bytes.split(separator: 10) where !line.isEmpty {
+            guard let row = try? decoder.decode(Row.self, from: Data(line)),
+                  let rawID = (row.id ?? row.ID)?.lowercased(), !rawID.isEmpty else { continue }
+            let cpu = row.cpuPercent ?? row.cpu_percent ?? 0
+            let used = row.memUsed ?? row.mem_used ?? row.memoryUsage ?? 0
+            let lim = row.memLimit ?? row.mem_limit ?? row.memoryLimit ?? 0
+            out[rawID] = DockerContainerStats(cpuPercent: cpu, memUsedBytes: used, memLimitBytes: lim)
+        }
+        return out
+    }
 }
 
 struct DockerContainer: Identifiable, Sendable {

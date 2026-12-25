@@ -1,7 +1,8 @@
 import React from "react";
-import { Plus } from "lucide-react";
+import { AlertTriangle, Columns2, Plus, Rows2, X } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
+import { resolveTabEnvTier } from "./envContextHelpers";
 import type {
   ApiLibraryState,
   ApiRequestModel,
@@ -9,8 +10,11 @@ import type {
   ConnectionGroup,
   ConnectionProfile,
   DbObjectEntry,
+  LogStreamSourceSpec,
   PaneSlot,
   PluginStatusItem,
+  SplitNode,
+  WorkbenchLayoutMode,
   WorkbenchSettings,
   WorkspaceTab,
 } from "../../types";
@@ -19,7 +23,12 @@ import {
   createEmptyApiRequest,
 } from "../ApiWorkbenchPane";
 import { DatabasePane, type DatabasePaneProps } from "../DatabasePane";
+import { FileSqlWorkbenchPane } from "../filesql/FileSqlWorkbenchPane";
+import { K8sWorkbenchPane } from "../k8s/K8sWorkbenchPane";
+import { LiveLogStreamWorkbenchPane } from "../logstream/LiveLogStreamWorkbenchPane";
+import { MongoWorkbenchPane } from "../mongodb/MongoWorkbenchPane";
 import { PluginCenterPane } from "../PluginCenterPane";
+import { S3WorkbenchPane } from "../s3/S3WorkbenchPane";
 import {
   KafkaWorkbenchPane,
   MqttWorkbenchPane,
@@ -52,7 +61,12 @@ import {
 export { WorkbenchTitleBarTabs };
 
 export interface WorkbenchStageLayoutProps {
-  layoutMode: "single" | "split" | "grid";
+  layoutMode: WorkbenchLayoutMode;
+  splitTree?: SplitNode;
+  leafPanes?: PaneSlot[];
+  onUpdateTreeSplitRatio?: (splitId: string, ratio: number) => void;
+  onSplitPane?: (pane: PaneSlot, direction: "row" | "col") => void;
+  onCloseSplitPane?: (pane: PaneSlot) => void;
   focusedPane: PaneSlot;
   onFocusPane: (pane: PaneSlot) => void;
   colSplitRatio: number;
@@ -73,6 +87,7 @@ export interface WorkbenchStageLayoutProps {
   apiLibrary: ApiLibraryState;
   onSetApiLibrary: React.Dispatch<React.SetStateAction<ApiLibraryState>>;
   recentItem: { title: string; profileId?: string; local?: boolean } | null;
+  recentProfileIds: string[];
   showTerminalTools: boolean;
   onCloseTerminalTools: () => void;
   dbCatalogByTab: Record<string, DbTabCatalogState>;
@@ -82,9 +97,17 @@ export interface WorkbenchStageLayoutProps {
   onSetExpandedDatabases: React.Dispatch<
     React.SetStateAction<Record<string, boolean>>
   >;
-  redisJumpKey: { key: string; nonce: number } | null;
-  onInspectVdbCollection: (detail: VectorInspectedCollection | null) => void;
+  redisJumpByTab: Record<string, { key: string; nonce: number }>;
+  kafkaJumpByTab: Record<
+    string,
+    { value: string; fieldHint?: string; nonce: number }
+  >;
+  onInspectVdbCollection: (
+    tabId: string,
+    detail: VectorInspectedCollection | null
+  ) => void;
   onSelectDbObjectForInspector: (
+    tabId: string,
     sessionId: number | null,
     obj: DbObjectEntry | null
   ) => Promise<void>;
@@ -97,7 +120,7 @@ export interface WorkbenchStageLayoutProps {
   onMoveOrSplitTab: (
     tabId: string,
     destPane: PaneSlot,
-    requestedLayout?: "split" | "grid"
+    requestedLayout?: "split" | "splitVertical" | "grid"
   ) => void;
   onReorderTab: (
     dragTabId: string,
@@ -109,8 +132,11 @@ export interface WorkbenchStageLayoutProps {
   onOpenLocalTerminalTab: (pane?: PaneSlot) => void;
   onOpenProfileTab: (profile: ConnectionProfile, pane?: PaneSlot) => string;
   onOpenApiRequestTab: (req?: ApiRequestModel) => void;
+  onOpenLogStreamTab?: (source: LogStreamSourceSpec) => void;
+  onOpenNetDiag?: () => void;
   onOpenPluginManagerTab: (category?: "database" | "messaging") => void;
   onNewConnection: () => void;
+  onEditProfile: (profile: ConnectionProfile) => void;
   onOpenQuickPalette: () => void;
   onCrossPaneFilterSql: (val: string) => void;
   onCrossPaneLocateRedis: (key: string) => void;
@@ -120,6 +146,11 @@ export interface WorkbenchStageLayoutProps {
 
 export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
   layoutMode,
+  splitTree,
+  leafPanes = ["left"],
+  onUpdateTreeSplitRatio,
+  onSplitPane,
+  onCloseSplitPane,
   focusedPane,
   onFocusPane,
   colSplitRatio,
@@ -140,12 +171,14 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
   apiLibrary,
   onSetApiLibrary,
   recentItem,
+  recentProfileIds,
   showTerminalTools,
   onCloseTerminalTools,
   dbCatalogByTab,
   onSetDbCatalogByTab,
   onSetExpandedDatabases,
-  redisJumpKey,
+  redisJumpByTab,
+  kafkaJumpByTab,
   onInspectVdbCollection,
   onSelectDbObjectForInspector,
   draggingTab,
@@ -158,8 +191,11 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
   onOpenLocalTerminalTab,
   onOpenProfileTab,
   onOpenApiRequestTab,
+  onOpenLogStreamTab,
+  onOpenNetDiag,
   onOpenPluginManagerTab,
   onNewConnection,
+  onEditProfile,
   onOpenQuickPalette,
   onCrossPaneFilterSql,
   onCrossPaneLocateRedis,
@@ -213,6 +249,7 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
           paneTitle={getWorkbenchPaneTitle(pane, layoutMode, t)}
           savedProfiles={profiles}
           groups={groups}
+          recentProfileIds={recentProfileIds}
           recentTitle={recentItem?.title}
           onReopenRecent={
             recentItem
@@ -238,6 +275,45 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
     const profile = tab.profileId
       ? profiles.find((p) => p.id === tab.profileId)
       : undefined;
+    const tabEnvTier = resolveTabEnvTier(
+      tab,
+      profiles,
+      groups,
+      apiLibrary.environments
+    );
+    const wrapWithProdGuardrail = (body: React.ReactNode) => {
+      if (tabEnvTier !== "prod") return body;
+      return (
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
+            overflow: "hidden",
+          }}
+        >
+          <div className="fs-prod-guardrail-bar">
+            <AlertTriangle size={12} />
+            <span className="fs-env-badge tier-prod">PROD</span>
+            <span>{t("env.prodBannerText")}</span>
+          </div>
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              flex: 1,
+              minWidth: 0,
+              minHeight: 0,
+              overflow: "hidden",
+            }}
+          >
+            {body}
+          </div>
+        </div>
+      );
+    };
 
     if (tab.unconfirmedRestore) {
       return (
@@ -264,11 +340,14 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
       tab.kind === "telnet" ||
       tab.kind === "serial"
     ) {
-      return (
+      return wrapWithProdGuardrail(
         <TerminalPane
           key={tab.id}
           tab={tab}
           profile={profile}
+          profiles={profiles}
+          envTier={tabEnvTier}
+          isSplitLayout={layoutMode !== "single"}
           settings={settings}
           focused={layoutMode === "single" || focusedPane === pane}
           allRemoteTabs={tabs.filter((x) => x.kind === "ssh" && x.connected)}
@@ -284,6 +363,7 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
               prev.map((x) => (x.id === tab.id ? { ...x, ...patch } : x))
             )
           }
+          onEditProfile={onEditProfile}
           onCrossPaneFilterSql={onCrossPaneFilterSql}
           onCrossPaneLocateRedis={onCrossPaneLocateRedis}
           onStatusMessage={onShowToast}
@@ -305,11 +385,13 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
 
     if (tab.kind === "api") {
       const apiReq = tab.apiRequest || createEmptyApiRequest(t("未命名请求"));
-      return (
+      return wrapWithProdGuardrail(
         <ApiWorkbenchPane
           key={tab.id}
           request={apiReq}
           library={apiLibrary}
+          sshProfiles={profiles.filter((p) => p.kind === "ssh")}
+          profiles={profiles}
           onUpdateRequest={(nextReq) =>
             onSetTabs((prev) =>
               prev.map((x) =>
@@ -320,6 +402,13 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
                       apiRequest: nextReq,
                     }
                   : x
+              )
+            )
+          }
+          onDirtyChange={(dirty) =>
+            onSetTabs((prev) =>
+              prev.map((x) =>
+                x.id === tab.id ? { ...x, apiDirty: dirty } : x
               )
             )
           }
@@ -342,15 +431,87 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
       );
     }
 
+    if (tab.kind === "logStream") {
+      return (
+        <LiveLogStreamWorkbenchPane
+          key={tab.id}
+          source={
+            tab.logStreamSource || {
+              sourceKind: "sftp",
+              title: tab.title,
+            }
+          }
+          onStatusMessage={onShowToast}
+        />
+      );
+    }
+
+    if (tab.kind === "fileSql") {
+      return (
+        <FileSqlWorkbenchPane
+          key={tab.id}
+          initialFiles={tab.initialFilePaths || []}
+          activeSshTabs={tabs.filter((x) => x.kind === "ssh" && x.connected)}
+          onChangeFiles={(paths) =>
+            onSetTabs((prev) =>
+              prev.map((x) =>
+                x.id === tab.id ? { ...x, initialFilePaths: paths } : x
+              )
+            )
+          }
+          onToast={onShowToast}
+        />
+      );
+    }
+
     if (!profile) return null;
 
-    if (tab.kind === "database") {
-      const cat = dbCatalogByTab[tab.id];
-      return (
-        <DatabasePane
+    if (tab.kind === "kubernetes") {
+      return wrapWithProdGuardrail(
+        <K8sWorkbenchPane
+          key={tab.id}
+          profile={profile}
+          onOpenLogStream={onOpenLogStreamTab}
+          onToast={onShowToast}
+        />
+      );
+    }
+
+    if (tab.kind === "mongodb") {
+      return wrapWithProdGuardrail(
+        <MongoWorkbenchPane
           key={tab.id}
           profile={profile}
           plugins={plugins}
+          onOpenPlugins={() => onOpenPluginManagerTab("database")}
+          onToast={onShowToast}
+        />
+      );
+    }
+
+    if (tab.kind === "s3") {
+      return wrapWithProdGuardrail(
+        <S3WorkbenchPane
+          key={tab.id}
+          profile={profile}
+          activeSshTabs={tabs.filter((x) => x.kind === "ssh" && x.connected)}
+          onOpenApiRequest={(req) => onOpenApiRequestTab(req)}
+          onToast={onShowToast}
+        />
+      );
+    }
+
+    if (tab.kind === "database") {
+      const cat = dbCatalogByTab[tab.id];
+      return wrapWithProdGuardrail(
+        <DatabasePane
+          key={tab.id}
+          tabId={tab.id}
+          profile={profile}
+          allProfiles={profiles}
+          envTier={tabEnvTier}
+          plugins={plugins}
+          onOpenNetDiag={onOpenNetDiag}
           externalSwitchDatabase={cat?.switchDatabase}
           externalOpenObject={cat?.openObject}
           externalAction={cat?.action as DatabasePaneProps["externalAction"]}
@@ -392,7 +553,9 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
               }));
             }
           }}
-          onSelectObjectForInspector={onSelectDbObjectForInspector}
+          onSelectObjectForInspector={(sid, obj) =>
+            void onSelectDbObjectForInspector(tab.id, sid, obj)
+          }
           onOpenPluginCenter={() => onOpenPluginManagerTab("database")}
           onStatusMessage={onShowToast}
         />
@@ -400,11 +563,14 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
     }
 
     if (tab.kind === "kafka") {
-      return (
+      return wrapWithProdGuardrail(
         <KafkaWorkbenchPane
           key={tab.id}
+          tabId={tab.id}
           profile={profile}
+          envTier={tabEnvTier}
           plugins={plugins}
+          externalFilter={kafkaJumpByTab[tab.id] ?? null}
           onPluginsChanged={onSetPlugins}
           onOpenPluginCenter={() => onOpenPluginManagerTab("messaging")}
           onStatusMessage={onShowToast}
@@ -413,18 +579,20 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
     }
 
     if (tab.kind === "redis") {
-      return (
+      return wrapWithProdGuardrail(
         <RedisWorkbenchPane
           key={tab.id}
+          tabId={tab.id}
           profile={profile}
-          externalSearchKey={redisJumpKey}
+          envTier={tabEnvTier}
+          externalSearchKey={redisJumpByTab[tab.id] ?? null}
           onStatusMessage={onShowToast}
         />
       );
     }
 
     if (tab.kind === "mqtt") {
-      return (
+      return wrapWithProdGuardrail(
         <MqttWorkbenchPane
           key={tab.id}
           profile={profile}
@@ -434,18 +602,20 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
     }
 
     if (tab.kind === "vectordb") {
-      return (
+      return wrapWithProdGuardrail(
         <VectorDbWorkbenchPane
           key={tab.id}
           profile={profile}
-          onInspectCollection={onInspectVdbCollection}
+          onInspectCollection={(detail) =>
+            onInspectVdbCollection(tab.id, detail)
+          }
           onStatusMessage={onShowToast}
         />
       );
     }
 
     if (tab.kind === "rdp" || tab.kind === "vnc") {
-      return (
+      return wrapWithProdGuardrail(
         <RemoteDesktopPane
           key={tab.id}
           profile={profile}
@@ -478,6 +648,12 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
               tab={pt}
               pane={pane}
               activeId={activeInPane?.id}
+              envTier={resolveTabEnvTier(
+                pt,
+                profiles,
+                groups,
+                apiLibrary.environments
+              )}
               layoutMode={layoutMode}
               draggingTab={draggingTab}
               onSetDraggingTab={onSetDraggingTab}
@@ -496,6 +672,46 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
           >
             <Plus size={13} />
           </button>
+          <div style={{ flex: 1 }} />
+          {onSplitPane && (
+            <>
+              <button
+                type="button"
+                className="fs-btn-icon sm"
+                title={t("layout.splitRight")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSplitPane(pane, "row");
+                }}
+              >
+                <Columns2 size={11} />
+              </button>
+              <button
+                type="button"
+                className="fs-btn-icon sm"
+                title={t("layout.splitDown")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSplitPane(pane, "col");
+                }}
+              >
+                <Rows2 size={11} />
+              </button>
+            </>
+          )}
+          {onCloseSplitPane && leafPanes.length > 1 && (
+            <button
+              type="button"
+              className="fs-btn-icon sm"
+              title={t("layout.closePane")}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCloseSplitPane(pane);
+              }}
+            >
+              <X size={11} />
+            </button>
+          )}
         </div>
         {paneTabs.length === 0
           ? renderTabBody(undefined, pane)
@@ -518,12 +734,88 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
     );
   };
 
+  const renderRecursiveSplitNode = (node: SplitNode): React.ReactNode => {
+    if (node.kind === "leaf") {
+      return renderSplitPaneCell(node.paneId);
+    }
+    const isRow = node.direction === "row";
+    const firstBasis = `0 0 calc(${Math.round(node.ratio * 100)}% - 3.5px)`;
+    const startTreeResize = (e: React.MouseEvent<HTMLDivElement>) => {
+      const startCoord = isRow ? e.clientX : e.clientY;
+      const startRatio = node.ratio;
+      const rect = e.currentTarget.parentElement?.getBoundingClientRect();
+      const totalSize = (isRow ? rect?.width : rect?.height) || 700;
+      const onMove = (ev: MouseEvent) => {
+        const curCoord = isRow ? ev.clientX : ev.clientY;
+        const nextR = Math.min(
+          0.84,
+          Math.max(0.16, startRatio + (curCoord - startCoord) / totalSize)
+        );
+        onUpdateTreeSplitRatio?.(node.id, nextR);
+      };
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    };
+
+    return (
+      <div
+        key={node.id}
+        className={isRow ? "fs-split-row" : undefined}
+        style={
+          isRow
+            ? { flex: 1, minWidth: 0, minHeight: 0 }
+            : {
+                display: "flex",
+                flexDirection: "column",
+                flex: 1,
+                minWidth: 0,
+                minHeight: 0,
+              }
+        }
+      >
+        <div
+          style={{
+            flex: firstBasis,
+            display: "flex",
+            minWidth: isRow ? 160 : 0,
+            minHeight: isRow ? 0 : 120,
+            overflow: "hidden",
+          }}
+        >
+          {renderRecursiveSplitNode(node.first)}
+        </div>
+        <div
+          className={isRow ? "fs-pane-divider" : "fs-row-divider"}
+          onDoubleClick={() => onUpdateTreeSplitRatio?.(node.id, 0.5)}
+          onMouseDown={startTreeResize}
+        />
+        <div
+          style={{
+            flex: 1,
+            display: "flex",
+            minWidth: isRow ? 160 : 0,
+            minHeight: isRow ? 0 : 120,
+            overflow: "hidden",
+          }}
+        >
+          {renderRecursiveSplitNode(node.second)}
+        </div>
+      </div>
+    );
+  };
+
   const colFlexBasis = `0 0 calc(${Math.round(colSplitRatio * 100)}% - 3.5px)`;
   const rowFlexBasis = `0 0 calc(${Math.round(rowSplitRatio * 100)}% - 3.5px)`;
 
   return (
     <main className="fs-stage-wrap" style={{ position: "relative" }}>
-      {layoutMode === "single" ? (
+      {splitTree && splitTree.kind === "split" ? (
+        renderRecursiveSplitNode(splitTree)
+      ) : layoutMode === "single" || (splitTree && splitTree.kind === "leaf") ? (
         <div className="fs-stage-pane">
           {tabs.length === 0
             ? renderTabBody(undefined, "left")
@@ -562,6 +854,42 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
           />
           <div
             style={{ flex: 1, display: "flex", minWidth: 180, minHeight: 0 }}
+          >
+            {renderSplitPaneCell("right")}
+          </div>
+        </div>
+      ) : layoutMode === "splitVertical" ? (
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
+          }}
+        >
+          <div
+            style={{
+              flex: rowFlexBasis,
+              display: "flex",
+              minHeight: 140,
+              minWidth: 0,
+            }}
+          >
+            {renderSplitPaneCell("left")}
+          </div>
+          <div
+            className="fs-row-divider"
+            onDoubleClick={() => onChangeRowSplitRatio(0.5)}
+            onMouseDown={startRowResize}
+          />
+          <div
+            style={{
+              flex: 1,
+              display: "flex",
+              minHeight: 140,
+              minWidth: 0,
+            }}
           >
             {renderSplitPaneCell("right")}
           </div>

@@ -7,17 +7,34 @@ import Foundation
 struct RDPHandle: @unchecked Sendable {
     let pointer: OpaquePointer
 
-    init?(profile: RDPProfile, password: String) {
-        let value = profile.host.withCString { host in
+    init?(profile: RDPProfile, password: String, connectHost: String? = nil, connectPort: UInt16? = nil,
+          tlsServerName: String? = nil) {
+        let targetHost = connectHost ?? profile.host
+        let targetPort = connectPort ?? profile.port
+        let effectiveSNI: String? = {
+            if let explicit = tlsServerName?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit
+            }
+            if let connectHost, connectHost != profile.host, !profile.host.isEmpty {
+                return profile.host
+            }
+            return nil
+        }()
+        let value = targetHost.withCString { host in
             profile.user.withCString { user in
                 profile.domain.withCString { domain in
                     password.withCString { password in
                         (profile.caPEM ?? "").withCString { ca in
                             func open(_ fingerprint: UnsafePointer<CChar>?) -> OpaquePointer? {
-                                var options = FS_RDPOptions(host: host, port: profile.port, user: user,
+                                var options = FS_RDPOptions(host: host, port: targetPort, user: user,
                                                             domain: domain, password: password, ca_pem: ca,
                                                             trust_mode: UInt8(profile.trustMode.rawValue), fingerprint: fingerprint)
-                                return fs_rdp_open(&options)
+                                if let effectiveSNI {
+                                    return effectiveSNI.withCString { sniPtr in
+                                        fs_rdp_open_with_sni(&options, sniPtr)
+                                    }
+                                }
+                                return fs_rdp_open_with_sni(&options, nil)
                             }
                             if let fingerprint = profile.fingerprint { return fingerprint.withCString { open($0) } }
                             return open(nil)
@@ -52,6 +69,11 @@ struct RDPHandle: @unchecked Sendable {
 
     func shortcut(_ code: UInt16) {
         fs_rdp_input(pointer, FS_RDPInput(kind: UInt8(FS_RDP_SHORTCUT), flags: 0, code: code, x: 0, y: 0, delta: 0))
+    }
+
+    @discardableResult
+    func requestResolution(width: UInt16, height: UInt16, scale: UInt16 = 100) -> Bool {
+        fs_rdp_request_resolution(pointer, width, height, scale) == 1
     }
 
     func pendingFingerprint() -> String? {

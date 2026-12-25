@@ -31,7 +31,7 @@ struct CoreEvent: Sendable {
             default: return nil
             }
         case FS_EVENT_SSH_TOOL_RESULT:
-            guard item.value > 0, (0...11).contains(item.signal), item.length <= min(8192, remainingBytes),
+            guard item.value > 0, (0...11).contains(item.signal), item.length <= min(32_768, remainingBytes),
                   item.signal == 0 || item.length == 0 else { return nil }
             if item.length == 0 {
                 guard item.bytes == nil else { return nil }
@@ -198,10 +198,31 @@ final class CoreBridge {
         return (status, id)
     }
 
-    func openSSH(route: [ConnectionProfile], size: TerminalSize) -> (status: Int32, session: UInt64) {
+    func openSSH(route: [ConnectionProfile], size: TerminalSize,
+                 proxyURL: String? = nil, agentForwarding: Bool = false) -> (status: Int32, session: UInt64) {
         var id: UInt64 = 0
+        let trimmedProxy = proxyURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmedProxy.isEmpty && !agentForwarding {
+            let status = Self.sshRouteWire(route).withUnsafeBufferPointer { data in
+                handle.call { fs_open_ssh_route($0, size.native, data.baseAddress, data.count, &id) }
+            }
+            return (status, id)
+        }
         let status = Self.sshRouteWire(route).withUnsafeBufferPointer { data in
-            handle.call { fs_open_ssh_route($0, size.native, data.baseAddress, data.count, &id) }
+            Array(trimmedProxy.utf8).withUnsafeBufferPointer { proxyBytes in
+                handle.call {
+                    fs_open_ssh_route_ex(
+                        $0,
+                        size.native,
+                        data.baseAddress,
+                        data.count,
+                        trimmedProxy.isEmpty ? nil : proxyBytes.baseAddress,
+                        trimmedProxy.isEmpty ? 0 : proxyBytes.count,
+                        agentForwarding ? 1 : 0,
+                        &id
+                    )
+                }
+            }
         }
         return (status, id)
     }

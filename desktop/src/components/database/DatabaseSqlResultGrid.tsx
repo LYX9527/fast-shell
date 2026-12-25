@@ -1,19 +1,38 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Copy } from "lucide-react";
+import { ArrowDownToLine, ChevronDown, Copy, Eye } from "lucide-react";
 import { useI18n } from "../../i18n";
-import type { DbQueryResult } from "../../types";
+import { WorkbenchFloatingContextMenu } from "../WorkbenchChrome";
+import { SmartEntityLensFloatingItems } from "../workbench/smartEntityLens";
+import type { DbCell, DbQueryResult } from "../../types";
 import {
   type CellSelectionBox,
   formatSelectionAsJson,
   formatTsvCell,
   sampleGridColumnWidths,
 } from "./dbUtils";
+import {
+  buildCopyAsSqlInsert,
+  buildCopyAsSqlUpdate,
+} from "./sqlStatementSplitter";
 
 export interface DatabaseSqlResultGridProps {
+  tabId?: string;
+  engine?: string;
+  database?: string;
   res: DbQueryResult | undefined;
   elapsedMs: number | undefined;
   queryRunning: boolean;
+  showValueInspector?: boolean;
+  onToggleValueInspector?: () => void;
+  onExportSql?: () => void;
+  onLoadMore?: () => void;
+  loadingMore?: boolean;
+  onInspectCell?: (
+    rowIndex: number,
+    colIndex: number,
+    cell: DbCell,
+    colName: string
+  ) => void;
   onStatusMessage: (msg: string) => void;
 }
 
@@ -23,9 +42,18 @@ export interface DatabaseSqlResultGridProps {
  * draggable 5px column resize handles, and TSV / Header-TSV / JSON copy context menu.
  */
 export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
+  tabId,
+  engine = "mysql",
+  database = "",
   res,
   elapsedMs,
   queryRunning,
+  showValueInspector,
+  onToggleValueInspector,
+  onExportSql,
+  onLoadMore,
+  loadingMore = false,
+  onInspectCell,
   onStatusMessage,
 }) => {
   const { t } = useI18n();
@@ -140,6 +168,44 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
               <span>{t("复制选中内容（含表头）")}</span>
             </button>
           )}
+          {res && res.columns.length > 0 && onExportSql && (
+            <button
+              type="button"
+              className="fs-btn compact"
+              style={{ height: 21 }}
+              onClick={onExportSql}
+            >
+              <ArrowDownToLine size={10} />
+              <span>{t("db.exportDataBtn")}</span>
+            </button>
+          )}
+          {res?.more && onLoadMore && (
+            <button
+              type="button"
+              className="fs-btn fs-btn-primary compact"
+              style={{ height: 21 }}
+              disabled={loadingMore}
+              onClick={onLoadMore}
+            >
+              <ChevronDown size={10} />
+              <span>
+                {loadingMore ? t("db.loadingMore") : t("db.loadMore1000")}
+              </span>
+            </button>
+          )}
+          {onToggleValueInspector && (
+            <button
+              type="button"
+              className={`fs-btn compact ${
+                showValueInspector ? "fs-btn-primary" : ""
+              }`}
+              style={{ height: 21 }}
+              onClick={onToggleValueInspector}
+            >
+              <Eye size={10} />
+              <span>{t("db.valueInspector")}</span>
+            </button>
+          )}
         </div>
         {res && (
           <div
@@ -245,6 +311,28 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
                         paddingRight: 14,
                         overflow: "hidden",
                         textOverflow: "ellipsis",
+                        cursor: "pointer",
+                        background:
+                          normalizedResBox != null &&
+                          idx >= normalizedResBox.minC &&
+                          idx <= normalizedResBox.maxC
+                            ? "var(--fs-selected)"
+                            : undefined,
+                      }}
+                      onMouseDown={(e) => {
+                        if (e.button === 0) e.preventDefault();
+                      }}
+                      onClick={(e) => {
+                        if (res.rows.length === 0) return;
+                        const anchorC =
+                          e.shiftKey && resSelBox ? resSelBox.c1 : idx;
+                        setResSelBox({
+                          r1: 0,
+                          c1: anchorC,
+                          r2: res.rows.length - 1,
+                          c2: idx,
+                        });
+                        gridContainerRef.current?.focus();
                       }}
                     >
                       <span>{c}</span>
@@ -341,12 +429,14 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
                         }`}
                         onMouseDown={(e) => {
                           if (e.button !== 0) return;
+                          e.preventDefault();
                           if (e.shiftKey && resSelBox) {
                             setResSelBox({ ...resSelBox, r2: ri, c2: ci });
                           } else {
                             setResSelBox({ r1: ri, c1: ci, r2: ri, c2: ci });
                             setIsDraggingResSel(true);
                           }
+                          onInspectCell?.(ri, ci, cell, res.columns[ci] ?? "");
                           gridContainerRef.current?.focus();
                         }}
                         onMouseEnter={() => {
@@ -439,71 +529,121 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
         </div>
       )}
 
-      {resCtxMenu &&
-        res &&
-        createPortal(
-          <div
-            className="fs-ctx-menu"
-            style={{
-              left: Math.min(resCtxMenu.x, window.innerWidth - 230),
-              top: Math.min(resCtxMenu.y, window.innerHeight - 170),
+      {resCtxMenu && res && (
+        <WorkbenchFloatingContextMenu
+          x={resCtxMenu.x}
+          y={resCtxMenu.y}
+          minWidth={210}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={async () => {
+              const cell = res.rows[resCtxMenu.r]?.[resCtxMenu.c];
+              await navigator.clipboard.writeText(
+                !cell || cell.kind === 2 ? "NULL" : cell.value
+              );
+              onStatusMessage(t("common.copied"));
+              setResCtxMenu(null);
             }}
-            onMouseDown={(e) => e.stopPropagation()}
           >
-            <button
-              type="button"
-              className="fs-ctx-item"
-              onClick={async () => {
-                const cell = res.rows[resCtxMenu.r]?.[resCtxMenu.c];
-                await navigator.clipboard.writeText(
-                  !cell || cell.kind === 2 ? "NULL" : cell.value
-                );
-                onStatusMessage(t("common.copied"));
-                setResCtxMenu(null);
-              }}
+            <span>{t("复制单元格")}</span>
+          </button>
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={() => {
+              void copyResultSelectionTsv(false);
+              setResCtxMenu(null);
+            }}
+          >
+            <span>{t("复制选中内容 (TSV)")}</span>
+            <span
+              className="fs-mono"
+              style={{ fontSize: 10, color: "var(--fs-muted)" }}
             >
-              <span>{t("复制单元格")}</span>
-            </button>
-            <button
-              type="button"
-              className="fs-ctx-item"
-              onClick={() => {
-                void copyResultSelectionTsv(false);
-                setResCtxMenu(null);
-              }}
-            >
-              <span>{t("复制选中内容 (TSV)")}</span>
-              <span
-                className="fs-mono"
-                style={{ fontSize: 10, color: "var(--fs-muted)" }}
+              ⌘C
+            </span>
+          </button>
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={() => {
+              void copyResultSelectionTsv(true);
+              setResCtxMenu(null);
+            }}
+          >
+            <span>{t("复制选中内容（含表头）")}</span>
+          </button>
+          <div className="fs-ctx-sep" />
+          <button
+            type="button"
+            className="fs-ctx-item"
+            onClick={() => {
+              void copyResultSelectionJson();
+              setResCtxMenu(null);
+            }}
+          >
+            <span>{t("复制为 JSON")}</span>
+          </button>
+          {normalizedResBox && (
+            <>
+              <button
+                type="button"
+                className="fs-ctx-item"
+                onClick={async () => {
+                  const sql = buildCopyAsSqlInsert({
+                    tableName: "query_result",
+                    engine,
+                    database,
+                    columns: res.columns,
+                    rows: res.rows,
+                    box: normalizedResBox,
+                  });
+                  await navigator.clipboard.writeText(sql);
+                  onStatusMessage(t("common.copied"));
+                  setResCtxMenu(null);
+                }}
               >
-                ⌘C
-              </span>
-            </button>
-            <button
-              type="button"
-              className="fs-ctx-item"
-              onClick={() => {
-                void copyResultSelectionTsv(true);
-                setResCtxMenu(null);
-              }}
-            >
-              <span>{t("复制选中内容（含表头）")}</span>
-            </button>
-            <div className="fs-ctx-sep" />
-            <button
-              type="button"
-              className="fs-ctx-item"
-              onClick={() => {
-                void copyResultSelectionJson();
-                setResCtxMenu(null);
-              }}
-            >
-              <span>{t("复制为 JSON")}</span>
-            </button>
-          </div>,
-          document.body
-        )}
+                <span>{t("db.copyAsSqlInsert")}</span>
+              </button>
+              <button
+                type="button"
+                className="fs-ctx-item"
+                onClick={async () => {
+                  const sql = buildCopyAsSqlUpdate({
+                    tableName: "query_result",
+                    engine,
+                    database,
+                    columns: res.columns,
+                    rows: res.rows,
+                    box: normalizedResBox,
+                  });
+                  await navigator.clipboard.writeText(sql);
+                  onStatusMessage(t("common.copied"));
+                  setResCtxMenu(null);
+                }}
+              >
+                <span>{t("db.copyAsSqlUpdate")}</span>
+              </button>
+            </>
+          )}
+          {(() => {
+            const cell = res.rows[resCtxMenu.r]?.[resCtxMenu.c];
+            const val = cell && cell.kind !== 2 ? cell.value.trim() : "";
+            if (!val) return null;
+            return (
+              <SmartEntityLensFloatingItems
+                value={val}
+                fieldHint={res.columns[resCtxMenu.c]}
+                sourceTabId={tabId}
+                onAfterSelect={() => setResCtxMenu(null)}
+              />
+            );
+          })()}
+        </WorkbenchFloatingContextMenu>
+      )}
     </div>
   );
 };

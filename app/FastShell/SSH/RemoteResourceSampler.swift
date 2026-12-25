@@ -211,11 +211,25 @@ struct ResourceFrame {
     struct Capacity {
         let used: UInt64
         let total: UInt64
-        var fraction: Double { Double(used) / Double(total) }
+        var fraction: Double { total > 0 ? Double(used) / Double(total) : 0 }
+    }
+    struct LoadAverage: Equatable, Sendable {
+        let one: Double
+        let five: Double
+        let fifteen: Double
+    }
+    struct MountCapacity: Identifiable, Sendable {
+        var id: String { mountpoint }
+        let mountpoint: String
+        let fsType: String
+        let capacity: Capacity
     }
     var cpu: [UInt64]?
+    var loadAverage: LoadAverage?
     var memory: Capacity?
+    var swap: Capacity?
     var disk: Capacity?
+    var mounts: [MountCapacity] = []
     var uptime: Double?
     var interfaces: [String: NetworkActivity.Counters] = [:]
     var preferredInterface: String?
@@ -224,7 +238,7 @@ struct ResourceFrame {
     var rate: NetworkActivity.Rate?
 
     init(_ bytes: [UInt8]) throws {
-        guard bytes.count <= 16 * 1024, let text = String(bytes: bytes, encoding: .utf8) else {
+        guard bytes.count <= 32 * 1024, let text = String(bytes: bytes, encoding: .utf8) else {
             throw PanelProblem(WorkbenchLocalization.string("资源响应无效或超出大小上限。"))
         }
         for row in text.split(separator: "\n") {
@@ -233,11 +247,28 @@ struct ResourceFrame {
             case "cpu" where fields.count == 9:
                 let counters = fields.dropFirst().compactMap { UInt64($0) }
                 if counters.count == 8 { cpu = counters }
+            case "load" where fields.count == 4:
+                if let m1 = Double(fields[1]), let m5 = Double(fields[2]), let m15 = Double(fields[3]),
+                   m1.isFinite, m5.isFinite, m15.isFinite {
+                    loadAverage = LoadAverage(one: m1, five: m5, fifteen: m15)
+                }
             case "mem", "disk":
                 guard fields.count == 3, let used = UInt64(fields[1]), let total = UInt64(fields[2]),
                       total > 0, used <= total else { continue }
                 if fields[0] == "mem" { memory = Capacity(used: used, total: total) }
                 else { disk = Capacity(used: used, total: total) }
+            case "swap" where fields.count == 3:
+                if let used = UInt64(fields[1]), let total = UInt64(fields[2]), total > 0, used <= total {
+                    swap = Capacity(used: used, total: total)
+                }
+            case "mount" where fields.count >= 4:
+                let mp = String(fields[1])
+                let fstype = fields.count >= 5 ? String(fields[4]) : ""
+                guard !mp.isEmpty, let used = UInt64(fields[2]), let total = UInt64(fields[3]),
+                      total > 0, used <= total else { continue }
+                if !mounts.contains(where: { $0.mountpoint == mp }) {
+                    mounts.append(MountCapacity(mountpoint: mp, fsType: fstype, capacity: Capacity(used: used, total: total)))
+                }
             case "uptime" where fields.count == 2:
                 if let seconds = Double(fields[1]), seconds.isFinite, seconds >= 0 { uptime = seconds }
             case "nic" where fields.count == 2:
@@ -249,7 +280,7 @@ struct ResourceFrame {
             default: continue
             }
         }
-        guard cpu != nil || memory != nil || disk != nil || !interfaces.isEmpty else {
+        guard cpu != nil || loadAverage != nil || memory != nil || disk != nil || !mounts.isEmpty || !interfaces.isEmpty else {
             throw PanelProblem(WorkbenchLocalization.string("服务器未返回可用的资源指标。"))
         }
     }
@@ -259,8 +290,11 @@ struct ResourceFrame {
         guard let previous else { return self }
         var displayed = self
         displayed.cpuLoad = cpuLoad ?? previous.cpuLoad
+        displayed.loadAverage = loadAverage ?? previous.loadAverage
         displayed.memory = memory ?? previous.memory
+        displayed.swap = swap ?? previous.swap
         displayed.disk = disk ?? previous.disk
+        if displayed.mounts.isEmpty { displayed.mounts = previous.mounts }
         if rate == nil, previous.rate != nil {
             displayed.rate = previous.rate
             displayed.networkInterface = previous.networkInterface

@@ -6,14 +6,23 @@ import WorkbenchCore
     private(set) var profile: ServiceProfile?
     private(set) var context = UUID()
     private(set) var ready = false
+    private(set) var isClusterMode = false
     private(set) var busy = false
     private(set) var error: String?
     private(set) var message: String?
     private(set) var page: ConnectorPage<Data, RedisConnectorSession.Cursor>?
+    private(set) var accumulatedKeys: [Data] = []
+    private(set) var slowlogEntries: [RedisSlowlogEntry] = []
+    private(set) var activeCredentialForSecondaryChannel: String?
     private(set) var scanPattern: Data?
     private(set) var selectedKey: Data?
     private(set) var inspection: RedisInspection?
+    private(set) var streamGroups: [RedisStreamGroupInfo] = []
+    private(set) var streamGroupsLoading = false
+    private(set) var commandHistory: [String] = []
     private(set) var inspectionRevision = UUID()
+    private(set) var externalPatternText: String?
+    private(set) var externalPatternRevision = UUID()
     private(set) var consoleOutput: String?
     private(set) var database = 0
     private(set) var overview: RedisOverview?
@@ -38,6 +47,7 @@ import WorkbenchCore
     func connect(_ profile: ServiceProfile, password: String?) async {
         disconnect()
         self.profile = profile
+        self.activeCredentialForSecondaryChannel = password
         busy = true
         let context = context
         let task = Task {
@@ -52,6 +62,7 @@ import WorkbenchCore
                 return
             }
             self.client = client
+            self.isClusterMode = await client.isClusterMode
             ready = true
         } catch {
             guard self.context == context else { return }
@@ -68,18 +79,21 @@ import WorkbenchCore
         client?.close()
         client = nil
         profile = nil
+        activeCredentialForSecondaryChannel = nil
         ready = false
+        isClusterMode = false
         busy = false
         error = nil
         message = nil
         database = 0
         overview = nil
+        slowlogEntries = []
         recentDatabases = []
         clearDatabaseContext()
     }
 
     func selectDatabase(_ id: Int) async {
-        guard id != database else { return }
+        guard !isClusterMode, id != database else { return }
         await perform { client in
             try await client.selectDatabase(id)
             guard self.client === client else { return }
@@ -99,17 +113,142 @@ import WorkbenchCore
         }
     }
 
-    func scan(_ pattern: Data?, next: Bool) async {
+    func scan(_ pattern: Data?, next: Bool, append: Bool = false) async {
         let cursor: RedisConnectorSession.Cursor?
         if next {
             guard let next = page?.next, pattern == scanPattern else { return }
             cursor = next
         } else { cursor = nil }
         await perform { client in
-            let page = try await client.listObjects(pattern, after: cursor)
+            let nextPage = try await client.listObjects(pattern, after: cursor)
             guard self.client === client else { return }
-            self.page = page
+            self.page = nextPage
             self.scanPattern = pattern
+            if next && append {
+                var existingSet = Set(self.accumulatedKeys)
+                for k in nextPage.items where existingSet.insert(k).inserted {
+                    self.accumulatedKeys.append(k)
+                }
+            } else {
+                self.accumulatedKeys = nextPage.items
+            }
+        }
+    }
+
+    func refreshSlowlog() async {
+        await perform { client in
+            let entries = try await client.slowlog(count: 128)
+            guard self.client === client else { return }
+            self.slowlogEntries = entries
+        }
+    }
+
+    func resetSlowlog() async {
+        await perform(writing: true) { client in
+            try await client.resetSlowlog()
+            guard self.client === client else { return }
+            self.slowlogEntries = []
+            self.message = WorkbenchLocalization.string("已清空 Redis 慢查询日志。")
+        }
+    }
+
+    func publishMessage(channel: String, message: String) async {
+        guard let cmd = try? RedisConsoleCommand(
+            String(decoding: try JSONEncoder().encode(["PUBLISH", channel, message]), as: UTF8.self)
+        ) else { return }
+        await perform(writing: false) { client in
+            let reply = try await client.executeQuery(cmd)
+            guard self.client === client else { return }
+            let receivers = reply.integer ?? 0
+            self.message = WorkbenchLocalization.string("已发布到频道「\(channel)」，\(receivers) 个订阅者收到。")
+        }
+    }
+
+    func evaluateAssertionKey(_ keySpec: String) async -> (exists: Bool, value: String?)? {
+        guard ready, !busy, let client else { return nil }
+        let trimmed = keySpec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        do {
+            if let hashSep = trimmed.firstIndex(of: "#") {
+                let keyPart = String(trimmed[..<hashSep])
+                let fieldPart = String(trimmed[trimmed.index(after: hashSep)...])
+                let cmdJson = String(decoding: try JSONEncoder().encode(["HGET", keyPart, fieldPart]), as: UTF8.self)
+                let cmd = try RedisConsoleCommand(cmdJson)
+                let reply = try await client.executeQuery(cmd)
+                if let bytes = reply.bytes {
+                    return (true, String(decoding: bytes, as: UTF8.self))
+                }
+                return (false, nil)
+            } else {
+                let detail = try await client.readDetail(.init(key: Data(trimmed.utf8), position: 0, afterStreamID: nil, expectedType: nil))
+                if detail.type == "none" {
+                    return (false, nil)
+                }
+                if let first = detail.entries.first {
+                    return (true, String(decoding: first.value, as: UTF8.self))
+                }
+                return (true, "")
+            }
+        } catch {
+            return nil
+        }
+    }
+
+    func locateEntityKey(_ keyText: String) async {
+        guard ready, !keyText.isEmpty, keyText.utf8.count <= RedisLimits.argument else { return }
+        let keyBytes = Data(keyText.utf8)
+        let hasGlob = keyText.contains("*") || keyText.contains("?") || keyText.contains("[")
+        let patternString = hasGlob ? keyText : "*\(keyText)*"
+        let patternBytes = Data(patternString.utf8)
+        guard patternBytes.count <= RedisLimits.argument else { return }
+
+        externalPatternText = patternString
+        externalPatternRevision = UUID()
+
+        var waitLoops = 0
+        while busy && waitLoops < 20 {
+            try? await Task.sleep(for: .milliseconds(50))
+            waitLoops += 1
+        }
+        guard ready, !busy else { return }
+
+        await perform { client in
+            let scanned = try await client.listObjects(patternBytes, after: nil)
+            guard self.client === client else { return }
+            self.page = scanned
+            self.accumulatedKeys = scanned.items
+            self.scanPattern = patternBytes
+
+            let candidate: Data? = if scanned.items.contains(keyBytes) {
+                keyBytes
+            } else if !hasGlob {
+                keyBytes
+            } else {
+                scanned.items.first
+            }
+            guard let candidate else { return }
+            self.selectedKey = candidate
+            self.clearInspection()
+            do {
+                let detail = try await client.readDetail(.init(key: candidate, position: 0, afterStreamID: nil, expectedType: nil))
+                guard self.client === client else { return }
+                self.inspection = detail
+                self.inspectionRevision = UUID()
+            } catch {
+                if self.client === client, let firstMatch = scanned.items.first, firstMatch != candidate {
+                    self.selectedKey = firstMatch
+                    if let fallbackDetail = try? await client.readDetail(.init(key: firstMatch, position: 0, afterStreamID: nil, expectedType: nil)),
+                       self.client === client {
+                        self.inspection = fallbackDetail
+                        self.inspectionRevision = UUID()
+                        return
+                    }
+                }
+                if self.client === client {
+                    self.selectedKey = scanned.items.first
+                    self.clearInspection()
+                }
+            }
         }
     }
 
@@ -135,6 +274,9 @@ import WorkbenchCore
                 guard self.client === client else { return }
                 self.inspection = inspection
                 self.inspectionRevision = UUID()
+                if inspection.type == "stream" && !next {
+                    self.streamGroups = (try? await client.streamConsumerGroups(for: key)) ?? []
+                }
             } catch {
                 if self.client === client { self.clearInspection() }
                 throw error
@@ -142,8 +284,85 @@ import WorkbenchCore
         }
     }
 
+    func refreshStreamConsumerGroups() async {
+        guard let key = selectedKey, let client, ready, !busy else { return }
+        streamGroupsLoading = true
+        defer { streamGroupsLoading = false }
+        if let loaded = try? await client.streamConsumerGroups(for: key) {
+            streamGroups = loaded
+        }
+    }
+
+    func recordCommandHistory(_ line: String) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if commandHistory.last != trimmed {
+            commandHistory.append(trimmed)
+            if commandHistory.count > 100 {
+                commandHistory.removeFirst(commandHistory.count - 100)
+            }
+        }
+    }
+
+    func samplePrefixMemory(prefix: String, keys: [Data]) async throws -> RedisPrefixMemoryReport {
+        guard let client, ready else { throw RedisFailure.disconnected }
+        let samples = try await client.sampleMemoryUsage(keys: keys, maxSamples: 120)
+        let sampledBytes = samples.reduce(Int64(0)) { $0 + $1.1 }
+        let estTotal: Int64 = samples.isEmpty
+            ? 0
+            : Int64((Double(sampledBytes) / Double(samples.count) * Double(keys.count)).rounded())
+        let top = samples
+            .sorted { $0.1 > $1.1 }
+            .prefix(8)
+            .map { pair in
+                RedisPrefixMemoryReport.TopKey(
+                    key: String(data: pair.0, encoding: .utf8) ?? pair.0.base64EncodedString(),
+                    bytes: pair.1
+                )
+            }
+        return RedisPrefixMemoryReport(
+            prefix: prefix,
+            totalMatchedKeys: keys.count,
+            sampledKeys: samples.count,
+            sampledBytes: sampledBytes,
+            estimatedTotalBytes: estTotal,
+            topKeys: top
+        )
+    }
+
+    func batchUpdatePrefixTTL(prefix: String, keys: [Data], ttlSeconds: Int64?) async throws {
+        guard let client, ready else { throw RedisFailure.disconnected }
+        let updated = try await client.batchUpdateTTL(keys: keys, ttlSeconds: ttlSeconds)
+        if let sel = selectedKey, keys.contains(sel) {
+            await inspect(sel)
+        }
+        message = ttlSeconds != nil
+            ? WorkbenchLocalization.string("已为前缀「\(prefix):*」中的 \(updated) 个键更新 TTL 为 \(ttlSeconds!) 秒。")
+            : WorkbenchLocalization.string("已移除前缀「\(prefix):*」中 \(updated) 个键的过期时间。")
+    }
+
+    func batchUnlinkPrefix(prefix: String, keys: [Data]) async throws {
+        guard let client, ready else { throw RedisFailure.disconnected }
+        let removed = try await client.batchUnlink(keys: keys)
+        let removedSet = Set(keys)
+        accumulatedKeys.removeAll { removedSet.contains($0) }
+        if let sel = selectedKey, removedSet.contains(sel) {
+            selectedKey = nil
+            clearInspection()
+        }
+        message = WorkbenchLocalization.string("已通过 UNLINK 异步释放前缀「\(prefix):*」下 \(removed) 个键。")
+    }
+
+    func exportPrefixAsJSON(prefix: String, keys: [Data]) async throws -> Data {
+        guard let client, ready else { throw RedisFailure.disconnected }
+        let data = try await client.exportKeysSnapshot(keys: keys)
+        message = WorkbenchLocalization.string("已导出前缀「\(prefix):*」快照（共 \(min(keys.count, 500)) 个键）。")
+        return data
+    }
+
     func run(_ command: RedisConsoleCommand, in context: UUID, confirmed: Bool = false) async {
         guard context == self.context, !command.writesData || confirmed else { return }
+        recordCommandHistory(command.source)
         await perform(writing: command.writesData) { client in
             self.consoleOutput = nil
             if command.writesData { self.clearBrowser() }
@@ -178,11 +397,13 @@ import WorkbenchCore
 
     private func clearInspection() {
         inspection = nil
+        streamGroups = []
         inspectionRevision = UUID()
     }
 
     private func clearBrowser() {
         page = nil
+        accumulatedKeys = []
         scanPattern = nil
         selectedKey = nil
         clearInspection()
@@ -268,6 +489,29 @@ extension RedisMutation: ConnectorOperation {
     }
 
     var isConnected: Bool { get async { await client?.isConnected == true } }
+    var isClusterMode: Bool { get async { await client?.clusterModeEnabled == true } }
+
+    func streamConsumerGroups(for key: Data) async throws -> [RedisStreamGroupInfo] {
+        try await useClient { try await $0.streamConsumerGroups(for: key) }
+    }
+
+    func sampleMemoryUsage(keys: [Data], maxSamples: Int = 120) async throws -> [(Data, Int64)] {
+        try await useClient { try await $0.sampleMemoryUsage(keys: keys, maxSamples: maxSamples) }
+    }
+
+    func batchUpdateTTL(keys: [Data], ttlSeconds: Int64?) async throws -> Int {
+        try await useClient { try await $0.batchUpdateTTL(keys: keys, ttlSeconds: ttlSeconds) }
+    }
+
+    func batchUnlink(keys: [Data]) async throws -> Int64 {
+        let count = try await useClient { try await $0.batchUnlink(keys: keys) }
+        scanScope = UUID()
+        return count
+    }
+
+    func exportKeysSnapshot(keys: [Data]) async throws -> Data {
+        try await useClient { try await $0.exportKeysSnapshot(keys: keys) }
+    }
 
     func selectDatabase(_ database: Int) async throws {
         try await useClient { try await $0.selectDatabase(database) }
@@ -275,6 +519,14 @@ extension RedisMutation: ConnectorOperation {
     }
 
     func overview() async throws -> RedisOverview { try await useClient { try await $0.overview() } }
+
+    func slowlog(count: Int = 128) async throws -> [RedisSlowlogEntry] {
+        try await useClient { try await $0.slowlog(count: count) }
+    }
+
+    func resetSlowlog() async throws {
+        try await useClient { try await $0.resetSlowlog() }
+    }
 
     func listObjects(_ pattern: Data?, after cursor: Cursor?) async throws -> ConnectorPage<Data, Cursor> {
         if let cursor, cursor.scope != scanScope || cursor.pattern != pattern { throw RedisFailure.changed }

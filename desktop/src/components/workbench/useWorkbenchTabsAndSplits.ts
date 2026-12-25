@@ -1,18 +1,31 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Backend, isTauriRuntime } from "../../api";
 import { createEmptyApiRequest } from "../ApiWorkbenchPane";
 import { defaultIconForProfile } from "../WorkbenchChrome";
 import type {
   ApiRequestModel,
   ConnectionProfile,
+  LogStreamSourceSpec,
   PaneSlot,
   SavedWorkspaceLayout,
+  SplitDirection,
+  SplitNode,
+  WorkbenchLayoutMode,
+  WorkbenchTopologyPreset,
   WorkspaceTab,
 } from "../../types";
 import {
-  getWorkbenchPaneSlots,
-  getWorkbenchPaneTitle,
-  type WorkbenchConfirmAlertState,
-  type WorkbenchContextMenuItem,
+  closeLeafPane,
+  createTopologySplitTree,
+  getTreePaneLabel,
+  inferLayoutModeFromTree,
+  listLeafPaneIds,
+  splitLeafPane,
+  updateSplitRatio,
+} from "./splitTreeModel";
+import type {
+  WorkbenchConfirmAlertState,
+  WorkbenchContextMenuItem,
 } from "./workbenchHelpers";
 import {
   buildRestoredWorkspaceTabs,
@@ -34,6 +47,38 @@ export interface DraggingTabState {
   } | null;
 }
 
+const RECENT_PROFILES_STORAGE_KEY = "fastshell.recentProfileIds";
+const MAX_RECENT_PROFILES = 8;
+
+function loadStoredRecentProfileIds(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(RECENT_PROFILES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed
+        .filter((x): x is string => typeof x === "string" && x.length > 0)
+        .slice(0, MAX_RECENT_PROFILES);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveStoredRecentProfileIds(ids: string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      RECENT_PROFILES_STORAGE_KEY,
+      JSON.stringify(ids.slice(0, MAX_RECENT_PROFILES))
+    );
+  } catch {
+    // ignore
+  }
+}
+
 export function useWorkbenchTabsAndSplits(params: {
   profiles: ConnectionProfile[];
   t: (key: string, ...args: Array<string | number>) => string;
@@ -43,43 +88,54 @@ export function useWorkbenchTabsAndSplits(params: {
     React.SetStateAction<Record<string, boolean>>
   >;
   onSetConfirmAlert: (alert: WorkbenchConfirmAlertState | null) => void;
+  onCloseTabIds?: (ids: string[]) => void;
   onToast: (msg: string) => void;
 }) {
   const latestRef = useRef(params);
   latestRef.current = params;
 
-  const [layoutMode, setLayoutModeState] = useState<
-    "single" | "split" | "grid"
-  >("single");
+  const [splitTree, setSplitTree] = useState<SplitNode>(() =>
+    createTopologySplitTree("single")
+  );
   const [focusedPane, setFocusedPane] = useState<PaneSlot>("left");
   const [colSplitRatio, setColSplitRatio] = useState(0.5);
   const [rowSplitRatio, setRowSplitRatio] = useState(0.5);
 
   const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
-  const [activeTabByPane, setActiveTabByPane] = useState<
-    Record<PaneSlot, string>
-  >({
-    left: "",
-    right: "",
-    bottomLeft: "",
-    bottomRight: "",
-  });
+  const [activeTabByPane, setActiveTabByPane] = useState<Record<string, string>>(
+    { left: "" }
+  );
   const [recentItem, setRecentItem] = useState<{
     title: string;
     profileId?: string;
     local?: boolean;
   } | null>(null);
-
+  const [recentProfileIds, setRecentProfileIds] = useState<string[]>(() =>
+    loadStoredRecentProfileIds()
+  );
   const [draggingTab, setDraggingTab] = useState<DraggingTabState | null>(null);
 
+  const leafPanes = useMemo(() => listLeafPaneIds(splitTree), [splitTree]);
+  const layoutMode = useMemo(
+    () => inferLayoutModeFromTree(splitTree),
+    [splitTree]
+  );
+
+  const recordRecentProfile = useCallback((profileId: string) => {
+    setRecentProfileIds((prev) => {
+      const next = [
+        profileId,
+        ...prev.filter((existing) => existing !== profileId),
+      ].slice(0, MAX_RECENT_PROFILES);
+      saveStoredRecentProfileIds(next);
+      return next;
+    });
+  }, []);
+
   const getPaneTabs = useCallback(
-    (
-      pane: PaneSlot,
-      allTabs: WorkspaceTab[] = tabs,
-      mode: "single" | "split" | "grid" = layoutMode
-    ): WorkspaceTab[] =>
-      mode === "single" ? allTabs : allTabs.filter((x) => x.pane === pane),
-    [tabs, layoutMode]
+    (pane: PaneSlot, allTabs: WorkspaceTab[] = tabs): WorkspaceTab[] =>
+      leafPanes.length <= 1 ? allTabs : allTabs.filter((x) => x.pane === pane),
+    [tabs, leafPanes.length]
   );
 
   const getActiveTabInPane = useCallback(
@@ -91,78 +147,138 @@ export function useWorkbenchTabsAndSplits(params: {
     [getPaneTabs, activeTabByPane]
   );
 
-  const focusedTab = getActiveTabInPane(
-    layoutMode === "single" ? "left" : focusedPane
+  const effectiveFocusedPane = leafPanes.includes(focusedPane)
+    ? focusedPane
+    : leafPanes[0] || "left";
+  const focusedTab = getActiveTabInPane(effectiveFocusedPane);
+
+  const applySplitPreset = useCallback(
+    (preset: WorkbenchTopologyPreset | WorkbenchLayoutMode) => {
+      const nextTree = createTopologySplitTree(preset);
+      const nextLeaves = listLeafPaneIds(nextTree);
+      const fallback = nextLeaves[0] || "left";
+      const curActiveId = focusedTab?.id;
+
+      setSplitTree(nextTree);
+      setTabs((prev) =>
+        prev.map((tb) =>
+          nextLeaves.includes(tb.pane) ? tb : { ...tb, pane: fallback }
+        )
+      );
+      if (!nextLeaves.includes(focusedPane)) {
+        setFocusedPane(fallback);
+      }
+      if (nextLeaves.length === 1 && curActiveId) {
+        setActiveTabByPane((prev) => ({ ...prev, [fallback]: curActiveId }));
+      }
+    },
+    [focusedPane, focusedTab?.id]
   );
 
   const changeLayoutMode = useCallback(
-    (nextMode: "single" | "split" | "grid") => {
-      setLayoutModeState((prevMode) => {
-        if (prevMode === nextMode) return prevMode;
-        if (prevMode === "grid" && nextMode === "split") {
-          setTabs((prevTabs) =>
-            prevTabs.map((tb) =>
-              tb.pane === "bottomLeft"
-                ? { ...tb, pane: "left" }
-                : tb.pane === "bottomRight"
-                ? { ...tb, pane: "right" }
-                : tb
-            )
-          );
-          setFocusedPane((fp) =>
-            fp === "bottomLeft"
-              ? "left"
-              : fp === "bottomRight"
-              ? "right"
-              : fp
-          );
-        } else if (nextMode === "single") {
-          const curActiveId = focusedTab?.id;
-          setTabs((prevTabs) =>
-            prevTabs.map((tb) => ({ ...tb, pane: "left" }))
-          );
-          setFocusedPane("left");
-          if (curActiveId) {
-            setActiveTabByPane((prev) => ({ ...prev, left: curActiveId }));
-          }
-        }
-        return nextMode;
-      });
-    },
-    [focusedTab?.id]
+    (nextMode: WorkbenchLayoutMode) => applySplitPreset(nextMode),
+    [applySplitPreset]
   );
+
+  const splitPaneInDirection = useCallback(
+    (paneId: PaneSlot, direction: SplitDirection) => {
+      const { tree, newPaneId } = splitLeafPane(splitTree, paneId, direction);
+      setSplitTree(tree);
+      setFocusedPane(newPaneId);
+      return newPaneId;
+    },
+    [splitTree]
+  );
+
+  const closePaneInTree = useCallback(
+    (paneId: PaneSlot) => {
+      const { tree, fallbackPaneId } = closeLeafPane(splitTree, paneId);
+      setSplitTree(tree);
+      setTabs((prev) =>
+        prev.map((tb) =>
+          tb.pane === paneId ? { ...tb, pane: fallbackPaneId } : tb
+        )
+      );
+      if (focusedPane === paneId) {
+        setFocusedPane(fallbackPaneId);
+      }
+    },
+    [splitTree, focusedPane]
+  );
+
+  const handleUpdateTreeRatio = useCallback((splitId: string, ratio: number) => {
+    setSplitTree((prev) => updateSplitRatio(prev, splitId, ratio));
+  }, []);
 
   const activateTab = useCallback(
     (tab: WorkspaceTab) => {
-      const targetPane = layoutMode === "single" ? "left" : tab.pane;
+      const targetPane =
+        leafPanes.length <= 1
+          ? leafPanes[0] || "left"
+          : leafPanes.includes(tab.pane)
+          ? tab.pane
+          : leafPanes[0] || "left";
       setFocusedPane(targetPane);
       setActiveTabByPane((prev) => ({ ...prev, [targetPane]: tab.id }));
       if (tab.connected) {
         latestRef.current.onSetPreviewedProfileId(null);
       }
     },
-    [layoutMode]
+    [leafPanes]
   );
 
   const appendTabToPane = useCallback(
-    (newTab: WorkspaceTab, forceMode?: "single" | "split" | "grid") => {
-      const effMode = forceMode ?? layoutMode;
-      if (forceMode && forceMode !== layoutMode) {
-        setLayoutModeState(forceMode);
+    (newTab: WorkspaceTab, forcePreset?: WorkbenchTopologyPreset) => {
+      let destPane = newTab.pane;
+      if (forcePreset) {
+        const tree = createTopologySplitTree(forcePreset);
+        const leaves = listLeafPaneIds(tree);
+        setSplitTree(tree);
+        if (!leaves.includes(destPane)) destPane = leaves[1] || leaves[0];
+      } else if (!leafPanes.includes(destPane)) {
+        destPane = effectiveFocusedPane;
       }
-      setTabs((prev) => [...prev, newTab]);
-      const targetPane = effMode === "single" ? "left" : newTab.pane;
-      setFocusedPane(targetPane);
-      setActiveTabByPane((prev) => ({ ...prev, [targetPane]: newTab.id }));
+      const normalized = { ...newTab, pane: destPane };
+      setTabs((prev) => [...prev, normalized]);
+      setFocusedPane(destPane);
+      setActiveTabByPane((prev) => ({ ...prev, [destPane]: normalized.id }));
     },
-    [layoutMode]
+    [leafPanes, effectiveFocusedPane]
   );
+
+  // Hydrate torn-off tab payload in detached window on startup
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const paramsUrl = new URLSearchParams(window.location.search);
+      const encoded =
+        paramsUrl.get("detachedTab") ||
+        (
+          window as unknown as {
+            __FASTSHELL_DETACHED_TAB__?: string;
+          }
+        ).__FASTSHELL_DETACHED_TAB__;
+      if (!encoded) return;
+      const parsed = JSON.parse(encoded) as WorkspaceTab;
+      if (parsed && parsed.kind) {
+        setTabs([
+          {
+            ...parsed,
+            id: `tab-detached-${Date.now()}`,
+            pane: "left",
+            connected: parsed.kind === "localTerminal" || parsed.kind === "api",
+          },
+        ]);
+      }
+    } catch {
+      // ignore invalid URL payload
+    }
+  }, []);
 
   const openLocalTerminalTab = useCallback(
     (targetPane?: PaneSlot, shellOverride?: string) => {
       const { t, onSetPreviewedProfileId } = latestRef.current;
-      const pane =
-        targetPane || (layoutMode === "single" ? "left" : focusedPane);
+      const pane = targetPane || effectiveFocusedPane;
       const id = `tab-local-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
       onSetPreviewedProfileId(null);
       appendTabToPane({
@@ -176,7 +292,7 @@ export function useWorkbenchTabsAndSplits(params: {
       });
       setRecentItem({ title: t("wb.localTerminal"), local: true });
     },
-    [layoutMode, focusedPane, appendTabToPane]
+    [effectiveFocusedPane, appendTabToPane]
   );
 
   const openPluginManagerTab = useCallback(
@@ -197,12 +313,12 @@ export function useWorkbenchTabsAndSplits(params: {
         id: "tab-plugins",
         title: t("wb.pluginManager"),
         kind: "plugins",
-        pane: layoutMode === "single" ? "left" : focusedPane,
+        pane: effectiveFocusedPane,
         driverCategory: category,
         connected: true,
       });
     },
-    [tabs, layoutMode, focusedPane, activateTab, appendTabToPane]
+    [tabs, effectiveFocusedPane, activateTab, appendTabToPane]
   );
 
   const openApiRequestTab = useCallback(
@@ -223,19 +339,59 @@ export function useWorkbenchTabsAndSplits(params: {
         id: `tab-api-${requestModel.id}`,
         title: requestModel.name || t("未命名请求"),
         kind: "api",
-        pane: layoutMode === "single" ? "left" : focusedPane,
+        pane: effectiveFocusedPane,
         apiRequest: requestModel,
         connected: true,
       });
     },
-    [tabs, layoutMode, focusedPane, activateTab, appendTabToPane]
+    [tabs, effectiveFocusedPane, activateTab, appendTabToPane]
+  );
+
+  const openLogStreamTab = useCallback(
+    (source: LogStreamSourceSpec) => {
+      latestRef.current.onSetPreviewedProfileId(null);
+      const id = `tab-log-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      appendTabToPane({
+        id,
+        title: source.title,
+        kind: "logStream",
+        pane: effectiveFocusedPane,
+        icon: "activity",
+        logStreamSource: source,
+        connected: true,
+      });
+      return id;
+    },
+    [effectiveFocusedPane, appendTabToPane]
+  );
+
+  const openFileSqlTab = useCallback(
+    (filePaths?: string[]) => {
+      const { t, onSetPreviewedProfileId } = latestRef.current;
+      onSetPreviewedProfileId(null);
+      const id = `tab-filesql-${Date.now()}`;
+      appendTabToPane({
+        id,
+        title:
+          filePaths && filePaths.length === 1
+            ? `FileSQL · ${filePaths[0].split(/[\\/]/).pop()}`
+            : t("filesql.title"),
+        kind: "fileSql",
+        pane: effectiveFocusedPane,
+        icon: "database",
+        initialFilePaths: filePaths,
+        connected: true,
+      });
+      return id;
+    },
+    [effectiveFocusedPane, appendTabToPane]
   );
 
   const openProfileTab = useCallback(
     (
       profile: ConnectionProfile,
       targetPane?: PaneSlot,
-      opts?: { openInNewSplit?: boolean }
+      opts?: { openInNewSplit?: boolean; forceDuplicateSession?: boolean }
     ) => {
       const {
         onSelectSidebarId,
@@ -244,61 +400,53 @@ export function useWorkbenchTabsAndSplits(params: {
       } = latestRef.current;
       onSelectSidebarId(profile.id);
       setRecentItem({ title: profile.name, profileId: profile.id });
+      recordRecentProfile(profile.id);
 
       const forceSplit = Boolean(opts?.openInNewSplit);
-      const nextMode =
-        forceSplit && layoutMode === "single" ? "split" : layoutMode;
+      const forceDup = Boolean(opts?.forceDuplicateSession);
 
-      const existing = !forceSplit
-        ? tabs.find(
+      if (!forceSplit && !forceDup) {
+        const existingInFocused = tabs.find(
+          (x) =>
+            x.profileId === profile.id &&
+            (leafPanes.length <= 1 || x.pane === effectiveFocusedPane) &&
+            (x.kind !== "ssh" || !x.connected || targetPane === undefined)
+        );
+        const existing =
+          existingInFocused ??
+          tabs.find(
             (x) =>
               x.profileId === profile.id &&
               (x.kind !== "ssh" || !x.connected || targetPane === undefined)
-          )
-        : tabs.find((x) => x.profileId === profile.id && x.kind !== "ssh");
-
-      if (existing && !forceSplit) {
-        onSetPreviewedProfileId(existing.connected ? null : profile.id);
-        activateTab(existing);
-        if (profile.kind === "database") {
-          onSetExpandedConnections((prev) => ({ ...prev, [profile.id]: true }));
+          );
+        if (existing) {
+          onSetPreviewedProfileId(existing.connected ? null : profile.id);
+          activateTab(existing);
+          if (profile.kind === "database") {
+            onSetExpandedConnections((prev) => ({ ...prev, [profile.id]: true }));
+          }
+          return existing.id;
         }
-        return existing.id;
-      }
-
-      if (existing && forceSplit) {
-        const destPane: PaneSlot =
-          targetPane ||
-          (layoutMode === "single"
-            ? "right"
-            : focusedPane === "left"
-            ? "right"
-            : "left");
-        if (layoutMode === "single") setLayoutModeState("split");
-        setTabs((prev) =>
-          prev.map((x) =>
-            x.id === existing.id ? { ...x, pane: destPane } : x
-          )
-        );
-        setFocusedPane(destPane);
-        setActiveTabByPane((prev) => ({ ...prev, [destPane]: existing.id }));
-        return existing.id;
       }
 
       onSetPreviewedProfileId(profile.id);
+      const existingSameCount = tabs.filter(
+        (x) => x.profileId === profile.id
+      ).length;
+      const secondaryIndex =
+        existingSameCount >= 1 ? existingSameCount + 1 : undefined;
+
       const pane: PaneSlot =
         targetPane ||
         (forceSplit
-          ? layoutMode === "single"
+          ? leafPanes.length <= 1
             ? "right"
-            : focusedPane === "left"
-            ? "right"
-            : "left"
-          : nextMode === "single"
-          ? "left"
-          : focusedPane);
+            : leafPanes.find((p) => p !== effectiveFocusedPane) || "right"
+          : effectiveFocusedPane);
 
-      const id = `tab-${profile.id}-${Date.now()}`;
+      const id = `tab-${profile.id}-${Date.now()}-${Math.floor(
+        Math.random() * 1000
+      )}`;
       appendTabToPane(
         {
           id,
@@ -307,132 +455,114 @@ export function useWorkbenchTabsAndSplits(params: {
           pane,
           profileId: profile.id,
           icon: profile.icon || defaultIconForProfile(profile.kind),
+          secondaryIndex,
           connected: false,
         },
-        forceSplit && layoutMode === "single" ? "split" : undefined
+        forceSplit && leafPanes.length <= 1 ? "split" : undefined
       );
       if (profile.kind === "database") {
         onSetExpandedConnections((prev) => ({ ...prev, [profile.id]: true }));
       }
       return id;
     },
-    [tabs, layoutMode, focusedPane, activateTab, appendTabToPane]
+    [
+      tabs,
+      leafPanes,
+      effectiveFocusedPane,
+      activateTab,
+      appendTabToPane,
+      recordRecentProfile,
+    ]
   );
 
   const closeTabsByIds = useCallback(
     (idsToClose: string[]) => {
       if (idsToClose.length === 0) return;
+      latestRef.current.onCloseTabIds?.(idsToClose);
       const closeSet = new Set(idsToClose);
       const remaining = tabs.filter((x) => !closeSet.has(x.id));
       setTabs(remaining);
-
       setActiveTabByPane((prev) => {
         const next = { ...prev };
-        for (const pane of [
-          "left",
-          "right",
-          "bottomLeft",
-          "bottomRight",
-        ] as PaneSlot[]) {
-          if (closeSet.has(next[pane])) {
+        for (const p of leafPanes) {
+          if (closeSet.has(next[p])) {
             const pTabs =
-              layoutMode === "single"
+              leafPanes.length <= 1
                 ? remaining
-                : remaining.filter((x) => x.pane === pane);
-            next[pane] = pTabs[pTabs.length - 1]?.id ?? "";
+                : remaining.filter((x) => x.pane === p);
+            next[p] = pTabs[pTabs.length - 1]?.id ?? "";
           }
         }
         return next;
       });
-
-      if (layoutMode === "split") {
-        const rightRemaining = remaining.filter((x) => x.pane === "right");
-        const leftRemaining = remaining.filter((x) => x.pane === "left");
-        if (rightRemaining.length === 0 && leftRemaining.length > 0) {
-          setLayoutModeState("single");
-          setFocusedPane("left");
-        }
-      }
     },
-    [tabs, layoutMode]
+    [tabs, leafPanes]
   );
 
-  const closeTab = useCallback(
-    (id: string) => closeTabsByIds([id]),
-    [closeTabsByIds]
-  );
+  const closeTab = useCallback((id: string) => closeTabsByIds([id]), [closeTabsByIds]);
 
   const moveOrSplitTabToPane = useCallback(
     (
       tabId: string,
       destPane: PaneSlot,
-      requestedLayout?: "split" | "grid"
+      requestedLayout?: "split" | "splitVertical" | "grid"
     ) => {
-      let nextLayout = layoutMode;
-      if (
-        requestedLayout === "grid" ||
-        destPane === "bottomLeft" ||
-        destPane === "bottomRight"
-      ) {
-        nextLayout = "grid";
-      } else if (layoutMode === "single" || requestedLayout === "split") {
-        if (layoutMode === "single") nextLayout = "split";
+      if (requestedLayout && !leafPanes.includes(destPane)) {
+        setSplitTree(createTopologySplitTree(requestedLayout));
+      } else if (leafPanes.length <= 1 && destPane !== leafPanes[0]) {
+        setSplitTree(createTopologySplitTree("split"));
       }
-      if (nextLayout !== layoutMode) {
-        setLayoutModeState(nextLayout);
-      }
-
-      setTabs((prev) => {
-        const next = prev.map((x) =>
-          x.id === tabId ? { ...x, pane: destPane } : x
-        );
-        if (nextLayout === "split" && layoutMode === "split") {
-          const rightCount = next.filter((x) => x.pane === "right").length;
-          const leftCount = next.filter((x) => x.pane === "left").length;
-          if (rightCount === 0 && leftCount > 0) {
-            setLayoutModeState("single");
-            setFocusedPane("left");
-            return next.map((x) => ({ ...x, pane: "left" }));
-          }
-        }
-        return next;
-      });
+      setTabs((prev) =>
+        prev.map((x) => (x.id === tabId ? { ...x, pane: destPane } : x))
+      );
       setFocusedPane(destPane);
       setActiveTabByPane((prev) => ({ ...prev, [destPane]: tabId }));
     },
-    [layoutMode]
+    [leafPanes]
   );
 
   const reorderTab = useCallback(
     (dragTabId: string, targetTabId: string, destPane: PaneSlot, after: boolean) => {
       if (dragTabId === targetTabId) return;
       setTabs((prev) => {
-        const moving = prev.find((x) => x.id === dragTabId);
+        const moving = prev.find((x) => x.id !== undefined && x.id === dragTabId);
         if (!moving) return prev;
         const without = prev.filter((x) => x.id !== dragTabId);
         const targetIdx = without.findIndex((x) => x.id === targetTabId);
         if (targetIdx < 0) return prev;
-        const updatedMoving: WorkspaceTab = {
-          ...moving,
-          pane: layoutMode === "single" ? "left" : destPane,
-        };
         const insertAt = after ? targetIdx + 1 : targetIdx;
         return [
           ...without.slice(0, insertAt),
-          updatedMoving,
+          { ...moving, pane: leafPanes.length <= 1 ? "left" : destPane },
           ...without.slice(insertAt),
         ];
       });
-      const targetPane = layoutMode === "single" ? "left" : destPane;
-      setFocusedPane(targetPane);
-      setActiveTabByPane((prev) => ({ ...prev, [targetPane]: dragTabId }));
+      setFocusedPane(destPane);
+      setActiveTabByPane((prev) => ({ ...prev, [destPane]: dragTabId }));
     },
-    [layoutMode]
+    [leafPanes.length]
+  );
+
+  const detachTabToNewWindow = useCallback(
+    async (tab: WorkspaceTab) => {
+      const { t, onToast } = latestRef.current;
+      if (!isTauriRuntime()) return;
+      try {
+        await Backend.openDetachedWindow({
+          tabPayloadJson: JSON.stringify(tab),
+        });
+        closeTab(tab.id);
+        onToast(t("tab.detachedToast"));
+      } catch (err) {
+        onToast(String(err));
+      }
+    },
+    [closeTab]
   );
 
   const buildTabContextMenuItems = useCallback(
     (tab: WorkspaceTab): WorkbenchContextMenuItem[] => {
-      const { t, onSetConfirmAlert } = latestRef.current;
+      const { profiles, t, onSetConfirmAlert } = latestRef.current;
       const paneTabs = getPaneTabs(tab.pane);
       const idx = paneTabs.findIndex((x) => x.id === tab.id);
       const leftIds = idx > 0 ? paneTabs.slice(0, idx).map((x) => x.id) : [];
@@ -440,34 +570,52 @@ export function useWorkbenchTabsAndSplits(params: {
         idx >= 0 && idx < paneTabs.length - 1
           ? paneTabs.slice(idx + 1).map((x) => x.id)
           : [];
-      const otherIds = paneTabs
-        .filter((x) => x.id !== tab.id)
-        .map((x) => x.id);
+      const otherIds = paneTabs.filter((x) => x.id !== tab.id).map((x) => x.id);
 
       const moveItems: WorkbenchContextMenuItem[] =
-        layoutMode === "single"
+        leafPanes.length <= 1
           ? [
               {
-                label: t("拆分到左栏"),
-                run: () => moveOrSplitTabToPane(tab.id, "left", "split"),
-              },
-              {
-                label: t("拆分到右栏"),
+                label: t("layout.splitRight"),
                 run: () => moveOrSplitTabToPane(tab.id, "right", "split"),
               },
+              {
+                label: t("layout.splitDown"),
+                run: () =>
+                  moveOrSplitTabToPane(tab.id, "right", "splitVertical"),
+              },
             ]
-          : getWorkbenchPaneSlots(layoutMode)
+          : leafPanes
               .filter((p) => p !== tab.pane)
               .map((p) => ({
                 label: t(
                   "wb.moveToPane",
-                  getWorkbenchPaneTitle(p, layoutMode, t)
+                  getTreePaneLabel(p, splitTree, layoutMode, t)
                 ),
                 run: () => moveOrSplitTabToPane(tab.id, p),
               }));
 
+      const extraActions: WorkbenchContextMenuItem[] = [];
+      if (tab.kind === "ssh" && tab.profileId) {
+        const prof = profiles.find((p) => p.id === tab.profileId);
+        if (prof) {
+          extraActions.push({
+            label: t("tab.openParallelSshInPane"),
+            separatorBefore: true,
+            run: () =>
+              openProfileTab(prof, tab.pane, { forceDuplicateSession: true }),
+          });
+        }
+      }
+      extraActions.push({
+        label: t("tab.moveToNewWindow"),
+        separatorBefore: extraActions.length === 0,
+        run: () => void detachTabToNewWindow(tab),
+      });
+
       return [
         ...moveItems,
+        ...extraActions,
         {
           label: t("关闭此标签"),
           separatorBefore: true,
@@ -506,22 +654,33 @@ export function useWorkbenchTabsAndSplits(params: {
         },
       ];
     },
-    [layoutMode, getPaneTabs, moveOrSplitTabToPane, closeTab, closeTabsByIds]
+    [
+      leafPanes,
+      splitTree,
+      layoutMode,
+      getPaneTabs,
+      moveOrSplitTabToPane,
+      openProfileTab,
+      detachTabToNewWindow,
+      closeTab,
+      closeTabsByIds,
+    ]
   );
 
   const restoreSavedWorkspace = useCallback((ws: SavedWorkspaceLayout) => {
     const { profiles, t, onSetPreviewedProfileId } = latestRef.current;
     onSetPreviewedProfileId(null);
-    setLayoutModeState(ws.mode);
+    const nextTree = ws.splitTree || createTopologySplitTree(ws.mode);
+    setSplitTree(nextTree);
     const { restored, nextActive } = buildRestoredWorkspaceTabs(ws, profiles, t);
     setTabs(restored);
     setActiveTabByPane(nextActive);
-    setFocusedPane("left");
+    setFocusedPane(ws.activePane || "left");
   }, []);
 
   useWorkbenchSessionEvents({
     layoutMode,
-    focusedPane,
+    focusedPane: effectiveFocusedPane,
     setTabs,
     appendTabToPane,
     onToast: (msg) => latestRef.current.onToast(msg),
@@ -529,8 +688,7 @@ export function useWorkbenchTabsAndSplits(params: {
 
   const switchTabByIndexInFocusedPane = useCallback(
     (indexZeroBased: number) => {
-      const targetPane = layoutMode === "single" ? "left" : focusedPane;
-      const paneTabs = getPaneTabs(targetPane);
+      const paneTabs = getPaneTabs(effectiveFocusedPane);
       if (paneTabs.length === 0) return;
       const chosen =
         indexZeroBased === 8 && paneTabs.length > 9
@@ -538,24 +696,29 @@ export function useWorkbenchTabsAndSplits(params: {
           : paneTabs[indexZeroBased];
       if (chosen) activateTab(chosen);
     },
-    [layoutMode, focusedPane, getPaneTabs, activateTab]
+    [effectiveFocusedPane, getPaneTabs, activateTab]
   );
 
   const focusAdjacentPane = useCallback(
     (delta: -1 | 1) => {
-      const slots = getWorkbenchPaneSlots(layoutMode);
-      if (slots.length <= 1) return;
-      const curIdx = Math.max(0, slots.indexOf(focusedPane));
-      const nextIdx = (curIdx + delta + slots.length) % slots.length;
-      setFocusedPane(slots[nextIdx]);
+      if (leafPanes.length <= 1) return;
+      const curIdx = Math.max(0, leafPanes.indexOf(effectiveFocusedPane));
+      const nextIdx = (curIdx + delta + leafPanes.length) % leafPanes.length;
+      setFocusedPane(leafPanes[nextIdx]);
     },
-    [layoutMode, focusedPane]
+    [leafPanes, effectiveFocusedPane]
   );
 
   return {
+    splitTree,
+    leafPanes,
     layoutMode,
     changeLayoutMode,
-    focusedPane,
+    applySplitPreset,
+    splitPaneInDirection,
+    closePaneInTree,
+    updateTreeSplitRatio: handleUpdateTreeRatio,
+    focusedPane: effectiveFocusedPane,
     setFocusedPane,
     colSplitRatio,
     setColSplitRatio,
@@ -565,12 +728,15 @@ export function useWorkbenchTabsAndSplits(params: {
     setTabs,
     activeTabByPane,
     recentItem,
+    recentProfileIds,
     focusedTab,
     getActiveTabInPane,
     activateTab,
     openLocalTerminalTab,
     openPluginManagerTab,
     openApiRequestTab,
+    openLogStreamTab,
+    openFileSqlTab,
     openProfileTab,
     closeTab,
     moveOrSplitTabToPane,

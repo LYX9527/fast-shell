@@ -11,11 +11,11 @@ final class ClickHouseNativeBackend: @unchecked Sendable {
     }
 
     private var baseURL: URL?
-    private var database = "default"
+    var database = "default"
     private var user = ""
     private var password = ""
     private var session: URLSession?
-    private var objects: [JDBCObject] = []
+    var objects: [JDBCObject] = []
     private var nextHandle: UInt32 = 1
 
     var isClosed: Bool { session == nil }
@@ -28,9 +28,6 @@ final class ClickHouseNativeBackend: @unchecked Sendable {
             throw JDBCError(localizing: "连接参数无效。")
         }
         let isLocal = config.tls == .local
-        if isLocal && !["127.0.0.1", "::1"].contains(config.host) {
-            throw JDBCError(localizing: "只有回环地址可以不使用 TLS。")
-        }
         var customCert: SecCertificate?
         if let caData = config.trustedCA {
             guard config.tls == .verify, (1...JDBCConnection.maximumCABytes).contains(caData.count),
@@ -244,7 +241,7 @@ final class ClickHouseNativeBackend: @unchecked Sendable {
         }
 
         let displaySQL = sql + " LIMIT \(options.size + 1) OFFSET \(options.offset)"
-        let result = try queryTabular(displaySQL, seconds: 35, maxRows: options.size, cellLimit: 65_536)
+        let result = try queryTabular(displaySQL, seconds: 35, maxRows: options.size, cellLimit: 1_048_576)
         return JDBCTablePage(snapshot: 0, editable: [], editableCells: [], insertColumns: [],
                              deletableRows: [], sql: displaySQL, result: result)
     }
@@ -266,7 +263,7 @@ final class ClickHouseNativeBackend: @unchecked Sendable {
 
     // MARK: - HTTP Transport
 
-    private func queryTabular(_ sql: String, seconds: Double, maxRows: Int, cellLimit: Int = JDBCGridLimits.cellBytes) throws -> TabularResult {
+    func queryTabular(_ sql: String, seconds: Double, maxRows: Int, cellLimit: Int = JDBCGridLimits.cellBytes) throws -> TabularResult {
         let body = try sendRequest(
             sql: sql,
             queryItems: [
@@ -280,7 +277,7 @@ final class ClickHouseNativeBackend: @unchecked Sendable {
         return try Self.parseCompactJSONRows(body, maxRows: maxRows, cellLimit: cellLimit)
     }
 
-    private func executeNonQuery(_ sql: String, seconds: Double) throws {
+    func executeNonQuery(_ sql: String, seconds: Double) throws {
         _ = try sendRequest(
             sql: sql,
             queryItems: [URLQueryItem(name: "database", value: database)],
@@ -334,7 +331,9 @@ final class ClickHouseNativeBackend: @unchecked Sendable {
 
         try Task.checkCancellation()
         if let err = box.error {
-            throw Self.classifyURLError(err)
+            let classified = Self.classifyURLError(err, activeSession: true)
+            if classified.isConnectionLost { close() }
+            throw classified
         }
         guard let http = box.response as? HTTPURLResponse, let data = box.data else {
             throw JDBCError(localizing: "无法连接 ClickHouse。请核对 HTTP(S) 端口与服务器状态。")
@@ -400,7 +399,11 @@ final class ClickHouseNativeBackend: @unchecked Sendable {
                 var cell: TabularCell
                 if let val {
                     if val.utf8.count > cellLimit {
-                        cell = TabularCell(kind: .oversized, value: "")
+                        let utf8 = Array(val.utf8)
+                        var cut = min(utf8.count, 65_536)
+                        while cut > 0 && (utf8[cut] & 0xc0) == 0x80 { cut -= 1 }
+                        let preview = String(decoding: utf8[0..<cut], as: UTF8.self)
+                        cell = TabularCell(kind: .oversized, value: preview)
                     } else {
                         cell = TabularCell(kind: isNumericCol[idx] ? .number : .text, value: val)
                     }
@@ -442,11 +445,11 @@ final class ClickHouseNativeBackend: @unchecked Sendable {
         }
     }
 
-    private static func quoteIdent(_ ident: String) -> String {
+    static func quoteIdent(_ ident: String) -> String {
         "`" + ident.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "`", with: "\\`") + "`"
     }
 
-    private static func sqlLiteral(_ s: String) -> String {
+    static func sqlLiteral(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'") + "'"
     }
 
@@ -461,7 +464,7 @@ final class ClickHouseNativeBackend: @unchecked Sendable {
         return sqlLiteral(text)
     }
 
-    private static func isTabularQuery(_ sql: String) -> Bool {
+    static func isTabularQuery(_ sql: String) -> Bool {
         var s = sql[...]
         while true {
             s = s.drop(while: \.isWhitespace)
@@ -485,7 +488,7 @@ final class ClickHouseNativeBackend: @unchecked Sendable {
         return false
     }
 
-    private static func classifyURLError(_ error: Error) -> JDBCError {
+    private static func classifyURLError(_ error: Error, activeSession: Bool = false) -> JDBCError {
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {
             switch ns.code {
@@ -497,11 +500,15 @@ final class ClickHouseNativeBackend: @unchecked Sendable {
                 return JDBCError(localizing: "TLS 证书验证失败。请检查签发 CA、证书有效期，以及证书是否与连接的主机名或 IP 匹配。")
             case NSURLErrorSecureConnectionFailed:
                 return JDBCError(localizing: "TLS 握手失败。请检查服务器是否支持兼容的 TLS 协议和加密套件。")
+            case NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost,
+                 NSURLErrorNotConnectedToInternet, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+                let detail = ns.localizedDescription
+                return JDBCError(localizing: "ClickHouse 连接已断开：\(detail)", isConnectionLost: activeSession)
             default:
                 break
             }
         }
-        return JDBCError(localizing: "无法连接 ClickHouse。请核对 HTTP(S) 地址和端口，以及服务器是否可达。")
+        return JDBCError(localizing: "无法连接 ClickHouse：\(error.localizedDescription)", isConnectionLost: activeSession)
     }
 }
 

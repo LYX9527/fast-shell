@@ -16,11 +16,15 @@ struct TerminalOperations: View {
     let isOpen: Bool
     let close: () -> Void
     @Environment(\.locale) private var locale
-    @AppStorage("workbench.terminal.snippets.v1") private var snippetsData = Data()
+    @Environment(\.workbenchToast) private var toasts
+    @ObservedObject private var snippetStore = TerminalSnippetStore.shared
     @State private var section: Section = .snippets
     @State private var title = ""
     @State private var command = ""
     @State private var broadcastCommand = ""
+    @State private var liveKeyboardSync = false
+    @State private var pendingParamFill: (title: String, template: String, placeholders: [TerminalSnippetTemplate.Placeholder])?
+    @State private var pendingProdCommand: (command: String, reason: String, targetIDs: Set<UInt64>, submit: Bool)?
     @State private var editing: UUID?
     @State private var targets: Set<UInt64> = []
     @State private var confirmation: Broadcast?
@@ -50,10 +54,7 @@ struct TerminalOperations: View {
     private var active: [SessionTab] { model.tabs(in: windowID).filter { $0.phase.allowsInput && $0.shellOpened } }
     private var session: SessionTab? { model.tabs(in: windowID).first { $0.id == (recordingSession ?? sessionID) } }
     private var ssh: [SessionTab] { active.filter { $0.profile != nil } }
-    private var snippets: [TerminalSnippet] {
-        guard snippetsData.count <= 512 * 1024 else { return [] }
-        return (try? JSONDecoder().decode([TerminalSnippet].self, from: snippetsData)) ?? []
-    }
+    private var snippets: [TerminalSnippetItem] { snippetStore.items }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -62,6 +63,11 @@ struct TerminalOperations: View {
                     TerminalToolChoice(title: local(item.title), icon: item.icon, selected: section == item) { section = item }
                 }
                 Spacer(minLength: 4)
+                if let sessionID, active.contains(where: { $0.id == sessionID }) {
+                    WorkbenchAction("流式传文件到当前目录…", compact: true) {
+                        TerminalStreamUploader.chooseAndStream(sessionID: sessionID, in: windowID, model: model, toasts: toasts, locale: locale)
+                    }
+                }
                 Button(action: close) {
                     Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 25)
                 }.buttonStyle(WorkbenchButton(ink: PanelPalette.muted))
@@ -87,21 +93,59 @@ struct TerminalOperations: View {
         .onChange(of: isOpen) { _, open in if !open { confirmation = nil; notice = nil } }
         .onChange(of: recordingSession) { _, id in if id != nil { section = .recording } }
         .onChange(of: section) { notice = nil; confirmation = nil }
-        .onChange(of: ssh.map(\.id)) { _, ids in targets.formIntersection(ids) }
-        .alert("开始录制终端输出？", isPresented: $confirmingRecord) {
-            Button("开始录制") {
-                guard let session, session.phase.allowsInput else { return }
-                guard !model.tabs.contains(where: { $0.surface.recordingStatus.isRecording }) else {
-                    notice = local("另一个会话正在录制，请先停止它。")
-                    return
-                }
-                session.surface.startRecording()
-                model.objectWillChange.send()
-                recording = nil
+        .onChange(of: ssh.map(\.id)) { _, ids in
+            targets.formIntersection(ids)
+            if liveKeyboardSync {
+                model.setLiveBroadcastTargets(targets, in: windowID)
             }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("从现在开始录制，不包含已有屏幕内容。输出可能含回显的命令或敏感数据；只有手动导出才会写入文件。")
+        }
+        .sheet(isPresented: Binding(get: { pendingParamFill != nil }, set: { if !$0 { pendingParamFill = nil } })) {
+            if let fill = pendingParamFill {
+                TerminalSnippetParameterSheet(
+                    snippetTitle: fill.title,
+                    template: fill.template,
+                    placeholders: fill.placeholders
+                ) { rendered in
+                    pendingParamFill = nil
+                    if let sessionID {
+                        performSafeDispatch(rendered, to: [sessionID], submit: false)
+                    }
+                }
+            }
+        }
+        .workbenchConfirm(
+            item: $pendingProdCommand,
+            title: { _ in local("生产环境高危终端指令确认") },
+            message: { req in "\(req.reason)\n\n\(local("即将向 PROD 生产环境会话发送："))\n\(req.command)" },
+            confirmTitle: { _ in local("确认发送到生产主机") },
+            cancelTitle: local("取消"),
+            destructive: true
+        ) { req in
+            let count = model.dispatchTerminalText(req.command, to: req.targetIDs, in: windowID, submit: req.submit)
+            if req.submit {
+                notice = local("已提交到 \(count) / \(req.targetIDs.count) 个会话；不代表命令执行成功。")
+                if count > 0 { broadcastCommand = "" }
+                confirmation = nil
+            } else if count == 1 {
+                model.focusTerminal(in: windowID)
+            }
+        }
+        .workbenchConfirm(
+            title: local("开始录制终端输出？"),
+            isPresented: $confirmingRecord,
+            message: local("从现在开始录制，不包含已有屏幕内容。输出可能含回显的命令或敏感数据；只有手动导出才会写入文件。"),
+            confirmTitle: local("开始录制"),
+            cancelTitle: local("取消"),
+            destructive: false
+        ) {
+            guard let session, session.phase.allowsInput else { return }
+            guard !model.tabs.contains(where: { $0.surface.recordingStatus.isRecording }) else {
+                notice = local("另一个会话正在录制，请先停止它。")
+                return
+            }
+            session.surface.startRecording()
+            model.objectWillChange.send()
+            recording = nil
         }
         .fileImporter(isPresented: $opening, allowedContentTypes: [.data]) { result in
             guard let url = try? result.get() else { return }
@@ -149,8 +193,14 @@ struct TerminalOperations: View {
                 .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
             VStack(alignment: .leading, spacing: 6) {
                 WorkbenchField(label: local("片段名称"), text: $title, placeholder: local("片段名称"))
-                WorkbenchField(label: local("命令"), text: $command, placeholder: local("输入一行命令"))
-                Text("片段保存在本机，不要保存密码、令牌或私钥。插入不会自动回车。")
+                TextEditor(text: $command)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(4)
+                    .frame(minHeight: 54, maxHeight: 84)
+                    .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(PanelPalette.track) }
+                Text("支持多行命令与 {{参数}} / {{参数=默认值}} 占位符。插入不会自动回车。")
                     .font(.system(size: 10)).foregroundStyle(PanelPalette.muted).lineLimit(2)
                 Spacer(minLength: 0)
                 HStack(spacing: 5) {
@@ -159,10 +209,7 @@ struct TerminalOperations: View {
                     WorkbenchAction("删除", compact: true) { removeSnippet() }.disabled(editing == nil)
                     Spacer(minLength: 0)
                     WorkbenchAction("插入终端", primary: true, compact: true) {
-                        guard let sessionID else { return }
-                        if model.dispatchTerminalText(command, to: [sessionID], in: windowID, submit: false) == 1 {
-                            model.focusTerminal(in: windowID)
-                        } else { notice = local("终端不可写，未发送。") }
+                        triggerSnippetInsertion()
                     }.disabled(!validCommand || !active.contains(where: { $0.id == sessionID && $0.supportsCommandInsertion }))
                 }
             }.frame(maxWidth: .infinity)
@@ -194,27 +241,45 @@ struct TerminalOperations: View {
                     Spacer()
                     WorkbenchAction("取消", compact: true) { confirmation = nil }
                     WorkbenchAction("发送并回车", primary: true, compact: true) {
-                        let count = model.dispatchTerminalText(draft.command, to: draft.ids, in: windowID, submit: true)
-                        notice = local("已提交到 \(count) / \(draft.ids.count) 个会话；不代表命令执行成功。")
-                        // Keep the explicit selection for repeated commands, not the sent text.
-                        if count > 0 { broadcastCommand = "" }
-                        confirmation = nil
+                        performSafeDispatch(draft.command, to: draft.ids, submit: true)
                     }
                 }
             } else {
+                HStack(spacing: 8) {
+                    WorkbenchCheckbox("实时键盘同步广播模式（至少勾选 2 个会话）", isOn: $liveKeyboardSync, compact: true)
+                        .onChange(of: liveKeyboardSync) { _, enabled in
+                            model.setLiveBroadcastTargets(enabled ? targets : [], in: windowID)
+                        }
+                    Spacer(minLength: 0)
+                    if model.liveBroadcastTargets[windowID]?.count ?? 0 >= 2 {
+                        Text("实时同步开启中").font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color(red: 0.98, green: 0.54, blue: 0.12))
+                    }
+                }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(choices, id: \.element.id) { ordinal, tab in
                             let picked = targets.contains(tab.id)
+                            let isProdTab = tab.profile.map {
+                                EnvironmentContextStore.shared.effectiveTier(connectionID: $0.id, groupID: $0.groupID) == .prod
+                            } ?? false
                             Button {
                                 if picked { targets.remove(tab.id) } else { targets.insert(tab.id) }
+                                if liveKeyboardSync {
+                                    model.setLiveBroadcastTargets(targets, in: windowID)
+                                }
                             } label: {
                                 HStack(spacing: 7) {
                                     RoundedRectangle(cornerRadius: 3).strokeBorder(picked ? PanelPalette.accent : PanelPalette.muted.opacity(0.55))
                                         .background(picked ? PanelPalette.accent.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 3))
                                         .overlay { if picked { Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(PanelPalette.accent) } }
                                         .frame(width: 14, height: 14).accessibilityHidden(true)
-                                    Text(verbatim: targetName(tab, ordinal: ordinal)).lineLimit(1)
+                                    if isProdTab {
+                                        EnvironmentBadge(tier: .prod, compact: true)
+                                    }
+                                    Text(verbatim: targetName(tab, ordinal: ordinal))
+                                        .foregroundStyle(isProdTab ? EnvironmentTier.prod.color : PanelPalette.ink)
+                                        .lineLimit(1)
                                     Spacer(minLength: 3)
                                     if let profile = tab.profile {
                                         Text(verbatim: profile.address).font(.system(size: 10, design: .monospaced))
@@ -292,24 +357,52 @@ struct TerminalOperations: View {
         }
     }
 
-    private var validCommand: Bool { TerminalCommandText.accepts(command) }
+    private var validCommand: Bool { TerminalCommandText.acceptsMultiline(command) }
     private var validSnippet: Bool {
         validCommand && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && title.utf8.count <= 192
-            && (editing != nil || snippets.count < 48)
+    }
+
+    private func triggerSnippetInsertion() {
+        guard let sessionID else { return }
+        let placeholders = TerminalSnippetTemplate.placeholders(in: command)
+        if !placeholders.isEmpty {
+            pendingParamFill = (title.isEmpty ? local("命令片段") : title, command, placeholders)
+            return
+        }
+        performSafeDispatch(command, to: [sessionID], submit: false)
+    }
+
+    private func performSafeDispatch(_ text: String, to targetIDs: Set<UInt64>, submit: Bool) {
+        let hitsProd = model.tabs.contains { tab in
+            guard targetIDs.contains(tab.id), let profile = tab.profile else { return false }
+            return EnvironmentContextStore.shared.effectiveTier(connectionID: profile.id, groupID: profile.groupID) == .prod
+        }
+        if hitsProd, let reason = ProductionSafetyGuard.classifySSHCommand(text, locale: locale) {
+            pendingProdCommand = (text, reason, targetIDs, submit)
+            return
+        }
+        let count = model.dispatchTerminalText(text, to: targetIDs, in: windowID, submit: submit)
+        if submit {
+            notice = local("已提交到 \(count) / \(targetIDs.count) 个会话；不代表命令执行成功。")
+            if count > 0 { broadcastCommand = "" }
+            confirmation = nil
+        } else if count == 1 {
+            model.focusTerminal(in: windowID)
+        } else {
+            notice = local("终端不可写，未发送。")
+        }
     }
 
     private func resetSnippet() { editing = nil; title = ""; command = "" }
     private func saveSnippet() {
         guard validSnippet else { return }
-        let item = TerminalSnippet(id: editing ?? UUID(), title: title, command: command)
-        var items = snippets
-        if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
-        else { items.append(item) }
-        if let encoded = try? JSONEncoder().encode(items) { snippetsData = encoded; editing = item.id }
+        let item = TerminalSnippetItem(id: editing ?? UUID(), title: title, command: command)
+        snippetStore.save(item)
+        editing = item.id
     }
     private func removeSnippet() {
-        guard let editing, let encoded = try? JSONEncoder().encode(snippets.filter { $0.id != editing }) else { return }
-        snippetsData = encoded
+        guard let editing else { return }
+        snippetStore.remove(id: editing)
         resetSnippet()
     }
     private func local(_ resource: LocalizedStringResource) -> String { WorkbenchLocalization.string(resource, locale: locale) }

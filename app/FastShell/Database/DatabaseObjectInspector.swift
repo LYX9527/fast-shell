@@ -290,7 +290,7 @@ private struct DatabaseSchemaEditor: View {
             } else {
                 field("字段名", $column.name, "例如 status", autofocus: true)
                 field("数据类型", $column.type, "例如 varchar(64)")
-                Toggle("允许 NULL", isOn: $column.nullable).toggleStyle(.checkbox).font(.system(size: 12))
+                WorkbenchCheckbox("允许 NULL", isOn: $column.nullable)
                 field("默认值（SQL）", $column.defaultSQL, "留空 = 无默认值；例如 0、'待处理'、CURRENT_TIMESTAMP")
                 field("字段备注", $column.comment, "留空 = 无备注")
                 if sql == nil {

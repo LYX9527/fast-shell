@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import WorkbenchConnectors
@@ -7,14 +8,14 @@ import WorkbenchCore
 /// browsing worker; handwritten SQL gets a separate worker so its transaction state cannot
 /// be committed or rolled back by a grid edit.
 @MainActor final class DatabaseSessionModel: ObservableObject {
-    @Published private(set) var profile: JDBCProfile?
+    @Published var profile: JDBCProfile?
     @Published private(set) var connected = false
-    @Published private(set) var databases: [String] = []
-    @Published private(set) var databasesLimited = false
-    @Published private(set) var databaseCursor: JDBCTreeCursor?
-    @Published private(set) var branches: [String: DatabaseTreeBranch] = [:]
-    @Published private(set) var expandedDatabases: Set<String> = []
-    @Published private(set) var activeDatabase: String? {
+    @Published var databases: [String] = []
+    @Published var databasesLimited = false
+    @Published var databaseCursor: JDBCTreeCursor?
+    @Published var branches: [String: DatabaseTreeBranch] = [:]
+    @Published var expandedDatabases: Set<String> = []
+    @Published var activeDatabase: String? {
         didSet {
             if oldValue.map({ Data($0.utf8) }) != activeDatabase.map({ Data($0.utf8) }) {
                 aiSelection = UUID()
@@ -22,8 +23,8 @@ import WorkbenchCore
             }
         }
     }
-    @Published private(set) var documents: [DatabaseDocument] = []
-    @Published private(set) var activeDocumentID: UUID? {
+    @Published var documents: [DatabaseDocument] = []
+    @Published var activeDocumentID: UUID? {
         didSet { if oldValue != activeDocumentID { aiSelection = UUID() } }
     }
     @Published private(set) var object: JDBCObject?
@@ -31,25 +32,41 @@ import WorkbenchCore
     @Published private(set) var columns: TabularResult?
     @Published private(set) var definition: JDBCDDL?
     @Published private(set) var detailFailure: String?
-    @Published private(set) var editDraft: DatabaseEditDraft?
-    @Published private(set) var rowDraft: DatabaseRowDraft?
+    @Published var editDraft: DatabaseEditDraft?
+    @Published var rowDraft: DatabaseRowDraft?
+    @Published var stagedGridEdit: DatabaseStagedGridEdit?
     @Published private(set) var operation: LocalizedStringResource?
     @Published private(set) var canCancelQuery = false
-    @Published private(set) var sqliteReadWrite = false
-    @Published private(set) var failure: String?
+    @Published var sqliteReadWrite = false
+    @Published var failure: String?
     @Published var notice: String?
     @Published var activeCatalogModal: DatabaseCatalogModal?
     @Published var activeTableModal: DatabaseTableModal?
+    @Published var activeTransferModal: DatabaseTransferModal?
+    @Published var showSessionMonitor = false
+    @Published var showSavedQueriesSheet = false
+    @Published var saveQueryPromptDocumentID: UUID?
+    @Published var showValueInspector = false
+    @Published var inspectedCell: DatabaseInspectedCell?
+    @Published var clientReadOnlyLock = false
     @Published var requestedInspectorDDL = false
+    @Published var externalFilterRevealToken = UUID()
+    @Published var explainPlanModal: (sql: String, plan: JDBCExplainQueryResponse)?
+    @Published var dumpModalDatabase: String?
+    @Published var schemaDiffModalDatabase: String?
+    @Published var showFileSQLModal = false
+    @Published var pendingDatabaseSwitchAfterTx: String?
+    @Published var extendedObjectsByDB: [String: [JDBCExtendedObjectItem]] = [:]
+    @Published var loadingExtendedObjectsDBs: Set<String> = []
 
-    private weak var catalog: DatabaseWorkbenchModel?
+    weak var catalog: DatabaseWorkbenchModel?
     private var catalogWorker: JDBCSession?
-    private var browseWorkers: [String: JDBCSession] = [:]
-    private var queryWorkers: [String: JDBCSession] = [:]
-    private var sessionPassword: String?
+    var browseWorkers: [String: JDBCSession] = [:]
+    var queryWorkers: [String: JDBCSession] = [:]
+    var sessionPassword: String?
     private var sqliteAISource: DatabaseAISQLite.Source?
-    private var queryNumber = 0
-    private var job: Task<Void, Never>?
+    var queryNumber = 0
+    private(set) var job: Task<Void, Never>?
     private var generation = UUID()
     private var aiSelection = UUID()
     private let slots: WorkbenchConnectionSlots
@@ -62,11 +79,22 @@ import WorkbenchCore
     init(slots: WorkbenchConnectionSlots) { self.slots = slots }
 
     private let branchLimit = 6
-    private let documentLimit = 20
-    private var completionFields: [String: [JDBCRelationIdentity: [String]]] = [:]
+    let documentLimit = 20
+    var completionFields: [String: [JDBCRelationIdentity: [String]]] = [:]
     private var metadataEpochs: [String: UUID] = [:]
 
-    var hasWriteDraft: Bool { editDraft != nil || rowDraft != nil }
+    var hasWriteDraft: Bool { editDraft != nil || rowDraft != nil || stagedGridEdit != nil }
+
+    func dismissFailure() {
+        failure = nil
+    }
+
+    func hasPendingInlineChanges(for documentID: UUID) -> Bool {
+        if let editDraft, editDraft.document == documentID { return true }
+        if let rowDraft, rowDraft.document == documentID { return true }
+        if let stagedGridEdit, stagedGridEdit.document == documentID { return true }
+        return false
+    }
     var activeDocument: DatabaseDocument? { documents.first { $0.id == activeDocumentID } }
     var databaseTitle: String? {
         if let doc = activeDocument {
@@ -86,8 +114,18 @@ import WorkbenchCore
         self.catalog = catalog
         self.profile = profile
         self.sqliteReadWrite = profile.sqliteWritable
+        self.clientReadOnlyLock = EnvironmentContextStore.shared.effectiveTier(connectionID: profile.id, groupID: profile.groupID) == .prod
         if profile.isServer, let name { requestedCatalog = name }
         if catalog.ready(profile.engine) { open() }
+    }
+
+    func prepareRestored(_ profile: JDBCProfile, catalog: DatabaseWorkbenchModel, reopening name: String? = nil) {
+        guard !connected, operation == nil else { return }
+        self.catalog = catalog
+        self.profile = profile
+        self.sqliteReadWrite = profile.sqliteWritable
+        self.clientReadOnlyLock = EnvironmentContextStore.shared.effectiveTier(connectionID: profile.id, groupID: profile.groupID) == .prod
+        if profile.isServer, let name { requestedCatalog = name }
     }
 
     func open(enteredPassword: String = "") {
@@ -168,8 +206,16 @@ import WorkbenchCore
         if expandedDatabases.remove(name) == nil { chooseDatabase(name) }
     }
 
-    func chooseDatabase(_ name: String) {
+    func chooseDatabase(_ name: String, bypassTxGuard: Bool = false) {
         guard connected, job == nil, !hasWriteDraft, databases.contains(name) else { return }
+        if !bypassTxGuard, activeDatabase != name,
+           documents.contains(where: { doc in
+               guard doc.database != name, case let .query(q) = doc.content else { return false }
+               return q.inTransaction && !q.autoCommit
+           }) {
+            pendingDatabaseSwitchAfterTx = name
+            return
+        }
         if branches[name] != nil {
             expandedDatabases.insert(name)
             if activeDocument?.database != name { activeDocumentID = nil; clearInspection() }
@@ -221,7 +267,7 @@ import WorkbenchCore
         }
     }
 
-    private func refreshBranch(on worker: JDBCSession, retaining count: Int) async throws -> DatabaseTreeBranch {
+    func refreshBranch(on worker: JDBCSession, retaining count: Int) async throws -> DatabaseTreeBranch {
         var branch = DatabaseTreeBranch(try await worker.objects())
         while branch.items.count < count, let cursor = branch.next {
             try Task.checkCancellation()
@@ -278,7 +324,7 @@ import WorkbenchCore
         return names
     }
 
-    private func invalidateCompletion(in database: String) {
+    func invalidateCompletion(in database: String) {
         completionFields.removeValue(forKey: database)
         metadataEpochs[database] = UUID()
     }
@@ -290,46 +336,6 @@ import WorkbenchCore
             let definition = try await worker.definition(of: object.id)
             try Task.checkCancellation()
             self.definition = definition
-        }
-    }
-
-    /// Use a fresh worker so this operation cannot commit or roll back a handwritten SQL tab.
-    func applySchema(_ schema: DatabaseSchema, column: DatabaseSchema.Column) {
-        let name = schema.database
-        guard connected, job == nil, !hasWriteDraft, let object, let browse = browseWorkers[name],
-              let branch = branches[name], inspectedDatabase == name, object.name == schema.table,
-              (schema.dialect == .mysql ? (object.catalog.isEmpty ? name : object.catalog) : object.schema) == schema.namespace,
-              let definition, !definition.truncated, schema.matches(definition.text),
-              let statements = schema.statements(for: column) else { return }
-        let key = object.identity
-        work("正在变更表结构") {
-            let executor = try await self.connect(to: name)
-            do throws(DatabaseSessionWrites.SchemaFailure) {
-                try await DatabaseSessionWrites.applySchema(schema, column: column, statements: statements, key: key, using: executor)
-            } catch {
-                try Task.checkCancellation()
-                if error.requiresRefresh {
-                    self.clearInspection()
-                    self.invalidateCompletion(in: name)
-                    self.invalidatePages(in: name, resetRules: true)
-                }
-                throw error.cause
-            }
-            try Task.checkCancellation()
-            self.invalidateCompletion(in: name)
-            self.invalidatePages(in: name, resetRules: true)
-            self.clearInspection()
-            self.notice = WorkbenchLocalization.string("表结构已更新。")
-            do {
-                self.branches[name] = try await self.refreshBranch(on: browse, retaining: branch.items.count)
-                if let live = self.liveObject(key, in: name) { try await self.inspect(live, in: name, using: browse) }
-                if let document = self.activeDocument, document.database == name, case let .table(table) = document.content {
-                    try await self.readPage(document.id, database: name, table: table)
-                }
-            } catch {
-                try Task.checkCancellation()
-                self.failure = WorkbenchLocalization.string("表结构已更新，但读取新结构或数据失败。请刷新对象。")
-            }
         }
     }
 
@@ -390,6 +396,13 @@ import WorkbenchCore
         notice = nil
         switch document.content {
         case .query, .users: clearInspection()
+        case let .structure(structureDoc):
+            clearInspection()
+            if structureDoc.structure == nil {
+                work("正在读取表结构") {
+                    try await self.loadStructure(id: id, database: document.database, objectKey: structureDoc.object)
+                }
+            }
         case let .table(table):
             guard let item = liveObject(table.object, in: document.database), let worker = browseWorkers[document.database] else {
                 failure = WorkbenchLocalization.string("该对象不再可用。请在左侧刷新后重新打开。")
@@ -477,175 +490,15 @@ import WorkbenchCore
     }
 
     func run(_ sql: String, document id: UUID) {
-        guard let document = documents.first(where: { $0.id == id }), case .query = document.content,
-              !hasWriteDraft else { return }
-        work("正在执行 SQL", queryOnly: true) {
-            let name = document.database
-            let worker: JDBCSession
-            if let existing = self.queryWorkers[name] { worker = existing }
-            else {
-                worker = try await self.connect(to: name)
-                try Task.checkCancellation()
-                self.queryWorkers[name] = worker
-            }
-            let result: TabularResult
-            do {
-                result = try await worker.executeQuery(sql)
-                try Task.checkCancellation()
-            } catch {
-                // Built-in engines and native plugins support non-destructive query cancellation;
-                // only evict the query worker if its underlying session actually closed.
-                if await worker.closed { self.queryWorkers.removeValue(forKey: name) }
-                throw error
-            }
-            self.update(id) { content in
-                guard case var .query(query) = content else { return }
-                query.executedSQL = sql
-                query.result = result
-                content = .query(query)
-            }
-        }
+        runMultiStatement(sql, document: id)
     }
 
-    func beginEdit(_ id: UUID, row: Int, column: Int) {
-        guard job == nil, !hasWriteDraft,
-              let document = documents.first(where: { $0.id == id }), case let .table(table) = document.content,
-              let page = table.page, page.result.rows.indices.contains(row), page.result.columns.indices.contains(column),
-              page.result.rows[row].indices.contains(column) else { return }
-        let cell = page.result.rows[row][column]
-        let old = cell.kind == .null ? nil : cell.kind == .blob ? "0x" + cell.value : cell.value
-        editDraft = DatabaseEditDraft(document: id, snapshot: page.snapshot, row: row, column: column,
-                                     field: page.result.columns[column], original: old, value: old ?? "", isNull: old == nil,
-                                     canWrite: page.canEdit(row: row, column: column) && cell.kind != .blob && cell.kind != .oversized)
-        failure = cell.kind == .oversized ? WorkbenchLocalization.string("原值超过读取上限，未载入编辑格。") : nil
-        notice = nil
-    }
-
-    func updateEdit(_ draft: DatabaseEditDraft) {
-        guard editDraft?.id == draft.id, job == nil else { return }
-        editDraft = draft
-        if !draft.needsRefresh { failure = nil }
-    }
-
-    func cancelEdit() {
-        guard job == nil else { return }
-        let refresh = editDraft.flatMap { $0.needsRefresh ? $0.document : nil }
-        editDraft = nil
-        failure = nil
-        if let refresh { refreshTable(refresh) }
-    }
-
-    func saveEdit() {
-        guard job == nil, let draft = editDraft else { return }
-        guard draft.hasChanges else { cancelEdit(); return }
-        guard !draft.needsRefresh else {
-            failure = WorkbenchLocalization.string("请先复制修改，按 Esc 刷新，再编辑后保存。")
-            return
-        }
-        guard draft.canWrite,
-              let document = documents.first(where: { $0.id == draft.document }), case let .table(table) = document.content,
-              let worker = browseWorkers[document.database] else {
-            failure = WorkbenchLocalization.string("未写入数据库：无法确认可更新的原始行。可以复制编辑后的值。")
-            return
-        }
-        work("正在保存单元格") {
-            do {
-                try await worker.performOperation(.edit(snapshot: draft.snapshot, row: draft.row, column: draft.column, value: draft.replacement))
-                try Task.checkCancellation()
-            } catch {
-                try Task.checkCancellation()
-                if (error as? JDBCError)?.requiresEditRefresh == true, self.editDraft?.id == draft.id {
-                    var retained = draft
-                    retained.needsRefresh = true
-                    self.editDraft = retained
-                }
-                throw error
-            }
-            self.editDraft = nil
-            self.notice = WorkbenchLocalization.string("已更新 1 行。")
-            do {
-                try await self.readPage(document.id, database: document.database, table: table)
-                self.invalidatePages(in: document.database, except: document.id)
-            } catch {
-                self.invalidatePages(in: document.database)
-                throw error
-            }
-        }
-    }
-
-    func beginInsert(_ id: UUID) {
-        guard job == nil, !hasWriteDraft, let table = activeTable(id),
-              let page = table.page, !page.insertColumns.isEmpty else { return }
-        let fields = page.insertColumns.map { DatabaseInsertField(mode: $0.contains(.omittable) ? .databaseDefault : .value) }
-        rowDraft = DatabaseRowDraft(document: id, action: .insert(fields))
-        failure = nil
-        notice = nil
-    }
-
-    func beginDelete(_ id: UUID, rows: [Int]) {
-        guard job == nil, !hasWriteDraft, let table = activeTable(id),
-              let page = table.page, page.canDelete(rows: rows) else { return }
-        rowDraft = DatabaseRowDraft(document: id, action: .delete(snapshot: page.snapshot, rows: rows.sorted()))
-        reviewRows()
-    }
-
-    func updateInsertField(_ id: UUID, column: Int, mode: DatabaseInsertMode? = nil, value: String? = nil) {
-        guard job == nil, var draft = rowDraft, draft.id == id, !draft.needsRefresh,
-              case var .insert(fields) = draft.action, fields.indices.contains(column) else { return }
-        if let mode { fields[column].mode = mode }
-        if let value { fields[column].value = value }
-        draft.action = .insert(fields)
-        draft.statement = nil
-        rowDraft = draft
-        failure = nil
-    }
-
-    func cancelRows(refresh: Bool = false) {
-        guard job == nil, let draft = rowDraft else { return }
-        rowDraft = nil
-        failure = nil
-        if refresh || draft.needsRefresh { refreshTable(draft.document) }
-    }
-
-    func reviewRows() { executeRows(apply: false) }
-    func confirmRows() { executeRows(apply: true) }
-
-    private func activeTable(_ id: UUID) -> DatabaseTableDocument? {
-        guard let document = activeDocument, document.id == id, case let .table(table) = document.content else { return nil }
-        return table
-    }
-
-    private func executeRows(apply: Bool) {
-        guard job == nil, let draft = rowDraft, !draft.needsRefresh,
-              apply == (draft.statement != nil), let document = activeDocument,
-              let table = activeTable(draft.document), let item = liveObject(table.object, in: document.database),
-              let worker = browseWorkers[document.database] else { return }
-        if apply { rowDraft?.statement = nil } // Never offer the same write again after an uncertain result.
-        work(apply ? "正在提交行操作" : "正在核对行操作") {
-            let result: DatabaseSessionWrites.RowResult
-            do {
-                result = try await DatabaseSessionWrites.writeRows(draft.action, object: item.id, apply: apply, using: worker)
-                try Task.checkCancellation()
-            } catch {
-                try Task.checkCancellation()
-                if apply || (error as? JDBCError)?.requiresEditRefresh == true { self.rowDraft?.needsRefresh = true }
-                throw error
-            }
-            if apply {
-                self.rowDraft = nil
-                self.invalidatePages(in: document.database)
-                self.notice = result.confirmation
-                try await self.readPage(document.id, database: document.database, table: table)
-                if result.deleting, table.request.offset > 0, self.activeTable(document.id)?.page?.result.rows.isEmpty == true {
-                    var first = table
-                    first.request.offset = 0
-                    first.previousOffsets = []
-                    try await self.readPage(document.id, database: document.database, table: first)
-                }
-            } else {
-                self.rowDraft?.statement = result.statement
-            }
-        }
+    func ensureQueryWorker(for name: String) async throws -> JDBCSession {
+        if let existing = queryWorkers[name] { return existing }
+        let worker = try await connect(to: name)
+        try Task.checkCancellation()
+        queryWorkers[name] = worker
+        return worker
     }
 
     func disconnect() {
@@ -672,8 +525,15 @@ import WorkbenchCore
         notice = nil
         editDraft = nil
         rowDraft = nil
+        stagedGridEdit = nil
         activeCatalogModal = nil
         activeTableModal = nil
+        explainPlanModal = nil
+        dumpModalDatabase = nil
+        schemaDiffModalDatabase = nil
+        pendingDatabaseSwitchAfterTx = nil
+        extendedObjectsByDB = [:]
+        loadingExtendedObjectsDBs = []
         requestedInspectorDDL = false
         completionFields = [:]
         metadataEpochs = [:]
@@ -703,112 +563,18 @@ import WorkbenchCore
 
     func close() { disconnect(); profile = nil }
 
-    func toggleSQLiteReadWrite() {
-        guard connected, job == nil, !hasWriteDraft, let profile, profile.engine == .sqlite, let catalog else { return }
-        let targetMode = !sqliteReadWrite
-        let dbName = profile.database
-        work(targetMode ? "正在切换为读写模式" : "正在切换为只读保护") {
-            let replacement = try await catalog.openWorker(for: profile, password: "", sqliteWritableOverride: targetMode)
-            let page = try await replacement.objects()
-            try Task.checkCancellation()
-            let oldBrowse = self.browseWorkers[dbName]
-            let oldQuery = self.queryWorkers.removeValue(forKey: dbName)
-            self.browseWorkers[dbName] = replacement
-            self.branches[dbName] = DatabaseTreeBranch(page)
-            self.sqliteReadWrite = targetMode
-            let updatedProfile = profile.using(sqliteWritable: targetMode)
-            self.profile = updatedProfile
-            try? await catalog.save(updatedProfile, password: nil)
-            self.invalidatePages(in: dbName, resetRules: false)
-            if let document = self.activeDocument, document.database == dbName, case let .table(table) = document.content {
-                try await self.readPage(document.id, database: dbName, table: table)
-            }
-            if let oldBrowse { await oldBrowse.close() }
-            if let oldQuery { await oldQuery.close() }
-            self.notice = WorkbenchLocalization.string(targetMode ? "已解锁 SQLite 读写模式，可直接修改主键表数据或执行写入 SQL。" : "已切回 SQLite 只读保护模式。")
-        }
-    }
-
-    private func connect(to database: String) async throws -> JDBCSession {
+    func connect(to database: String) async throws -> JDBCSession {
         guard let profile, let catalog, let password = sessionPassword else { throw JDBCError(WorkbenchLocalization.string("数据库连接已关闭。")) }
         let target = profile.isServer ? profile.using(database: database) : profile
         return try await catalog.openWorker(for: target, password: password,
                                             sqliteWritableOverride: profile.engine == .sqlite ? sqliteReadWrite : nil)
     }
 
-    // MARK: - Admin & Batch Extension Hooks
-
-    var canRunAdminOperations: Bool { connected && job == nil && !hasWriteDraft }
-
-    func workerForBrowse(in database: String) -> JDBCSession? {
-        browseWorkers[database]
-    }
-
-    func openDedicatedWorker(for database: String? = nil) async throws -> JDBCSession {
-        guard let profile, let catalog, let password = sessionPassword else {
-            throw JDBCError(localizing: "数据库连接已关闭。")
-        }
-        let target: JDBCProfile
-        if let database, profile.isServer {
-            target = profile.using(database: database)
-        } else {
-            target = profile
-        }
-        return try await catalog.openWorker(
-            for: target,
-            password: password,
-            sqliteWritableOverride: profile.engine == .sqlite ? sqliteReadWrite : nil
-        )
-    }
-
-    func reloadDocumentAfterBatchWrite(documentID: UUID, database: String, message: String) async {
-        notice = message
-        failure = nil
-        invalidatePages(in: database, except: documentID)
-        if let doc = documents.first(where: { $0.id == documentID }), case let .table(table) = doc.content {
-            try? await readPage(documentID, database: database, table: table)
-        }
-    }
-
-    func applyRefreshedCatalogs(names: [String], next: JDBCTreeCursor?, limited: Bool) {
-        let listed = Set(names)
-        let openButUnlisted = databases.filter { branches[$0] != nil && !listed.contains($0) }
-        databases = names + openButUnlisted
-        databaseCursor = next
-        databasesLimited = limited
-    }
-
-    func reloadDatabaseBranchSynchronously(in name: String) async throws {
-        guard let worker = browseWorkers[name] else { return }
-        let retained = branches[name]?.items.count ?? 0
-        invalidateCompletion(in: name)
-        branches[name] = try await refreshBranch(on: worker, retaining: retained)
-        invalidatePages(in: name, resetRules: false)
-        if inspectedDatabase == name { clearInspection() }
-    }
-
-    func closeDocumentsForRelation(_ key: JDBCRelationIdentity, in database: String) {
-        let matchingIDs = Set(documents.compactMap { doc -> UUID? in
-            guard doc.database == database, case let .table(table) = doc.content, table.object == key else { return nil }
-            return doc.id
-        })
-        guard !matchingIDs.isEmpty || (inspectedDatabase == database && object?.identity == key) else { return }
-        if let draft = editDraft, matchingIDs.contains(draft.document) { editDraft = nil }
-        if let draft = rowDraft, matchingIDs.contains(draft.document) { rowDraft = nil }
-        documents.removeAll { matchingIDs.contains($0.id) }
-        if let current = activeDocumentID, matchingIDs.contains(current) {
-            activeDocumentID = documents.last?.id
-        }
-        if inspectedDatabase == database, object?.identity == key {
-            clearInspection()
-        }
-    }
-
-    private func liveObject(_ key: JDBCRelationIdentity, in database: String) -> JDBCObject? {
+    func liveObject(_ key: JDBCRelationIdentity, in database: String) -> JDBCObject? {
         branches[database]?.items.first { $0.identity == key }
     }
 
-    private func clearInspection() {
+    func clearInspection() {
         object = nil
         inspectedDatabase = nil
         columns = nil
@@ -816,7 +582,7 @@ import WorkbenchCore
         detailFailure = nil
     }
 
-    private func inspect(_ item: JDBCObject, in name: String, using worker: JDBCSession) async throws {
+    func inspect(_ item: JDBCObject, in name: String, using worker: JDBCSession) async throws {
         clearInspection()
         object = item
         inspectedDatabase = name
@@ -825,14 +591,54 @@ import WorkbenchCore
         columns = fields
     }
 
-    private func readPage(_ id: UUID, database: String, table: DatabaseTableDocument) async throws {
+    func readPage(_ id: UUID, database: String, table: DatabaseTableDocument) async throws {
         guard let worker = browseWorkers[database], let item = liveObject(table.object, in: database) else {
             throw JDBCError(localizing: "该表或视图不再可用。请刷新左侧对象树。")
         }
         let page = try await worker.browse(item.id, table.request)
         try Task.checkCancellation()
+        var colMeta = table.columnMeta
+        var fkMap = table.foreignKeysByColumn
+        var pkCols = table.primaryKeyColumns
+        if colMeta.count != page.result.columns.count {
+            if let structure = try? await worker.tableStructure(handle: item.id, schema: item.schema, table: item.name),
+               !structure.columns.isEmpty {
+                colMeta = structure.columns.map {
+                    DatabaseColumnMeta(name: $0.name, dataType: $0.dataType, nullable: $0.nullable, comment: $0.comment)
+                }
+                pkCols = structure.columns.filter(\.isPrimaryKey).map(\.name)
+                var nextFK: [String: DatabaseForeignKeyTarget] = [:]
+                for fk in structure.foreignKeys {
+                    let target = DatabaseForeignKeyTarget(
+                        sourceColumns: fk.columns,
+                        refSchema: fk.refSchema,
+                        refTable: fk.refTable,
+                        refColumns: fk.refColumns
+                    )
+                    for colName in fk.columns {
+                        nextFK[colName] = target
+                    }
+                }
+                fkMap = nextFK
+            } else if let colRes = try? await worker.columns(of: item.id) {
+                let parsed: [DatabaseColumnMeta] = colRes.rows.compactMap { row in
+                    guard row.count >= 5 else { return nil }
+                    return DatabaseColumnMeta(
+                        name: row[0].value,
+                        dataType: row[1].value,
+                        nullable: row[2].value.uppercased() == "YES",
+                        comment: row[4].kind == .null ? "" : row[4].value
+                    )
+                }
+                if !parsed.isEmpty { colMeta = parsed }
+            }
+        }
+        try Task.checkCancellation()
         var replacement = table
         replacement.page = page
+        replacement.columnMeta = colMeta
+        replacement.foreignKeysByColumn = fkMap
+        replacement.primaryKeyColumns = pkCols
         update(id) { $0 = .table(replacement) }
     }
 
@@ -845,12 +651,12 @@ import WorkbenchCore
         }
     }
 
-    private func update(_ id: UUID, _ updateContent: (inout DatabaseDocument.Content) -> Void) {
+    func update(_ id: UUID, _ updateContent: (inout DatabaseDocument.Content) -> Void) {
         guard let index = documents.firstIndex(where: { $0.id == id }) else { return }
         updateContent(&documents[index].content)
     }
 
-    private func invalidatePages(in name: String, resetRules: Bool = false, except preserved: UUID? = nil) {
+    func invalidatePages(in name: String, resetRules: Bool = false, except preserved: UUID? = nil) {
         for document in documents where document.database == name && document.id != preserved {
             update(document.id) { content in
                 guard case var .table(table) = content else { return }
@@ -876,6 +682,7 @@ import WorkbenchCore
         }.map(\.id))
         if let draft = rowDraft, removed.contains(draft.document) { rowDraft = nil }
         if let draft = editDraft, removed.contains(draft.document) { editDraft = nil }
+        if let staged = stagedGridEdit, removed.contains(staged.document) { stagedGridEdit = nil }
         documents.removeAll { removed.contains($0.id) }
         if activeDatabase == name {
             activeDatabase = nil
@@ -888,8 +695,8 @@ import WorkbenchCore
         if let query { Task { await query.close() } }
     }
 
-    private func work(_ label: LocalizedStringResource, inspection: Bool = false, queryOnly: Bool = false,
-                      perform: @escaping @MainActor () async throws -> Void) {
+    func work(_ label: LocalizedStringResource, inspection: Bool = false, queryOnly: Bool = false,
+              perform: @escaping @MainActor () async throws -> Void) {
         guard job == nil else { return }
         operation = label
         canCancelQuery = queryOnly
@@ -912,11 +719,18 @@ import WorkbenchCore
             do { try await perform() }
             catch {
                 guard self.generation == generation else { return }
-                let message: String
-                if queryOnly && Task.isCancelled {
-                    message = WorkbenchLocalization.string("已取消查询。已提交到数据库的操作不会自动回滚。")
-                } else {
-                    message = (error as? JDBCError)?.workbenchDescription() ?? WorkbenchLocalization.string("数据库操作未完成。")
+                let jdbcError = error as? JDBCError
+                if isWorkbenchCancellation(error) && jdbcError?.isConnectionLost != true {
+                    if queryOnly {
+                        self.notice = WorkbenchLocalization.string("已取消查询。已提交到数据库的操作不会自动回滚。")
+                    }
+                    return
+                }
+                let message = jdbcError?.workbenchDescription() ?? error.localizedDescription
+                if jdbcError?.isConnectionLost == true && self.connected {
+                    self.disconnect()
+                    self.failure = message
+                    return
                 }
                 for (name, worker) in browseWorkers where await worker.closed {
                     guard self.generation == generation else { return }
@@ -933,6 +747,10 @@ import WorkbenchCore
                 }
                 if browseWorkers.isEmpty && catalogWorker == nil {
                     connected = false
+                    databases = []
+                    branches = [:]
+                    expandedDatabases = []
+                    activeDatabase = nil
                     sessionPassword = nil
                     sqliteAISource = nil
                     if let slot {

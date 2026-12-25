@@ -550,7 +550,7 @@ pub(crate) fn copy_concealed_secret(app: AppHandle, text: String) -> Result<(), 
     #[cfg(windows)]
     {
         let _ = &app;
-        system_and_diagnostics::copy_concealed_secret_win32(&text)
+        crate::system_and_diagnostics::copy_concealed_secret_win32(&text)
     }
     #[cfg(not(windows))]
     {

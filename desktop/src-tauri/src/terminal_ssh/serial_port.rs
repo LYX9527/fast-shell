@@ -2,9 +2,11 @@
 
 use super::TerminalManager;
 use fastshell_engine::SessionId;
+#[cfg(unix)]
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
 pub(super) struct NativeSerialConfig {

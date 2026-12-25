@@ -13,15 +13,19 @@ use russh::{
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex, Weak,
+    Arc, Weak,
 };
+#[cfg(unix)]
+use std::sync::Mutex;
 #[cfg(unix)]
 use std::path::PathBuf;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::{watch, Notify, Semaphore},
+    sync::{watch, Notify},
     time::timeout,
 };
+#[cfg(unix)]
+use tokio::sync::Semaphore;
 
 #[cfg(unix)]
 const MAX_AGENT_FORWARD_CHANNELS: usize = 16;

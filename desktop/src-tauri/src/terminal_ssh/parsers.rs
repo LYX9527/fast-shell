@@ -7,6 +7,7 @@ use super::{
 };
 use crate::vault::ConnectionProfile;
 use fastshell_engine::{Failure, Problem, SessionId, Size, SshAuth};
+#[cfg(unix)]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

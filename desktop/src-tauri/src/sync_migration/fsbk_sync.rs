@@ -1,7 +1,10 @@
 //! Master-Password E2EE Backup (`FSBK1`: Argon2id + AES-256-GCM) & LWW Tombstone State Merge.
 
 use super::{json_id_str, now_epoch_secs, write_bytes_atomic};
-use crate::ssh_ops_vault::{keys_dir, SshVaultKeyItem, SSH_KEY_VAULT_KV_KEY};
+use crate::ssh_ops_vault::{
+    keys_dir, load_private_key_bytes_from_path_or_vault, vault_ssh_key_uri, SshVaultKeyItem,
+    SSH_KEY_VAULT_KV_KEY,
+};
 use crate::vault::{
     ApiSavedRequest, CommandSnippet, ConnectionGroup, ConnectionProfile, SavedWorkspaceLayout,
     SecretVault, SyncTombstone, WorkbenchSettings, WorkbenchStore,
@@ -359,6 +362,8 @@ pub(super) fn build_encrypted_fsbackup_bytes(
     let mut secret_accounts: HashSet<String> = HashSet::new();
     secret_accounts.insert("global:ai_api_key".into());
     secret_accounts.insert("global:embedding_api_key".into());
+    secret_accounts.insert("api_secret:sync_webdav_password".into());
+    secret_accounts.insert("api_secret:sync_s3_secret_key".into());
     for p in &profiles {
         secret_accounts.insert(format!("profile:{}:password", p.id));
         secret_accounts.insert(format!("profile:{}:passphrase", p.id));
@@ -388,9 +393,15 @@ pub(super) fn build_encrypted_fsbackup_bytes(
             for item in items {
                 let vault_acc = format!("ssh_key_vault:{}:private_key", item.id);
                 secret_accounts.insert(vault_acc.clone());
-                let key_content = fs::read_to_string(&item.private_key_path)
+                let key_content = SecretVault::get(&vault_acc)
                     .ok()
-                    .or_else(|| SecretVault::get(&vault_acc).ok().flatten())
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        load_private_key_bytes_from_path_or_vault(&item.private_key_path)
+                            .ok()
+                            .and_then(|b| String::from_utf8(b).ok())
+                    })
                     .unwrap_or_default();
                 if !key_content.trim().is_empty() {
                     managed_ssh_keys.insert(item.id.clone(), key_content.clone());
@@ -533,17 +544,11 @@ pub(super) fn decrypt_and_restore_fsbackup_bytes(
         }
     }
 
-    // 2. Restore managed SSH key files under `<app_data_root>/keys/<id>.key` with `0600` permissions
-    //    and remap `private_key_path` to the local OS path if syncing across machines/OSes!
+    // 2. Restore managed SSH keys directly into encrypted `SecretVault` (`vault://ssh_key_vault/<id>`)
+    //    without writing plaintext `.key` files on disk, and remap `private_key_path` across machines/OSes!
     let local_keys_dir = keys_dir(store);
     let mut remapped_key_paths: HashMap<String, String> = HashMap::new();
     if !payload.managed_ssh_keys.is_empty() {
-        let _ = fs::create_dir_all(&local_keys_dir);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = fs::set_permissions(&local_keys_dir, fs::Permissions::from_mode(0o700));
-        }
         for (id, pem) in &payload.managed_ssh_keys {
             if tomb_deleted_at(&tombs, &["ssh_key", "sshkey"], id).is_some() {
                 continue;
@@ -555,15 +560,12 @@ pub(super) fn decrypt_and_restore_fsbackup_bytes(
             if safe_id.is_empty() {
                 continue;
             }
-            let target_key_path = local_keys_dir.join(format!("{safe_id}.key"));
-            if fs::write(&target_key_path, pem.as_bytes()).is_ok() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt as _;
-                    let _ = fs::set_permissions(&target_key_path, fs::Permissions::from_mode(0o600));
+            if SecretVault::set(&format!("ssh_key_vault:{safe_id}:private_key"), pem).is_ok() {
+                let legacy_file = local_keys_dir.join(format!("{safe_id}.key"));
+                if legacy_file.is_file() {
+                    let _ = fs::remove_file(&legacy_file);
                 }
-                let path_str = target_key_path.to_string_lossy().into_owned();
-                remapped_key_paths.insert(safe_id.clone(), path_str);
+                remapped_key_paths.insert(safe_id.clone(), vault_ssh_key_uri(&safe_id));
             }
         }
     }
@@ -583,7 +585,7 @@ pub(super) fn decrypt_and_restore_fsbackup_bytes(
             let kp = remapped_key_paths
                 .get(&vk.id)
                 .cloned()
-                .unwrap_or_else(|| local_keys_dir.join(format!("{}.key", vk.id)).to_string_lossy().into_owned());
+                .unwrap_or_else(|| vault_ssh_key_uri(&vk.id));
             incoming_ssh_items.push(SshVaultKeyItem {
                 id: vk.id.clone(),
                 name: vk.name.clone(),
@@ -798,6 +800,41 @@ pub(super) fn decrypt_and_restore_fsbackup_bytes(
             for k in SAVED_SQL_KV_KEYS {
                 if local_kv.contains_key(*k) || payload.kv.contains_key(*k) {
                     kv_to_write.insert((*k).to_string(), sql_json.clone());
+                }
+            }
+        }
+    }
+    // Scrub any legacy plaintext WebDAV/S3 secrets from synced KV entries into `SecretVault`
+    for sync_key in ["e2ee_sync_config_v1", "e2ee_sync_config"] {
+        if let Some(raw_cfg) = kv_to_write.get(sync_key).cloned() {
+            if let Ok(mut cfg_val) = serde_json::from_str::<serde_json::Value>(&raw_cfg) {
+                let mut scrubbed = false;
+                if let Some(obj) = cfg_val.as_object_mut() {
+                    if let Some(pw) = obj
+                        .get("password")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                    {
+                        let _ = SecretVault::set("api_secret:sync_webdav_password", &pw);
+                        obj.insert("password".into(), serde_json::Value::String(String::new()));
+                        scrubbed = true;
+                    }
+                    if let Some(sk) = obj
+                        .get("secretKey")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                    {
+                        let _ = SecretVault::set("api_secret:sync_s3_secret_key", &sk);
+                        obj.insert("secretKey".into(), serde_json::Value::String(String::new()));
+                        scrubbed = true;
+                    }
+                }
+                if scrubbed {
+                    if let Ok(clean_json) = serde_json::to_string(&cfg_val) {
+                        kv_to_write.insert(sync_key.to_string(), clean_json);
+                    }
                 }
             }
         }

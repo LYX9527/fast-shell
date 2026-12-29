@@ -11,6 +11,7 @@ import { Backend, base64ToUint8Array } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
   CommandSnippet,
+  ConnectionGroup,
   ConnectionProfile,
   EnvTierKind,
   SshChallengePayload,
@@ -24,6 +25,7 @@ import {
   workbenchSplitContextStore,
 } from "../workbench/envContextHelpers";
 import { recordSessionCwd } from "./sftpDropHooks";
+import { redactShellAuditCommand } from "./terminalAiHelpers";
 import { TerminalAiAssistantDock } from "./TerminalAiAssistantDock";
 import {
   MultilinePasteConfirmModal,
@@ -56,10 +58,54 @@ import {
   useTerminalAppearanceAndEvents,
 } from "./useTerminalAppearanceAndHelpers";
 
+function extractCurrentPromptInfoFromXterm(term: Terminal | null): {
+  rawLine: string;
+  commandPart: string;
+  isPasswordPrompt: boolean;
+} {
+  if (!term) return { rawLine: "", commandPart: "", isPasswordPrompt: false };
+  try {
+    const buf = term.buffer.active;
+    if (buf.type === "alternate") {
+      return { rawLine: "", commandPart: "", isPasswordPrompt: false };
+    }
+    let row = buf.baseY + buf.cursorY;
+    const chunks: string[] = [];
+    for (let guard = 0; guard < 6 && row >= 0; guard++) {
+      const line = buf.getLine(row);
+      if (!line) break;
+      chunks.unshift(line.translateToString(true));
+      if (!line.isWrapped) break;
+      row -= 1;
+    }
+    const rawLine = chunks.join("").trimEnd();
+    if (!rawLine) {
+      return { rawLine: "", commandPart: "", isPasswordPrompt: false };
+    }
+    const isPasswordPrompt =
+      /(?:password|passphrase|口令|密码|verification code|otp)[^:\r\n]{0,32}:\s*$/i.test(
+        rawLine
+      );
+    // Strip common shell prompt prefixes (e.g. `root@prod:~# `, `[user@host dir]$ `, `PS C:\> `, `% `, `❯ `)
+    const promptStripped = rawLine.replace(
+      /^(?:\([^)]+\)\s*)?(?:\[[^\]]+\]|[^\s#$%>❯➜]+@[^\s#$%>❯➜]+(?::[^\s#$%>❯➜]+)?|PS\s+[A-Za-z]:[^\r\n>]*|[~./][^\s#$%>❯➜]*)?\s*[#$%>❯➜]\s+/,
+      ""
+    );
+    return {
+      rawLine,
+      commandPart: promptStripped.trim(),
+      isPasswordPrompt,
+    };
+  } catch {
+    return { rawLine: "", commandPart: "", isPasswordPrompt: false };
+  }
+}
+
 export interface TerminalPaneProps {
   tab: WorkspaceTab;
   profile?: ConnectionProfile;
   profiles?: ConnectionProfile[];
+  groups?: ConnectionGroup[];
   envTier?: EnvTierKind;
   isSplitLayout?: boolean;
   settings: WorkbenchSettings;
@@ -80,6 +126,7 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
   tab,
   profile,
   profiles = [],
+  groups = [],
   envTier,
   isSplitLayout = false,
   settings,
@@ -106,10 +153,13 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
   const lastCwdRef = useRef<string | null>(tab.lastRemoteDirectory ?? null);
   const autoForwardsStartedRef = useRef<number | null>(null);
   const inputLineBufRef = useRef<string>("");
+  const lineUsedHistoryOrTabRef = useRef<boolean>(false);
   const lastSplitSyncAtRef = useRef<number>(0);
   const cwdProbeTimerRef = useRef<number | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const liveTopologyRef = useRef({ profile, profiles, groups, allRemoteTabs });
+  liveTopologyRef.current = { profile, profiles, groups, allRemoteTabs };
 
   const publishDetectedCwd = (cwd: string) => {
     if (!cwd || !cwd.startsWith("/") || cwd === lastCwdRef.current) return;
@@ -131,7 +181,7 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
     );
   };
 
-  const resolvedTier = envTier || resolveProfileEnvTier(profile);
+  const resolvedTier = envTier || resolveProfileEnvTier(profile, groups);
   const isProdHost = resolvedTier === "prod";
   const isProdRef = useRef(isProdHost);
   isProdRef.current = isProdHost;
@@ -185,6 +235,7 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
     commandPreview: string;
     payloadToSend: string;
     mirrorSessions: number[];
+    wasTypedInLine?: boolean;
   } | null>(null);
 
   const [ctxMenu, setCtxMenu] = useState<{
@@ -192,6 +243,41 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
     y: number;
     selection: string;
   } | null>(null);
+
+  const resolveAuditScopeLabel = (): string => {
+    const curProf = liveTopologyRef.current.profile;
+    if (tab.kind === "ssh") {
+      return curProf ? `SSH ${curProf.user}@${curProf.host}` : `SSH ${tab.title}`;
+    }
+    if (tab.kind === "dockerExec") return `Docker ${tab.title}`;
+    if (tab.kind === "localTerminal") return `Local (${tab.title})`;
+    return `${tab.kind.toUpperCase()} ${tab.title}`;
+  };
+
+  const recordHumanTerminalAudit = (params: {
+    rawCommand: string;
+    purpose: string;
+    decision: "allow" | "ask" | "deny";
+    risk: string;
+    userChoice: string;
+  }) => {
+    const redacted = redactShellAuditCommand(params.rawCommand);
+    if (!redacted) return;
+    void Backend.auditRecord({
+      id: `aud-term-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestampMs: Date.now(),
+      scope: resolveAuditScopeLabel(),
+      command: redacted,
+      purpose: params.purpose,
+      decision: params.decision,
+      risk: params.risk,
+      userChoice: params.userChoice,
+      exitCode: null,
+      stdoutPreview: "",
+      stderrPreview: "",
+      elapsedMs: 0,
+    }).catch(() => {});
+  };
 
   const writePayloadWithLiveMirror = (payload: string) => {
     const sid = sessionIdRef.current;
@@ -214,7 +300,12 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
   const hasProdBroadcastTarget = () => {
     const lb = liveBroadcastStore.getState();
     if (!lb.active || lb.masterTabId !== tab.id) return false;
-    return allRemoteTabs.some((rt) => {
+    const {
+      allRemoteTabs: curTabs,
+      profiles: curProfiles,
+      groups: curGroups,
+    } = liveTopologyRef.current;
+    return curTabs.some((rt) => {
       if (
         !rt.terminalSessionId ||
         !lb.targetSessionIds.includes(rt.terminalSessionId)
@@ -222,9 +313,9 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
         return false;
       }
       const p = rt.profileId
-        ? profiles.find((x) => x.id === rt.profileId)
+        ? curProfiles.find((x) => x.id === rt.profileId)
         : undefined;
-      return resolveProfileEnvTier(p) === "prod";
+      return resolveProfileEnvTier(p, curGroups) === "prod";
     });
   };
 
@@ -411,43 +502,75 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
         }, 350);
       }
 
-      // Track line buffer for PROD dangerous shell command interception
+      // Track line buffer + live xterm prompt line for PROD dangerous shell command interception & human command audit
       if (data === "\r" || data === "\n") {
-        const currentLine = inputLineBufRef.current;
+        const typedBuf = inputLineBufRef.current.trim();
+        const usedHistOrTab = lineUsedHistoryOrTabRef.current;
         inputLineBufRef.current = "";
+        lineUsedHistoryOrTabRef.current = false;
+
+        const promptInfo = extractCurrentPromptInfoFromXterm(term);
+        const effectiveCmd =
+          usedHistOrTab || !typedBuf
+            ? promptInfo.commandPart || typedBuf
+            : typedBuf;
+
         const lb = liveBroadcastStore.getState();
         const isMaster = lb.active && lb.masterTabId === tab.id;
-        const hitsProd =
-          isProdRef.current ||
-          (isMaster &&
-            allRemoteTabs.some(
-              (rt) =>
-                rt.terminalSessionId &&
-                lb.targetSessionIds.includes(rt.terminalSessionId) &&
-                resolveProfileEnvTier(
-                  profiles.find((p) => p.id === rt.profileId)
-                ) === "prod"
-            ));
-        if (hitsProd) {
-          const risk = detectDangerousShellCommand(currentLine);
+        const hitsProd = isProdRef.current || hasProdBroadcastTarget();
+        if (hitsProd && !promptInfo.isPasswordPrompt) {
+          const risk =
+            detectDangerousShellCommand(effectiveCmd) ||
+            detectDangerousShellCommand(promptInfo.rawLine) ||
+            detectDangerousShellCommand(typedBuf);
           if (risk) {
             const others = isMaster
               ? lb.targetSessionIds.filter((id) => id !== sessionIdRef.current)
               : [];
             setPendingProdRiskCmd({
               pattern: risk,
-              commandPreview: currentLine.trim(),
+              commandPreview: (effectiveCmd || promptInfo.rawLine).trim(),
               payloadToSend: data,
               mirrorSessions: others,
+              wasTypedInLine: true,
             });
             return;
           }
+        }
+
+        if (
+          term.buffer.active.type !== "alternate" &&
+          !promptInfo.isPasswordPrompt &&
+          effectiveCmd
+        ) {
+          recordHumanTerminalAudit({
+            rawCommand: effectiveCmd,
+            purpose: isMaster
+              ? "Interactive terminal command (live keystroke broadcast)"
+              : "Interactive terminal command",
+            decision: "allow",
+            risk: hitsProd ? "prod-interactive" : "low",
+            userChoice: "interactive-enter",
+          });
         }
       } else if (data === "\x7f" || data === "\b") {
         inputLineBufRef.current = inputLineBufRef.current.slice(0, -1);
       } else if (data === "\x03" || data === "\x15") {
         inputLineBufRef.current = "";
-      } else if (!data.startsWith("\x1b")) {
+        lineUsedHistoryOrTabRef.current = false;
+      } else if (data === "\x17") {
+        // Ctrl+W deletes previous word
+        inputLineBufRef.current = inputLineBufRef.current.replace(/\S+\s*$/, "");
+      } else if (
+        data === "\t" ||
+        data.startsWith("\x1b") ||
+        data === "\x12" ||
+        data === "\x10" ||
+        data === "\x0e"
+      ) {
+        // Tab completion, Up/Down history arrows, or Ctrl+R/Ctrl+P/Ctrl+N altered the remote PTY prompt line
+        lineUsedHistoryOrTabRef.current = true;
+      } else if (data >= " ") {
         inputLineBufRef.current = (inputLineBufRef.current + data).slice(-512);
       }
 
@@ -953,6 +1076,7 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
         tabId={tab.id}
         tabKind={tab.kind}
         profiles={profiles}
+        groups={groups}
         snippets={snippets}
         allRemoteTabs={allRemoteTabs}
         isRecording={isRecording}
@@ -993,6 +1117,13 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
           onCancel={() => setPendingMultilinePaste(null)}
           onConfirm={(finalText) => {
             setPendingMultilinePaste(null);
+            recordHumanTerminalAudit({
+              rawCommand: finalText,
+              purpose: "Multiline terminal paste",
+              decision: "ask",
+              risk: isProdRef.current ? "prod-multiline" : "multiline",
+              userChoice: "paste-confirmed",
+            });
             writePayloadWithLiveMirror(finalText);
           }}
         />
@@ -1008,10 +1139,39 @@ export const TerminalSessionView: React.FC<TerminalPaneProps> = ({
           )}
           confirmLabel={t("env.confirmExecuteProd")}
           danger
-          onCancel={() => setPendingProdRiskCmd(null)}
+          onCancel={() => {
+            const cancelled = pendingProdRiskCmd;
+            setPendingProdRiskCmd(null);
+            // Send Ctrl+U (`\x15`) immediately to wipe any dangerous characters already typed into the remote PTY!
+            if (cancelled.wasTypedInLine) {
+              if (sessionIdRef.current != null) {
+                void Backend.writeTerminal(sessionIdRef.current, "\x15");
+              }
+              if (cancelled.mirrorSessions.length > 0) {
+                void Backend.broadcastTerminal(
+                  cancelled.mirrorSessions,
+                  "\x15"
+                );
+              }
+            }
+            recordHumanTerminalAudit({
+              rawCommand: cancelled.commandPreview,
+              purpose: `PROD dangerous command guardrail (${cancelled.pattern})`,
+              decision: "deny",
+              risk: `elevated:${cancelled.pattern}`,
+              userChoice: "cancelled",
+            });
+          }}
           onConfirm={() => {
             const act = pendingProdRiskCmd;
             setPendingProdRiskCmd(null);
+            recordHumanTerminalAudit({
+              rawCommand: act.commandPreview,
+              purpose: `PROD dangerous command guardrail (${act.pattern})`,
+              decision: "ask",
+              risk: `elevated:${act.pattern}`,
+              userChoice: "approved",
+            });
             if (sessionIdRef.current != null) {
               void Backend.writeTerminal(
                 sessionIdRef.current,

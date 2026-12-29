@@ -440,10 +440,11 @@ pub(crate) async fn sftp_download(
     session_id: u64,
     remote_path: String,
     local_path: String,
+    resume: Option<bool>,
 ) -> Result<(), String> {
     state
         .terminal
-        .sftp_download(session_id, remote_path, local_path)
+        .sftp_download_with_resume(session_id, remote_path, local_path, resume.unwrap_or(false))
         .await
 }
 

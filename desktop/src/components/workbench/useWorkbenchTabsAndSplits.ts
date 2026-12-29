@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Backend, isTauriRuntime } from "../../api";
+import { Backend, callBackend, isTauriRuntime } from "../../api";
 import { createEmptyApiRequest } from "../ApiWorkbenchPane";
 import { defaultIconForProfile } from "../WorkbenchChrome";
 import type {
@@ -246,12 +246,31 @@ export function useWorkbenchTabsAndSplits(params: {
     [leafPanes, effectiveFocusedPane]
   );
 
-  // Hydrate torn-off tab payload in detached window on startup
+function decodeDetachedTabPayload(raw: string): WorkspaceTab | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{")) {
+    return JSON.parse(trimmed) as WorkspaceTab;
+  }
+  const stdB64 = trimmed.replace(/-/g, "+").replace(/_/g, "/");
+  const padLen = (4 - (stdB64.length % 4)) % 4;
+  const padded = stdB64 + "=".repeat(padLen);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const jsonText = new TextDecoder("utf-8").decode(bytes);
+  return JSON.parse(jsonText) as WorkspaceTab;
+}
+
+// Hydrate torn-off tab payload in detached window on startup (`?detached=<URL_SAFE_BASE64>`)
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
       const paramsUrl = new URLSearchParams(window.location.search);
       const encoded =
+        paramsUrl.get("detached") ||
         paramsUrl.get("detachedTab") ||
         (
           window as unknown as {
@@ -259,16 +278,28 @@ export function useWorkbenchTabsAndSplits(params: {
           }
         ).__FASTSHELL_DETACHED_TAB__;
       if (!encoded) return;
-      const parsed = JSON.parse(encoded) as WorkspaceTab;
+      const parsed = decodeDetachedTabPayload(encoded);
       if (parsed && parsed.kind) {
+        const restoredId = `tab-detached-${Date.now()}`;
+        const immediateConnected =
+          parsed.kind === "localTerminal" ||
+          parsed.kind === "api" ||
+          parsed.kind === "plugins" ||
+          parsed.kind === "logStream" ||
+          parsed.kind === "fileSql";
         setTabs([
           {
             ...parsed,
-            id: `tab-detached-${Date.now()}`,
+            id: restoredId,
             pane: "left",
-            connected: parsed.kind === "localTerminal" || parsed.kind === "api",
+            terminalSessionId: undefined,
+            dbSession: undefined,
+            unconfirmedRestore: false,
+            connected: immediateConnected,
           },
         ]);
+        setFocusedPane("left");
+        setActiveTabByPane({ left: restoredId });
       }
     } catch {
       // ignore invalid URL payload
@@ -475,11 +506,12 @@ export function useWorkbenchTabsAndSplits(params: {
     ]
   );
 
-  const closeTabsByIds = useCallback(
-    (idsToClose: string[]) => {
+  const forceCloseTabsByIds = useCallback(
+    (idsToClose: string[], preserveEphemeralProfile = false) => {
       if (idsToClose.length === 0) return;
       latestRef.current.onCloseTabIds?.(idsToClose);
       const closeSet = new Set(idsToClose);
+      const closingTabs = tabs.filter((x) => closeSet.has(x.id));
       const remaining = tabs.filter((x) => !closeSet.has(x.id));
       setTabs(remaining);
       setActiveTabByPane((prev) => {
@@ -495,8 +527,85 @@ export function useWorkbenchTabsAndSplits(params: {
         }
         return next;
       });
+
+      // Auto-purge ephemeral ad-hoc QuickConnect profiles once their last tab closes
+      if (!preserveEphemeralProfile && isTauriRuntime()) {
+        const { profiles } = latestRef.current;
+        const ephemeralToPurge = new Set<string>();
+        for (const ct of closingTabs) {
+          if (!ct.profileId) continue;
+          const stillOpen = remaining.some((r) => r.profileId === ct.profileId);
+          if (stillOpen) continue;
+          const prof = profiles.find((p) => p.id === ct.profileId);
+          if (prof?.options?.ephemeral === "true") {
+            ephemeralToPurge.add(prof.id);
+          }
+        }
+        if (ephemeralToPurge.size > 0) {
+          void (async () => {
+            for (const pid of ephemeralToPurge) {
+              await Backend.deleteProfile(pid).catch(() => {});
+            }
+            window.dispatchEvent(new CustomEvent("fastshell:profiles-mutated"));
+          })();
+        }
+      }
     },
     [tabs, leafPanes]
+  );
+
+  const closeTabsByIds = useCallback(
+    (idsToClose: string[]) => {
+      if (idsToClose.length === 0) return;
+      const closeSet = new Set(idsToClose);
+      const dbCandidates = isTauriRuntime()
+        ? tabs.filter(
+            (x) =>
+              closeSet.has(x.id) &&
+              x.kind === "database" &&
+              x.connected &&
+              (x.dbSession?.sessionId != null || Boolean(x.profileId))
+          )
+        : [];
+      if (dbCandidates.length === 0) {
+        forceCloseTabsByIds(idsToClose);
+        return;
+      }
+
+      void (async () => {
+        let hasActiveTx = false;
+        let txTabTitle = "";
+        for (const dt of dbCandidates) {
+          const active = await callBackend<boolean>(
+            "db_has_active_transaction",
+            {
+              sessionId: dt.dbSession?.sessionId ?? null,
+              profileId: dt.profileId ?? null,
+            }
+          ).catch(() => false);
+          if (active) {
+            hasActiveTx = true;
+            txTabTitle = dt.title;
+            break;
+          }
+        }
+        if (!hasActiveTx) {
+          forceCloseTabsByIds(idsToClose);
+          return;
+        }
+        const { t, onSetConfirmAlert } = latestRef.current;
+        onSetConfirmAlert({
+          title: t("存在未提交的数据库事务"),
+          message: `${txTabTitle} ${t(
+            "当前有未提交的手动事务，关闭标签页将断开连接并自动回滚该事务，确定仍要关闭吗？"
+          )}`,
+          confirmLabel: t("common.close"),
+          danger: true,
+          run: () => forceCloseTabsByIds(idsToClose),
+        });
+      })();
+    },
+    [tabs, forceCloseTabsByIds]
   );
 
   const closeTab = useCallback((id: string) => closeTabsByIds([id]), [closeTabsByIds]);
@@ -551,13 +660,13 @@ export function useWorkbenchTabsAndSplits(params: {
         await Backend.openDetachedWindow({
           tabPayloadJson: JSON.stringify(tab),
         });
-        closeTab(tab.id);
+        forceCloseTabsByIds([tab.id], true);
         onToast(t("tab.detachedToast"));
       } catch (err) {
         onToast(String(err));
       }
     },
-    [closeTab]
+    [forceCloseTabsByIds]
   );
 
   const buildTabContextMenuItems = useCallback(

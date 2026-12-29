@@ -5,11 +5,16 @@ import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
   CommandSnippet,
+  ConnectionGroup,
   ConnectionProfile,
   WorkspaceTab,
 } from "../../types";
 import { WorkbenchCheckbox, WorkbenchSwitch } from "../WorkbenchChrome";
-import { resolveProfileEnvTier } from "../workbench/envContextHelpers";
+import {
+  detectDangerousShellCommand,
+  resolveProfileEnvTier,
+} from "../workbench/envContextHelpers";
+import { redactShellAuditCommand } from "./terminalAiHelpers";
 import { TerminalRecordingPlayerModal } from "./TerminalRecordingPlayerModal";
 import {
   extractSnippetPlaceholders,
@@ -23,6 +28,7 @@ export interface TerminalToolsDrawerProps {
   tabId?: string;
   tabKind?: WorkspaceTab["kind"];
   profiles?: ConnectionProfile[];
+  groups?: ConnectionGroup[];
   snippets: CommandSnippet[];
   allRemoteTabs: WorkspaceTab[];
   isRecording: boolean;
@@ -42,6 +48,7 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
   tabId,
   tabKind = "ssh",
   profiles = [],
+  groups = [],
   snippets,
   allRemoteTabs,
   isRecording,
@@ -87,7 +94,13 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
 
   if (!visible) return null;
 
-  const allowBroadcast = tabKind === "ssh";
+  const allowBroadcast =
+    tabKind === "ssh" ||
+    tabKind === "localTerminal" ||
+    tabKind === "dockerExec" ||
+    tabKind === "mosh" ||
+    tabKind === "telnet" ||
+    tabKind === "serial";
   const effectiveToolsTab =
     !allowBroadcast && toolsTab === "broadcast" ? "snippets" : toolsTab;
   const sessionId = getSessionId();
@@ -117,6 +130,24 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
       broadcastConfirm.sessionIds,
       payload
     );
+    const riskHit = detectDangerousShellCommand(broadcastConfirm.command);
+    void Backend.auditRecord({
+      id: `aud-bcast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestampMs: Date.now(),
+      scope: `Broadcast (${broadcastConfirm.hostNames.join(", ")})`,
+      command: redactShellAuditCommand(broadcastConfirm.command),
+      purpose: withEnter
+        ? "Multi-session broadcast command (executed)"
+        : "Multi-session broadcast command (inserted)",
+      decision: "ask",
+      risk: riskHit ? `elevated:${riskHit}` : "broadcast",
+      userChoice: withEnter ? "broadcast-executed" : "broadcast-inserted",
+      exitCode: null,
+      stdoutPreview: `Delivered to ${delivered}/${broadcastConfirm.sessionIds.length} terminal session(s)`,
+      stderrPreview: "",
+      elapsedMs: 0,
+    }).catch(() => {});
+
     setBroadcastNotice(
       `${t("已发送到")} ${delivered} / ${
         broadcastConfirm.sessionIds.length
@@ -502,7 +533,7 @@ export const TerminalToolsDrawer: React.FC<TerminalToolsDrawerProps> = ({
                         ? profiles.find((p) => p.id === rt.profileId)
                         : undefined;
                       const isProdTarget =
-                        resolveProfileEnvTier(prof) === "prod";
+                        resolveProfileEnvTier(prof, groups) === "prod";
                       return (
                         <WorkbenchCheckbox
                           key={rt.id}

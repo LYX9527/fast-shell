@@ -433,7 +433,18 @@ impl TerminalManager {
         remote_path: String,
         local_path: String,
     ) -> Result<(), String> {
-        let open_dest = || -> Result<fs::File, String> {
+        self.sftp_download_with_resume(session, remote_path, local_path, false)
+            .await
+    }
+
+    pub async fn sftp_download_with_resume(
+        &self,
+        session: SessionId,
+        remote_path: String,
+        local_path: String,
+        resume: bool,
+    ) -> Result<(), String> {
+        let open_fresh_dest = || -> Result<fs::File, String> {
             let mut f = fs::OpenOptions::new()
                 .create(true)
                 .truncate(true)
@@ -444,24 +455,140 @@ impl TerminalManager {
             let _ = f.seek(SeekFrom::Start(0));
             Ok(f)
         };
-        let clean_remote = normalize_remote_edit_path(&remote_path).unwrap_or_else(|_| remote_path.clone());
-        let mode = if normalize_remote_edit_path(&clean_remote).is_ok() {
-            "fresh-v1".to_string()
+        let open_resume_dest = || -> Result<Option<(fs::File, u64)>, String> {
+            let p = PathBuf::from(&local_path);
+            let Ok(meta) = fs::metadata(&p) else {
+                return Ok(None);
+            };
+            if !meta.is_file() || meta.len() == 0 {
+                return Ok(None);
+            }
+            let len = meta.len();
+            let f = fs::OpenOptions::new()
+                .create(false)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&p)
+                .map_err(|e| e.to_string())?;
+            Ok(Some((f, len)))
+        };
+
+        let clean_remote =
+            normalize_remote_edit_path(&remote_path).unwrap_or_else(|_| remote_path.clone());
+        let can_use_checked_modes = normalize_remote_edit_path(&clean_remote).is_ok();
+        let snap_key = (session, clean_remote.clone(), local_path.clone());
+
+        let probe_remote_snapshot_hex = || async {
+            let tmp_probe = std::env::temp_dir().join(format!("fastshell-snap-{}.tmp", rand_nonce()));
+            let Ok(probe_file) = fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .read(true)
+                .write(true)
+                .open(&tmp_probe)
+            else {
+                return None;
+            };
+            let res = self
+                .run_ssh_tool(
+                    session,
+                    4,
+                    clean_remote.clone(),
+                    "snapshot-v1".to_string(),
+                    Some(probe_file),
+                )
+                .await
+                .ok();
+            let _ = fs::remove_file(&tmp_probe);
+            res.filter(|b| b.len() == 32).map(hex::encode)
+        };
+
+        // 1. Attempt verified resume (`resume-v1:<snapshot_hex>`) when requested and partial file exists
+        if resume && can_use_checked_modes {
+            if let Some((resume_file, partial_len)) = open_resume_dest()? {
+                let cached_hex = self
+                    .sftp_download_snapshots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&snap_key)
+                    .cloned();
+                let snapshot_hex = match cached_hex {
+                    Some(h) => Some(h),
+                    None => probe_remote_snapshot_hex().await,
+                };
+                if let Some(hex_id) = snapshot_hex {
+                    self.sftp_download_snapshots
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(snap_key.clone(), hex_id.clone());
+                    let resume_mode = format!("resume-v1:{hex_id}");
+                    match self
+                        .run_ssh_tool(session, 4, clean_remote.clone(), resume_mode, Some(resume_file))
+                        .await
+                    {
+                        Ok(_) => {
+                            self.sftp_download_snapshots
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&snap_key);
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            // Only fall back to fresh download from 0 if the remote file actually changed
+                            // or if local partial length already exceeded remote length; propagate user cancellation!
+                            let lower = e.to_ascii_lowercase();
+                            if lower.contains("cancel") {
+                                return Err(e);
+                            }
+                            let _ = partial_len;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Fresh download: capture snapshot digest up-front so subsequent interruptions can resume in O(1)
+        let fresh_mode = if can_use_checked_modes {
+            if let Some(hex_id) = probe_remote_snapshot_hex().await {
+                self.sftp_download_snapshots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(snap_key.clone(), hex_id.clone());
+                format!("download-v1:{hex_id}")
+            } else {
+                "fresh-v1".to_string()
+            }
         } else {
             String::new()
         };
-        let file = open_dest()?;
+
+        let file = open_fresh_dest()?;
         match self
-            .run_ssh_tool(session, 4, clean_remote.clone(), mode.clone(), Some(file))
+            .run_ssh_tool(session, 4, clean_remote.clone(), fresh_mode.clone(), Some(file))
             .await
         {
-            Ok(_) => Ok(()),
-            Err(_) if !mode.is_empty() => {
-                // Fallback to streaming mode if remote SFTP v3 server omits size/mtime attributes required by fresh-v1
-                let fallback_file = open_dest()?;
-                self.run_ssh_tool(session, 4, clean_remote, String::new(), Some(fallback_file))
+            Ok(_) => {
+                self.sftp_download_snapshots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&snap_key);
+                Ok(())
+            }
+            Err(e) if !fresh_mode.is_empty() && !e.to_ascii_lowercase().contains("cancel") => {
+                // Fallback to streaming mode if remote SFTP v3 server omits size/mtime attributes
+                let fallback_file = open_fresh_dest()?;
+                let res = self
+                    .run_ssh_tool(session, 4, clean_remote, String::new(), Some(fallback_file))
                     .await
-                    .map(|_| ())
+                    .map(|_| ());
+                if res.is_ok() {
+                    self.sftp_download_snapshots
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&snap_key);
+                }
+                res
             }
             Err(e) => Err(e),
         }

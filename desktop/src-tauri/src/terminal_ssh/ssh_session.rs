@@ -10,10 +10,30 @@ use super::{
 use crate::vault::{ConnectionProfile, SecretVault};
 use fastshell_engine::{SessionId, SshEndpoint};
 use std::collections::HashSet;
-use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
+
+/// Builds a route-scoped `known_hosts` lookup key:
+/// - Direct hop (`prior_hops` empty): `"host:port"` (100% backward-compatible with existing `desktop_known_hosts.json`)
+/// - Tunneled hop (`prior_hops` non-empty): `"via:hop1:22->hop2:22->10.0.0.10:22"` (isolates private IPs across bastions!)
+pub(super) fn build_route_scoped_known_host_key(
+    prior_host_ports: &[String],
+    target_host_port: &str,
+) -> (String, String) {
+    let clean_target = target_host_port.trim().to_ascii_lowercase();
+    if prior_host_ports.is_empty() {
+        (clean_target, target_host_port.to_string())
+    } else {
+        let chain: Vec<String> = prior_host_ports
+            .iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .collect();
+        let known_key = format!("via:{}->{clean_target}", chain.join("->"));
+        let display = format!("{} (via {})", target_host_port, prior_host_ports.join(" -> "));
+        (known_key, display)
+    }
+}
 
 impl TerminalManager {
     pub fn open_local(&self, rows: u16, cols: u16, shell: Option<String>) -> Result<SessionId, String> {
@@ -81,8 +101,14 @@ impl TerminalManager {
             let pp = SecretVault::get(&format!("{secret_key}:passphrase"))
                 .ok()
                 .flatten();
+            let host_port = format!("{norm_host}:{port}");
+            let priors: Vec<String> = auto_hops.iter().map(|h| h.host_port.clone()).collect();
+            let (known_host_key, display_label) =
+                build_route_scoped_known_host_key(&priors, &host_port);
             auto_hops.push(HopAutoAuth {
-                host_port: format!("{norm_host}:{port}"),
+                host_port,
+                known_host_key,
+                display_label,
                 password: pw,
                 private_key_path: (!hop.private_key_path.is_empty())
                     .then(|| hop.private_key_path.clone()),
@@ -110,8 +136,14 @@ impl TerminalManager {
                 .ok()
                 .flatten();
             let agent_opt = p.options.get("agentPath").cloned().unwrap_or_default();
+            let host_port = format!("{norm_host}:{port}");
+            let priors: Vec<String> = auto_hops.iter().map(|h| h.host_port.clone()).collect();
+            let (known_host_key, display_label) =
+                build_route_scoped_known_host_key(&priors, &host_port);
             auto_hops.push(HopAutoAuth {
-                host_port: format!("{norm_host}:{port}"),
+                host_port,
+                known_host_key,
+                display_label,
                 password: pw,
                 private_key_path: (!p.file_path.is_empty()).then(|| p.file_path.clone()),
                 passphrase: pp,
@@ -453,15 +485,15 @@ impl TerminalManager {
             "hostKey" => {
                 if remember_host {
                     if let Some(fp) = fingerprint.filter(|s| !s.is_empty()) {
-                        let host_port = self
+                        let known_key = self
                             .sessions
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .get(&session)
                             .and_then(|m| m.hops.get(hop as usize))
-                            .map(|h| h.host_port.clone());
-                        if let Some(hp) = host_port {
-                            let _ = self.store.record_known_host(&hp, &fp);
+                            .map(|h| h.known_host_key.clone());
+                        if let Some(khk) = known_key {
+                            let _ = self.store.record_known_host(&khk, &fp);
                         }
                     }
                 }
@@ -475,7 +507,7 @@ impl TerminalManager {
                 .map_err(format_problem),
             "privateKey" => {
                 let raw_bytes = if let Some(path) = key_path.filter(|s| !s.is_empty()) {
-                    fs::read(path).map_err(|e| format!("Cannot read private key file: {e}"))?
+                    crate::ssh_ops_vault::load_private_key_bytes_from_path_or_vault(&path)?
                 } else {
                     secret.unwrap_or_default().into_bytes()
                 };
@@ -530,7 +562,7 @@ impl TerminalManager {
 
     pub fn broadcast_write(&self, sessions: &[SessionId], data: &[u8]) -> Result<usize, String> {
         let mut delivered = 0;
-        let mut engine_remote_ids = Vec::new();
+        let mut engine_session_ids = Vec::new();
         {
             let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             let custom_guard = self
@@ -544,12 +576,12 @@ impl TerminalManager {
                             delivered += 1;
                         }
                     }
-                } else if guard.get(&sid).is_some_and(|m| m.is_remote) {
-                    engine_remote_ids.push(sid);
+                } else if guard.contains_key(&sid) {
+                    engine_session_ids.push(sid);
                 }
             }
         }
-        for sid in engine_remote_ids {
+        for sid in engine_session_ids {
             if self.engine.write(sid, data).is_ok() {
                 delivered += 1;
             }
@@ -657,5 +689,30 @@ impl TerminalManager {
             out.push('\n');
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_scoped_known_host_keys_isolate_private_ips_behind_jump_hosts() {
+        let (direct_key, direct_lbl) = build_route_scoped_known_host_key(&[], "10.0.0.10:22");
+        assert_eq!(direct_key, "10.0.0.10:22");
+        assert_eq!(direct_lbl, "10.0.0.10:22");
+
+        let (via_a_key, via_a_lbl) = build_route_scoped_known_host_key(
+            &["bastion-a.corp:22".to_string()],
+            "10.0.0.10:22",
+        );
+        let (via_b_key, _) = build_route_scoped_known_host_key(
+            &["bastion-b.corp:22".to_string()],
+            "10.0.0.10:22",
+        );
+        assert_eq!(via_a_key, "via:bastion-a.corp:22->10.0.0.10:22");
+        assert_eq!(via_a_lbl, "10.0.0.10:22 (via bastion-a.corp:22)");
+        assert_ne!(via_a_key, via_b_key);
+        assert_ne!(via_a_key, direct_key);
     }
 }

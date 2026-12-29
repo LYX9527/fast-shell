@@ -5,12 +5,13 @@ import {
   save as saveFileDialog,
 } from "@tauri-apps/plugin-dialog";
 import { FileUp, FolderOpen, UploadCloud } from "lucide-react";
-import { Backend, isTauriRuntime } from "../../api";
+import { Backend, callBackend, isTauriRuntime } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
   ConnectionGroup,
   ConnectionImportKind,
   ConnectionProfile,
+  MigrationCommitResponse,
 } from "../../types";
 import { type DropdownChoice, WorkbenchSegmented } from "../common/WorkbenchControls";
 import { EncryptedBackupPanel } from "./EncryptedBackupPanel";
@@ -66,7 +67,9 @@ export const ConnectionMigrationModal: React.FC<{
           profiles: initialPreview.profiles,
           groups: initialPreview.groups,
           hasEncryptedPasswords: initialPreview.profiles.some(
-            (p) => p.options?.ncxHasPassword === "true"
+            (p) =>
+              p.options?.ncxHasPassword === "true" ||
+              p.options?.migHasPassword === "true"
           ),
         }
       : null
@@ -108,14 +111,22 @@ export const ConnectionMigrationModal: React.FC<{
       setBusy(true);
       try {
         const res = await Backend.detectAndPreviewMigration({ paths });
+        const hasPw =
+          Boolean((res as { hasPasswords?: boolean }).hasPasswords) ||
+          (res.items || []).some(
+            (it) => Boolean((it as { hasPassword?: boolean }).hasPassword)
+          ) ||
+          (res.profiles || []).some(
+            (p) =>
+              p.options?.ncxHasPassword === "true" ||
+              p.options?.migHasPassword === "true"
+          );
         applyPreviewData({
           previewToken: res.previewToken,
           detectedSources: res.detectedSources || [],
           profiles: res.profiles || [],
           groups: res.groups || [],
-          hasEncryptedPasswords: (res.profiles || []).some(
-            (p) => p.options?.ncxHasPassword === "true"
-          ),
+          hasEncryptedPasswords: hasPw,
         });
       } catch (e) {
         // Fallback to legacy single-file sniffer if backend preview command throws
@@ -134,9 +145,13 @@ export const ConnectionMigrationModal: React.FC<{
             detectedSources: [kind],
             profiles: legacy.profiles,
             groups: legacy.groups,
-            hasEncryptedPasswords: legacy.profiles.some(
-              (p) => p.options?.ncxHasPassword === "true"
-            ),
+            hasEncryptedPasswords:
+              Boolean((legacy as { hasPasswords?: boolean }).hasPasswords) ||
+              legacy.profiles.some(
+                (p) =>
+                  p.options?.ncxHasPassword === "true" ||
+                  p.options?.migHasPassword === "true"
+              ),
           });
         } catch {
           setErr(String(e));
@@ -235,11 +250,15 @@ export const ConnectionMigrationModal: React.FC<{
           : null;
 
       if (preview.previewToken && isTauriRuntime()) {
-        const committed = await Backend.commitMigrationPreview({
-          previewToken: preview.previewToken,
-          selectedProfileIds: checkedIds,
-          destinationGroupId: resolvedDestGroup,
-        });
+        const committed = await callBackend<MigrationCommitResponse>(
+          "commit_migration_preview",
+          {
+            previewToken: preview.previewToken,
+            selectedProfileIds: checkedIds,
+            destinationGroupId: resolvedDestGroup,
+            savePasswords,
+          }
+        );
         if (onProfilesSynced) {
           onProfilesSynced(committed.profiles, committed.groups);
         } else {

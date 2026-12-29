@@ -39,11 +39,23 @@ pub(crate) fn workbench_bootstrap(state: State<'_, AppState>) -> Result<serde_js
     } else {
         "linux"
     };
+    let mut profiles = state.store.load_profiles();
+    let stale_ephemeral_ids: Vec<String> = profiles
+        .iter()
+        .filter(|p| p.options.get("ephemeral").is_some_and(|v| v == "true"))
+        .map(|p| p.id.clone())
+        .collect();
+    if !stale_ephemeral_ids.is_empty() {
+        for eid in &stale_ephemeral_ids {
+            let _ = state.store.delete_profile(eid);
+        }
+        profiles = state.store.load_profiles();
+    }
     Ok(serde_json::json!({
         "platform": platform,
         "version": plugin_manager::APP_VERSION,
         "settings": state.store.load_settings(),
-        "profiles": state.store.load_profiles(),
+        "profiles": profiles,
         "groups": state.store.load_groups(),
         "workspaces": state.store.load_workspaces(),
         "snippets": state.store.load_snippets(),
@@ -210,6 +222,34 @@ pub(crate) fn kv_get(state: State<'_, AppState>, key: String) -> Result<Option<S
 
 #[tauri::command]
 pub(crate) fn kv_set(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
+    let trimmed = key.trim();
+    if trimmed == "e2ee_sync_config" || trimmed == "e2ee_sync_config_v1" {
+        if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&value) {
+            if let Some(obj) = parsed.as_object_mut() {
+                if let Some(pw) = obj
+                    .get("password")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                {
+                    SecretVault::set("api_secret:sync_webdav_password", &pw)?;
+                    obj.insert("password".into(), serde_json::Value::String(String::new()));
+                }
+                if let Some(sk) = obj
+                    .get("secretKey")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                {
+                    SecretVault::set("api_secret:sync_s3_secret_key", &sk)?;
+                    obj.insert("secretKey".into(), serde_json::Value::String(String::new()));
+                }
+                let sanitized = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+                state.store.kv_set("e2ee_sync_config_v1", &sanitized)?;
+                return state.store.kv_set("e2ee_sync_config", &sanitized);
+            }
+        }
+    }
     state.store.kv_set(&key, &value)
 }
 
@@ -546,16 +586,74 @@ pub(crate) fn audit_clear() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) fn copy_concealed_secret(app: AppHandle, text: String) -> Result<(), String> {
+pub(crate) fn copy_concealed_secret(
+    app: AppHandle,
+    text: String,
+    check_unchanged: Option<bool>,
+) -> Result<(), String> {
+    let only_if_unchanged = check_unchanged.unwrap_or(false);
+    if text.is_empty() && only_if_unchanged {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = &app;
+            let cur = crate::system_and_diagnostics::macos_clipboard_change_count();
+            if crate::system_and_diagnostics::take_matching_concealed_stamp_for_clear(cur, None) {
+                let _ = crate::system_and_diagnostics::copy_concealed_secret_macos("");
+            }
+            return Ok(());
+        }
+        #[cfg(windows)]
+        {
+            let _ = &app;
+            let cur = crate::system_and_diagnostics::win32_clipboard_sequence_number();
+            if crate::system_and_diagnostics::take_matching_concealed_stamp_for_clear(cur, None) {
+                let _ = crate::system_and_diagnostics::copy_concealed_secret_win32("");
+            }
+            return Ok(());
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            use tauri_plugin_clipboard_manager::ClipboardExt;
+            let cur_txt = app.clipboard().read_text().ok();
+            if crate::system_and_diagnostics::take_matching_concealed_stamp_for_clear(
+                None,
+                cur_txt.as_deref(),
+            ) {
+                let _ = app.clipboard().write_text(String::new());
+            }
+            return Ok(());
+        }
+    }
+
     #[cfg(windows)]
     {
         let _ = &app;
-        crate::system_and_diagnostics::copy_concealed_secret_win32(&text)
+        crate::system_and_diagnostics::copy_concealed_secret_win32(&text)?;
+        if !text.is_empty() {
+            let seq = crate::system_and_diagnostics::win32_clipboard_sequence_number();
+            crate::system_and_diagnostics::record_concealed_clipboard_stamp(seq, &text);
+        }
+        Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = &app;
+        let seq = crate::system_and_diagnostics::copy_concealed_secret_macos(&text)?;
+        if !text.is_empty() {
+            crate::system_and_diagnostics::record_concealed_clipboard_stamp(Some(seq), &text);
+        }
+        Ok(())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         use tauri_plugin_clipboard_manager::ClipboardExt;
-        app.clipboard().write_text(text).map_err(|e| e.to_string())
+        app.clipboard()
+            .write_text(text.clone())
+            .map_err(|e| e.to_string())?;
+        if !text.is_empty() {
+            crate::system_and_diagnostics::record_concealed_clipboard_stamp(None, &text);
+        }
+        Ok(())
     }
 }
 

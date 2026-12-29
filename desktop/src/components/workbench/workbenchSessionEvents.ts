@@ -4,11 +4,23 @@ import { createEmptyApiRequest } from "../ApiWorkbenchPane";
 import { defaultIconForProfile } from "../WorkbenchChrome";
 import type {
   ConnectionProfile,
+  LogStreamSourceSpec,
   PaneSlot,
+  SavedWorkspaceEntry,
   SavedWorkspaceLayout,
   WorkbenchLayoutMode,
   WorkspaceTab,
 } from "../../types";
+
+type ExtendedWorkspaceEntry = Omit<SavedWorkspaceEntry, "kind"> & {
+  kind: WorkspaceTab["kind"];
+  logStreamSource?: LogStreamSourceSpec;
+  initialFilePaths?: string[];
+  dockerContainerId?: string;
+  dockerSocket?: string;
+  shellOverride?: string;
+  driverCategory?: "database" | "messaging";
+};
 
 export function buildRestoredWorkspaceTabs(
   ws: SavedWorkspaceLayout,
@@ -20,9 +32,11 @@ export function buildRestoredWorkspaceTabs(
 } {
   const restored: WorkspaceTab[] = [];
   let seq = 0;
-  for (const entry of ws.entries) {
+  for (const rawEntry of ws.entries) {
+    const entry = rawEntry as unknown as ExtendedWorkspaceEntry;
     let pane: PaneSlot = ws.mode === "single" ? "left" : entry.pane;
     if (
+      !ws.splitTree &&
       (ws.mode === "split" || ws.mode === "splitVertical") &&
       (pane === "bottomLeft" || pane === "bottomRight")
     ) {
@@ -36,6 +50,7 @@ export function buildRestoredWorkspaceTabs(
         kind: "localTerminal",
         pane,
         icon: "terminal",
+        shellOverride: entry.shellOverride,
         connected: true,
       });
     } else if (entry.kind === "plugins") {
@@ -44,7 +59,7 @@ export function buildRestoredWorkspaceTabs(
         title: t("wb.pluginManager"),
         kind: "plugins",
         pane,
-        driverCategory: "database",
+        driverCategory: entry.driverCategory || "database",
         connected: true,
       });
     } else if (entry.kind === "api") {
@@ -64,6 +79,42 @@ export function buildRestoredWorkspaceTabs(
         pane,
         apiRequest: req,
         connected: true,
+      });
+    } else if (entry.kind === "fileSql") {
+      restored.push({
+        id: `tab-filesql-${Date.now()}-${seq}`,
+        title: entry.title || t("filesql.title"),
+        kind: "fileSql",
+        pane,
+        icon: "database",
+        initialFilePaths: entry.initialFilePaths || [],
+        connected: true,
+      });
+    } else if (entry.kind === "logStream") {
+      restored.push({
+        id: `tab-log-${Date.now()}-${seq}`,
+        title: entry.title || entry.logStreamSource?.title || "Log Stream",
+        kind: "logStream",
+        pane,
+        icon: "activity",
+        logStreamSource: entry.logStreamSource,
+        connected: true,
+      });
+    } else if (entry.kind === "dockerExec") {
+      const found = entry.profileId
+        ? profiles.find((p) => p.id === entry.profileId)
+        : undefined;
+      restored.push({
+        id: `tab-docker-${entry.dockerContainerId || "exec"}-${seq}`,
+        title: entry.title || "Docker Exec",
+        kind: "dockerExec",
+        pane,
+        profileId: found?.id ?? entry.profileId,
+        icon: "container",
+        dockerContainerId: entry.dockerContainerId,
+        dockerSocket: entry.dockerSocket,
+        connected: false,
+        unconfirmedRestore: true,
       });
     } else if (entry.profileId) {
       const found = profiles.find((p) => p.id === entry.profileId);
@@ -89,12 +140,14 @@ export function buildRestoredWorkspaceTabs(
     bottomLeft: "",
     bottomRight: "",
   };
-  for (const p of [
+  const paneIds = new Set<PaneSlot>([
     "left",
     "right",
     "bottomLeft",
     "bottomRight",
-  ] as PaneSlot[]) {
+    ...restored.map((x) => x.pane),
+  ]);
+  for (const p of paneIds) {
     const first =
       ws.mode === "single" ? restored[0] : restored.find((x) => x.pane === p);
     nextActive[p] = first?.id ?? "";

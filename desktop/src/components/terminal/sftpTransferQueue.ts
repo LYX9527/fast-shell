@@ -1,4 +1,4 @@
-import { Backend } from "../../api";
+import { Backend, callBackend } from "../../api";
 import type { SftpEntry, TransferJobItem } from "../../types";
 
 /* ============================================================================
@@ -16,7 +16,9 @@ export interface EnqueueTransferRequest {
   isDirectory: boolean;
   direction: "upload" | "download";
   sizeBytes?: number;
+  initialCopiedBytes?: number;
   overwrite?: boolean;
+  resume?: boolean;
   onComplete?: () => void;
 }
 
@@ -127,6 +129,7 @@ export function formatRateHuman(bytesPerSec?: number | null): string {
 interface InternalTask {
   job: TransferJobItem;
   overwrite?: boolean;
+  resume?: boolean;
   onComplete?: () => void;
   lastSampleMs: number;
   lastSampleBytes: number;
@@ -230,6 +233,10 @@ class SftpTransferQueueController {
   enqueue(req: EnqueueTransferRequest): string {
     this.ensureEventSubscription();
     const id = `tr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const initialCopied =
+      req.resume && req.initialCopiedBytes && req.initialCopiedBytes > 0
+        ? req.initialCopiedBytes
+        : 0;
     const job: TransferJobItem = {
       id,
       profileId: req.profileId,
@@ -242,15 +249,16 @@ class SftpTransferQueueController {
       direction: req.direction,
       state: "queued",
       sizeBytes: req.sizeBytes,
-      copiedBytes: 0,
+      copiedBytes: initialCopied,
       startedAt: Date.now(),
     };
     this.tasks.set(id, {
       job,
       overwrite: req.overwrite,
+      resume: req.resume,
       onComplete: req.onComplete,
       lastSampleMs: performance.now(),
-      lastSampleBytes: 0,
+      lastSampleBytes: initialCopied,
       ewmaRate: 0,
     });
     this.order = [id, ...this.order];
@@ -312,9 +320,18 @@ class SftpTransferQueueController {
     this.notify();
   }
 
-  retryJob(job: TransferJobItem, onComplete?: () => void): string | null {
+  retryJob(
+    job: TransferJobItem,
+    onComplete?: () => void,
+    preferResume = true
+  ): string | null {
     if (job.sessionId == null || !job.localPath || !job.remotePath) return null;
     const existing = this.tasks.get(job.id);
+    const canResumeDownload =
+      preferResume &&
+      job.direction === "download" &&
+      !job.isDirectory &&
+      (job.copiedBytes ?? 0) > 0;
     return this.enqueue({
       sessionId: job.sessionId,
       profileId: job.profileId,
@@ -325,6 +342,8 @@ class SftpTransferQueueController {
       isDirectory: Boolean(job.isDirectory),
       direction: job.direction,
       sizeBytes: job.sizeBytes,
+      initialCopiedBytes: canResumeDownload ? job.copiedBytes : 0,
+      resume: canResumeDownload,
       overwrite: existing?.overwrite,
       onComplete: onComplete ?? existing?.onComplete,
     });
@@ -380,7 +399,7 @@ class SftpTransferQueueController {
 
   private async executeTask(sessionId: number, task: InternalTask) {
     task.lastSampleMs = performance.now();
-    task.lastSampleBytes = 0;
+    task.lastSampleBytes = task.resume ? task.job.copiedBytes ?? 0 : 0;
     task.ewmaRate = 0;
     task.job = {
       ...task.job,
@@ -432,11 +451,12 @@ class SftpTransferQueueController {
             task.job.localPath
           );
         } else {
-          await Backend.sftpDownload(
+          await callBackend<void>("sftp_download", {
             sessionId,
-            task.job.remotePath,
-            task.job.localPath
-          );
+            remotePath: task.job.remotePath,
+            localPath: task.job.localPath,
+            resume: Boolean(task.resume),
+          });
         }
       }
       if (task.cancelledByUser) {

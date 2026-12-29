@@ -1,78 +1,155 @@
-//! Cross-Platform OS Credential Vault (`SecretVault`) and OpenSSH / Navicat NCX Connection Parsers.
+//! Cross-Platform Encrypted Credential Vault (`SecretVault`) and OpenSSH / Navicat NCX Parsers.
+//!
+//! Security Architecture:
+//! - Single random 256-bit local master key (pure single-line ASCII Base64, never multiline, < 64B):
+//!   - macOS: Managed natively via `Security.framework` (`SecItemCopyMatching` / `SecItemAdd` / `SecItemUpdate`),
+//!     completely eliminating `/usr/bin/security -w <secret>` `argv` process-table leaks and multiline Hex corruption!
+//!   - Windows: Managed via Win32 Credential Manager (`CredWriteW` / `CredReadW`), never exceeding the 2,560-byte blob cap.
+//!   - Linux / headless fallback: Derived via PBKDF2-HMAC-SHA256 from machine identity (`/etc/machine-id`), Unix UID,
+//!     and a `0600` local random 256-bit salt file (`<vault_dir>/.master.salt`).
+//! - All individual secrets (passwords, passphrases, RSA-4096 / Ed25519 SSH private keys, sync tokens) are encrypted locally
+//!   with `AES-256-GCM` (`FSV1:<nonce_b64>:<ciphertext_b64>`) using account & Profile-ID AAD binding
+//!   (`fastshell.vault.v1|scope=<profile_scope>|account=<account>`), with transparent read-migration for legacy entries.
 
-#[cfg(not(any(windows, target_os = "macos")))]
-use super::app_data_root;
-use super::{now_epoch_secs, ConnectionProfile, SshHopConfig};
-use std::collections::BTreeMap;
+use super::{app_data_root, now_epoch_secs, ConnectionProfile, SshHopConfig};
+use aes_gcm::{
+    aead::{Aead, KeyInit, Payload},
+    Aes256Gcm, Key, Nonce,
+};
+use base64::Engine as _;
+use sha2::{Digest, Sha256};
+use ssh_key::{getrandom::SysRng, rand_core::TryRng};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
-/// - Windows: Win32 Credential Manager (`CredWriteW` / `CredReadW` / `CredDeleteW`)
-/// - macOS: macOS Keychain (`security` CLI)
-/// - Test / Linux headless fallback: `FASTSHELL_TEST_VAULT_DIR` or restricted `0600` file
+const MASTER_KEY_ACCOUNT: &str = "__fastshell_vault_master_key_v1__";
+const MASTER_KEY_PREFIX: &str = "fsvmk1:";
+const ENVELOPE_PREFIX: &str = "FSV1:";
+
+static MASTER_KEY_CACHE: OnceLock<Mutex<HashMap<PathBuf, [u8; 32]>>> = OnceLock::new();
+
+fn master_key_cache() -> &'static Mutex<HashMap<PathBuf, [u8; 32]>> {
+    MASTER_KEY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub struct SecretVault;
 
 impl SecretVault {
     pub fn set(account: &str, secret: &str) -> Result<(), String> {
+        let clean_acc = account.trim();
+        if clean_acc.is_empty() {
+            return Err("Vault account cannot be empty".into());
+        }
         if secret.is_empty() {
-            return Self::delete(account);
+            return Self::delete(clean_acc);
         }
-        if let Some(dir) = test_vault_dir() {
-            return write_file_vault(&dir, account, secret);
+        let dir = active_vault_dir();
+        let master_key = resolve_or_init_master_key(&dir)?;
+        let envelope = encrypt_vault_envelope(&master_key, clean_acc, secret.as_bytes())?;
+        write_file_vault(&dir, clean_acc, &envelope)?;
+
+        // Proactively purge any legacy unencrypted OS keychain entry for this account
+        if test_vault_dir().is_none() && clean_acc != MASTER_KEY_ACCOUNT {
+            #[cfg(windows)]
+            {
+                let _ = win32_cred::delete(clean_acc);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = macos_keychain::delete(clean_acc);
+            }
         }
-        #[cfg(windows)]
-        {
-            return win32_cred::write(account, secret);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            return macos_keychain::write(account, secret);
-        }
-        #[cfg(all(not(windows), not(target_os = "macos")))]
-        {
-            let dir = app_data_root().join(".vault");
-            write_file_vault(&dir, account, secret)
-        }
+        Ok(())
     }
 
     pub fn get(account: &str) -> Result<Option<String>, String> {
-        if let Some(dir) = test_vault_dir() {
-            return Ok(read_file_vault(&dir, account));
+        let clean_acc = account.trim();
+        if clean_acc.is_empty() {
+            return Ok(None);
         }
-        #[cfg(windows)]
-        {
-            return win32_cred::read(account);
+        let dir = active_vault_dir();
+        if let Some(raw) = read_file_vault(&dir, clean_acc) {
+            if raw.starts_with(ENVELOPE_PREFIX) {
+                let master_key = resolve_or_init_master_key(&dir)?;
+                let plain_bytes = decrypt_vault_envelope(&master_key, clean_acc, &raw)?;
+                let text = String::from_utf8(plain_bytes)
+                    .map_err(|e| format!("Decrypted vault secret is not valid UTF-8: {e}"))?;
+                return Ok(Some(text));
+            }
+            // Legacy plaintext `.vault/<sha256>` file: transparently migrate in-place to AES-256-GCM
+            if !raw.is_empty() {
+                if let Ok(master_key) = resolve_or_init_master_key(&dir) {
+                    if let Ok(enc) = encrypt_vault_envelope(&master_key, clean_acc, raw.as_bytes()) {
+                        let _ = write_file_vault(&dir, clean_acc, &enc);
+                    }
+                }
+                return Ok(Some(raw));
+            }
+            return Ok(None);
         }
-        #[cfg(target_os = "macos")]
-        {
-            return macos_keychain::read(account);
+
+        // Smooth migration fallback from legacy per-account OS credential stores
+        if test_vault_dir().is_none() && clean_acc != MASTER_KEY_ACCOUNT {
+            let legacy_opt: Option<String> = {
+                #[cfg(windows)]
+                {
+                    win32_cred::read(clean_acc).ok().flatten()
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    macos_keychain::read_legacy_with_hex_repair(clean_acc)
+                        .ok()
+                        .flatten()
+                }
+                #[cfg(all(not(windows), not(target_os = "macos")))]
+                {
+                    None
+                }
+            };
+            if let Some(legacy_secret) = legacy_opt.filter(|s| !s.is_empty()) {
+                if let Ok(master_key) = resolve_or_init_master_key(&dir) {
+                    if let Ok(enc) =
+                        encrypt_vault_envelope(&master_key, clean_acc, legacy_secret.as_bytes())
+                    {
+                        if write_file_vault(&dir, clean_acc, &enc).is_ok() {
+                            #[cfg(windows)]
+                            {
+                                let _ = win32_cred::delete(clean_acc);
+                            }
+                            #[cfg(target_os = "macos")]
+                            {
+                                let _ = macos_keychain::delete(clean_acc);
+                            }
+                        }
+                    }
+                }
+                return Ok(Some(legacy_secret));
+            }
         }
-        #[cfg(all(not(windows), not(target_os = "macos")))]
-        {
-            let dir = app_data_root().join(".vault");
-            Ok(read_file_vault(&dir, account))
-        }
+
+        Ok(None)
     }
 
     pub fn delete(account: &str) -> Result<(), String> {
-        if let Some(dir) = test_vault_dir() {
-            delete_file_vault(&dir, account);
+        let clean_acc = account.trim();
+        if clean_acc.is_empty() {
             return Ok(());
         }
-        #[cfg(windows)]
-        {
-            return win32_cred::delete(account);
+        let dir = active_vault_dir();
+        delete_file_vault(&dir, clean_acc);
+        if test_vault_dir().is_none() && clean_acc != MASTER_KEY_ACCOUNT {
+            #[cfg(windows)]
+            {
+                let _ = win32_cred::delete(clean_acc);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = macos_keychain::delete(clean_acc);
+            }
         }
-        #[cfg(target_os = "macos")]
-        {
-            return macos_keychain::delete(account);
-        }
-        #[cfg(all(not(windows), not(target_os = "macos")))]
-        {
-            let dir = app_data_root().join(".vault");
-            delete_file_vault(&dir, account);
-            Ok(())
-        }
+        Ok(())
     }
 }
 
@@ -83,8 +160,252 @@ fn test_vault_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn active_vault_dir() -> PathBuf {
+    test_vault_dir().unwrap_or_else(|| app_data_root().join(".vault"))
+}
+
+fn extract_profile_scope(account: &str) -> &str {
+    if let Some(rest) = account.strip_prefix("profile:") {
+        if let Some((pid, _)) = rest.split_once(':') {
+            if !pid.is_empty() {
+                return &account[..("profile:".len() + pid.len())];
+            }
+        }
+    } else if let Some(rest) = account.strip_prefix("ssh_key_vault:") {
+        if let Some((kid, _)) = rest.split_once(':') {
+            if !kid.is_empty() {
+                return &account[..("ssh_key_vault:".len() + kid.len())];
+            }
+        }
+    }
+    "global"
+}
+
+pub(crate) fn vault_aad_for_account(account: &str) -> Vec<u8> {
+    let scope = extract_profile_scope(account);
+    format!("fastshell.vault.v1|scope={scope}|account={account}").into_bytes()
+}
+
+pub(crate) fn encrypt_vault_envelope(
+    master_key: &[u8; 32],
+    account: &str,
+    plaintext: &[u8],
+) -> Result<String, String> {
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*master_key));
+    let mut nonce_bytes = [0u8; 12];
+    SysRng
+        .try_fill_bytes(&mut nonce_bytes)
+        .map_err(|e| format!("OS CSPRNG error: {e}"))?;
+    let aad = vault_aad_for_account(account);
+    let ct = cipher
+        .encrypt(
+            &Nonce::from(nonce_bytes),
+            Payload {
+                msg: plaintext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| "Vault AES-256-GCM encryption failed".to_string())?;
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    Ok(format!(
+        "{ENVELOPE_PREFIX}{}:{}",
+        b64.encode(nonce_bytes),
+        b64.encode(ct)
+    ))
+}
+
+pub(crate) fn decrypt_vault_envelope(
+    master_key: &[u8; 32],
+    account: &str,
+    envelope: &str,
+) -> Result<Vec<u8>, String> {
+    let body = envelope
+        .trim()
+        .strip_prefix(ENVELOPE_PREFIX)
+        .ok_or_else(|| "Malformed vault envelope header".to_string())?;
+    let (nonce_b64, ct_b64) = body
+        .split_once(':')
+        .ok_or_else(|| "Malformed vault envelope segments".to_string())?;
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let nonce_vec = b64
+        .decode(nonce_b64)
+        .map_err(|e| format!("Invalid vault nonce Base64: {e}"))?;
+    let nonce_arr: [u8; 12] = nonce_vec
+        .try_into()
+        .map_err(|_| "Invalid vault nonce length".to_string())?;
+    let ct = b64
+        .decode(ct_b64)
+        .map_err(|e| format!("Invalid vault ciphertext Base64: {e}"))?;
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*master_key));
+    let aad = vault_aad_for_account(account);
+    cipher
+        .decrypt(
+            &Nonce::from(nonce_arr),
+            Payload {
+                msg: &ct,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| {
+            "Vault AES-256-GCM authentication failed (tampered ciphertext or mismatched Profile ID AAD)"
+                .to_string()
+        })
+}
+
+fn encode_master_key_ascii(key: &[u8; 32]) -> String {
+    format!(
+        "{MASTER_KEY_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key)
+    )
+}
+
+fn decode_master_key_ascii(encoded: &str) -> Option<[u8; 32]> {
+    let trimmed = encoded.trim();
+    let b64_part = trimmed.strip_prefix(MASTER_KEY_PREFIX).unwrap_or(trimmed);
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(b64_part)
+        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(b64_part))
+        .ok()?;
+    bytes.try_into().ok()
+}
+
+fn derive_local_fallback_key(dir: &Path) -> Result<[u8; 32], String> {
+    ensure_vault_dir(dir)?;
+    let salt_path = dir.join(".master.salt");
+    let salt: Vec<u8> = match fs::read(&salt_path) {
+        Ok(b) if b.len() >= 32 => b,
+        _ => {
+            let mut fresh = [0u8; 32];
+            SysRng
+                .try_fill_bytes(&mut fresh)
+                .map_err(|e| format!("OS CSPRNG error: {e}"))?;
+            write_restricted_bytes(&salt_path, &fresh)?;
+            fresh.to_vec()
+        }
+    };
+
+    let mut identity = Vec::with_capacity(128);
+    identity.extend_from_slice(b"com.fastshell.workbench.local-vault-kdf.v1|");
+    #[cfg(unix)]
+    {
+        // SAFETY: `geteuid` is a pure POSIX syscall with no memory preconditions.
+        let uid = unsafe { libc::geteuid() };
+        identity.extend_from_slice(format!("uid={uid}|").as_bytes());
+    }
+    for mid_path in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
+        if let Ok(mid) = fs::read_to_string(mid_path) {
+            let clean = mid.trim();
+            if !clean.is_empty() {
+                identity.extend_from_slice(clean.as_bytes());
+                break;
+            }
+        }
+    }
+    if let Ok(user) = std::env::var("USERNAME").or_else(|_| std::env::var("USER")) {
+        identity.extend_from_slice(user.as_bytes());
+    }
+
+    let mut derived = [0u8; 32];
+    pbkdf2::pbkdf2_hmac::<Sha256>(&identity, &salt, 120_000, &mut derived);
+    Ok(derived)
+}
+
+fn resolve_or_init_master_key(dir: &Path) -> Result<[u8; 32], String> {
+    {
+        let cache = master_key_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = cache.get(dir) {
+            return Ok(*k);
+        }
+    }
+
+    // Isolated test vault directories use local derived key so parallel tests never touch the user's real OS Keychain.
+    if test_vault_dir().is_some() {
+        let key = derive_local_fallback_key(dir)?;
+        master_key_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dir.to_path_buf(), key);
+        return Ok(key);
+    }
+
+    let key: [u8; 32] = {
+        #[cfg(target_os = "macos")]
+        {
+            match macos_keychain::read(MASTER_KEY_ACCOUNT)?
+                .and_then(|s| decode_master_key_ascii(&s))
+            {
+                Some(existing) => existing,
+                None => {
+                    let mut fresh = [0u8; 32];
+                    SysRng
+                        .try_fill_bytes(&mut fresh)
+                        .map_err(|e| format!("OS CSPRNG error: {e}"))?;
+                    let ascii = encode_master_key_ascii(&fresh);
+                    match macos_keychain::write(MASTER_KEY_ACCOUNT, &ascii) {
+                        Ok(()) => fresh,
+                        Err(_) => derive_local_fallback_key(dir)?,
+                    }
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            match win32_cred::read(MASTER_KEY_ACCOUNT)?
+                .and_then(|s| decode_master_key_ascii(&s))
+            {
+                Some(existing) => existing,
+                None => {
+                    let mut fresh = [0u8; 32];
+                    SysRng
+                        .try_fill_bytes(&mut fresh)
+                        .map_err(|e| format!("OS CSPRNG error: {e}"))?;
+                    let ascii = encode_master_key_ascii(&fresh);
+                    win32_cred::write(MASTER_KEY_ACCOUNT, &ascii)?;
+                    fresh
+                }
+            }
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            derive_local_fallback_key(dir)?
+        }
+    };
+
+    master_key_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(dir.to_path_buf(), key);
+    Ok(key)
+}
+
+fn ensure_vault_dir(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+fn write_restricted_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        ensure_vault_dir(parent)?;
+    }
+    let tmp = path.with_extension("vault.tmp");
+    fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
 fn safe_vault_filename(account: &str) -> String {
-    use sha2::{Digest, Sha256};
     let digest = Sha256::digest(account.as_bytes());
     let mut out = String::with_capacity(64);
     for b in digest {
@@ -93,16 +414,10 @@ fn safe_vault_filename(account: &str) -> String {
     out
 }
 
-fn write_file_vault(dir: &Path, account: &str, secret: &str) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+fn write_file_vault(dir: &Path, account: &str, content: &str) -> Result<(), String> {
+    ensure_vault_dir(dir)?;
     let path = dir.join(safe_vault_filename(account));
-    fs::write(&path, secret.as_bytes()).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    write_restricted_bytes(&path, content.as_bytes())
 }
 
 fn read_file_vault(dir: &Path, account: &str) -> Option<String> {
@@ -115,53 +430,225 @@ fn delete_file_vault(dir: &Path, account: &str) {
     let _ = fs::remove_file(path);
 }
 
+/// Repairs legacy multiline PEM private keys that were corrupted into hex strings when
+/// older versions called `/usr/bin/security find-generic-password -w` on multiline secrets.
+pub(crate) fn repair_legacy_security_hex_secret(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 64
+        && trimmed.len() % 2 == 0
+        && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        if let Ok(decoded) = hex::decode(trimmed) {
+            if let Ok(utf8) = String::from_utf8(decoded) {
+                if utf8.contains("-----BEGIN ") || utf8.contains('\n') {
+                    return utf8;
+                }
+            }
+        }
+    }
+    raw.to_string()
+}
+
 #[cfg(target_os = "macos")]
 mod macos_keychain {
-    use std::process::Command;
+    //! Direct native `Security.framework` C FFI (`SecItemCopyMatching` / `SecItemAdd` / `SecItemUpdate` / `SecItemDelete`).
+    //! Never spawns `/usr/bin/security`, completely eliminating `ps` / `KERN_PROCARGS2` `argv` secret leaks!
+    use super::repair_legacy_security_hex_secret;
+    use core::ffi::c_void;
+    use std::ptr;
 
     const SERVICE: &str = "com.fastshell.workbench.desktop";
+    const UTF8_ENCODING: u32 = 0x0800_0100; // kCFStringEncodingUTF8
+    const ERR_SEC_SUCCESS: i32 = 0;
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+    const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
+        static kCFBooleanTrue: *const c_void;
+
+        fn CFStringCreateWithBytes(
+            alloc: *const c_void,
+            bytes: *const u8,
+            num_bytes: isize,
+            encoding: u32,
+            is_external_representation: u8,
+        ) -> *const c_void;
+        fn CFDataCreate(alloc: *const c_void, bytes: *const u8, length: isize) -> *const c_void;
+        fn CFDataGetLength(the_data: *const c_void) -> isize;
+        fn CFDataGetBytePtr(the_data: *const c_void) -> *const u8;
+        fn CFDictionaryCreate(
+            allocator: *const c_void,
+            keys: *const *const c_void,
+            values: *const *const c_void,
+            num_values: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> *const c_void;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        static kSecClass: *const c_void;
+        static kSecClassGenericPassword: *const c_void;
+        static kSecAttrService: *const c_void;
+        static kSecAttrAccount: *const c_void;
+        static kSecValueData: *const c_void;
+        static kSecReturnData: *const c_void;
+        static kSecMatchLimit: *const c_void;
+        static kSecMatchLimitOne: *const c_void;
+
+        fn SecItemAdd(attributes: *const c_void, result: *mut *const c_void) -> i32;
+        fn SecItemCopyMatching(query: *const c_void, result: *mut *const c_void) -> i32;
+        fn SecItemUpdate(query: *const c_void, attributes_to_update: *const c_void) -> i32;
+        fn SecItemDelete(query: *const c_void) -> i32;
+    }
+
+    struct CfGuard(*const c_void);
+    impl Drop for CfGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    fn cf_string(s: &str) -> Result<CfGuard, String> {
+        let p = unsafe {
+            CFStringCreateWithBytes(
+                ptr::null(),
+                s.as_ptr(),
+                s.len() as isize,
+                UTF8_ENCODING,
+                0,
+            )
+        };
+        if p.is_null() {
+            Err("CFStringCreateWithBytes failed".into())
+        } else {
+            Ok(CfGuard(p))
+        }
+    }
+
+    fn cf_data(bytes: &[u8]) -> Result<CfGuard, String> {
+        let p = unsafe { CFDataCreate(ptr::null(), bytes.as_ptr(), bytes.len() as isize) };
+        if p.is_null() {
+            Err("CFDataCreate failed".into())
+        } else {
+            Ok(CfGuard(p))
+        }
+    }
+
+    fn cf_dict(keys: &[*const c_void], vals: &[*const c_void]) -> Result<CfGuard, String> {
+        debug_assert_eq!(keys.len(), vals.len());
+        let p = unsafe {
+            CFDictionaryCreate(
+                ptr::null(),
+                keys.as_ptr(),
+                vals.as_ptr(),
+                keys.len() as isize,
+                &kCFTypeDictionaryKeyCallBacks,
+                &kCFTypeDictionaryValueCallBacks,
+            )
+        };
+        if p.is_null() {
+            Err("CFDictionaryCreate failed".into())
+        } else {
+            Ok(CfGuard(p))
+        }
+    }
 
     pub fn write(account: &str, secret: &str) -> Result<(), String> {
-        let status = Command::new("/usr/bin/security")
-            .args([
-                "add-generic-password",
-                "-U",
-                "-s",
-                SERVICE,
-                "-a",
-                account,
-                "-w",
-                secret,
-            ])
-            .status()
-            .map_err(|e| e.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("Keychain write failed".to_string())
+        let svc = cf_string(SERVICE)?;
+        let acc = cf_string(account)?;
+        let data = cf_data(secret.as_bytes())?;
+
+        let add_keys = unsafe { [kSecClass, kSecAttrService, kSecAttrAccount, kSecValueData] };
+        let add_vals = unsafe { [kSecClassGenericPassword, svc.0, acc.0, data.0] };
+        let add_dict = cf_dict(&add_keys, &add_vals)?;
+
+        let status = unsafe { SecItemAdd(add_dict.0, ptr::null_mut()) };
+        if status == ERR_SEC_SUCCESS {
+            return Ok(());
         }
+        if status == ERR_SEC_DUPLICATE_ITEM {
+            let q_keys = unsafe { [kSecClass, kSecAttrService, kSecAttrAccount] };
+            let q_vals = unsafe { [kSecClassGenericPassword, svc.0, acc.0] };
+            let q_dict = cf_dict(&q_keys, &q_vals)?;
+            let u_keys = unsafe { [kSecValueData] };
+            let u_vals = [data.0];
+            let u_dict = cf_dict(&u_keys, &u_vals)?;
+            let upd = unsafe { SecItemUpdate(q_dict.0, u_dict.0) };
+            if upd == ERR_SEC_SUCCESS {
+                return Ok(());
+            }
+            return Err(format!("macOS Keychain SecItemUpdate failed ({upd})"));
+        }
+        Err(format!("macOS Keychain SecItemAdd failed ({status})"))
     }
 
     pub fn read(account: &str) -> Result<Option<String>, String> {
-        let output = Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", SERVICE, "-a", account, "-w"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
+        let svc = cf_string(SERVICE)?;
+        let acc = cf_string(account)?;
+        let keys = unsafe {
+            [
+                kSecClass,
+                kSecAttrService,
+                kSecAttrAccount,
+                kSecReturnData,
+                kSecMatchLimit,
+            ]
+        };
+        let vals = unsafe {
+            [
+                kSecClassGenericPassword,
+                svc.0,
+                acc.0,
+                kCFBooleanTrue,
+                kSecMatchLimitOne,
+            ]
+        };
+        let query = cf_dict(&keys, &vals)?;
+        let mut out_ref: *const c_void = ptr::null();
+        let status = unsafe { SecItemCopyMatching(query.0, &mut out_ref) };
+        if status == ERR_SEC_ITEM_NOT_FOUND {
             return Ok(None);
         }
-        let mut s = String::from_utf8_lossy(&output.stdout).into_owned();
-        while s.ends_with('\n') || s.ends_with('\r') {
-            s.pop();
+        if status != ERR_SEC_SUCCESS || out_ref.is_null() {
+            return Err(format!("macOS Keychain SecItemCopyMatching failed ({status})"));
         }
-        Ok(Some(s))
+        let _guard = CfGuard(out_ref);
+        let bytes = unsafe {
+            let len = CFDataGetLength(out_ref);
+            let ptr_bytes = CFDataGetBytePtr(out_ref);
+            if len <= 0 || ptr_bytes.is_null() {
+                &[][..]
+            } else {
+                std::slice::from_raw_parts(ptr_bytes, len as usize)
+            }
+        };
+        Ok(Some(String::from_utf8_lossy(bytes).into_owned()))
+    }
+
+    pub fn read_legacy_with_hex_repair(account: &str) -> Result<Option<String>, String> {
+        Ok(read(account)?.map(|s| repair_legacy_security_hex_secret(&s)))
     }
 
     pub fn delete(account: &str) -> Result<(), String> {
-        let _ = Command::new("/usr/bin/security")
-            .args(["delete-generic-password", "-s", SERVICE, "-a", account])
-            .output();
-        Ok(())
+        let svc = cf_string(SERVICE)?;
+        let acc = cf_string(account)?;
+        let keys = unsafe { [kSecClass, kSecAttrService, kSecAttrAccount] };
+        let vals = unsafe { [kSecClassGenericPassword, svc.0, acc.0] };
+        let query = cf_dict(&keys, &vals)?;
+        let status = unsafe { SecItemDelete(query.0) };
+        if status == ERR_SEC_SUCCESS || status == ERR_SEC_ITEM_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(format!("macOS Keychain SecItemDelete failed ({status})"))
+        }
     }
 }
 
@@ -827,4 +1314,44 @@ fn sanitize_id(raw: &str) -> String {
     raw.chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aes_gcm_envelope_enforces_profile_id_aad_and_supports_large_multiline_keys() {
+        let mk = [0x42u8; 32];
+        let large_pem = format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+            "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n".repeat(70)
+        );
+        assert!(large_pem.len() > 4096);
+
+        let env = encrypt_vault_envelope(&mk, "profile:prod-db-1:password", large_pem.as_bytes())
+            .expect("encrypt large multiline secret");
+        assert!(env.starts_with("FSV1:"));
+        assert!(!env.contains("BEGIN OPENSSH PRIVATE KEY"));
+
+        let roundtrip =
+            decrypt_vault_envelope(&mk, "profile:prod-db-1:password", &env).expect("decrypt");
+        assert_eq!(String::from_utf8(roundtrip).unwrap(), large_pem);
+
+        // Redirecting ciphertext to a different Profile ID MUST fail GCM AAD authentication!
+        let swapped = decrypt_vault_envelope(&mk, "profile:dev-db-2:password", &env);
+        assert!(swapped.is_err());
+    }
+
+    #[test]
+    fn repairs_legacy_macos_security_hex_encoded_multiline_pem() {
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----\n";
+        let corrupted_hex = hex::encode(pem.as_bytes());
+        let repaired = repair_legacy_security_hex_secret(&corrupted_hex);
+        assert_eq!(repaired, pem);
+
+        // Normal hex-looking short token without PEM/newline stays untouched
+        let plain_token = "deadbeefcafebabe0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(repair_legacy_security_hex_secret(plain_token), plain_token);
+    }
 }

@@ -202,7 +202,7 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
   onSetCtxMenu,
   onShowToast,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
 
   const startColResize = (e: React.MouseEvent<HTMLDivElement>) => {
     const startX = e.clientX;
@@ -281,8 +281,34 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
       groups,
       apiLibrary.environments
     );
+    const isEphemeralAdhoc = profile?.options?.ephemeral === "true";
+    const promoteEphemeralProfile = async () => {
+      if (!profile) return;
+      const nextOpts = { ...profile.options };
+      delete nextOpts.ephemeral;
+      const cleanName =
+        profile.name.includes("Ad-hoc") || profile.id.startsWith("adhoc-")
+          ? `${profile.user ? `${profile.user}@` : ""}${
+              profile.host || profile.kind.toUpperCase()
+            }${profile.port ? `:${profile.port}` : ""}`
+          : profile.name;
+      const promoted: ConnectionProfile = {
+        ...profile,
+        name: cleanName,
+        options: nextOpts,
+      };
+      try {
+        await Backend.saveProfile(promoted);
+        window.dispatchEvent(new CustomEvent("fastshell:profiles-mutated"));
+        onShowToast(t("已保存连接配置"));
+        onEditProfile(promoted);
+      } catch (err) {
+        onShowToast(String(err));
+      }
+    };
+
     const wrapWithProdGuardrail = (body: React.ReactNode) => {
-      if (tabEnvTier !== "prod") return body;
+      if (tabEnvTier !== "prod" && !isEphemeralAdhoc) return body;
       return (
         <div
           style={{
@@ -294,11 +320,42 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
             overflow: "hidden",
           }}
         >
-          <div className="fs-prod-guardrail-bar">
-            <AlertTriangle size={12} />
-            <span className="fs-env-badge tier-prod">PROD</span>
-            <span>{t("env.prodBannerText")}</span>
-          </div>
+          {tabEnvTier === "prod" && (
+            <div className="fs-prod-guardrail-bar">
+              <AlertTriangle size={12} />
+              <span className="fs-env-badge tier-prod">PROD</span>
+              <span>{t("env.prodBannerText")}</span>
+            </div>
+          )}
+          {isEphemeralAdhoc && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                padding: "4px 10px",
+                background: "rgba(243, 156, 117, 0.12)",
+                borderBottom: "1px solid rgba(243, 156, 117, 0.35)",
+                fontSize: 11,
+                color: "var(--fs-ink)",
+              }}
+            >
+              <span>
+                {lang === "en"
+                  ? "⚡ Temporary Quick-Connect session (auto-cleaned when closed)"
+                  : "⚡ 临时直连会话（关闭标签页后自动清理，不污染侧边栏）"}
+              </span>
+              <button
+                type="button"
+                className="fs-btn fs-btn-primary compact"
+                style={{ height: 21, padding: "0 8px", fontSize: 10.5 }}
+                onClick={() => void promoteEphemeralProfile()}
+              >
+                {lang === "en" ? "Save Connection…" : "保存为正式连接…"}
+              </button>
+            </div>
+          )}
           <div
             style={{
               display: "flex",
@@ -346,11 +403,21 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
           tab={tab}
           profile={profile}
           profiles={profiles}
+          groups={groups}
           envTier={tabEnvTier}
           isSplitLayout={layoutMode !== "single"}
           settings={settings}
           focused={layoutMode === "single" || focusedPane === pane}
-          allRemoteTabs={tabs.filter((x) => x.kind === "ssh" && x.connected)}
+          allRemoteTabs={tabs.filter(
+            (x) =>
+              (x.kind === "ssh" ||
+                x.kind === "localTerminal" ||
+                x.kind === "dockerExec" ||
+                x.kind === "mosh" ||
+                x.kind === "telnet" ||
+                x.kind === "serial") &&
+              x.connected
+          )}
           snippets={snippets}
           showTerminalTools={showTerminalTools && focusedTab?.id === tab.id}
           onCloseTerminalTools={onCloseTerminalTools}

@@ -85,7 +85,9 @@ export const MigrationPreviewList: React.FC<{
         }}
       >
         {profiles.map((p) => {
-          const rowHasPw = p.options?.ncxHasPassword === "true";
+          const rowHasPw =
+            p.options?.ncxHasPassword === "true" ||
+            p.options?.migHasPassword === "true";
           return (
             <div
               key={p.id}
@@ -193,7 +195,7 @@ export const MigrationPreviewList: React.FC<{
             onChange={onChangeSavePasswords}
             label={t("解密并保存密码到系统凭据库")}
           />
-          <span className="fs-badge fs-badge-good">AES-128-CBC</span>
+          <span className="fs-badge fs-badge-good">AES-256-GCM</span>
         </div>
       )}
     </div>

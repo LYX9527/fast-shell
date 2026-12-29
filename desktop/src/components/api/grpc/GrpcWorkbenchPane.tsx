@@ -22,7 +22,10 @@ import {
 } from "../../common/WorkbenchControls";
 import { ApiRulesAndBodyEditors } from "../ApiRulesAndBodyEditors";
 import {
+  dispatchOpenNetDiag,
+  parseDiagTargetFromUrl,
   resolveEnvironmentVariables,
+  resolveSyncEnvVars,
   runPostResponseExtractionsAndAssertions,
   substituteApiVars,
 } from "../apiModels";
@@ -177,8 +180,14 @@ export const GrpcWorkbenchPane: React.FC<{
         ...(res.responseHeaders || []),
         ...(res.responseTrailers || []),
       ];
+      // B-10: gRPC status 0 is OK (valid gRPC status codes are 0..16, never HTTP 200)
+      const grpcAssertions = request.assertions.map((a) =>
+        a.kind === "status" && a.expected.trim() === "200"
+          ? { ...a, expected: "0" }
+          : a
+      );
       const post = await runPostResponseExtractionsAndAssertions({
-        assertions: request.assertions,
+        assertions: grpcAssertions,
         extractions: request.extractions,
         status: res.grpcStatus,
         elapsedMs: res.elapsedMs,
@@ -186,6 +195,7 @@ export const GrpcWorkbenchPane: React.FC<{
         body: res.responseJson || "",
         vars,
         t,
+        protocol: "grpc",
       });
       if (Object.keys(post.extractedVars).length > 0) {
         onApplyExtractedVars(post.extractedVars);
@@ -372,6 +382,22 @@ export const GrpcWorkbenchPane: React.FC<{
           cfg={cfg}
           errText={errText}
           result={result}
+          onOpenNetDiag={() => {
+            const useTls = cfg.tlsMode !== "plain";
+            const target = parseDiagTargetFromUrl(
+              cfg.endpoint,
+              resolveSyncEnvVars(activeEnv, sessionVars),
+              useTls ? 443 : 50051,
+              useTls
+            );
+            if (target) {
+              dispatchOpenNetDiag({
+                host: target.host,
+                port: target.port,
+                mode: "tcpMatrix",
+              });
+            }
+          }}
           onToast={onToast}
         />
       </div>

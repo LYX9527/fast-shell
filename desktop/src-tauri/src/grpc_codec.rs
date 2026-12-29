@@ -12,6 +12,9 @@ impl ProtoSchemaRegistry {
         if depth > 4 {
             return serde_json::json!({});
         }
+        if msg_name == "google.protobuf.Value" && depth > 1 {
+            return serde_json::json!({ "stringValue": "" });
+        }
         let Some(m) = self.messages.get(msg_name) else {
             return serde_json::json!({});
         };
@@ -42,7 +45,58 @@ impl ProtoSchemaRegistry {
     }
 
     pub fn encode_json_message(&self, msg_name: &str, val: &serde_json::Value) -> Result<Vec<u8>, String> {
-        let (Some(obj), Some(m)) = (val.as_object(), self.messages.get(msg_name)) else {
+        let Some(m) = self.messages.get(msg_name) else {
+            return Ok(Vec::new());
+        };
+        let coerced: Option<serde_json::Value> = if !val.is_object() {
+            match msg_name {
+                "google.protobuf.DoubleValue"
+                | "google.protobuf.FloatValue"
+                | "google.protobuf.Int64Value"
+                | "google.protobuf.UInt64Value"
+                | "google.protobuf.Int32Value"
+                | "google.protobuf.UInt32Value"
+                | "google.protobuf.BoolValue"
+                | "google.protobuf.StringValue"
+                | "google.protobuf.BytesValue" => Some(serde_json::json!({ "value": val })),
+                "google.protobuf.FieldMask" if val.is_string() => {
+                    let paths: Vec<&str> = val
+                        .as_str()
+                        .unwrap_or("")
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    Some(serde_json::json!({ "paths": paths }))
+                }
+                "google.protobuf.Duration" if val.is_string() => {
+                    let raw = val.as_str().unwrap_or("").trim().trim_end_matches('s');
+                    if let Ok(secs_f) = raw.parse::<f64>() {
+                        let secs = secs_f.trunc() as i64;
+                        let nanos = ((secs_f - secs as f64) * 1_000_000_000.0).round() as i32;
+                        Some(serde_json::json!({ "seconds": secs, "nanos": nanos }))
+                    } else {
+                        None
+                    }
+                }
+                "google.protobuf.ListValue" if val.is_array() => {
+                    Some(serde_json::json!({ "values": val }))
+                }
+                "google.protobuf.Value" => Some(match val {
+                    serde_json::Value::Null => serde_json::json!({ "nullValue": "NULL_VALUE" }),
+                    serde_json::Value::Bool(b) => serde_json::json!({ "boolValue": b }),
+                    serde_json::Value::Number(n) => serde_json::json!({ "numberValue": n }),
+                    serde_json::Value::String(s) => serde_json::json!({ "stringValue": s }),
+                    serde_json::Value::Array(a) => serde_json::json!({ "listValue": { "values": a } }),
+                    serde_json::Value::Object(_) => unreachable!(),
+                }),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let eff_val = coerced.as_ref().unwrap_or(val);
+        let Some(obj) = eff_val.as_object() else {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();

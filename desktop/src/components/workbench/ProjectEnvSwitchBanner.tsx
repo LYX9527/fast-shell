@@ -2,12 +2,19 @@ import React from "react";
 import { ArrowRightLeft, X } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type {
+  ApiEnvironmentModel,
   ConnectionGroup,
   ConnectionProfile,
   EnvTierKind,
   WorkspaceTab,
 } from "../../types";
-import { ENV_TIER_META, resolveProfileEnvTier } from "./envContextHelpers";
+import {
+  ENV_TIER_META,
+  inferApiEnvTier,
+  normalizeEnvTier,
+  resolveProfileEnvTier,
+  resolveProfileLinkedApiEnvId,
+} from "./envContextHelpers";
 
 export interface ProjectEnvReplacementPair {
   tabId: string;
@@ -18,18 +25,27 @@ export interface ProjectEnvReplacementPair {
   roleKey: string;
 }
 
+export interface ApiTabEnvReplacement {
+  tabId: string;
+  pane: string;
+  fromEnvironmentId: string | null;
+  toEnvironmentId: string;
+  projectName: string;
+}
+
 export interface ProjectEnvSwitchProposal {
   targetEnv: Exclude<EnvTierKind, "">;
   projectName: string;
   pairs: ProjectEnvReplacementPair[];
+  apiTabReplacements?: ApiTabEnvReplacement[];
 }
 
-function findProjectRootGroup(
-  profile: ConnectionProfile,
+function findGroupRootProject(
+  groupId: string | null | undefined,
   byId: Map<string, ConnectionGroup>
 ): ConnectionGroup | null {
-  if (!profile.groupId) return null;
-  let cur = byId.get(profile.groupId);
+  if (!groupId) return null;
+  let cur = byId.get(groupId);
   let topGroup: ConnectionGroup | null = null;
   const seen = new Set<string>();
   while (cur && !seen.has(cur.id)) {
@@ -41,10 +57,16 @@ function findProjectRootGroup(
   return topGroup;
 }
 
+function findProjectRootGroup(
+  profile: ConnectionProfile,
+  byId: Map<string, ConnectionGroup>
+): ConnectionGroup | null {
+  return findGroupRootProject(profile.groupId, byId);
+}
+
 function inferRoleSignature(p: ConnectionProfile): string {
   const explicit = (p.options?.projectRole || "").trim().toLowerCase();
   if (explicit) return explicit;
-  // Fallback smart role key by connection kind + engine + normalized service token
   const strippedName = p.name
     .toLowerCase()
     .replace(/\b(prod|production|staging|pre|uat|dev|test|local)\b/g, "")
@@ -54,13 +76,238 @@ function inferRoleSignature(p: ConnectionProfile): string {
   return `${p.kind}:${p.engine || ""}:${strippedName || p.kind}`;
 }
 
+export function buildProjectLinkedApiEnvIndex(
+  profiles: ConnectionProfile[],
+  groups: ConnectionGroup[]
+): {
+  byProjectId: Map<string, Set<string>>;
+  allLinkedIds: Set<string>;
+} {
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  const byProjectId = new Map<string, Set<string>>();
+  const allLinkedIds = new Set<string>();
+
+  const record = (projId: string, envId: string) => {
+    allLinkedIds.add(envId);
+    let set = byProjectId.get(projId);
+    if (!set) {
+      set = new Set<string>();
+      byProjectId.set(projId, set);
+    }
+    set.add(envId);
+  };
+
+  for (const p of profiles) {
+    const lid = resolveProfileLinkedApiEnvId(p, groups);
+    if (lid) {
+      const root = findProjectRootGroup(p, groupById);
+      record(root?.id || "__ungrouped__", lid);
+    }
+  }
+  for (const g of groups) {
+    if (g.linkedApiEnvId) {
+      const root = findGroupRootProject(g.id, groupById);
+      record(root?.id || g.id, g.linkedApiEnvId);
+    }
+  }
+  return { byProjectId, allLinkedIds };
+}
+
+/**
+ * Determines whether an open API tab's environment should be synced automatically
+ * when switching project/global environment tiers — protecting unrelated custom environments.
+ */
+export function isApiTabEligibleForEnvAutoSwitch(params: {
+  currentEnvId: string | null | undefined;
+  targetEnvId: string;
+  sameProjectLinkedIds: Set<string>;
+  allLinkedIds: Set<string>;
+  apiEnvironments: ApiEnvironmentModel[];
+}): boolean {
+  const {
+    currentEnvId,
+    targetEnvId,
+    sameProjectLinkedIds,
+    allLinkedIds,
+    apiEnvironments,
+  } = params;
+  if (!targetEnvId) return false;
+  const curId = (currentEnvId || "").trim();
+  if (curId === targetEnvId) return false;
+  if (!curId) return true;
+  if (sameProjectLinkedIds.has(curId)) return true;
+
+  // Linked explicitly to a different project/group -> do NOT overwrite!
+  if (allLinkedIds.has(curId)) return false;
+
+  if (apiEnvironments.length === 0) return true;
+  const curEnv = apiEnvironments.find((e) => e.id === curId);
+  if (!curEnv) return true;
+
+  // Custom tierless environment (e.g. "Third-Party Stripe Mock") -> do NOT overwrite!
+  return inferApiEnvTier(curEnv) !== "";
+}
+
+/**
+ * Resolves the preferred API Environment ID for `targetEnv` by prioritizing
+ * `resolveProfileLinkedApiEnvId(profile, groups)` from the active project/group context.
+ */
+export function resolvePreferredLinkedApiEnvForTier(params: {
+  targetEnv: Exclude<EnvTierKind, "">;
+  focusedTab?: WorkspaceTab;
+  tabs: WorkspaceTab[];
+  profiles: ConnectionProfile[];
+  groups: ConnectionGroup[];
+  apiEnvironments: ApiEnvironmentModel[];
+  candidateTargetProfiles?: ConnectionProfile[];
+}): {
+  targetApiEnvId: string | null;
+  activeProjectId: string | null;
+  activeProjectName: string;
+  sameProjectLinkedIds: Set<string>;
+  allLinkedIds: Set<string>;
+} {
+  const {
+    targetEnv,
+    focusedTab,
+    tabs,
+    profiles,
+    groups,
+    apiEnvironments,
+    candidateTargetProfiles = [],
+  } = params;
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  const profileById = new Map(profiles.map((p) => [p.id, p]));
+  const { byProjectId, allLinkedIds } = buildProjectLinkedApiEnvIndex(
+    profiles,
+    groups
+  );
+  const envExists = (id: string | null | undefined): id is string =>
+    Boolean(
+      id &&
+        (apiEnvironments.length === 0 ||
+          apiEnvironments.some((e) => e.id === id))
+    );
+
+  // 1. Direct candidate target profiles from Project Matrix switch pairs
+  for (const cand of candidateTargetProfiles) {
+    const lid = resolveProfileLinkedApiEnvId(cand, groups);
+    if (envExists(lid)) {
+      const root = findProjectRootGroup(cand, groupById);
+      const projId = root?.id || "__ungrouped__";
+      return {
+        targetApiEnvId: lid,
+        activeProjectId: projId,
+        activeProjectName: root?.name || "Project",
+        sameProjectLinkedIds: byProjectId.get(projId) || new Set([lid]),
+        allLinkedIds,
+      };
+    }
+  }
+
+  // 2. Determine active project root from focused tab or open tabs
+  let activeProjGroup: ConnectionGroup | null = null;
+  const orderedTabs = focusedTab
+    ? [focusedTab, ...tabs.filter((t) => t.id !== focusedTab.id)]
+    : tabs;
+
+  for (const tb of orderedTabs) {
+    if (tb.profileId) {
+      const prof = profileById.get(tb.profileId);
+      if (prof) {
+        // If focused/open profile itself is already in `targetEnv` and has a linked API env
+        if (resolveProfileEnvTier(prof, groups) === targetEnv) {
+          const directLid = resolveProfileLinkedApiEnvId(prof, groups);
+          if (envExists(directLid)) {
+            const root = findProjectRootGroup(prof, groupById);
+            const projId = root?.id || "__ungrouped__";
+            return {
+              targetApiEnvId: directLid,
+              activeProjectId: projId,
+              activeProjectName: root?.name || prof.group || "Project",
+              sameProjectLinkedIds:
+                byProjectId.get(projId) || new Set([directLid]),
+              allLinkedIds,
+            };
+          }
+        }
+        const root = findProjectRootGroup(prof, groupById);
+        if (root) {
+          activeProjGroup = root;
+          break;
+        }
+      }
+    } else if (tb.kind === "api" && tb.apiRequest?.environmentId) {
+      const curApiEnvId = tb.apiRequest.environmentId;
+      for (const [projId, set] of byProjectId.entries()) {
+        if (set.has(curApiEnvId) && projId !== "__ungrouped__") {
+          activeProjGroup = groupById.get(projId) || null;
+          if (activeProjGroup) break;
+        }
+      }
+      if (activeProjGroup) break;
+    }
+  }
+
+  // 3. Look up targetEnv's `resolveProfileLinkedApiEnvId` inside activeProjGroup (or across groups if single project)
+  const searchProfiles = activeProjGroup
+    ? profiles.filter(
+        (p) => findProjectRootGroup(p, groupById)?.id === activeProjGroup!.id
+      )
+    : profiles;
+
+  for (const p of searchProfiles) {
+    if (resolveProfileEnvTier(p, groups) === targetEnv) {
+      const lid = resolveProfileLinkedApiEnvId(p, groups);
+      if (envExists(lid)) {
+        const root = activeProjGroup || findProjectRootGroup(p, groupById);
+        const projId = root?.id || "__ungrouped__";
+        return {
+          targetApiEnvId: lid,
+          activeProjectId: projId,
+          activeProjectName: root?.name || "Project",
+          sameProjectLinkedIds: byProjectId.get(projId) || new Set([lid]),
+          allLinkedIds,
+        };
+      }
+    }
+  }
+
+  for (const g of groups) {
+    if (normalizeEnvTier(g.envTier) === targetEnv && envExists(g.linkedApiEnvId)) {
+      const root = findGroupRootProject(g.id, groupById);
+      if (!activeProjGroup || root?.id === activeProjGroup.id) {
+        const projId = root?.id || g.id;
+        return {
+          targetApiEnvId: g.linkedApiEnvId,
+          activeProjectId: projId,
+          activeProjectName: root?.name || g.name,
+          sameProjectLinkedIds:
+            byProjectId.get(projId) || new Set([g.linkedApiEnvId]),
+          allLinkedIds,
+        };
+      }
+    }
+  }
+
+  const projId = activeProjGroup?.id || null;
+  return {
+    targetApiEnvId: null,
+    activeProjectId: projId,
+    activeProjectName: activeProjGroup?.name || "Project",
+    sameProjectLinkedIds: (projId && byProjectId.get(projId)) || new Set(),
+    allLinkedIds,
+  };
+}
+
 export function computeProjectEnvSwitchProposal(params: {
   targetEnv: EnvTierKind;
   tabs: WorkspaceTab[];
   profiles: ConnectionProfile[];
   groups: ConnectionGroup[];
+  apiEnvironments?: ApiEnvironmentModel[];
 }): ProjectEnvSwitchProposal | null {
-  const { targetEnv, tabs, profiles, groups } = params;
+  const { targetEnv, tabs, profiles, groups, apiEnvironments = [] } = params;
   if (!targetEnv) return null;
 
   const groupById = new Map(groups.map((g) => [g.id, g]));
@@ -101,11 +348,49 @@ export function computeProjectEnvSwitchProposal(params: {
     }
   }
 
-  if (pairs.length === 0) return null;
+  // B-02: Resolve linked API Environment via `resolveProfileLinkedApiEnvId` for open API tabs!
+  const linkedCtx = resolvePreferredLinkedApiEnvForTier({
+    targetEnv,
+    tabs,
+    profiles,
+    groups,
+    apiEnvironments,
+    candidateTargetProfiles: pairs.map((p) => p.toProfile),
+  });
+
+  const apiTabReplacements: ApiTabEnvReplacement[] = [];
+  if (linkedCtx.targetApiEnvId) {
+    for (const tab of tabs) {
+      if (tab.kind !== "api" || !tab.apiRequest) continue;
+      if (
+        isApiTabEligibleForEnvAutoSwitch({
+          currentEnvId: tab.apiRequest.environmentId,
+          targetEnvId: linkedCtx.targetApiEnvId,
+          sameProjectLinkedIds: linkedCtx.sameProjectLinkedIds,
+          allLinkedIds: linkedCtx.allLinkedIds,
+          apiEnvironments,
+        })
+      ) {
+        apiTabReplacements.push({
+          tabId: tab.id,
+          pane: tab.pane,
+          fromEnvironmentId: tab.apiRequest.environmentId || null,
+          toEnvironmentId: linkedCtx.targetApiEnvId,
+          projectName: pairs[0]?.projectName || linkedCtx.activeProjectName,
+        });
+      }
+    }
+  }
+
+  if (pairs.length === 0 && apiTabReplacements.length === 0) return null;
   return {
     targetEnv,
-    projectName: pairs[0].projectName,
+    projectName:
+      pairs[0]?.projectName ||
+      apiTabReplacements[0]?.projectName ||
+      linkedCtx.activeProjectName,
     pairs,
+    apiTabReplacements,
   };
 }
 
@@ -116,6 +401,8 @@ export const ProjectEnvSwitchBanner: React.FC<{
 }> = ({ proposal, onConfirmSwitch, onDismiss }) => {
   const { t } = useI18n();
   const meta = ENV_TIER_META[proposal.targetEnv];
+  const totalCount =
+    proposal.pairs.length + (proposal.apiTabReplacements?.length || 0);
 
   return (
     <div
@@ -146,7 +433,7 @@ export const ProjectEnvSwitchBanner: React.FC<{
         >
           {t(
             "env.matrixSwitchBanner",
-            proposal.pairs.length,
+            totalCount,
             proposal.projectName,
             meta.badgeLabel
           )}

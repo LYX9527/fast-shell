@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   CheckCircle2,
@@ -25,6 +25,12 @@ import {
 import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
 import { TlsCertChainCards } from "./TlsCertChainCards";
 
+interface OpenNetDiagEventDetail {
+  host?: string;
+  port?: number | string | null;
+  mode?: NetworkDiagMode;
+}
+
 export const NetworkTlsDiagModal: React.FC<{
   open: boolean;
   initialHost?: string;
@@ -44,21 +50,73 @@ export const NetworkTlsDiagModal: React.FC<{
   onClose,
   onToast,
 }) => {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [vantage, setVantage] = useState<NetworkDiagVantage>("local");
   const [sshSessionId, setSshSessionId] = useState<string>("");
   const [mode, setMode] = useState<NetworkDiagMode>("tls");
   const [host, setHost] = useState(initialHost || "github.com");
-  const [port, setPort] = useState(String(initialPort || 443));
+  const [port, setPort] = useState(
+    initialPort != null ? String(initialPort) : "443"
+  );
   const [sni, setSni] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<NetworkDiagnosticResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const openedViaEventRef = useRef(false);
+  const prevOpenRef = useRef(open);
 
+  // B-03: Listen for `fastshell:open-netdiag` BEFORE `if (!open) return null;`
   useEffect(() => {
-    if (initialHost) setHost(initialHost);
-    if (initialPort) setPort(String(initialPort));
-  }, [initialHost, initialPort]);
+    const onOpenNetDiag = (ev: Event) => {
+      const detail = (ev as CustomEvent<OpenNetDiagEventDetail | undefined>)
+        .detail;
+      if (
+        detail &&
+        (detail.host !== undefined ||
+          detail.port !== undefined ||
+          detail.mode !== undefined)
+      ) {
+        openedViaEventRef.current = true;
+        if (typeof detail.host === "string" && detail.host.trim()) {
+          setHost(detail.host.trim());
+        }
+        if (detail.port !== undefined) {
+          setPort(
+            detail.port === null || detail.port === ""
+              ? ""
+              : String(detail.port)
+          );
+        }
+        if (detail.mode) {
+          setMode(detail.mode);
+        }
+        setResult(null);
+        setErr(null);
+      }
+    };
+    window.addEventListener("fastshell:open-netdiag", onOpenNetDiag);
+    return () =>
+      window.removeEventListener("fastshell:open-netdiag", onOpenNetDiag);
+  }, []);
+
+  // Keep prop compatibility when opened directly from topbar/statusbar without event detail
+  useEffect(() => {
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (justOpened) {
+      if (openedViaEventRef.current) {
+        openedViaEventRef.current = false;
+        return;
+      }
+      if (initialHost) {
+        setHost(initialHost);
+        if (initialPort) setPort(String(initialPort));
+      }
+    } else if (!open && initialHost) {
+      setHost(initialHost);
+      if (initialPort) setPort(String(initialPort));
+    }
+  }, [open, initialHost, initialPort]);
 
   useEffect(() => {
     const firstSid = activeSshTabs.find(
@@ -75,6 +133,13 @@ export const NetworkTlsDiagModal: React.FC<{
     if (!host.trim()) return;
     setBusy(true);
     setErr(null);
+    const trimmedPort = port.trim();
+    const parsedPort =
+      trimmedPort === ""
+        ? null
+        : Number.isFinite(Number(trimmedPort)) && Number(trimmedPort) > 0
+        ? Math.floor(Number(trimmedPort))
+        : null;
     try {
       const res = await Backend.runNetworkDiagnostic({
         vantage,
@@ -82,7 +147,7 @@ export const NetworkTlsDiagModal: React.FC<{
           vantage === "ssh" && sshSessionId ? Number(sshSessionId) : null,
         mode,
         host: host.trim(),
-        port: Number(port) || 443,
+        port: parsedPort,
         sni: sni.trim() || null,
       });
       setResult(res);
@@ -167,8 +232,21 @@ export const NetworkTlsDiagModal: React.FC<{
             <input
               type="number"
               className="fs-input fs-mono"
-              style={{ width: 88 }}
-              placeholder="Port"
+              style={{ width: 96 }}
+              placeholder={
+                mode === "tcpMatrix"
+                  ? lang === "en"
+                    ? "All (8)"
+                    : "留空扫8口"
+                  : "443"
+              }
+              title={
+                mode === "tcpMatrix"
+                  ? lang === "en"
+                    ? "Leave blank to scan 8-port matrix (22, 80, 443, 3306, 5432, 6379, 8080, 9092)"
+                    : "留空则并发扫描 8 端口矩阵 (22, 80, 443, 3306, 5432, 6379, 8080, 9092)"
+                  : undefined
+              }
               value={port}
               onChange={(e) => setPort(e.target.value)}
             />

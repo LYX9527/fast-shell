@@ -3,6 +3,7 @@
 use crate::grpc_hpack::{hpack_decode_block, hpack_encode_literal};
 use crate::services_host::{parse_all_pem_cert_ders, AsyncReadWrite, NoVerifyTlsCert};
 use flate2::read::GzDecoder;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+const H2_DEFAULT_INITIAL_WINDOW_SIZE: i64 = 65_535;
+const H2_DEFAULT_MAX_FRAME_SIZE: usize = 16_384;
 
 pub struct GrpcWireResponse {
     pub messages: Vec<Vec<u8>>,
@@ -70,9 +73,33 @@ pub struct H2GrpcConn {
     next_stream_id: u32,
     authority: String,
     scheme: &'static str,
+    conn_send_window: i64,
+    peer_initial_window_size: i64,
+    peer_max_frame_size: usize,
+    stream_send_windows: HashMap<u32, i64>,
+    pending_frames: VecDeque<(u8, u8, u32, Vec<u8>)>,
 }
 
 impl H2GrpcConn {
+    pub fn from_raw_stream(
+        stream: Box<dyn AsyncReadWrite>,
+        authority: String,
+        use_tls: bool,
+    ) -> Self {
+        Self {
+            stream,
+            dyn_table: Vec::new(),
+            next_stream_id: 1,
+            authority,
+            scheme: if use_tls { "https" } else { "http" },
+            conn_send_window: H2_DEFAULT_INITIAL_WINDOW_SIZE,
+            peer_initial_window_size: H2_DEFAULT_INITIAL_WINDOW_SIZE,
+            peer_max_frame_size: H2_DEFAULT_MAX_FRAME_SIZE,
+            stream_send_windows: HashMap::new(),
+            pending_frames: VecDeque::new(),
+        }
+    }
+
     #[allow(deprecated)]
     pub async fn connect(
         dial_host: &str,
@@ -119,13 +146,11 @@ impl H2GrpcConn {
         stream.write_all(&build_h2_frame(8, 0, 0, &16_711_680u32.to_be_bytes())).await.map_err(|e| e.to_string())?;
         stream.flush().await.map_err(|e| e.to_string())?;
 
-        Ok(Self {
+        Ok(Self::from_raw_stream(
             stream,
-            dyn_table: Vec::new(),
-            next_stream_id: 1,
-            authority: format!("{orig_host}:{orig_port}"),
-            scheme: if use_tls { "https" } else { "http" },
-        })
+            format!("{orig_host}:{orig_port}"),
+            use_tls,
+        ))
     }
 
     pub async fn call_unary_or_server_stream(&mut self, grpc_path: &str, metadata: &[(String, String)], req_protobuf: &[u8]) -> Result<GrpcWireResponse, String> {
@@ -137,6 +162,7 @@ impl H2GrpcConn {
     pub async fn open_grpc_stream(&mut self, grpc_path: &str, metadata: &[(String, String)]) -> Result<u32, String> {
         let sid = self.next_stream_id;
         self.next_stream_id += 2;
+        self.stream_send_windows.insert(sid, self.peer_initial_window_size);
         let mut hblock = Vec::with_capacity(256);
         hpack_encode_literal(&mut hblock, ":method", "POST");
         hpack_encode_literal(&mut hblock, ":scheme", self.scheme);
@@ -151,20 +177,109 @@ impl H2GrpcConn {
                 hpack_encode_literal(&mut hblock, &kl, v.trim());
             }
         }
-        self.stream.write_all(&build_h2_frame(1, 0x04, sid, &hblock)).await.map_err(|e| e.to_string())?;
+        let max_frame = self.peer_max_frame_size.max(H2_DEFAULT_MAX_FRAME_SIZE);
+        if hblock.len() <= max_frame {
+            self.stream.write_all(&build_h2_frame(1, 0x04, sid, &hblock)).await.map_err(|e| e.to_string())?;
+        } else {
+            self.stream.write_all(&build_h2_frame(1, 0x00, sid, &hblock[..max_frame])).await.map_err(|e| e.to_string())?;
+            let mut rem = &hblock[max_frame..];
+            while !rem.is_empty() {
+                let take = rem.len().min(max_frame);
+                let flags = if take == rem.len() { 0x04 } else { 0x00 };
+                self.stream.write_all(&build_h2_frame(9, flags, sid, &rem[..take])).await.map_err(|e| e.to_string())?;
+                rem = &rem[take..];
+            }
+        }
         self.stream.flush().await.map_err(|e| e.to_string())?;
         Ok(sid)
     }
 
     pub async fn send_data(&mut self, sid: u32, mut data: &[u8], end_stream: bool) -> Result<(), String> {
+        self.stream_send_windows
+            .entry(sid)
+            .or_insert(self.peer_initial_window_size);
         if data.is_empty() {
-            self.stream.write_all(&build_h2_frame(0, u8::from(end_stream), sid, &[])).await.map_err(|e| e.to_string())?;
+            self.stream
+                .write_all(&build_h2_frame(0, u8::from(end_stream), sid, &[]))
+                .await
+                .map_err(|e| e.to_string())?;
             return self.stream.flush().await.map_err(|e| e.to_string());
         }
+
         while !data.is_empty() {
-            let take = data.len().min(16_384);
+            let stream_win = *self
+                .stream_send_windows
+                .get(&sid)
+                .unwrap_or(&self.peer_initial_window_size);
+            let avail = self.conn_send_window.min(stream_win);
+
+            if avail <= 0 {
+                // Flush already-written frames so peer receives data and sends WINDOW_UPDATE
+                self.stream.flush().await.map_err(|e| e.to_string())?;
+                let Some((ftype, flags, fsid, payload)) = tokio::time::timeout(
+                    Duration::from_secs(30),
+                    self.read_network_frame(),
+                )
+                .await
+                .map_err(|_| {
+                    "gRPC timed out waiting for peer HTTP/2 WINDOW_UPDATE".to_string()
+                })??
+                else {
+                    return Err(
+                        "gRPC connection closed while waiting for peer HTTP/2 WINDOW_UPDATE".into(),
+                    );
+                };
+
+                match ftype {
+                    4 | 6 | 8 => {
+                        // Control frames already updated windows / sent ACK inside `read_network_frame`
+                        continue;
+                    }
+                    3 if fsid == sid => {
+                        let code = if payload.len() >= 4 {
+                            u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])
+                        } else {
+                            0
+                        };
+                        return Err(format!(
+                            "gRPC server sent HTTP/2 RST_STREAM while sending request (error code {code})"
+                        ));
+                    }
+                    7 => {
+                        self.pending_frames.push_back((ftype, flags, fsid, payload));
+                        return Ok(());
+                    }
+                    1 if fsid == sid && (flags & 0x01) != 0 => {
+                        // Peer closed the stream early (e.g. Trailers-Only auth/validation error)
+                        let mut cur_flags = flags;
+                        self.pending_frames.push_back((ftype, flags, fsid, payload));
+                        while (cur_flags & 0x04) == 0 {
+                            let Some((cft, cfl, cfsid, cpl)) = self.read_network_frame().await? else {
+                                break;
+                            };
+                            cur_flags = cfl;
+                            self.pending_frames.push_back((cft, cfl, cfsid, cpl));
+                        }
+                        return Ok(());
+                    }
+                    _ => {
+                        self.pending_frames.push_back((ftype, flags, fsid, payload));
+                        continue;
+                    }
+                }
+            }
+
+            let max_frame = self.peer_max_frame_size.max(H2_DEFAULT_MAX_FRAME_SIZE);
+            let take = data.len().min(avail as usize).min(max_frame);
+            self.conn_send_window -= take as i64;
+            if let Some(sw) = self.stream_send_windows.get_mut(&sid) {
+                *sw -= take as i64;
+            }
             let flags = u8::from(take == data.len() && end_stream);
-            self.stream.write_all(&build_h2_frame(0, flags, sid, &data[..take])).await.map_err(|e| e.to_string())?;
+            self.stream
+                .write_all(&build_h2_frame(0, flags, sid, &data[..take]))
+                .await
+                .map_err(|e| e.to_string())?;
             data = &data[take..];
         }
         self.stream.flush().await.map_err(|e| e.to_string())
@@ -191,10 +306,6 @@ impl H2GrpcConn {
                 0 => {
                     let slice = strip_h2_padding(flags, &payload)?;
                     if !slice.is_empty() {
-                        let inc = (slice.len() as u32).to_be_bytes();
-                        let _ = self.stream.write_all(&build_h2_frame(8, 0, 0, &inc)).await;
-                        let _ = self.stream.write_all(&build_h2_frame(8, 0, sid, &inc)).await;
-                        let _ = self.stream.flush().await;
                         data_buf.extend_from_slice(slice);
                     }
                     if (flags & 0x01) != 0 {
@@ -242,10 +353,6 @@ impl H2GrpcConn {
                 0 => {
                     let slice = strip_h2_padding(flags, &payload)?;
                     if !slice.is_empty() {
-                        let inc = (slice.len() as u32).to_be_bytes();
-                        let _ = self.stream.write_all(&build_h2_frame(8, 0, 0, &inc)).await;
-                        let _ = self.stream.write_all(&build_h2_frame(8, 0, sid, &inc)).await;
-                        let _ = self.stream.flush().await;
                         data_buf.extend_from_slice(slice);
                         messages.extend(drain_grpc_frames(&mut data_buf)?);
                     }
@@ -258,6 +365,7 @@ impl H2GrpcConn {
                 _ => {}
             }
         }
+        self.stream_send_windows.remove(&sid);
         messages.extend(drain_grpc_frames(&mut data_buf)?);
         let (st, msg) = if trailers.iter().any(|(k, _)| k == "grpc-status") { extract_grpc_status(&trailers) } else { extract_grpc_status(&headers) };
         Ok(GrpcWireResponse { messages, headers, trailers, grpc_status: st, grpc_message: msg })
@@ -272,7 +380,7 @@ impl H2GrpcConn {
         let (mut out, mut cur_flags) = (slice.to_vec(), flags);
         while (cur_flags & 0x04) == 0 {
             let Some((ft, fl, fsid, pl)) = self.read_raw_frame().await? else { return Err("Unexpected EOF during HTTP/2 CONTINUATION".into()) };
-            if ft != 9 || fsid != sid { return Err("Expected HTTP/2 CONTINUATION frame".into()); }
+            if ft != 9 || fsid != sid { return Err("Expected HTTP/2 CONTINUATION frame".into()) };
             out.extend_from_slice(&pl);
             cur_flags = fl;
         }
@@ -280,6 +388,13 @@ impl H2GrpcConn {
     }
 
     async fn read_raw_frame(&mut self) -> Result<Option<(u8, u8, u32, Vec<u8>)>, String> {
+        if let Some(buffered) = self.pending_frames.pop_front() {
+            return Ok(Some(buffered));
+        }
+        self.read_network_frame().await
+    }
+
+    async fn read_network_frame(&mut self) -> Result<Option<(u8, u8, u32, Vec<u8>)>, String> {
         let mut hdr = [0u8; 9];
         if self.stream.read_exact(&mut hdr).await.is_err() {
             return Ok(None);
@@ -290,12 +405,73 @@ impl H2GrpcConn {
         if len > 0 {
             self.stream.read_exact(&mut payload).await.map_err(|e| e.to_string())?;
         }
-        if ftype == 4 && (flags & 0x01) == 0 {
-            let _ = self.stream.write_all(&build_h2_frame(4, 0x01, 0, &[])).await;
-            let _ = self.stream.flush().await;
-        } else if ftype == 6 && (flags & 0x01) == 0 && payload.len() == 8 {
-            let _ = self.stream.write_all(&build_h2_frame(6, 0x01, 0, &payload)).await;
-            let _ = self.stream.flush().await;
+        match ftype {
+            0 => {
+                // Replenish local connection & stream receive flow-control windows immediately upon arrival
+                if !payload.is_empty() {
+                    let inc = (payload.len() as u32).to_be_bytes();
+                    let _ = self.stream.write_all(&build_h2_frame(8, 0, 0, &inc)).await;
+                    if sid != 0 {
+                        let _ = self.stream.write_all(&build_h2_frame(8, 0, sid, &inc)).await;
+                    }
+                    let _ = self.stream.flush().await;
+                }
+            }
+            4 if (flags & 0x01) == 0 => {
+                // Parse peer SETTINGS parameters (RFC 7540 §6.5.2 & §6.9.2)
+                for entry in payload.chunks_exact(6) {
+                    let id = u16::from_be_bytes([entry[0], entry[1]]);
+                    let val = u32::from_be_bytes([entry[2], entry[3], entry[4], entry[5]]);
+                    match id {
+                        0x04 => {
+                            // SETTINGS_INITIAL_WINDOW_SIZE
+                            if val > 0x7fff_ffff {
+                                return Err("Peer sent invalid HTTP/2 SETTINGS_INITIAL_WINDOW_SIZE (> 2^31-1)".into());
+                            }
+                            let new_init = i64::from(val);
+                            let delta = new_init - self.peer_initial_window_size;
+                            self.peer_initial_window_size = new_init;
+                            for win in self.stream_send_windows.values_mut() {
+                                *win += delta;
+                            }
+                        }
+                        0x05 => {
+                            // SETTINGS_MAX_FRAME_SIZE
+                            let fsz = val as usize;
+                            if (16_384..=16_777_215).contains(&fsz) {
+                                self.peer_max_frame_size = fsz;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let _ = self.stream.write_all(&build_h2_frame(4, 0x01, 0, &[])).await;
+                let _ = self.stream.flush().await;
+            }
+            6 if (flags & 0x01) == 0 && payload.len() == 8 => {
+                let _ = self.stream.write_all(&build_h2_frame(6, 0x01, 0, &payload)).await;
+                let _ = self.stream.flush().await;
+            }
+            8 if payload.len() == 4 => {
+                let inc = i64::from(u32::from_be_bytes([
+                    payload[0] & 0x7f,
+                    payload[1],
+                    payload[2],
+                    payload[3],
+                ]));
+                if inc == 0 {
+                    return Err("Peer sent invalid 0-increment HTTP/2 WINDOW_UPDATE".into());
+                }
+                if sid == 0 {
+                    self.conn_send_window += inc;
+                } else {
+                    *self
+                        .stream_send_windows
+                        .entry(sid)
+                        .or_insert(self.peer_initial_window_size) += inc;
+                }
+            }
+            _ => {}
         }
         Ok(Some((ftype, flags, sid, payload)))
     }
@@ -333,4 +509,87 @@ fn extract_grpc_status(hdrs: &[(String, String)]) -> (i32, String) {
         }
     }
     (code, msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn large_payload_respects_h2_flow_control_and_waits_for_window_update() {
+        let (client_io, mut server_io) = tokio::io::duplex(256 * 1024);
+        let mut conn = H2GrpcConn::from_raw_stream(
+            Box::new(client_io),
+            "127.0.0.1:50051".to_string(),
+            false,
+        );
+
+        let payload_len = 150 * 1024; // 150 KiB (> 65,535 default window)
+        let large_req: Vec<u8> = (0..payload_len).map(|i| (i % 251) as u8).collect();
+        let expected_wire = encode_grpc_frame(&large_req);
+
+        let server_task = tokio::spawn(async move {
+            let mut recv_data = Vec::new();
+            let mut window_left = H2_DEFAULT_INITIAL_WINDOW_SIZE;
+            loop {
+                let mut hdr = [0u8; 9];
+                server_io.read_exact(&mut hdr).await.expect("read frame hdr");
+                let len = ((u32::from(hdr[0]) << 16)
+                    | (u32::from(hdr[1]) << 8)
+                    | u32::from(hdr[2])) as usize;
+                let ftype = hdr[3];
+                let flags = hdr[4];
+                let sid =
+                    u32::from_be_bytes([hdr[5] & 0x7f, hdr[6], hdr[7], hdr[8]]);
+                let mut body = vec![0u8; len];
+                if len > 0 {
+                    server_io.read_exact(&mut body).await.expect("read frame body");
+                }
+                if ftype == 0 {
+                    window_left -= len as i64;
+                    assert!(
+                        window_left >= 0,
+                        "Client violated HTTP/2 flow control window! window_left={window_left}"
+                    );
+                    recv_data.extend_from_slice(&body);
+                    // Replenish connection + stream window when low
+                    if window_left == 0 && (flags & 0x01) == 0 {
+                        let inc = 65_535u32.to_be_bytes();
+                        server_io
+                            .write_all(&build_h2_frame(8, 0, 0, &inc))
+                            .await
+                            .unwrap();
+                        server_io
+                            .write_all(&build_h2_frame(8, 0, sid, &inc))
+                            .await
+                            .unwrap();
+                        server_io.flush().await.unwrap();
+                        window_left += 65_535;
+                    }
+                    if (flags & 0x01) != 0 {
+                        // Send OK response headers + trailers
+                        let mut resp_h = Vec::new();
+                        hpack_encode_literal(&mut resp_h, ":status", "200");
+                        hpack_encode_literal(&mut resp_h, "content-type", "application/grpc");
+                        hpack_encode_literal(&mut resp_h, "grpc-status", "0");
+                        server_io
+                            .write_all(&build_h2_frame(1, 0x05, sid, &resp_h))
+                            .await
+                            .unwrap();
+                        server_io.flush().await.unwrap();
+                        break;
+                    }
+                }
+            }
+            recv_data
+        });
+
+        let resp = conn
+            .call_unary_or_server_stream("/demo.Large/Upload", &[], &large_req)
+            .await
+            .expect("call_unary_or_server_stream succeeds");
+        assert_eq!(resp.grpc_status, 0);
+        let received = server_task.await.expect("server join");
+        assert_eq!(received, expected_wire);
+    }
 }

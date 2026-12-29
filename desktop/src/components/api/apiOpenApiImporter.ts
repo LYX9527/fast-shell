@@ -5,7 +5,7 @@ import type {
   ApiFieldRow,
   ApiRequestModel,
 } from "../../types";
-import { createEmptyApiRequest } from "./apiModels";
+import { createEmptyApiRequest, isSensitiveHeaderName } from "./apiModels";
 
 /* ============================================================================
    1. OPENAPI v3 & SWAGGER v2 IMPORTER (Tags -> Nested Folders, Schema Examples)
@@ -401,8 +401,11 @@ export function serializeNestedPostmanCollection(
       request: {
         method: r.method,
         header: r.headers
-          .filter((h) => h.enabled)
-          .map((h) => ({ key: h.key, value: "<REDACTED>" })),
+          .filter((h) => h.enabled && h.key.trim().length > 0)
+          .map((h) => ({
+            key: h.key,
+            value: isSensitiveHeaderName(h.key) ? "<REDACTED>" : h.value,
+          })),
         url: { raw: r.url },
         body:
           r.bodyKind === "form"

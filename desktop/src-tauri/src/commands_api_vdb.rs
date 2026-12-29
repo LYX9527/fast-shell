@@ -352,20 +352,26 @@ pub(crate) fn api_sse_connect(
     stream_id: String,
     url: String,
     headers: Vec<(String, String)>,
+    method: Option<String>,
+    body: Option<String>,
     insecure_skip_verify: Option<bool>,
     ca_pem: Option<String>,
     ssh_tunnel_profile_id: Option<String>,
     k8s_tunnel_profile_id: Option<String>,
+    k8s_tunnel_spec: Option<String>,
 ) -> Result<(), String> {
     start_api_sse_stream(
         app,
         stream_id,
         url,
         headers,
+        method,
+        body,
         insecure_skip_verify.unwrap_or(false),
         ca_pem,
         ssh_tunnel_profile_id,
         k8s_tunnel_profile_id,
+        k8s_tunnel_spec,
         Some(Arc::clone(&state.terminal)),
         Some(Arc::clone(&state.k8s)),
         Some(Arc::clone(&state.store)),
@@ -439,7 +445,15 @@ pub(crate) async fn api_e2e_assert_sql(
     sql: String,
 ) -> Result<String, String> {
     let profile = find_profile(&state, &profile_id)?;
-    run_e2e_assert_sql(&state.db, &profile, &state.terminal, sql).await
+    run_e2e_assert_sql(
+        &state.db,
+        &profile,
+        &state.terminal,
+        &state.k8s,
+        &state.store,
+        sql,
+    )
+    .await
 }
 
 #[tauri::command]

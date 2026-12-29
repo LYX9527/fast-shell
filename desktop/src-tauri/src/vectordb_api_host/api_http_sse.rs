@@ -555,10 +555,13 @@ pub fn start_api_sse_stream(
     stream_id: String,
     url: String,
     headers: Vec<(String, String)>,
+    method: Option<String>,
+    body: Option<String>,
     insecure_skip_verify: bool,
     ca_pem: Option<String>,
     ssh_tunnel_profile_id: Option<String>,
     k8s_tunnel_profile_id: Option<String>,
+    k8s_tunnel_spec: Option<String>,
     term_mgr: Option<Arc<TerminalManager>>,
     k8s: Option<Arc<crate::k8s_host::K8sHost>>,
     store: Option<Arc<crate::vault::WorkbenchStore>>,
@@ -566,6 +569,7 @@ pub fn start_api_sse_stream(
     stop_api_sse_stream(&stream_id);
     let sid = stream_id.clone();
     let task = tokio::spawn(async move {
+        const SSE_MAX_EVENT_CHARS: usize = 2 * 1024 * 1024;
         let now_ms = || {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -608,8 +612,21 @@ pub fn start_api_sse_stream(
         let mut _tunnel: Option<EphemeralTunnel> = None;
         let mut explicit_host: Option<String> = None;
 
-        if let (Some(kpid), Some(kh), Some(st), Some(tm)) = (
-            k8s_tunnel_profile_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        let eff_k8s_raw = k8s_tunnel_spec
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                k8s_tunnel_profile_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+
+        if let (Some(kraw), Some(kh), Some(st), Some(tm)) = (
+            eff_k8s_raw.as_deref(),
             k8s.as_ref(),
             store.as_ref(),
             term_mgr.as_ref(),
@@ -620,10 +637,10 @@ pub fn start_api_sse_stream(
             };
             let orig_host = parsed.host_str().unwrap_or("localhost").to_string();
             let orig_port = parsed.port_or_known_default().unwrap_or(80);
-            let spec_str = if kpid.starts_with("k8s://") || kpid.starts_with('{') {
-                kpid.to_string()
+            let spec_str = if kraw.starts_with("k8s://") || kraw.starts_with('{') {
+                kraw.to_string()
             } else {
-                format!("k8s://{kpid}/default/service/{orig_host}:{orig_port}")
+                format!("k8s://{kraw}/default/service/{orig_host}:{orig_port}")
             };
             match crate::k8s_ws::parse_k8s_tunnel_spec_str(&spec_str, orig_port) {
                 Ok(spec) => match kh.resolve_k8s_tunnel_spec(st, tm, &spec).await {
@@ -686,17 +703,48 @@ pub fn start_api_sse_stream(
                 return;
             }
         };
-        let mut req = client
-            .get(&target_url)
-            .header("Accept", "text/event-stream")
-            .header("Cache-Control", "no-cache");
+
+        let method_upper = method
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("GET")
+            .to_ascii_uppercase();
+        let http_method = match reqwest::Method::from_bytes(method_upper.as_bytes()) {
+            Ok(m) => m,
+            Err(_) => {
+                emit_err(format!("Invalid HTTP method for SSE: {method_upper}"));
+                return;
+            }
+        };
+
+        let has_accept = headers
+            .iter()
+            .any(|(k, _)| k.trim().eq_ignore_ascii_case("accept"));
+        let has_cache_ctl = headers
+            .iter()
+            .any(|(k, _)| k.trim().eq_ignore_ascii_case("cache-control"));
+
+        let mut req = client.request(http_method.clone(), &target_url);
+        if !has_accept {
+            req = req.header("Accept", "text/event-stream");
+        }
+        if !has_cache_ctl {
+            req = req.header("Cache-Control", "no-cache");
+        }
+
         let mut has_host = false;
+        let mut has_content_type = false;
         for (k, v) in headers {
-            if !k.trim().is_empty() {
-                if k.trim().eq_ignore_ascii_case("host") {
+            let kt = k.trim();
+            if !kt.is_empty() {
+                if kt.eq_ignore_ascii_case("host") {
                     has_host = true;
                 }
-                req = req.header(k.trim(), v);
+                if kt.eq_ignore_ascii_case("content-type") {
+                    has_content_type = true;
+                }
+                req = req.header(kt, v);
             }
         }
         if !has_host {
@@ -704,9 +752,29 @@ pub fn start_api_sse_stream(
                 req = req.header("Host", h);
             }
         }
+        if let Some(body_payload) = body.filter(|s| !s.is_empty()) {
+            if !matches!(http_method, reqwest::Method::GET | reqwest::Method::HEAD) {
+                if !has_content_type {
+                    req = req.header("Content-Type", "application/json");
+                }
+                req = req.body(body_payload);
+            }
+        }
+
         let resp = match req.send().await {
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
+                let st = r.status();
+                let err_detail = r
+                    .text()
+                    .await
+                    .ok()
+                    .map(|s| truncate_str(s.trim(), 2048))
+                    .filter(|s| !s.is_empty());
+                let msg = match err_detail {
+                    Some(detail) => format!("HTTP {st}: {detail}"),
+                    None => format!("HTTP {st}"),
+                };
                 let _ = app.emit(
                     "api_stream://event",
                     ApiStreamEventPayload {
@@ -714,7 +782,7 @@ pub fn start_api_sse_stream(
                         kind: "error".into(),
                         event_name: None,
                         event_id: None,
-                        data: format!("HTTP {}", r.status()),
+                        data: msg,
                         timestamp_ms: now_ms(),
                     },
                 );
@@ -753,35 +821,65 @@ pub fn start_api_sse_stream(
         let mut cur_id: Option<String> = None;
         let mut cur_data: Vec<String> = Vec::new();
 
+        let process_line = |line: &str,
+                            cur_event: &mut Option<String>,
+                            cur_id: &mut Option<String>,
+                            cur_data: &mut Vec<String>| {
+            if line.is_empty() {
+                if !cur_data.is_empty() {
+                    let joined = truncate_str(&cur_data.join("\n"), SSE_MAX_EVENT_CHARS);
+                    let _ = app.emit(
+                        "api_stream://event",
+                        ApiStreamEventPayload {
+                            stream_id: sid.clone(),
+                            kind: "event".into(),
+                            event_name: cur_event.take(),
+                            event_id: cur_id.clone(),
+                            data: joined,
+                            timestamp_ms: now_ms(),
+                        },
+                    );
+                    cur_data.clear();
+                }
+            } else if let Some(rest) = line.strip_prefix("event:") {
+                *cur_event = Some(rest.trim().to_string());
+            } else if let Some(rest) = line.strip_prefix("id:") {
+                *cur_id = Some(rest.trim().to_string());
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                cur_data.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+            } else if cur_data.is_empty()
+                && line.trim_start().starts_with('{')
+                && line.trim_end().ends_with('}')
+            {
+                // Support NDJSON streaming endpoints (e.g. Ollama `/api/chat` & `/api/generate`) seamlessly
+                let _ = app.emit(
+                    "api_stream://event",
+                    ApiStreamEventPayload {
+                        stream_id: sid.clone(),
+                        kind: "event".into(),
+                        event_name: Some("ndjson".into()),
+                        event_id: None,
+                        data: truncate_str(line.trim(), SSE_MAX_EVENT_CHARS),
+                        timestamp_ms: now_ms(),
+                    },
+                );
+            }
+        };
+
         while let Ok(Some(chunk)) = resp.chunk().await {
             pending.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(nl) = pending.find('\n') {
                 let line = pending[..nl].trim_end_matches('\r').to_string();
                 pending.drain(..=nl);
-                if line.is_empty() {
-                    if !cur_data.is_empty() {
-                        let joined = truncate_str(&cur_data.join("\n"), 4096);
-                        let _ = app.emit(
-                            "api_stream://event",
-                            ApiStreamEventPayload {
-                                stream_id: sid.clone(),
-                                kind: "event".into(),
-                                event_name: cur_event.take(),
-                                event_id: cur_id.clone(),
-                                data: joined,
-                                timestamp_ms: now_ms(),
-                            },
-                        );
-                        cur_data.clear();
-                    }
-                } else if let Some(rest) = line.strip_prefix("event:") {
-                    cur_event = Some(rest.trim().to_string());
-                } else if let Some(rest) = line.strip_prefix("id:") {
-                    cur_id = Some(rest.trim().to_string());
-                } else if let Some(rest) = line.strip_prefix("data:") {
-                    cur_data.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
-                }
+                process_line(&line, &mut cur_event, &mut cur_id, &mut cur_data);
             }
+        }
+        let trailing = pending.trim_end_matches(['\r', '\n']).to_string();
+        if !trailing.is_empty() {
+            process_line(&trailing, &mut cur_event, &mut cur_id, &mut cur_data);
+        }
+        if !cur_data.is_empty() {
+            process_line("", &mut cur_event, &mut cur_id, &mut cur_data);
         }
         let _ = app.emit(
             "api_stream://event",

@@ -1,4 +1,4 @@
-use fastshell_filesql::{types::error_response_json, FederatedDuckSession};
+use fastshell_filesql_client::DuckdbPluginClient;
 use std::ffi::CString;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -15,8 +15,17 @@ pub struct FsFileSqlSession {
     _opaque: [u8; 0],
 }
 
+/// C-FFI handle for one logical DuckDB federated session hosted in the out-of-process
+/// `duckdb.fsplugin` daemon (`fastshell-plugin-duckdb --daemon`). Opening is lazy: no process is
+/// spawned until the first RPC, so a missing plugin surfaces as a structured
+/// `{"ok":false,"code":"DUCKDB_PLUGIN_NOT_INSTALLED",...}` envelope from `fs_filesql_session_call`.
 struct FileSqlFfiHandle {
-    inner: Mutex<FederatedDuckSession>,
+    session_key: String,
+    lock: Mutex<()>,
+}
+
+fn error_response_json(msg: impl Into<String>) -> String {
+    serde_json::json!({ "ok": false, "error": msg.into() }).to_string()
 }
 
 fn write_cstring_out(text: String, out_json: *mut *mut c_char, out_len: *mut usize) -> i32 {
@@ -50,18 +59,16 @@ pub unsafe extern "C" fn fs_filesql_session_open(out: *mut *mut FsFileSqlSession
     unsafe {
         out.write(ptr::null_mut());
     }
-    catch_unwind(AssertUnwindSafe(|| match FederatedDuckSession::new() {
-        Ok(session) => {
-            let boxed = Box::new(FileSqlFfiHandle {
-                inner: Mutex::new(session),
-            });
-            // SAFETY: transferring ownership of newly allocated handle to caller.
-            unsafe {
-                out.write(Box::into_raw(boxed).cast::<FsFileSqlSession>());
-            }
-            FS_OK_CODE
+    catch_unwind(AssertUnwindSafe(|| {
+        let boxed = Box::new(FileSqlFfiHandle {
+            session_key: DuckdbPluginClient::new_session_id("ffi"),
+            lock: Mutex::new(()),
+        });
+        // SAFETY: transferring ownership of newly allocated handle to caller.
+        unsafe {
+            out.write(Box::into_raw(boxed).cast::<FsFileSqlSession>());
         }
-        Err(_) => FS_INTERNAL_CODE,
+        FS_OK_CODE
     }))
     .unwrap_or(FS_INTERNAL_CODE)
 }
@@ -73,9 +80,9 @@ pub unsafe extern "C" fn fs_filesql_session_close(session: *mut FsFileSqlSession
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: caller transfers exclusive ownership of a handle created by `fs_filesql_session_open`.
-        unsafe {
-            drop(Box::from_raw(session.cast::<FileSqlFfiHandle>()));
-        }
+        let handle = unsafe { Box::from_raw(session.cast::<FileSqlFfiHandle>()) };
+        DuckdbPluginClient::global().close_session(&handle.session_key);
+        drop(handle);
     }));
 }
 
@@ -118,9 +125,10 @@ pub unsafe extern "C" fn fs_filesql_session_call(
                 out_len,
             );
         };
-        let response = match handle.inner.lock() {
-            Ok(mut guard) => guard.handle_rpc_json(req_str),
-            Err(_) => error_response_json("DuckDB session mutex poisoned"),
+        let _guard = handle.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let response = match DuckdbPluginClient::global().session_call_raw(&handle.session_key, req_str) {
+            Ok(envelope) => envelope,
+            Err(e) => e.to_envelope_json(),
         };
         write_cstring_out(response, out_json, out_len)
     }))

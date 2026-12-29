@@ -1,6 +1,8 @@
 [workspace]
-members = ["crates/engine", "crates/ffi", "crates/filesql", "crates/mcp"]
-exclude = ["crates/rdp"]
+members = ["crates/engine", "crates/ffi", "crates/filesql-client", "crates/mcp"]
+# `crates/filesql` = heavy bundled DuckDB C++ engine, shipped as the on-demand `duckdb.fsplugin`
+# daemon (`fastshell-plugin-duckdb`) with its own lockfile; never linked into core / fs / desktop.
+exclude = ["crates/rdp", "crates/filesql"]
 resolver = "2"
 
 [workspace.package]
@@ -11,11 +13,12 @@ version = "0.1.0"
 [workspace.dependencies]
 libc = "=0.2.191"
 fastshell-engine = { path = "crates/engine" }
-fastshell-filesql = { path = "crates/filesql" }
+fastshell-filesql-client = { path = "crates/filesql-client" }
 fastshell-mcp = { path = "crates/mcp" }
 
-[profile.dev.package.libduckdb-sys]
-debug = false
-
-[profile.test.package.libduckdb-sys]
-debug = false
+# Release: whole-crate LTO + single codegen unit for smaller `libfastshell_core.a` / `Helpers/fs`.
+# NOTE: no `strip` here — the staticlib must keep its archive symbol index for Xcode `ld`;
+# `scripts/build-rust-macos.sh` runs `strip -x` on the `fs` executable before codesigning.
+[profile.release]
+lto = "thin"
+codegen-units = 1

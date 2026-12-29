@@ -156,6 +156,14 @@ async fn cmd_status(rest: &[String]) -> Result<(), String> {
             }
         );
     }
+    let duck = fastshell_filesql_client::plugin_status();
+    match duck.path.as_deref() {
+        Some(path) if duck.installed => println!("  DuckDB Plugin : INSTALLED (duckdb.fsplugin, protocol {}, {path})", duck.protocol),
+        _ => println!(
+            "  DuckDB Plugin : {} (install/import duckdb.fsplugin in the Plugin Center for `fs filesql`)",
+            duck.code.as_deref().unwrap_or("DUCKDB_PLUGIN_NOT_INSTALLED")
+        ),
+    }
     Ok(())
 }
 

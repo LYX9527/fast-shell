@@ -1,15 +1,45 @@
 [package]
 name = "fastshell-filesql"
-edition.workspace = true
-rust-version.workspace = true
-version.workspace = true
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
 publish = false
+
+# `duckdb.fsplugin`: the heavy bundled DuckDB C++ engine lives in its own workspace/lockfile and is
+# shipped as the on-demand `fastshell-plugin-duckdb` daemon, never statically linked into
+# `libfastshell_core.a`, `Helpers/fs`, or `fastshell-desktop`.
+[workspace]
+
+[lib]
+name = "fastshell_filesql"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fastshell-plugin-duckdb"
+path = "src/bin/fastshell-plugin-duckdb.rs"
 
 [dependencies]
 duckdb = { version = "1.20001.0", default-features = false, features = ["bundled", "parquet", "json"] }
 calamine = { version = "0.41.0", features = ["dates"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 
 [dev-dependencies]
 rust_xlsxwriter = "0.107.0"
+fastshell-filesql-client = { path = "../filesql-client" }
+
+[profile.dev.package.libduckdb-sys]
+debug = false
+
+[profile.test.package.libduckdb-sys]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = "s"
+
+# Keep DuckDB's vectorized C++ kernels at full speed; size comes from strip + LTO.
+[profile.release.package.libduckdb-sys]
+opt-level = 3

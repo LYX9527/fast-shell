@@ -100,6 +100,86 @@ EOF
     rm -rf "$stage"
 }
 
+resolve_rust_target() {
+    case "$1" in
+        arm64) printf 'aarch64-apple-darwin' ;;
+        x86_64|amd64) printf 'x86_64-apple-darwin' ;;
+        *)
+            printf 'error: unsupported macOS plugin arch: %s\n' "$1" >&2
+            exit 1
+            ;;
+    esac
+}
+
+# duckdb.fsplugin: out-of-process DuckDB federated SQL engine (Rust + bundled DuckDB C++), built from
+# core/crates/filesql (own workspace/lockfile) with thin LTO + stripped symbols, then `strip -x` + ad-hoc codesign.
+build_duckdb_plugin_bundle() {
+    local version="$1"
+    local out_root="$2"
+    local mac_arch="${3:-arm64}"
+    # Prefer the rustup toolchain (rust-version 1.100) over an older Homebrew cargo on PATH.
+    export PATH="$HOME/.cargo/bin:$PATH"
+    if ! command -v cargo >/dev/null 2>&1; then
+        printf '%s\n' 'error: Cargo not found. Install Rust with rustup to build the DuckDB plugin (duckdb.fsplugin).' >&2
+        exit 1
+    fi
+    local id="duckdb"
+    local bin_name="fastshell-plugin-duckdb"
+    local proto=1
+    local rust_target
+    rust_target="$(resolve_rust_target "$mac_arch")"
+
+    local target_dir="${FASTSHELL_DUCKDB_PLUGIN_TARGET_DIR:-$root/build/rust-duckdb-plugin}"
+    local sdk_root
+    sdk_root="$(xcrun --sdk macosx --show-sdk-path)"
+    (
+        cd "$root"
+        export SDKROOT="$sdk_root"
+        export MACOSX_DEPLOYMENT_TARGET="${FASTSHELL_PLUGIN_MACOSX_DEPLOYMENT_TARGET:-14.0}"
+        export CARGO_TARGET_DIR="$target_dir"
+        cargo build --release --locked \
+            --manifest-path "$root/core/crates/filesql/Cargo.toml" \
+            --bin "$bin_name" --target "$rust_target"
+    )
+    local built="$target_dir/$rust_target/release/$bin_name"
+    if [[ ! -f "$built" ]]; then
+        printf 'error: DuckDB plugin binary was not produced at %s\n' "$built" >&2
+        exit 1
+    fi
+
+    local stage="$cache_dir/stage-$id-$mac_arch.$$"
+    rm -rf "$stage"
+    mkdir -p "$stage/$id.fsplugin/bin"
+    local bin_path="$stage/$id.fsplugin/bin/$bin_name"
+    install -m 0755 "$built" "$bin_path"
+    /usr/bin/strip -x "$bin_path"
+    codesign --force --sign - "$bin_path"
+
+    local size
+    size="$(stat -f '%z' "$bin_path")"
+    local sha
+    sha="$(shasum -a 256 "$bin_path" | awk '{print $1}')"
+
+    printf '{\n  "version": 1,\n  "id": "%s",\n  "pluginVersion": "%s",\n  "protocol": %s,\n  "executable": "bin/%s",\n  "size": %s,\n  "sha256": "%s"\n}\n' \
+        "$id" "$version" "$proto" "$bin_name" "$size" "$sha" > "$stage/$id.fsplugin/manifest.json"
+    chmod 0644 "$stage/$id.fsplugin/manifest.json"
+
+    mkdir -p "$out_root"
+    rm -rf "$out_root/$id.fsplugin"
+    mv "$stage/$id.fsplugin" "$out_root/$id.fsplugin"
+    rm -rf "$stage"
+}
+
+build_all_plugin_bundles() {
+    local version="$1"
+    local out_root="$2"
+    local mac_arch="$3"
+    build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$version" "$out_root" "$mac_arch"
+    build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$version" "$out_root" "$mac_arch"
+    build_plugin_bundle "mongo" "./cmd/fastshell-plugin-mongo" "fastshell-plugin-mongo" 1 "$version" "$out_root" "$mac_arch"
+    build_duckdb_plugin_bundle "$version" "$out_root" "$mac_arch"
+}
+
 app_version="${FASTSHELL_PLUGIN_VERSION:-$(read_app_version)}"
 raw_xcode_arch="${FASTSHELL_TARGET_ARCH:-${ARCHS:-$(uname -m)}}"
 xcode_arch="${raw_xcode_arch%% *}"
@@ -109,13 +189,12 @@ case "$mode" in
         dest="${2:-${TARGET_BUILD_DIR:-$cache_dir}/${UNLOCALIZED_RESOURCES_FOLDER_PATH:-Resources}/Plugins}"
         stamp="${3:-${DERIVED_FILE_DIR:-$cache_dir}/fastshell-plugins.stamp}"
         config="${CONFIGURATION:-Debug}"
-        # In Debug builds (or when FASTSHELL_EMBED_PLUGINS=1), bundle native plugins into Contents/Resources/Plugins
-        # for offline local development. Release app bundles stay ultra-light and download plugins on demand.
+        # In Debug builds (or when FASTSHELL_EMBED_PLUGINS=1), bundle all 4 native plugins (sql / kafka / mongo /
+        # duckdb) into Contents/Resources/Plugins for offline local development. Release app bundles stay
+        # ultra-light (~25 MB DMG) and install plugins on demand (online download or offline .tar.gz import).
         if [[ "$config" == "Debug" || "${FASTSHELL_EMBED_PLUGINS:-0}" == "1" ]]; then
             mkdir -p "$dest"
-            build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$app_version" "$dest" "$xcode_arch"
-            build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$app_version" "$dest" "$xcode_arch"
-            build_plugin_bundle "mongo" "./cmd/fastshell-plugin-mongo" "fastshell-plugin-mongo" 1 "$app_version" "$dest" "$xcode_arch"
+            build_all_plugin_bundles "$app_version" "$dest" "$xcode_arch"
         else
             rm -rf "$dest"
         fi
@@ -129,9 +208,7 @@ case "$mode" in
     --build-dir)
         dest="${2:?Usage: build-plugins-macos.sh --build-dir <output-dir> [arch]}"
         target_arch="${3:-$xcode_arch}"
-        build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$app_version" "$dest" "$target_arch"
-        build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$app_version" "$dest" "$target_arch"
-        build_plugin_bundle "mongo" "./cmd/fastshell-plugin-mongo" "fastshell-plugin-mongo" 1 "$app_version" "$dest" "$target_arch"
+        build_all_plugin_bundles "$app_version" "$dest" "$target_arch"
         ;;
 
     --package-release)
@@ -148,10 +225,8 @@ case "$mode" in
             bundle_dir="$cache_dir/release-$rel_version-$a"
             rm -rf "$bundle_dir"
             mkdir -p "$bundle_dir"
-            build_plugin_bundle "sql" "./cmd/fastshell-plugin-sql" "fastshell-plugin-sql" 4 "$rel_version" "$bundle_dir" "$a"
-            build_plugin_bundle "kafka" "./cmd/fastshell-plugin-kafka" "fastshell-plugin-kafka" 1 "$rel_version" "$bundle_dir" "$a"
-            build_plugin_bundle "mongo" "./cmd/fastshell-plugin-mongo" "fastshell-plugin-mongo" 1 "$rel_version" "$bundle_dir" "$a"
-            for id in sql kafka mongo; do
+            build_all_plugin_bundles "$rel_version" "$bundle_dir" "$a"
+            for id in sql kafka mongo duckdb; do
                 archive="$dist_dir/FastShell-Plugin-$id-$rel_version-macos-$a.tar.gz"
                 COPYFILE_DISABLE=1 tar -czf "$archive" -C "$bundle_dir" "$id.fsplugin"
                 printf 'Packaged %s\n' "$archive"

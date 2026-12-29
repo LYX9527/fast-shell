@@ -700,6 +700,10 @@ pub(crate) async fn plugin_download_install(id: String) -> Result<PluginStatusIt
 
 #[tauri::command]
 pub(crate) fn plugin_remove(id: String) -> Result<Vec<PluginStatusItem>, String> {
+    if id.trim() == "duckdb" {
+        // Stop running `fastshell-plugin-duckdb` daemons first (Windows locks running .exe files).
+        fastshell_filesql_client::DuckdbPluginClient::global().shutdown_all();
+    }
     remove_installed_plugin(&id)?;
     Ok(list_plugin_statuses())
 }

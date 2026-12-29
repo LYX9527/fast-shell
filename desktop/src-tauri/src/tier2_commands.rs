@@ -4,7 +4,6 @@
 
 use crate::file_sql_host::{
     execute_federated_op, execute_filesql_query, export_sftp_for_filesql, DesktopFederatedOp,
-    FileSqlQueryResult,
 };
 use crate::migration_preview::{commit_migration_preview as commit_mig, detect_and_preview_migration as preview_mig};
 use crate::terminal_ssh::RemoteTextSnapshot;
@@ -396,7 +395,7 @@ pub async fn db_diff_schemas(
 }
 
 #[tauri::command]
-pub async fn filesql_query(file_paths: Vec<String>, sql: String, limit: Option<usize>) -> Result<FileSqlQueryResult, String> {
+pub async fn filesql_query(file_paths: Vec<String>, sql: String, limit: Option<usize>) -> Result<serde_json::Value, String> {
     tokio::task::spawn_blocking(move || execute_filesql_query(file_paths, sql, limit))
         .await
         .map_err(|e| format!("FileSQL worker error: {e}"))?

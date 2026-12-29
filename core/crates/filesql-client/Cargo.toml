@@ -1,0 +1,15 @@
+[package]
+name = "fastshell-filesql-client"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish = false
+
+# Pure-Rust (zero C/C++ deps) client for the on-demand `duckdb.fsplugin` daemon.
+# Shared by `fastshell-core` (macOS Swift C-FFI), `fastshell-mcp` (`Helpers/fs` CLI + `fs mcp serve`)
+# and `fastshell-desktop` (Windows/Tauri).
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "=0.11.3"

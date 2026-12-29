@@ -9,6 +9,7 @@
 //! - Cross-source federation (`JOIN` across Local/SFTP files + S3/OSS objects + API JSON responses + SQL/ClickHouse/Mongo results)
 
 pub mod arrow_convert;
+pub mod daemon;
 pub mod excel_loader;
 pub mod json_ingest;
 pub mod session;

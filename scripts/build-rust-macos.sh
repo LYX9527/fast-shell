@@ -59,7 +59,12 @@ fi
 if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
   helpers_dir="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
   mkdir -p "$helpers_dir"
-  install -m 0755 "$fs_bin" "$helpers_dir/fs"
+  fs_dest="$helpers_dir/fs"
+  install -m 0755 "$fs_bin" "$fs_dest"
+  if [[ "$profile" == release ]]; then
+    # Drop local symbols from the shipped CLI (the staticlib keeps its archive index for Xcode ld).
+    /usr/bin/strip -x "$fs_dest"
+  fi
   sign_options=()
   if [[ "${ENABLE_HARDENED_RUNTIME:-NO}" == YES ]]; then
     sign_options+=(--options runtime)
@@ -68,5 +73,5 @@ if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
   if [[ "$identity" == '-' ]]; then
     sign_options+=(--timestamp=none)
   fi
-  /usr/bin/codesign --force --sign "$identity" ${sign_options[@]+"${sign_options[@]}"} "$helpers_dir/fs"
+  /usr/bin/codesign --force --sign "$identity" ${sign_options[@]+"${sign_options[@]}"} "$fs_dest"
 fi

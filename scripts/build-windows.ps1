@@ -2,7 +2,9 @@
 <#
 .SYNOPSIS
   Builds the complete FastShell Windows release deliverables:
-  1. Go native plugins (`sql.fsplugin` protocol v4 + `kafka.fsplugin` protocol v1 + `mongo.fsplugin` protocol v1) as `.exe` bundles & `.tar.gz` release assets
+  1. Go native plugins (`sql.fsplugin` protocol v4 + `kafka.fsplugin` protocol v1 + `mongo.fsplugin` protocol v1) as `.exe` bundles & `.tar.gz` release assets,
+     plus the Rust/DuckDB `duckdb.fsplugin` (protocol v1, `fastshell-plugin-duckdb.exe`) on-demand federated SQL plugin
+     (released as a `.tar.gz` asset; only pre-bundled into the installer with `-EmbedDuckdb`)
   2. Bilingual i18n catalog (`desktop/src/i18n/catalog.json`) & Windows `.ico` icons
   3. Audited `russh-0.65.4` rekey security patch (`build/russh-patched/russh-0.65.4`)
   4. IronRDP bridge library (`fastshell_rdp.dll`)
@@ -12,7 +14,8 @@ param(
   [ValidateSet("amd64", "arm64")]
   [string]$Arch = "amd64",
   [string]$Version = "1.0.0",
-  [switch]$SkipInstaller
+  [switch]$SkipInstaller,
+  [switch]$EmbedDuckdb
 )
 
 $ErrorActionPreference = "Stop"
@@ -110,6 +113,31 @@ try {
   Remove-Item Env:\GOARCH -ErrorAction SilentlyContinue
 }
 
+Write-Host "==> [1b/5] Building DuckDB federated SQL plugin (duckdb.fsplugin for $RustTarget)..." -ForegroundColor Cyan
+$DuckTargetDir = Join-Path $Root "build\rust-duckdb-plugin-windows"
+cargo build --release --locked --manifest-path core/crates/filesql/Cargo.toml --bin fastshell-plugin-duckdb --target $RustTarget --target-dir $DuckTargetDir
+if ($LASTEXITCODE -ne 0) { throw "cargo build fastshell-plugin-duckdb.exe ($RustTarget) failed" }
+$DuckBundle = Join-Path $PluginRoot "duckdb.fsplugin"
+$DuckBinDir = Join-Path $DuckBundle "bin"
+if (Test-Path $DuckBundle) { Remove-Item -Recurse -Force $DuckBundle }
+New-Item -ItemType Directory -Force -Path $DuckBinDir | Out-Null
+$DuckExe = Join-Path $DuckBinDir "fastshell-plugin-duckdb.exe"
+Copy-Item -Force (Join-Path $DuckTargetDir "$RustTarget\release\fastshell-plugin-duckdb.exe") $DuckExe
+$DuckSize = (Get-Item $DuckExe).Length
+$DuckSha = (Get-FileHash -Algorithm SHA256 $DuckExe).Hash.ToLowerInvariant()
+$DuckManifest = [ordered]@{
+  version       = 1
+  id            = "duckdb"
+  pluginVersion = $Version
+  protocol      = 1
+  platform      = "windows-$Arch"
+  executable    = "bin/fastshell-plugin-duckdb.exe"
+  engines       = @("duckdb", "parquet", "csv", "json", "excel")
+  size          = $DuckSize
+  sha256        = $DuckSha
+} | ConvertTo-Json -Depth 4
+[System.IO.File]::WriteAllText((Join-Path $DuckBundle "manifest.json"), $DuckManifest)
+
 $SysTar = Join-Path $env:SystemRoot "System32\tar.exe"
 if (-not (Test-Path $SysTar)) { $SysTar = "tar" }
 $SqlArchive = Join-Path $DistDir "FastShell-Plugin-sql-$Version-windows-$Arch.tar.gz"
@@ -121,6 +149,9 @@ if ($LASTEXITCODE -ne 0) { throw "tar sql.fsplugin failed" }
 if ($LASTEXITCODE -ne 0) { throw "tar kafka.fsplugin failed" }
 & $SysTar -czf $MongoArchive -C $PluginRoot "mongo.fsplugin"
 if ($LASTEXITCODE -ne 0) { throw "tar mongo.fsplugin failed" }
+$DuckArchive = Join-Path $DistDir "FastShell-Plugin-duckdb-$Version-windows-$Arch.tar.gz"
+& $SysTar -czf $DuckArchive -C $PluginRoot "duckdb.fsplugin"
+if ($LASTEXITCODE -ne 0) { throw "tar duckdb.fsplugin failed" }
 
 Write-Host "==> [2/5] Exporting bilingual i18n catalog & Windows icons..." -ForegroundColor Cyan
 python scripts/export-web-i18n.py
@@ -146,6 +177,9 @@ if (-not $SkipInstaller) {
   Copy-Item -Recurse -Force (Join-Path $PluginRoot "sql.fsplugin") $TauriPluginsDir
   Copy-Item -Recurse -Force (Join-Path $PluginRoot "kafka.fsplugin") $TauriPluginsDir
   Copy-Item -Recurse -Force (Join-Path $PluginRoot "mongo.fsplugin") $TauriPluginsDir
+  if ($EmbedDuckdb) {
+    Copy-Item -Recurse -Force (Join-Path $PluginRoot "duckdb.fsplugin") $TauriPluginsDir
+  }
   $RdpDll = Join-Path $Root "desktop\rdp-cdylib\target\$RustTarget\release\fastshell_rdp.dll"
   if (Test-Path $RdpDll) {
     Copy-Item -Force $RdpDll (Join-Path $TauriPluginsDir "fastshell_rdp.dll")
@@ -154,14 +188,16 @@ if (-not $SkipInstaller) {
   }
 
   $ResOverlay = Join-Path $Root "build\tauri.windows.resources.json"
+  $ResMap = [ordered]@{
+    "Plugins/sql.fsplugin"      = "Plugins/sql.fsplugin"
+    "Plugins/kafka.fsplugin"    = "Plugins/kafka.fsplugin"
+    "Plugins/mongo.fsplugin"    = "Plugins/mongo.fsplugin"
+    "Plugins/fastshell_rdp.dll" = "Plugins/fastshell_rdp.dll"
+  }
+  if ($EmbedDuckdb) { $ResMap["Plugins/duckdb.fsplugin"] = "Plugins/duckdb.fsplugin" }
   $ResJson = @{
     bundle = @{
-      resources = @{
-        "Plugins/sql.fsplugin"      = "Plugins/sql.fsplugin"
-        "Plugins/kafka.fsplugin"    = "Plugins/kafka.fsplugin"
-        "Plugins/mongo.fsplugin"    = "Plugins/mongo.fsplugin"
-        "Plugins/fastshell_rdp.dll" = "Plugins/fastshell_rdp.dll"
-      }
+      resources = $ResMap
     }
   } | ConvertTo-Json -Depth 5
   [System.IO.File]::WriteAllText($ResOverlay, $ResJson)

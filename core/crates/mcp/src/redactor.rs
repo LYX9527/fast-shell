@@ -276,7 +276,10 @@ fn redact_jwt_and_prefixed_tokens(input: &str) -> (String, usize) {
     let mut i = 0usize;
 
     while i < len {
-        let at_word_boundary = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        // All token prefixes are ASCII, so only UTF-8 char boundaries can start a match
+        // (slicing mid-codepoint, e.g. inside CJK text, would panic).
+        let at_word_boundary = input.is_char_boundary(i)
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'));
         if at_word_boundary {
             let rem = &input[i..];
 
@@ -562,4 +565,17 @@ fn redact_kv_secrets(input: &str) -> (String, usize) {
         out.push_str(&input[cursor..]);
     }
     (out, count)
+}
+
+#[cfg(test)]
+mod cjk_tests {
+    use super::*;
+
+    #[test]
+    fn redacts_tokens_inside_multibyte_text_without_panicking() {
+        let input = "DuckDB 跨源联邦 SQL 插件未安装 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig 令牌 sk-abcdefghijklmnopqrstuvwxyz";
+        let out = ZeroTrustRedactor::redact_str(input);
+        assert!(out.contains("跨源联邦"));
+        assert!(out.contains("令牌"));
+    }
 }

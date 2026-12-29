@@ -7,9 +7,7 @@
 //!   SSH `agent_exec`, API Workbench, and `NetDiag`)
 //! - Exposes Tauri IPC commands for `McpGatewaySettingsSection.tsx`.
 
-use crate::file_sql_host::{
-    FederatedSessionRegistry, DEFAULT_FEDERATED_SESSION_KEY, DEFAULT_PREVIEW_MAX_ROWS,
-};
+use crate::file_sql_host::{session_rpc, DEFAULT_FEDERATED_SESSION_KEY, DEFAULT_PREVIEW_MAX_ROWS};
 use crate::vault::{ConnectionGroup, ConnectionProfile};
 use crate::vectordb_api_host::{execute_api_request_with_k8s, ApiExecutionRequest};
 use crate::AppState;
@@ -518,14 +516,15 @@ async fn route_filesql_query(_deps: &AppState, params: &Value) -> Result<Value, 
         if !files.is_empty() {
             fastshell_mcp::execute_offline_filesql(&files, &sql, limit.unwrap_or(1_000))
         } else {
-            let sess_arc = FederatedSessionRegistry::global()
-                .get_or_create(DEFAULT_FEDERATED_SESSION_KEY)?;
-            let mut sess = sess_arc
-                .lock()
-                .map_err(|_| "DuckDB federated session lock poisoned".to_string())?;
-            let res = sess.query(&sql, Some(limit.unwrap_or(DEFAULT_PREVIEW_MAX_ROWS)))?;
-            let row_count = res.rows.len();
-            let mut val = serde_json::to_value(res).map_err(|e| e.to_string())?;
+            let mut val = session_rpc(
+                DEFAULT_FEDERATED_SESSION_KEY,
+                json!({
+                    "op": "query",
+                    "sql": sql,
+                    "maxRows": limit.unwrap_or(DEFAULT_PREVIEW_MAX_ROWS),
+                }),
+            )?;
+            let row_count = val.get("rows").and_then(|r| r.as_array()).map_or(0, |r| r.len());
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("engine".into(), json!("duckdb"));
                 obj.insert("rowCount".into(), json!(row_count));

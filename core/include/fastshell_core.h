@@ -541,10 +541,14 @@ int32_t fs_mcp_offline_filesql_json(const uint8_t *files_json, size_t files_json
 int32_t fs_mcp_offline_netdiag_json(const uint8_t *host, size_t host_len, uint16_t port,
                                     int32_t inspect_tls, FS_MCPBuffer **out);
 
-/* Embedded DuckDB Federated SQL Analytics Engine (`fastshell-filesql`). */
+/* DuckDB Federated SQL Analytics Engine, hosted out-of-process by the on-demand `duckdb.fsplugin`
+   daemon (`fastshell-plugin-duckdb --daemon`, protocol 1) via `fastshell-filesql-client`. */
 typedef struct FsFileSqlSession FS_FileSQLSession;
 
-/* Opens a persistent session-scoped embedded DuckDB analytics instance. */
+/* Opens a persistent logical DuckDB session handle. Lazy: no plugin process is spawned until the
+   first fs_filesql_session_call(); a missing plugin is reported there as
+   `{"ok":false,"code":"DUCKDB_PLUGIN_NOT_INSTALLED","error":"..."}` (also `DUCKDB_PLUGIN_INVALID`,
+   `DUCKDB_PLUGIN_CRASHED`, `DUCKDB_PLUGIN_IO`). */
 int32_t fs_filesql_session_open(FS_FileSQLSession **out);
 
 /* Destroys the session and cleans up any session-owned staging files. */

@@ -14,7 +14,7 @@ name = "fs"
 path = "src/bin/fs.rs"
 
 [dependencies]
-fastshell-filesql.workspace = true
+fastshell-filesql-client.workspace = true
 hex = "0.4"
 libc.workspace = true
 rand = { version = "0.10", default-features = false, features = ["thread_rng"] }

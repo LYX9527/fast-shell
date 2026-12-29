@@ -7,6 +7,29 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::{fs, ptr};
 
+/// Locates a locally built `fastshell-plugin-duckdb` (duckdb.fsplugin daemon) for tests:
+/// `FASTSHELL_DUCKDB_PLUGIN_BIN`, then `core/crates/filesql/target/{release,debug}`, then
+/// `build/rust-duckdb-plugin/<target>/release`. `None` => tests assert the structured
+/// `DUCKDB_PLUGIN_NOT_INSTALLED` path instead.
+fn test_duckdb_plugin_bin() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("FASTSHELL_DUCKDB_PLUGIN_BIN") {
+        let p = std::path::PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = if cfg!(windows) { "fastshell-plugin-duckdb.exe" } else { "fastshell-plugin-duckdb" };
+    [
+        core.join("crates/filesql/target/release").join(name),
+        core.join("crates/filesql/target/debug").join(name),
+        core.join("../build/rust-duckdb-plugin/aarch64-apple-darwin/release").join(name),
+        core.join("../build/rust-duckdb-plugin/x86_64-apple-darwin/release").join(name),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
 unsafe fn call_ffi_rpc(session: *mut FsFileSqlSession, payload: Value) -> Value {
     let encoded = payload.to_string();
     let mut out_ptr: *mut c_char = ptr::null_mut();
@@ -43,9 +66,25 @@ fn c_ffi_round_trip_federated_duckdb_session() {
     let csv_file = tmp_dir.join("regions.csv");
     fs::write(&csv_file, "code,tax_rate\nCN,0.06\nUS,0.08\n").unwrap();
 
+    let plugin = test_duckdb_plugin_bin();
+    let plugin_env = plugin.clone().unwrap_or_else(|| tmp_dir.join("missing-duckdb-plugin"));
+    // SAFETY: set before the first FFI call spawns any plugin daemon in this test process.
+    unsafe { std::env::set_var("FASTSHELL_DUCKDB_PLUGIN_BIN", &plugin_env) };
+
     let mut session: *mut FsFileSqlSession = ptr::null_mut();
     assert_eq!(unsafe { fs_filesql_session_open(&raw mut session) }, 0);
     assert!(!session.is_null());
+
+    if plugin.is_none() {
+        // Lazy open succeeded; the first RPC reports the structured plugin-missing code.
+        let r = unsafe { call_ffi_rpc(session, json!({ "op": "listTables" })) };
+        assert_eq!(r["ok"], json!(false));
+        assert_eq!(r["code"], json!("DUCKDB_PLUGIN_NOT_INSTALLED"));
+        eprintln!("note: fastshell-plugin-duckdb not built; verified DUCKDB_PLUGIN_NOT_INSTALLED path only");
+        unsafe { fs_filesql_session_close(session) };
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return;
+    }
 
     // 1. Mount local CSV via C-FFI
     let m1 = unsafe {

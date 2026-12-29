@@ -35,6 +35,29 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 /// Serializes tests that mutate process-global `FASTSHELL_APP_DATA_DIR`.
 static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+/// Locates a locally built `fastshell-plugin-duckdb` (duckdb.fsplugin daemon) for tests:
+/// `FASTSHELL_DUCKDB_PLUGIN_BIN`, then `core/crates/filesql/target/{release,debug}`, then
+/// `build/rust-duckdb-plugin/<target>/release`. `None` => tests assert the structured
+/// `DUCKDB_PLUGIN_NOT_INSTALLED` path instead.
+fn test_duckdb_plugin_bin() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("FASTSHELL_DUCKDB_PLUGIN_BIN") {
+        let p = std::path::PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = if cfg!(windows) { "fastshell-plugin-duckdb.exe" } else { "fastshell-plugin-duckdb" };
+    [
+        core.join("crates/filesql/target/release").join(name),
+        core.join("crates/filesql/target/debug").join(name),
+        core.join("../build/rust-duckdb-plugin/aarch64-apple-darwin/release").join(name),
+        core.join("../build/rust-duckdb-plugin/x86_64-apple-darwin/release").join(name),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
 fn make_temp_dir(label: &str) -> PathBuf {
     let nonce: u64 = rand::random();
     let dir = std::env::temp_dir().join(format!(
@@ -541,9 +564,15 @@ fn fs_cli_end_to_end_subcommands_and_offline_engines() {
         .unwrap();
     assert!(!out_bad_sql.status.success());
 
-    // 6. `fs filesql query` across CSV (`file_1`) + JSON (`t2`) JOIN!
+    // 6. `fs filesql query` across CSV (`file_1`) + JSON (`t2`) JOIN, executed by the out-of-process
+    //    `duckdb.fsplugin` daemon (or a structured DUCKDB_PLUGIN_NOT_INSTALLED error when not built).
+    let duck_plugin = test_duckdb_plugin_bin();
+    let duck_env = duck_plugin
+        .clone()
+        .unwrap_or_else(|| temp_dir.join("missing-duckdb-plugin"));
     let out_fsql = Command::new(fs_bin)
         .env("FASTSHELL_APP_DATA_DIR", &temp_dir)
+        .env("FASTSHELL_DUCKDB_PLUGIN_BIN", &duck_env)
         .args([
             "filesql",
             "query",
@@ -557,15 +586,25 @@ fn fs_cli_end_to_end_subcommands_and_offline_engines() {
         ])
         .output()
         .unwrap();
-    assert!(
-        out_fsql.status.success(),
-        "filesql stderr: {}",
-        String::from_utf8_lossy(&out_fsql.stderr)
-    );
-    let fsql_val: Value = serde_json::from_slice(&out_fsql.stdout).unwrap();
-    assert_eq!(fsql_val["engine"], json!("duckdb"));
-    assert_eq!(fsql_val["rows"][0], json!(["VIP", 550]));
-    assert_eq!(fsql_val["rows"][1], json!(["STANDARD", 150]));
+    if duck_plugin.is_some() {
+        assert!(
+            out_fsql.status.success(),
+            "filesql stderr: {}",
+            String::from_utf8_lossy(&out_fsql.stderr)
+        );
+        let fsql_val: Value = serde_json::from_slice(&out_fsql.stdout).unwrap();
+        assert_eq!(fsql_val["engine"], json!("duckdb"));
+        assert_eq!(fsql_val["rows"][0], json!(["VIP", 550]));
+        assert_eq!(fsql_val["rows"][1], json!(["STANDARD", 150]));
+    } else {
+        assert!(!out_fsql.status.success());
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out_fsql.stdout),
+            String::from_utf8_lossy(&out_fsql.stderr)
+        );
+        assert!(combined.contains("DUCKDB_PLUGIN_NOT_INSTALLED"), "{combined}");
+    }
 
     // 7. `fs redact` reading from stdin pipe
     let mut redact_child = Command::new(fs_bin)

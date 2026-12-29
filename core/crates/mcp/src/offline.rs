@@ -6,7 +6,7 @@
 //! - Offline read-only SQLite query & schema inspection (`SQLITE_OPEN_READ_ONLY`).
 //! - Offline ad-hoc `FileSQL` analytics over `.csv`, `.tsv`, `.json`, `.jsonl`/`.ndjson`
 //!   (with `file_1..file_N`, `t1..tN`, stem aliases, and `'path/to/file'` SQL literal rewriting;
-//!   cleanly hookable by `@integrator` to `fastshell-filesql` DuckDB!).
+//!   executed by the on-demand `duckdb.fsplugin` daemon via `fastshell-filesql-client`).
 //! - Offline pure-Rust `netdiag` & `redact`.
 
 use crate::audit::{McpAuditEntry, McpAuditLedger};
@@ -855,12 +855,12 @@ fn execute_sqlite_select(
 }
 
 // ============================================================================
-// 3. Offline Zero-Import `FileSQL` Engine (Powered by `fastshell-filesql` DuckDB)
+// 3. Offline Zero-Import `FileSQL` Engine (Powered by the `duckdb.fsplugin` DuckDB daemon)
 // ============================================================================
 
 /// Executes ad-hoc read-only analytical SQL across local `.parquet` (ZSTD/LZ4/Snappy/GZIP/V2),
 /// `.xlsx`/`.xls`/`.xlsb`/`.ods` (Excel), `.csv`, `.tsv`, `.json`, and `.jsonl`/`.ndjson` files
-/// directly on the embedded `fastshell-filesql` DuckDB engine!
+/// on the out-of-process `duckdb.fsplugin` DuckDB engine (`DUCKDB_PLUGIN_NOT_INSTALLED` if missing).
 /// Exposes positional views `file_1..file_N`, `t1..tN`, sanitized filename stem tables,
 /// AND `'path/to/file'` SQL literal auto-mounting with zero load-time row truncation.
 pub fn execute_offline_filesql(
@@ -869,13 +869,18 @@ pub fn execute_offline_filesql(
     limit: usize,
 ) -> Result<serde_json::Value, String> {
     PolicyGuard::validate_readonly_sql(sql).into_result()?;
-    let mut sess = fastshell_filesql::FederatedDuckSession::new()?;
-    if !files.is_empty() {
-        sess.sync_local_files(files)?;
-    }
-    let res = sess.query(sql, Some(limit.clamp(1, 50_000)))?;
-    let row_count = res.rows.len();
-    let mut val = serde_json::to_value(res).map_err(|e| e.to_string())?;
+    // Runs in a short-lived out-of-process `duckdb.fsplugin` daemon (`fastshell-plugin-duckdb`),
+    // keeping `Helpers/fs` free of the DuckDB C++ engine.
+    let mut val = fastshell_filesql_client::DuckdbPluginClient::global().one_shot_query(
+        files,
+        sql,
+        Some(limit.clamp(1, 50_000)),
+    )?;
+    let row_count = val
+        .get("rows")
+        .and_then(|r| r.as_array())
+        .map(|r| r.len())
+        .unwrap_or(0);
     if let Some(obj) = val.as_object_mut() {
         obj.insert("engine".into(), serde_json::json!("duckdb"));
         obj.insert("rowCount".into(), serde_json::json!(row_count));

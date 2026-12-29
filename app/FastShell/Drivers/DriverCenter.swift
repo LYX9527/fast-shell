@@ -25,7 +25,7 @@ struct DriverCenter: View {
     @EnvironmentObject private var model: DatabaseWorkbenchModel
     @Binding var category: DriverCategory
     let back: @MainActor () -> Void
-    private enum Removal { case sql, kafka, mongo }
+    private enum Removal { case sql, kafka, mongo, duckdb }
     @State private var removal: Removal?
 
     var body: some View {
@@ -45,6 +45,8 @@ struct DriverCenter: View {
                     localized("卸载 Kafka 消息插件后，已保存的连接配置会保留，之后可随时重新安装。")
                 case .mongo:
                     localized("卸载 MongoDB 插件后，已保存的连接配置和凭据均会保留，之后可随时重新安装。")
+                case .duckdb:
+                    localized("卸载 DuckDB 跨源联邦 SQL 插件后，联邦 SQL 分析台将不可用，之后可随时重新安装或导入离线包。")
                 }
             },
             confirmTitle: { _ in localized("卸载") },
@@ -56,6 +58,7 @@ struct DriverCenter: View {
                 case .sql: await model.uninstallSQLPlugin()
                 case .kafka: await model.uninstallKafkaDriver()
                 case .mongo: await model.uninstallMongoPlugin()
+                case .duckdb: await model.uninstallDuckDBPlugin()
                 }
             }
         }
@@ -108,6 +111,8 @@ struct DriverCenter: View {
                 sqlPackRow
                 DatabaseRule()
                 mongoPackRow
+                DatabaseRule()
+                duckdbPackRow
                 DatabaseRule()
                 builtInEngineRow(.sqlite, detail: "支持本地 SQLite 数据库文件浏览、DDL 查看，默认只读保护并可按需切换读写编辑。")
                 DatabaseRule()
@@ -174,6 +179,32 @@ struct DriverCenter: View {
         }
     }
 
+    private var duckdbPackRow: some View {
+        let status = model.duckdbPlugin
+        return driverRow(title: NativePluginID.duckdb.title(locale: locale), detail: NativePluginID.duckdb.summaryDetail, symbol: "cylinder.split.1x2.fill") {
+            VStack(alignment: .trailing, spacing: 7) {
+                pluginStatusLabel(status)
+                if status == .missing || status == .invalid {
+                    HStack(spacing: 6) {
+                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.duckdb) }
+                            .disabled(model.installing != nil || status == nil)
+                        WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: true, compact: true) {
+                            Task { await model.installDuckDBPlugin() }
+                        }.disabled(model.installing != nil || status == nil)
+                    }
+                } else if status == .ready {
+                    HStack(spacing: 6) {
+                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.duckdb) }
+                            .disabled(!model.canUninstallDuckDB)
+                        WorkbenchAction("卸载…", compact: true) { removal = .duckdb }
+                            .disabled(!model.canUninstallDuckDB)
+                    }
+                    if model.duckdbInUseNow { statusLabel("DuckDB 会话正在使用", color: PanelPalette.muted) }
+                }
+            }
+        }
+    }
+
     private var kafkaRow: some View {
         let status = model.kafkaDriver
         return driverRow(title: NativePluginID.kafka.title(locale: locale), detail: NativePluginID.kafka.summaryDetail, symbol: ServiceKind.kafka.symbol) {
@@ -213,6 +244,7 @@ struct DriverCenter: View {
             case .sql: await model.importSQLPluginArchive(from: url)
             case .kafka: await model.importKafkaPluginArchive(from: url)
             case .mongo: await model.importMongoPluginArchive(from: url)
+            case .duckdb: await model.importDuckDBPluginArchive(from: url)
             }
         }
     }

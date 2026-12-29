@@ -8,12 +8,14 @@ enum NativePluginID: String, CaseIterable, Codable, Sendable {
     case sql
     case kafka
     case mongo
+    case duckdb
 
     var titleResource: LocalizedStringResource {
         switch self {
         case .sql: "关系型数据库插件"
         case .kafka: "Kafka 消息插件"
         case .mongo: "MongoDB 文档数据库插件"
+        case .duckdb: "DuckDB 跨源联邦 SQL 插件"
         }
     }
 
@@ -25,6 +27,7 @@ enum NativePluginID: String, CaseIterable, Codable, Sendable {
         case .sql: 4
         case .kafka: 1
         case .mongo: 1
+        case .duckdb: 1
         }
     }
 
@@ -33,6 +36,7 @@ enum NativePluginID: String, CaseIterable, Codable, Sendable {
         case .sql: "fastshell-plugin-sql"
         case .kafka: "fastshell-plugin-kafka"
         case .mongo: "fastshell-plugin-mongo"
+        case .duckdb: "fastshell-plugin-duckdb"
         }
     }
 
@@ -46,6 +50,8 @@ enum NativePluginID: String, CaseIterable, Codable, Sendable {
             "支持 Broker 节点、主题分区、消费组积压查看、消息预览发布与 Schema Registry。"
         case .mongo:
             "支持 MongoDB 副本集、分片集群、SRV 连接、BSON 文档查询编辑、聚合管道与索引管理。"
+        case .duckdb:
+            "按需加载的 DuckDB 引擎：Parquet/CSV/JSON/Excel、S3/OSS 对象、API 响应与数据库结果跨源 JOIN，零截断精确聚合。"
         }
     }
 }
@@ -68,8 +74,8 @@ struct NativePluginManifest: Codable, Equatable, Sendable {
 
 enum NativePluginVerifier {
     static let maxManifestBytes = 8192
-    static let maxBinaryBytes = 96 * 1024 * 1024
-    static let maxArchiveBytes = 96 * 1024 * 1024
+    static let maxBinaryBytes = 160 * 1024 * 1024
+    static let maxArchiveBytes = 128 * 1024 * 1024
 
     static func verifiedExecutable(in bundleDirectory: URL, plugin: NativePluginID) -> URL? {
         guard isRealDirectory(bundleDirectory) else { return nil }

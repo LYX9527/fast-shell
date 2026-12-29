@@ -207,6 +207,10 @@ struct WorkbenchView: View {
             .sheet(isPresented: $federatedSQL.isPresented) {
                 DatabaseFileSQLSheet(workspace: model)
             }
+            .onChange(of: federatedSQL.pluginCenterRequest) { _, request in
+                guard let request, request.workspace == nil || request.workspace == ObjectIdentifier(model) else { return }
+                showDrivers(.database)
+            }
     }
 
     private var shellLayout: some View {

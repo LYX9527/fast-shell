@@ -352,7 +352,7 @@ actor JDBCDriverStore {
            !ver.trimmingCharacters(in: .whitespaces).isEmpty {
             return ver
         }
-        return "1.0.0"
+        return "1.1.0"
     }
 
     static func pluginReleaseURLs(for plugin: NativePluginID, version: String = appVersion()) -> [URL] {

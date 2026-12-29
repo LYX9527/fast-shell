@@ -10,7 +10,7 @@ pub const APP_IDENTIFIER: &str = "com.fastshell.workbench";
 pub const BRIDGE_STATE_FILENAME: &str = "mcp-bridge.json";
 pub const GATEWAY_CONFIG_FILENAME: &str = "mcp-gateway-config.json";
 pub const AUDIT_LEDGER_FILENAME: &str = "mcp-audit.jsonl";
-pub const MCP_SERVER_VERSION: &str = "1.0.0";
+pub const MCP_SERVER_VERSION: &str = "1.1.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -295,17 +295,44 @@ pub fn resolve_fs_binary_path(explicit_hint: Option<&str>) -> String {
                 return exe.to_string_lossy().into_owned();
             }
         }
-        // If called from inside FastShell.app/Contents/MacOS/FastShell, check Helpers/fs and MacOS/fs
-        if let Some(macos_dir) = exe.parent() {
-            let sibling_fs = macos_dir.join(if cfg!(windows) { "fs.exe" } else { "fs" });
+        // If called from inside FastShell.app/Contents/MacOS/FastShell or Windows install dir,
+        // check sibling fs(.exe), Plugins/fs.exe, resources/Plugins/fs.exe, and Contents/Helpers/fs.
+        let bin_name = if cfg!(windows) { "fs.exe" } else { "fs" };
+        if let Some(exe_dir) = exe.parent() {
+            let sibling_fs = exe_dir.join(bin_name);
             if sibling_fs.is_file() {
                 return sibling_fs.to_string_lossy().into_owned();
             }
-            if let Some(contents_dir) = macos_dir.parent() {
+            let plugins_fs = exe_dir.join("Plugins").join(bin_name);
+            if plugins_fs.is_file() {
+                return plugins_fs.to_string_lossy().into_owned();
+            }
+            let res_plugins_fs = exe_dir.join("resources").join("Plugins").join(bin_name);
+            if res_plugins_fs.is_file() {
+                return res_plugins_fs.to_string_lossy().into_owned();
+            }
+            if let Some(contents_dir) = exe_dir.parent() {
                 let helper_fs = contents_dir.join("Helpers").join("fs");
                 if helper_fs.is_file() {
                     return helper_fs.to_string_lossy().into_owned();
                 }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
+            for sub in ["FastShell\\Plugins\\fs.exe", "Programs\\FastShell\\Plugins\\fs.exe"] {
+                let candidate = Path::new(&local_appdata).join(sub);
+                if candidate.is_file() {
+                    return candidate.to_string_lossy().into_owned();
+                }
+            }
+        }
+        if let Ok(prog_files) = std::env::var("ProgramFiles") {
+            let candidate = Path::new(&prog_files).join("FastShell\\Plugins\\fs.exe");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
             }
         }
     }

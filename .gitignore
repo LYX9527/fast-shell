@@ -1,7 +1,10 @@
 # Build output and per-user IDE state
 .DS_Store
 ._*
+__pycache__/
+*.py[cod]
 **/target/
+/core/crates/*/target/
 **/.build/
 **/.idea/
 **/xcuserdata/

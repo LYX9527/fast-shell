@@ -89,7 +89,7 @@ jobs:
     name: Build and verify macOS (${{ matrix.label }})
     needs: plan
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -138,9 +138,10 @@ jobs:
             ~/.cargo/git/db
             build/rust
             build/rdp-rust
-          key: rust-macos26-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/rdp/Cargo.lock', 'scripts/prepare-russh.sh', 'scripts/build-rust-macos.sh', 'scripts/build-rdp-macos.sh') }}-${{ hashFiles('core/**/Cargo.toml', 'core/**/*.rs') }}
+            build/rust-duckdb-plugin
+          key: rust-macos26-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/rdp/Cargo.lock', 'core/crates/filesql/Cargo.lock', 'scripts/prepare-russh.sh', 'scripts/build-rust-macos.sh', 'scripts/build-rdp-macos.sh', 'scripts/build-plugins-macos.sh') }}-${{ hashFiles('core/**/Cargo.toml', 'core/**/*.rs') }}
           restore-keys: |
-            rust-macos26-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/rdp/Cargo.lock', 'scripts/prepare-russh.sh', 'scripts/build-rust-macos.sh', 'scripts/build-rdp-macos.sh') }}-
+            rust-macos26-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/rdp/Cargo.lock', 'core/crates/filesql/Cargo.lock', 'scripts/prepare-russh.sh', 'scripts/build-rust-macos.sh', 'scripts/build-rdp-macos.sh', 'scripts/build-plugins-macos.sh') }}-
 
       - name: Build the local-only Rust core (${{ matrix.arch }})
         env:
@@ -176,12 +177,13 @@ jobs:
           sql_plugin="FastShell-Plugin-sql-$version-macos-$TARGET_ARCH.tar.gz"
           kafka_plugin="FastShell-Plugin-kafka-$version-macos-$TARGET_ARCH.tar.gz"
           mongo_plugin="FastShell-Plugin-mongo-$version-macos-$TARGET_ARCH.tar.gz"
+          duckdb_plugin="FastShell-Plugin-duckdb-$version-macos-$TARGET_ARCH.tar.gz"
           FASTSHELL_TARGET_ARCH="$TARGET_ARCH" bash scripts/package-macos.sh "$app" "dist/$stem.dmg"
           bash scripts/build-plugins-macos.sh --package-release dist "$version" "$TARGET_ARCH"
           ditto -c -k --sequesterRsrc --keepParent "$app" "dist/$stem.zip"
           ditto -x -k "dist/$stem.zip" "$RUNNER_TEMP/fastshell-zip-check"
           codesign --verify --strict --deep "$RUNNER_TEMP/fastshell-zip-check/FastShell.app"
-          (cd dist && shasum -a 256 "$stem.dmg" "$stem.zip" "$sql_plugin" "$kafka_plugin" "$mongo_plugin" > "SHA256SUMS-macos-$TARGET_ARCH.txt")
+          (cd dist && shasum -a 256 "$stem.dmg" "$stem.zip" "$sql_plugin" "$kafka_plugin" "$mongo_plugin" "$duckdb_plugin" > "SHA256SUMS-macos-$TARGET_ARCH.txt")
           python3 - "$version" "$build" "$commit" "$tree" "$TARGET_ARCH" <<'PY'
           import json, pathlib, sys
           version, build, commit, tree, arch = sys.argv[1:6]
@@ -277,11 +279,13 @@ jobs:
             "FastShell-Plugin-sql-$VERSION-macos-arm64.tar.gz"
             "FastShell-Plugin-kafka-$VERSION-macos-arm64.tar.gz"
             "FastShell-Plugin-mongo-$VERSION-macos-arm64.tar.gz"
+            "FastShell-Plugin-duckdb-$VERSION-macos-arm64.tar.gz"
             "FastShell-$VERSION-build$BUILD-macos-x86_64.dmg"
             "FastShell-$VERSION-build$BUILD-macos-x86_64.zip"
             "FastShell-Plugin-sql-$VERSION-macos-x86_64.tar.gz"
             "FastShell-Plugin-kafka-$VERSION-macos-x86_64.tar.gz"
             "FastShell-Plugin-mongo-$VERSION-macos-x86_64.tar.gz"
+            "FastShell-Plugin-duckdb-$VERSION-macos-x86_64.tar.gz"
             "SHA256SUMS-macos-arm64.txt"
             "SHA256SUMS-macos-x86_64.txt"
             "SHA256SUMS.txt"

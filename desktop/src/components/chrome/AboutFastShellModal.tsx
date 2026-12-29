@@ -46,7 +46,7 @@ export const AboutFastShellModal: React.FC<{ onClose: () => void }> = ({
         />
         <div style={{ fontSize: 17, fontWeight: 600 }}>FastShell</div>
         <div className="fs-mono" style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-          {`${t("版本")} 1.0.0`}
+          {`${t("版本")} 1.1.0`}
         </div>
         <div
           style={{

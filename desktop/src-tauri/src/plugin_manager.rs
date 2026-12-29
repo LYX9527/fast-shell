@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-pub const APP_VERSION: &str = "1.0.0";
+pub const APP_VERSION: &str = "1.1.0";
 pub const SQL_REQUIRED_PROTOCOL: u32 = 4;
 pub const KAFKA_REQUIRED_PROTOCOL: u32 = 1;
 pub const MONGO_REQUIRED_PROTOCOL: u32 = 1;

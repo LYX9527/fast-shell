@@ -63,7 +63,7 @@ export const phase2Translations: Record<
   "mon.killTerm": { "zh-Hans": "结束 (SIGTERM)", en: "SIGTERM" },
   "mon.killForce": { "zh-Hans": "强杀 (SIGKILL)", en: "SIGKILL" },
   "mon.killConfirmTitle": { "zh-Hans": "向远端进程发送 %@？", en: "Send %@ to Remote Process?" },
-  "mon.killSentToast": { "zh-Hans": "已向 PID %lld 发送 %@", en: "Sent %@ to PID %lld" },
+  "mon.killSentToast": { "zh-Hans": "已向 PID %lld 发送 %@", en: "Sent %2$@ to PID %1$lld" },
   "mon.searchPorts": { "zh-Hans": "筛选端口、协议或进程…", en: "Filter port, protocol, or process…" },
   "mon.forwardToLocal": { "zh-Hans": "一键转发到本地", en: "Forward Locally" },
   "mon.forwardedToast": { "zh-Hans": "已建立本地转发：127.0.0.1:%lld → %@:%lld", en: "Forwarded locally: 127.0.0.1:%lld → %@:%lld" },

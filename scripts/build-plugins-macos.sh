@@ -27,7 +27,7 @@ read_app_version() {
     if [[ -z "$ver" || "$ver" == *'$('* ]]; then
         ver="$(grep -m1 'MARKETING_VERSION = ' "$root/app/FastShell.xcodeproj/project.pbxproj" | sed -E 's/.*MARKETING_VERSION = ([0-9.]+);.*/\1/' || true)"
     fi
-    printf '%s' "${ver:-1.0.0}"
+    printf '%s' "${ver:-1.1.0}"
 }
 
 resolve_goarch() {

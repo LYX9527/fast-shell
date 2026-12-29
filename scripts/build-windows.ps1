@@ -13,7 +13,7 @@
 param(
   [ValidateSet("amd64", "arm64")]
   [string]$Arch = "amd64",
-  [string]$Version = "1.0.0",
+  [string]$Version = "1.1.0",
   [switch]$SkipInstaller,
   [switch]$EmbedDuckdb
 )
@@ -167,6 +167,13 @@ Write-Host "==> [4/5] Building IronRDP bridge library (fastshell_rdp.dll for $Ru
 cargo build --release --manifest-path desktop/rdp-cdylib/Cargo.toml --target $RustTarget --locked
 if ($LASTEXITCODE -ne 0) { throw "cargo build rdp-cdylib ($RustTarget) failed" }
 
+Write-Host "==> [4b/5] Building FastShell MCP & CLI gateway (fs.exe for $RustTarget)..." -ForegroundColor Cyan
+$FsTargetDir = Join-Path $Root "build\rust-core-windows"
+cargo build --release --locked --manifest-path core/Cargo.toml --bin fs --target $RustTarget --target-dir $FsTargetDir
+if ($LASTEXITCODE -ne 0) { throw "cargo build fs.exe ($RustTarget) failed" }
+$FsExe = Join-Path $FsTargetDir "$RustTarget\release\fs.exe"
+if (-not (Test-Path $FsExe)) { throw "Expected fs.exe at $FsExe" }
+
 if (-not $SkipInstaller) {
   Write-Host "==> [5/5] Building Tauri v2 Windows installers ($Arch / $RustTarget)..." -ForegroundColor Cyan
 
@@ -180,6 +187,7 @@ if (-not $SkipInstaller) {
   if ($EmbedDuckdb) {
     Copy-Item -Recurse -Force (Join-Path $PluginRoot "duckdb.fsplugin") $TauriPluginsDir
   }
+  Copy-Item -Force $FsExe (Join-Path $TauriPluginsDir "fs.exe")
   $RdpDll = Join-Path $Root "desktop\rdp-cdylib\target\$RustTarget\release\fastshell_rdp.dll"
   if (Test-Path $RdpDll) {
     Copy-Item -Force $RdpDll (Join-Path $TauriPluginsDir "fastshell_rdp.dll")
@@ -193,6 +201,7 @@ if (-not $SkipInstaller) {
     "Plugins/kafka.fsplugin"    = "Plugins/kafka.fsplugin"
     "Plugins/mongo.fsplugin"    = "Plugins/mongo.fsplugin"
     "Plugins/fastshell_rdp.dll" = "Plugins/fastshell_rdp.dll"
+    "Plugins/fs.exe"            = "Plugins/fs.exe"
   }
   if ($EmbedDuckdb) { $ResMap["Plugins/duckdb.fsplugin"] = "Plugins/duckdb.fsplugin" }
   $ResJson = @{

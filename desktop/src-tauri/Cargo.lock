@@ -1250,7 +1250,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fastshell-desktop"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "fastshell-engine"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "libc",
  "russh",
@@ -1310,7 +1310,7 @@ dependencies = [
 
 [[package]]
 name = "fastshell-filesql-client"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "fastshell-mcp"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "fastshell-filesql-client",
  "hex",

@@ -13,7 +13,7 @@ jobs:
   build-windows:
     name: Build Windows ${{ matrix.label }} Installer & Plugins
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -77,7 +77,9 @@ jobs:
             ~/.cargo/git/db
             desktop/src-tauri/target
             desktop/rdp-cdylib/target
-          key: windows-${{ matrix.arch }}-rust-${{ hashFiles('rust-toolchain.toml', 'desktop/src-tauri/Cargo.lock', 'desktop/rdp-cdylib/Cargo.lock') }}
+            build/rust-core-windows
+            build/rust-duckdb-plugin-windows
+          key: windows-${{ matrix.arch }}-rust-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/filesql/Cargo.lock', 'desktop/src-tauri/Cargo.lock', 'desktop/rdp-cdylib/Cargo.lock') }}
 
       - name: Install Frontend Dependencies
         working-directory: desktop
@@ -92,7 +94,7 @@ jobs:
       - name: Package Windows ${{ matrix.label }} Installer & .fsplugin Archives
         shell: pwsh
         run: |
-          $ver = if ("${{ github.ref_name }}" -like "v*") { "${{ github.ref_name }}".TrimStart("v") } else { "1.0.0" }
+          $ver = if ("${{ github.ref_name }}" -like "v*") { "${{ github.ref_name }}".TrimStart("v") } else { "1.1.0" }
           ./scripts/build-windows.ps1 -Arch ${{ matrix.arch }} -Version $ver
 
       - name: Upload Windows ${{ matrix.label }} Build Artifacts

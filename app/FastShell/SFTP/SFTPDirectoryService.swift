@@ -46,26 +46,29 @@ import Foundation
     }
 
     private struct Budget: Sendable {
-        var remainingEntries = 2_048 // including the root
-        var remainingPages = 256
-        let deadline = ContinuousClock.now + .seconds(90)
+        static let maxDepth = 64
+        static let maxEntries = 200_000
+        static let maxPages = 16_384
+        var remainingEntries = maxEntries // including the root
+        var remainingPages = maxPages
+        let deadline = ContinuousClock.now + .seconds(600)
 
         func check() throws {
             try Task.checkCancellation()
-            guard ContinuousClock.now < deadline else { throw TransferIssue(WorkbenchLocalization.string("扫描文件夹超时（90 秒）。")) }
+            guard ContinuousClock.now < deadline else { throw TransferIssue(WorkbenchLocalization.string("扫描文件夹超时（600 秒）。")) }
         }
 
         mutating func entry(at depth: Int) throws {
             try check()
-            guard depth <= 16, remainingEntries > 0 else {
-                throw TransferIssue(WorkbenchLocalization.string("文件夹传输最多支持 16 层子条目、共 2048 项（包括根文件夹）。"))
+            guard depth <= Self.maxDepth, remainingEntries > 0 else {
+                throw TransferIssue(WorkbenchLocalization.string("文件夹传输最多支持 \(Self.maxDepth) 层子条目、共 \(Self.maxEntries) 项（包括根文件夹）。"))
             }
             remainingEntries -= 1
         }
 
         mutating func page() throws {
             try check()
-            guard remainingPages > 0 else { throw TransferIssue(WorkbenchLocalization.string("远端目录读取超出 256 页上限。")) }
+            guard remainingPages > 0 else { throw TransferIssue(WorkbenchLocalization.string("远端目录读取超出 \(Self.maxPages) 页上限。")) }
             remainingPages -= 1
         }
     }

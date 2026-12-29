@@ -15,7 +15,7 @@ mod terminal;
 mod tools;
 mod trust;
 
-pub(super) use auth::decode_private_key;
+pub(super) use auth::{convert_ppk_to_openssh, decode_private_key};
 pub(super) use challenge::ChallengeSlot;
 pub(super) use forward::Budget as ForwardBudget;
 
@@ -146,7 +146,6 @@ impl Engine {
     ) -> Result<SessionId, Problem> {
         if !initial.is_valid()
             || !valid_route(&route)
-            || route.last().is_some_and(|endpoint| matches!(endpoint.auth, SshAuth::PrivateKey))
             || !pty::valid_mosh_client(&client)
         {
             return Err(Problem::Invalid);

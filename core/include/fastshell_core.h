@@ -117,6 +117,7 @@ int32_t fs_open_ssh(FS_Engine *engine, FS_Size size, const uint8_t *host, size_t
 #define FS_MOSH_AUTH_PASSWORD 0
 #define FS_MOSH_AUTH_AGENT 1
 #define FS_MOSH_AUTH_INTERACTIVE 2
+#define FS_MOSH_AUTH_PRIVATE_KEY 3
 /* Direct Mosh: authenticate with the existing SSH challenges, then start the managed
    mosh-client under a PTY for the same session. Client is the absolute UTF-8 path to
    the trusted, executable bundled mosh-client, not an SSH wrapper or command line.
@@ -444,6 +445,55 @@ void fs_rdp_frame_release(FS_RDPFrame *frame);
    session have stopped, on a background thread; it joins the worker. */
 void fs_rdp_cancel(const FS_RDPSession *session);
 void fs_rdp_destroy(FS_RDPSession *session);
+
+/* --- PuTTY .ppk (v2/v3 Argon2) Conversion & Pure-Rust ZMODEM (rz/sz) Extensions --- */
+
+/* Converts a PuTTY .ppk (v2 or v3, unencrypted, AES-256-CBC, or Argon2-encrypted)
+   private key into canonical unencrypted OpenSSH PEM ('-----BEGIN OPENSSH PRIVATE KEY-----').
+   Writes the required or copied UTF-8 byte length to *out_len. If out_pem is NULL or
+   out_capacity < *out_len, returns FS_LIMIT without writing out_pem. */
+int32_t fs_ssh_convert_ppk_to_openssh(const uint8_t *ppk, size_t ppk_len,
+                                      const uint8_t *passphrase, size_t passphrase_len,
+                                      uint8_t *out_pem, size_t out_capacity,
+                                      size_t *out_len);
+
+typedef struct FsZmodemDetector FS_ZmodemDetector;
+typedef struct FsZmodemSession FS_ZmodemSession;
+
+typedef struct {
+    uint64_t file_bytes_done;
+    uint64_t file_bytes_total;
+    uint32_t files_completed;
+    uint32_t files_total;
+} FS_ZmodemProgress;
+
+#define FS_ZMODEM_NONE 0
+#define FS_ZMODEM_DOWNLOAD 1 /* Remote `sz` (ZRQINIT): wants to send file(s) to local Mac */
+#define FS_ZMODEM_UPLOAD 2   /* Remote `rz` (ZRINIT): waiting to receive file(s) from local Mac */
+
+#define FS_ZMODEM_STATUS_RUNNING 0
+#define FS_ZMODEM_STATUS_COMPLETED 1
+#define FS_ZMODEM_STATUS_ABORTED 2
+#define FS_ZMODEM_STATUS_FAILED 3
+
+FS_ZmodemDetector *fs_zmodem_detector_create(void);
+void fs_zmodem_detector_reset(FS_ZmodemDetector *detector);
+void fs_zmodem_detector_destroy(FS_ZmodemDetector *detector);
+int32_t fs_zmodem_detector_feed(FS_ZmodemDetector *detector, const uint8_t *bytes, size_t len,
+                                uint8_t *out_zf0, size_t *out_prefix_len);
+
+int32_t fs_zmodem_start_receive(const uint8_t *save_dir, size_t save_dir_len, int32_t overwrite,
+                                FS_ZmodemSession **out_session);
+int32_t fs_zmodem_start_send(const uint8_t *paths_utf8, size_t paths_len, uint8_t initial_zf0,
+                             FS_ZmodemSession **out_session);
+int32_t fs_zmodem_session_feed(FS_ZmodemSession *session, const uint8_t *bytes, size_t len,
+                               int32_t *out_status);
+int32_t fs_zmodem_session_take_outgoing(FS_ZmodemSession *session, uint8_t *out_buf,
+                                        size_t out_capacity, size_t *out_len);
+int32_t fs_zmodem_session_progress(const FS_ZmodemSession *session, FS_ZmodemProgress *out_progress,
+                                   uint8_t *name_buf, size_t name_capacity, size_t *out_name_len);
+int32_t fs_zmodem_abort_sequence(uint8_t *out_buf, size_t out_capacity, size_t *out_len);
+void fs_zmodem_session_destroy(FS_ZmodemSession *session);
 
 #ifdef __cplusplus
 }

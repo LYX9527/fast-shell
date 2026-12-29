@@ -14,7 +14,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::{ptr, slice};
 
 mod events;
+mod ssh_ext_ffi;
 pub use events::{fs_batch_at, fs_batch_count, fs_release_batch, fs_wait_batch, FsBatch, FsEvent};
+pub use ssh_ext_ffi::*;
 
 const ABI_VERSION: u32 = 8;
 const OK: i32 = 0;
@@ -296,6 +298,7 @@ pub unsafe extern "C" fn fs_open_mosh(
                 0 => SshAuth::Password,
                 1 => SshAuth::Agent,
                 2 => SshAuth::KeyboardInteractive,
+                3 => SshAuth::PrivateKey,
                 _ => return INVALID,
             };
             let (Ok(host), Ok(user), Ok(client)) = (

@@ -311,61 +311,90 @@ extension WorkspaceModel {
     private func uploadFile(_ request: TransferRequest, connector: SFTPConnectorSession,
                             onConflict: SFTPDirectoryTransfer.ConflictResolver,
                             report: @escaping TransferQueue.Report) async throws {
-        try await SFTPUpload.read(request.localURL) { fd in
-            do {
-                try await connector.performOperation(.init(.upload(pipelined: true, overwrite: false),
-                                                           path: request.remotePath, descriptor: fd, progress: report))
-                return
-            } catch let error as ToolFailure where error.targetExists {
-                // Fall through to conflict prompt below.
-            }
-            let decision = try await onConflict(.init(
-                destination: URL(fileURLWithPath: request.remotePath),
-                canOverwrite: true,
-                isDirectory: false,
-                isRemote: true,
-                remotePath: request.remotePath
-            ))
-            try Task.checkCancellation()
-            switch decision {
-            case .cancel:
-                throw CancellationError()
-            case .overwrite:
-                guard Darwin.lseek(fd, 0, SEEK_SET) == 0 else {
-                    throw TransferIssue(WorkbenchLocalization.string("无法重新读取本机源文件。"))
-                }
+        let checkpoint = request.uploadCheckpoint
+        let trackedReport: TransferQueue.Report = { progress in
+            checkpoint?.copiedBytes = max(checkpoint?.copiedBytes ?? 0, progress.copied)
+            report(progress)
+        }
+        do {
+            try await SFTPUpload.read(request.localURL) { fd in
+                let stageToken = checkpoint?.stageToken
+                let effectivePath = checkpoint?.targetRemotePath ?? request.remotePath
+                let initialOverwrite = request.resumesUpload && (checkpoint?.overwriteConfirmed == true)
                 do {
-                    try await connector.performOperation(.init(.upload(pipelined: true, overwrite: true),
-                                                               path: request.remotePath, descriptor: fd, progress: report))
+                    try await connector.performOperation(.init(
+                        .upload(pipelined: true, overwrite: initialOverwrite, resume: request.resumesUpload, stageToken: stageToken),
+                        path: effectivePath, descriptor: fd, progress: trackedReport
+                    ))
+                    checkpoint?.discard()
+                    return
                 } catch let error as ToolFailure where error.targetExists {
-                    throw TransferIssue(WorkbenchLocalization.string("远端同名目标不是可覆盖的普通文件。"))
+                    // Fall through to conflict prompt below.
                 }
-            case .keepBoth:
-                let name = request.name
-                let dot = name.lastIndex(of: ".").flatMap {
-                    $0 != name.startIndex && name.index(after: $0) != name.endIndex ? $0 : nil
-                }
-                let stem = dot.map { String(name[..<$0]) } ?? name
-                let suffix = dot.map { String(name[$0...]) } ?? ""
-                for number in 1...1_024 {
-                    try Task.checkCancellation()
-                    let candidate = "\(stem) (\(number))\(suffix)"
-                    guard SFTPPathSafety.isSafeName(candidate) else { break }
-                    let candidatePath = RemoteDirectory.child(candidate, in: request.remoteDirectory)
-                    guard SFTPPathSafety.isSafeAbsolutePath(candidatePath) else { break }
+                let decision = try await onConflict(.init(
+                    destination: URL(fileURLWithPath: effectivePath),
+                    canOverwrite: true,
+                    isDirectory: false,
+                    isRemote: true,
+                    remotePath: effectivePath
+                ))
+                try Task.checkCancellation()
+                switch decision {
+                case .cancel:
+                    throw CancellationError()
+                case .overwrite:
+                    checkpoint?.overwriteConfirmed = true
                     guard Darwin.lseek(fd, 0, SEEK_SET) == 0 else {
                         throw TransferIssue(WorkbenchLocalization.string("无法重新读取本机源文件。"))
                     }
                     do {
-                        try await connector.performOperation(.init(.upload(pipelined: true, overwrite: false),
-                                                                   path: candidatePath, descriptor: fd, progress: report))
-                        return
+                        try await connector.performOperation(.init(
+                            .upload(pipelined: true, overwrite: true, resume: request.resumesUpload, stageToken: stageToken),
+                            path: effectivePath, descriptor: fd, progress: trackedReport
+                        ))
+                        checkpoint?.discard()
                     } catch let error as ToolFailure where error.targetExists {
-                        continue
+                        throw TransferIssue(WorkbenchLocalization.string("远端同名目标不是可覆盖的普通文件。"))
                     }
+                case .keepBoth:
+                    let name = request.name
+                    let dot = name.lastIndex(of: ".").flatMap {
+                        $0 != name.startIndex && name.index(after: $0) != name.endIndex ? $0 : nil
+                    }
+                    let stem = dot.map { String(name[..<$0]) } ?? name
+                    let suffix = dot.map { String(name[$0...]) } ?? ""
+                    for number in 1...1_024 {
+                        try Task.checkCancellation()
+                        let candidate = "\(stem) (\(number))\(suffix)"
+                        guard SFTPPathSafety.isSafeName(candidate) else { break }
+                        let candidatePath = RemoteDirectory.child(candidate, in: request.remoteDirectory)
+                        guard SFTPPathSafety.isSafeAbsolutePath(candidatePath) else { break }
+                        guard Darwin.lseek(fd, 0, SEEK_SET) == 0 else {
+                            throw TransferIssue(WorkbenchLocalization.string("无法重新读取本机源文件。"))
+                        }
+                        checkpoint?.targetRemotePath = candidatePath
+                        do {
+                            try await connector.performOperation(.init(
+                                .upload(pipelined: true, overwrite: false, resume: false, stageToken: stageToken),
+                                path: candidatePath, descriptor: fd, progress: trackedReport
+                            ))
+                            checkpoint?.discard()
+                            return
+                        } catch let error as ToolFailure where error.targetExists {
+                            continue
+                        }
+                    }
+                    throw TransferIssue(WorkbenchLocalization.string("无法为上传文件找到可用的名称。"))
                 }
-                throw TransferIssue(WorkbenchLocalization.string("无法为上传文件找到可用的名称。"))
             }
+        } catch {
+            let status = (error as? ToolFailure)?.resultStatus
+            if hasRemoteSession(request.session), error is CancellationError || status == 1 || status == 2 || status == 7 {
+                checkpoint?.retainIfUseful()
+            } else {
+                checkpoint?.discard()
+            }
+            throw error
         }
     }
 

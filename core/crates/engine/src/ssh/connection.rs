@@ -703,6 +703,8 @@ async fn connect_first(
             core,
             session,
             0,
+            &first.host,
+            first.port,
             changed,
             config,
             ResilientTcpStream::new(stream),
@@ -741,9 +743,11 @@ async fn connect_first(
 }
 
 fn config() -> Arc<client::Config> {
+    let key_algs = host_key_algorithms();
     Arc::new(client::Config {
         preferred: russh::Preferred {
-            key: host_key_algorithms().into(),
+            host_key_certificates: key_algs.clone().into(),
+            key: key_algs.into(),
             ..Default::default()
         },
         window_size: 128 * 1024,
@@ -819,6 +823,8 @@ async fn connect_transport_route(
         let hop = (index + 1) as u8;
         let wake = if index + 1 == jumps { final_wake.take() } else { None };
         // The preceding SSH server connects the literal destination; never resolve it here.
+        let next_host = next.host.clone();
+        let next_port = next.port;
         let channel = alongside_parents(
             &mut parents,
             net(
@@ -829,9 +835,19 @@ async fn connect_transport_route(
         .await?;
         parents.push(handle);
         handle = alongside_parents(&mut parents, async {
-            let handle = handshake(core, session, hop, changed, &config, channel.into_stream(), wake)
-                .await
-                .map_err(SshError::handshake_failure)?;
+            let handle = handshake(
+                core,
+                session,
+                hop,
+                &next_host,
+                next_port,
+                changed,
+                &config,
+                channel.into_stream(),
+                wake,
+            )
+            .await
+            .map_err(SshError::handshake_failure)?;
             authenticate(core, session, hop, next.user, next.auth, handle).await
         })
         .await?;

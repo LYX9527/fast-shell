@@ -109,17 +109,40 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export LC_ALL PATH
 exec 2>/dev/null
 uid=$(id -u 2>/dev/null || printf '')
+sshd_pid="${PPID:-0}"
 cwd=''
 if [ "$(uname -s)" = Linux ] && [ -d /proc ] && [ -n "$uid" ]; then
+    ps_rows=$(ps -u "$uid" -o pid=,ppid=,tty=,stat=,comm= 2>/dev/null)
+    target_tty=''
+    session_sh=0
+    if [ "$sshd_pid" -gt 1 ] 2>/dev/null; then
+        while read -r pid ppid tty stat comm; do
+            [ -n "$pid" ] || continue
+            [ "$pid" = "$$" ] && continue
+            [ "$ppid" = "$sshd_pid" ] || continue
+            case "$tty" in
+                pts/*|tty[0-9]*)
+                    target_tty="$tty"
+                    session_sh="$pid"
+                    break
+                    ;;
+            esac
+        done <<EOF
+$ps_rows
+EOF
+    fi
     best_fg=0
-    best_sh=0
-    while read -r pid tty stat comm; do
+    best_sh="$session_sh"
+    while read -r pid ppid tty stat comm; do
         [ -n "$pid" ] || continue
         [ "$pid" = "$$" ] && continue
         case "$tty" in
             pts/*|tty[0-9]*) ;;
             *) continue ;;
         esac
+        if [ -n "$target_tty" ] && [ "$tty" != "$target_tty" ]; then
+            continue
+        fi
         case "$stat" in
             *+*)
                 if [ "$pid" -gt "$best_fg" ] 2>/dev/null; then best_fg="$pid"; fi
@@ -131,9 +154,9 @@ if [ "$(uname -s)" = Linux ] && [ -d /proc ] && [ -n "$uid" ]; then
                 ;;
         esac
     done <<EOF
-$(ps -u "$uid" -o pid=,tty=,stat=,comm= 2>/dev/null)
+$ps_rows
 EOF
-    for candidate in "$best_fg" "$best_sh"; do
+    for candidate in "$best_fg" "$best_sh" "$session_sh"; do
         [ "$candidate" -gt 0 ] 2>/dev/null || continue
         if [ -r "/proc/$candidate/cwd" ]; then
             cwd=$(readlink "/proc/$candidate/cwd" 2>/dev/null || (cd -P "/proc/$candidate/cwd" 2>/dev/null && pwd -P))
@@ -141,14 +164,37 @@ EOF
         fi
     done
 elif [ -n "$uid" ] && command -v lsof >/dev/null 2>&1; then
+    ps_rows=$(ps -u "$uid" -o pid=,ppid=,tty=,stat=,comm= 2>/dev/null)
+    target_tty=''
+    session_sh=0
+    if [ "$sshd_pid" -gt 1 ] 2>/dev/null; then
+        while read -r pid ppid tty stat comm; do
+            [ -n "$pid" ] || continue
+            [ "$pid" = "$$" ] && continue
+            [ "$ppid" = "$sshd_pid" ] || continue
+            case "$tty" in
+                ''|'?'|'??'|'-') continue ;;
+                *)
+                    target_tty="$tty"
+                    session_sh="$pid"
+                    break
+                    ;;
+            esac
+        done <<EOF
+$ps_rows
+EOF
+    fi
     best_fg=0
-    best_sh=0
-    while read -r pid tty stat comm; do
+    best_sh="$session_sh"
+    while read -r pid ppid tty stat comm; do
         [ -n "$pid" ] || continue
         [ "$pid" = "$$" ] && continue
         case "$tty" in
             ''|'?'|'??'|'-') continue ;;
         esac
+        if [ -n "$target_tty" ] && [ "$tty" != "$target_tty" ]; then
+            continue
+        fi
         case "$stat" in
             *+*)
                 if [ "$pid" -gt "$best_fg" ] 2>/dev/null; then best_fg="$pid"; fi
@@ -160,9 +206,9 @@ elif [ -n "$uid" ] && command -v lsof >/dev/null 2>&1; then
                 ;;
         esac
     done <<EOF
-$(ps -u "$uid" -o pid=,tty=,stat=,comm= 2>/dev/null)
+$ps_rows
 EOF
-    for candidate in "$best_fg" "$best_sh"; do
+    for candidate in "$best_fg" "$best_sh" "$session_sh"; do
         [ "$candidate" -gt 0 ] 2>/dev/null || continue
         cwd=$(lsof -a -p "$candidate" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
         case "$cwd" in /*) break ;; *) cwd='' ;; esac
@@ -792,4 +838,22 @@ fn parse_lsof_ports(body: &str) -> Vec<(String, String, u16, String, String)> {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cwd_probe_script_scopes_selection_to_current_sshd_session_tty() {
+        // Verify CWD_PROBE_COMMAND inspects `$PPID` (`sshd_pid`) and `ppid=` to bind to `target_tty`
+        // rather than blindly picking the highest PID across unrelated SSH tabs of the same UID.
+        assert!(CWD_PROBE_COMMAND.contains("sshd_pid=\"${PPID:-0}\""));
+        assert!(CWD_PROBE_COMMAND.contains("-o pid=,ppid=,tty=,stat=,comm="));
+        assert!(CWD_PROBE_COMMAND.contains("[ \"$tty\" != \"$target_tty\" ]"));
+        assert_eq!(
+            parse_cwd_output(b"fastshell-cwd-v1\n/var/www/app\n"),
+            Ok(b"fastshell-cwd-v1\n/var/www/app\n".to_vec())
+        );
+    }
 }

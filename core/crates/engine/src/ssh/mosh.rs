@@ -7,7 +7,7 @@ use std::{net::IpAddr, process::Command, sync::Arc};
 use tokio::time::{timeout_at, Instant};
 use zeroize::Zeroizing;
 
-const SERVER_COMMAND: &str = "mosh-server new -s";
+const SERVER_COMMAND: &str = "/bin/sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:/opt/local/bin:/home/linuxbrew/.linuxbrew/bin\"; export PATH; exec mosh-server new -s'";
 const MAX_STDOUT: usize = 8 * 1024;
 const MAX_STDERR: usize = 8 * 1024;
 const KEY_LEN: usize = 22;

@@ -41,15 +41,32 @@ enum Lane {
     Docker,
     DownloadA,
     DownloadB,
+    DownloadC,
+    DownloadD,
+    UploadA,
+    UploadB,
+    UploadC,
+    UploadD,
     AgentExec,
     Ops,
     CwdProbe,
     FileSlice,
 }
 
-const DOWNLOAD_LANES: [Lane; 2] = [Lane::DownloadA, Lane::DownloadB];
+const DOWNLOAD_LANES: [Lane; 4] = [
+    Lane::DownloadA,
+    Lane::DownloadB,
+    Lane::DownloadC,
+    Lane::DownloadD,
+];
+const UPLOAD_LANES: [Lane; 4] = [
+    Lane::UploadA,
+    Lane::UploadB,
+    Lane::UploadC,
+    Lane::UploadD,
+];
 const LANE_COUNT: usize = Lane::FileSlice as usize + 1;
-const TRANSFER_LIMIT: usize = 3;
+const TRANSFER_LIMIT: usize = 16;
 const TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const TRANSFER_MAX_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
 const DOCKER_TIMEOUT: Duration = Duration::from_secs(25);
@@ -63,6 +80,12 @@ impl Lane {
             | Self::Docker
             | Self::DownloadA
             | Self::DownloadB
+            | Self::DownloadC
+            | Self::DownloadD
+            | Self::UploadA
+            | Self::UploadB
+            | Self::UploadC
+            | Self::UploadD
             | Self::AgentExec
             | Self::Ops
             | Self::CwdProbe
@@ -76,6 +99,7 @@ struct Slot {
     transfer: bool,
     destination: Option<FileIdentity>,
     remote_path: Option<String>,
+    secondary_remote_path: Option<String>,
     mutates_remote: bool,
     pending: Option<SshTool>,
     cancel: Arc<Notify>,
@@ -90,22 +114,35 @@ struct LaneWork {
 
 type FileIdentity = (u64, u64); // (device, inode), independent of descriptor or name
 
-#[derive(Default)]
 pub(crate) struct Slots {
     work: Mutex<[LaneWork; LANE_COUNT]>,
     ready: [Notify; LANE_COUNT],
-    downloads: DownloadChannels,
+    downloads: TransferChannels,
+    uploads: TransferChannels,
 }
 
-struct DownloadChannels {
+impl Default for Slots {
+    fn default() -> Self {
+        Self {
+            work: Mutex::new(std::array::from_fn(|_| LaneWork::default())),
+            ready: std::array::from_fn(|_| Notify::new()),
+            downloads: TransferChannels::new(DOWNLOAD_LANES.len()),
+            uploads: TransferChannels::new(UPLOAD_LANES.len()),
+        }
+    }
+}
+
+struct TransferChannels {
+    capacity: usize,
     permits: Semaphore,
     serial: AtomicBool,
 }
 
-impl Default for DownloadChannels {
-    fn default() -> Self {
+impl TransferChannels {
+    fn new(capacity: usize) -> Self {
         Self {
-            permits: Semaphore::new(DOWNLOAD_LANES.len()),
+            capacity,
+            permits: Semaphore::new(capacity),
             serial: AtomicBool::new(false),
         }
     }
@@ -116,12 +153,23 @@ fn is_transfer(operation: i32) -> bool {
 }
 
 fn mutates_existing_remote_file(operation: i32) -> bool {
-    matches!(operation, 3 | 5 | 6 | 11)
+    matches!(operation, 3 | 5 | 6 | 7 | 11)
 }
 
 fn canonical_remote_key(path: &str) -> Option<String> {
     let trimmed = path.trim_end_matches('/');
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+impl Slot {
+    fn touches_remote(&self, key: &str) -> bool {
+        self.remote_path.as_deref() == Some(key)
+            || self.secondary_remote_path.as_deref() == Some(key)
+    }
+
+    fn mutates_remote_key(&self, key: &str) -> bool {
+        self.mutates_remote && self.touches_remote(key)
+    }
 }
 
 impl Slots {
@@ -172,7 +220,38 @@ impl Slots {
 
         let occupied = |lane: Lane| work[lane as usize].slot.is_some();
         let remote_key = canonical_remote_key(&request.path);
+        let secondary_key = if matches!(request.operation, 3 | 7) {
+            canonical_remote_key(&request.other)
+        } else {
+            None
+        };
         let mutates_remote = mutates_existing_remote_file(request.operation);
+
+        let conflicts_with_active = |work: &[LaneWork; LANE_COUNT]| -> bool {
+            let check_key = |key: &str, writing: bool| -> bool {
+                work.iter()
+                    .filter_map(|l| l.slot.as_ref())
+                    .any(|slot| {
+                        if writing {
+                            slot.touches_remote(key)
+                        } else {
+                            slot.mutates_remote_key(key)
+                        }
+                    })
+            };
+            if let Some(ref key) = remote_key {
+                let writing_primary = mutates_remote && request.operation != 7;
+                if check_key(key, writing_primary) {
+                    return true;
+                }
+            }
+            if let Some(ref key2) = secondary_key {
+                if check_key(key2, true) {
+                    return true;
+                }
+            }
+            false
+        };
 
         let lane = match request.operation {
             0 => Lane::Metrics,
@@ -187,38 +266,31 @@ impl Slots {
             | ops::FIREWALL_MATRIX
             | ops::NET_DIAG => Lane::Ops,
             4 => {
-                // Allow concurrent directory browsing, file sniffing, mkdir, chmod, and unrelated
-                // SFTP file operations while downloads run; only guard against mutating the exact
-                // same remote file concurrently in Lane::Files.
-                if let Some(ref key) = remote_key {
-                    if work[Lane::Files as usize]
-                        .slot
-                        .as_ref()
-                        .is_some_and(|slot| {
-                            slot.mutates_remote && slot.remote_path.as_deref() == Some(key.as_str())
-                        })
-                    {
-                        return Err(Problem::Busy);
-                    }
+                // Dedicated download data channels: never block directory browsing (op 1/9),
+                // mkdir, chmod, sniff, or unrelated uploads/edits!
+                if conflicts_with_active(&work) {
+                    return Err(Problem::Busy);
                 }
                 DOWNLOAD_LANES
                     .into_iter()
                     .find(|&lane| !occupied(lane))
                     .ok_or(Problem::Busy)?
             }
+            5 | 7 => {
+                // Dedicated upload/copy data channels: decouple large uploads from Lane::Files
+                // so directory browsing (`op = 1 / 9`) never stalls behind an active upload!
+                if conflicts_with_active(&work) {
+                    return Err(Problem::Busy);
+                }
+                UPLOAD_LANES
+                    .into_iter()
+                    .find(|&lane| !occupied(lane))
+                    .ok_or(Problem::Busy)?
+            }
             operation if docker::is_operation(operation) => Lane::Docker,
             _ => {
-                if mutates_remote {
-                    if let Some(ref key) = remote_key {
-                        if DOWNLOAD_LANES.iter().any(|&dl| {
-                            work[dl as usize]
-                                .slot
-                                .as_ref()
-                                .is_some_and(|slot| slot.remote_path.as_deref() == Some(key.as_str()))
-                        }) {
-                            return Err(Problem::Busy);
-                        }
-                    }
+                if (mutates_remote || request.operation == 10) && conflicts_with_active(&work) {
+                    return Err(Problem::Busy);
                 }
                 Lane::Files
             }
@@ -238,6 +310,7 @@ impl Slots {
             transfer: is_transfer(request.operation),
             destination,
             remote_path: remote_key,
+            secondary_remote_path: secondary_key,
             mutates_remote,
             pending: Some(request),
             cancel: Arc::new(Notify::new()),
@@ -417,17 +490,24 @@ pub(super) async fn serve<H: client::Handler>(
     wake: &Wake,
     handle: &client::Handle<H>,
 ) {
+    // Box lane futures so debug builds keep a compact stack footprint regardless of lane count.
     tokio::join!(
-        run(core, session, &wake.tools, handle, Lane::Metrics),
-        run(core, session, &wake.tools, handle, Lane::Files),
-        run(core, session, &wake.tools, handle, Lane::Facts),
-        run(core, session, &wake.tools, handle, Lane::Docker),
-        run(core, session, &wake.tools, handle, Lane::DownloadA),
-        run(core, session, &wake.tools, handle, Lane::DownloadB),
-        run(core, session, &wake.tools, handle, Lane::AgentExec),
-        run(core, session, &wake.tools, handle, Lane::Ops),
-        run(core, session, &wake.tools, handle, Lane::CwdProbe),
-        run(core, session, &wake.tools, handle, Lane::FileSlice),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::Metrics)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::Files)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::Facts)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::Docker)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::DownloadA)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::DownloadB)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::DownloadC)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::DownloadD)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::UploadA)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::UploadB)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::UploadC)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::UploadD)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::AgentExec)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::Ops)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::CwdProbe)),
+        Box::pin(run(core, session, &wake.tools, handle, Lane::FileSlice)),
     );
 }
 
@@ -645,8 +725,14 @@ async fn run<H: client::Handler>(
                 )
                 .await
             }
-            Lane::DownloadA | Lane::DownloadB => {
-                run_download(handle, &slots.downloads, job, &cancel, |copied, total| {
+            Lane::DownloadA | Lane::DownloadB | Lane::DownloadC | Lane::DownloadD => {
+                run_channel_transfer(handle, &slots.downloads, job, &cancel, |copied, total| {
+                    push_progress(core, session, id, copied, total);
+                })
+                .await
+            }
+            Lane::UploadA | Lane::UploadB | Lane::UploadC | Lane::UploadD => {
+                run_channel_transfer(handle, &slots.uploads, job, &cancel, |copied, total| {
                     push_progress(core, session, id, copied, total);
                 })
                 .await
@@ -1016,7 +1102,7 @@ async fn open_sftp<H: client::Handler>(handle: &client::Handle<H>) -> Result<Sft
     request_sftp(handle).await.map_err(|_| UNAVAILABLE)
 }
 
-impl DownloadChannels {
+impl TransferChannels {
     async fn open<S, F: Future<Output = Result<S, OpenSftpError>>>(
         &self,
         request: impl Fn() -> F,
@@ -1026,15 +1112,15 @@ impl DownloadChannels {
                 .permits
                 .acquire()
                 .await
-                .expect("download permits never close");
+                .expect("transfer permits never close");
             if !self.serial.load(Ordering::Relaxed) {
-                let overlapping = self.permits.available_permits() == 0;
+                let overlapping = self.permits.available_permits() < self.capacity - 1;
                 match request().await {
                     Ok(stream) => return Ok((stream, permit)),
                     Err(OpenSftpError::Refused)
                         if overlapping || self.permits.available_permits() == 0 =>
                     {
-                        // A server may allow only one data channel. Retry once after both
+                        // A server may allow only one data channel. Retry once after all
                         // permits are free; no SFTP request or local write has happened.
                         self.serial.store(true, Ordering::Relaxed);
                     }
@@ -1044,9 +1130,9 @@ impl DownloadChannels {
         }
         let permit = self
             .permits
-            .acquire_many(DOWNLOAD_LANES.len() as u32)
+            .acquire_many(self.capacity as u32)
             .await
-            .expect("download permits never close");
+            .expect("transfer permits never close");
         request()
             .await
             .map(|stream| (stream, permit))
@@ -1195,9 +1281,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ProgressStream<S> {
     }
 }
 
-async fn run_download<H: client::Handler>(
+async fn run_channel_transfer<H: client::Handler>(
     handle: &client::Handle<H>,
-    channels: &DownloadChannels,
+    channels: &TransferChannels,
     job: SshTool,
     cancel: &Notify,
     report: impl FnMut(u64, Option<u64>) + Send,
@@ -1424,5 +1510,49 @@ mod tests {
         );
         // Total runtime ~160ms (> single 60ms idle window), proving automatic renewal on progress.
         assert!(started.elapsed() >= Duration::from_millis(145));
+    }
+
+    #[test]
+    fn uploads_run_on_dedicated_lanes_without_blocking_directory_browse_or_downloads() {
+        let slots = Slots::default();
+        let tool = |id, operation, path: &str| SshTool {
+            id,
+            operation,
+            path: path.into(),
+            other: String::new(),
+            file: None,
+        };
+        // Fill all 4 dedicated upload lanes concurrently
+        for (idx, name) in ["u1.bin", "u2.bin", "u3.bin", "u4.bin"].iter().enumerate() {
+            slots
+                .submit(tool((idx + 1) as i32, 5, &format!("/upload/{name}")), None)
+                .unwrap();
+        }
+        // Directory browsing (`op == 9` and `op == 1`) on `Lane::Files` STILL runs immediately without blocking!
+        slots.submit(tool(10, 9, "/upload"), None).unwrap();
+        slots.release(10);
+        slots.submit(tool(11, 2, "/upload/subdir"), None).unwrap();
+        slots.release(11);
+
+        // 4 concurrent downloads on `DownloadA..D` also run in parallel with the 4 uploads!
+        for (idx, name) in ["d1.iso", "d2.iso", "d3.iso", "d4.iso"].iter().enumerate() {
+            slots
+                .submit(
+                    tool((20 + idx) as i32, 4, &format!("/download/{name}")),
+                    Some((1, (200 + idx) as u64)),
+                )
+                .unwrap();
+        }
+        assert_eq!(slots.transfer_count(), 8);
+
+        // Mutating or downloading the EXACT same remote file currently being uploaded is rejected as Busy
+        assert_eq!(
+            slots.submit(tool(30, 6, "/upload/u1.bin"), None),
+            Err(Problem::Busy)
+        );
+        assert_eq!(
+            slots.submit(tool(31, 4, "/upload/u1.bin"), Some((1, 999))),
+            Err(Problem::Busy)
+        );
     }
 }

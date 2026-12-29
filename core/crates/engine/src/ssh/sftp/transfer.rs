@@ -21,7 +21,66 @@ use tokio::{
 };
 
 pub(super) const SNIFF_PREFIX: u64 = 64 * 1024;
+pub(super) const RESUME_VERIFY_TAIL: u64 = 64 * 1024;
 pub(super) const CHUNK: usize = 32 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct UploadOptions {
+    pub(super) parallel: bool,
+    pub(super) overwrite: bool,
+    pub(super) resume: bool,
+    pub(super) stage_token: Option<String>,
+}
+
+fn valid_stage_token(token: &str) -> bool {
+    token.len() == 32
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(super) fn parse_upload_options(other: &str) -> Option<UploadOptions> {
+    let (mode, token) = match other.split_once(':') {
+        Some((m, t)) => {
+            if !valid_stage_token(t) {
+                return None;
+            }
+            (m, Some(t.to_owned()))
+        }
+        None => (other, None),
+    };
+    let (parallel, overwrite, resume, allows_token) = match mode {
+        "" => (false, false, false, false),
+        "pipeline-v1" => (true, false, false, false),
+        "overwrite-v1" => (false, true, false, false),
+        "pipeline-overwrite-v1" => (true, true, false, false),
+        "stage-v1" => (false, false, false, true),
+        "pipeline-stage-v1" => (true, false, false, true),
+        "stage-overwrite-v1" => (false, true, false, true),
+        "pipeline-stage-overwrite-v1" => (true, true, false, true),
+        "resume-v1" => (false, false, true, true),
+        "pipeline-resume-v1" => (true, false, true, true),
+        "resume-overwrite-v1" => (false, true, true, true),
+        "pipeline-resume-overwrite-v1" => (true, true, true, true),
+        _ => return None,
+    };
+    if token.is_some() && !allows_token {
+        return None;
+    }
+    if matches!(
+        mode,
+        "stage-v1" | "pipeline-stage-v1" | "stage-overwrite-v1" | "pipeline-stage-overwrite-v1"
+    ) && token.is_none()
+    {
+        return None;
+    }
+    Some(UploadOptions {
+        parallel,
+        overwrite,
+        resume,
+        stage_token: token,
+    })
+}
 
 pub(super) type Report<'a> = &'a mut (dyn FnMut(u64, Option<u64>) + Send);
 
@@ -242,7 +301,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 return Err(Error::SourceChanged);
             }
             let mut parallel = true;
-            let mut verified = 0;
+            // O(1) tail verification: verify only the trailing min(offset, 64 KiB) window
+            // against local storage rather than re-pulling 0..offset across the network.
+            let mut verified = offset.saturating_sub(RESUME_VERIFY_TAIL);
             while verified < offset {
                 let data = self
                     .read_window(&handle, verified, offset, &mut parallel)
@@ -399,6 +460,131 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         self.publish_staged(temp, dest, published, overwrite).await
     }
 
+    pub(super) async fn upload_with_options(
+        &mut self,
+        dest: &str,
+        file: File,
+        report: Report<'_>,
+        published: &mut bool,
+        opts: UploadOptions,
+    ) -> Result<()> {
+        if !opts.resume && opts.stage_token.is_none() {
+            return self
+                .upload(dest, file, report, published, opts.parallel, opts.overwrite)
+                .await;
+        }
+        if !safe_file_path(dest) {
+            return Err(Error::Invalid);
+        }
+        let (original, file) = local(move || Ok((file.metadata()?, file))).await?;
+        let local_size = original.len();
+        let split = dest.rfind('/').map_or(0, |i| i + 1);
+        let (prefix, _) = dest.split_at(split);
+        let temp = if let Some(tok) = &opts.stage_token {
+            format!("{prefix}.fastshell-upload-{tok}")
+        } else {
+            let det = deterministic_upload_token(dest, &original);
+            format!("{prefix}.fastshell-upres-{det}")
+        };
+        if temp.len() > MAX_PATH || temp == dest {
+            return Err(Error::Invalid);
+        }
+
+        let (handle, resume_offset) = if opts.resume {
+            match self.lstat(&temp).await {
+                Ok(attrs) if attrs.kind() == b'f' => {
+                    let remote_size = attrs.size.ok_or(Error::SourceChanged)?;
+                    if remote_size > local_size {
+                        let _ = self.remove(&temp).await;
+                        return Err(Error::SourceChanged);
+                    }
+                    let handle = self.open(&temp, FXF_READ | FXF_WRITE, None).await?;
+                    let verify_res = async {
+                        if self.fstat(&handle).await? != attrs {
+                            return Err(Error::SourceChanged);
+                        }
+                        if remote_size > 0 {
+                            let mut parallel_read = true;
+                            let mut verified = remote_size.saturating_sub(RESUME_VERIFY_TAIL);
+                            let file_arc = Arc::new(file.try_clone().map_err(|_| Error::LocalIo)?);
+                            while verified < remote_size {
+                                let data = self
+                                    .read_window(&handle, verified, remote_size, &mut parallel_read)
+                                    .await?;
+                                let length = data.len() as u64;
+                                let f = file_arc.clone();
+                                let matches = local(move || {
+                                    let mut local_slice = vec![0; data.len()];
+                                    file_read_exact_at(&f, &mut local_slice, verified)?;
+                                    Ok(data == local_slice)
+                                })
+                                .await?;
+                                if !matches {
+                                    return Err(Error::SourceChanged);
+                                }
+                                verified += length;
+                            }
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    if let Err(err) = verify_res {
+                        let _ = self.close_after(&handle, Err::<(), _>(err)).await;
+                        if err.can_continue() {
+                            let _ = self.remove(&temp).await;
+                        }
+                        return Err(err);
+                    }
+                    (handle, remote_size)
+                }
+                Ok(_) => return Err(Error::Refused),
+                Err(Error::Status(2 | 10)) => {
+                    let handle = self
+                        .open(&temp, FXF_WRITE | FXF_CREAT | FXF_EXCL, Some(0o600))
+                        .await?;
+                    (handle, 0)
+                }
+                Err(err) => return Err(err),
+            }
+        } else {
+            let _ = self.remove(&temp).await;
+            let handle = self
+                .open(&temp, FXF_WRITE | FXF_CREAT | FXF_EXCL, Some(0o600))
+                .await?;
+            (handle, 0)
+        };
+
+        let result = if opts.parallel {
+            self.upload_pipelined_from(&handle, file, resume_offset, report)
+                .await
+                .map(Some)
+        } else {
+            self.upload_body_from(&handle, file, resume_offset, report, None)
+                .await
+                .map(|_| None)
+        };
+        let result = match self.close_after(&handle, result).await {
+            Ok(Some(staged)) => match self.lstat(&temp).await {
+                Ok(current) if current == staged => Ok(()),
+                Ok(_) => Err(Error::SourceChanged),
+                Err(err) => Err(err),
+            },
+            Ok(None) => Ok(()),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = result {
+            // Preserve staged partial bytes on transient transport errors so a later resume
+            // call can continue from the last flushed chunk; clean up only on terminal source
+            // mismatch or server refusal.
+            if matches!(err, Error::SourceChanged | Error::Refused | Error::Conflict) {
+                let _ = self.remove(&temp).await;
+            }
+            return Err(err);
+        }
+        self.publish_staged(&temp, dest, published, opts.overwrite)
+            .await
+    }
+
     pub(super) async fn upload(
         &mut self,
         dest: &str,
@@ -438,11 +624,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         file: File,
         report: Report<'_>,
     ) -> Result<Attrs> {
+        self.upload_pipelined_from(handle, file, 0, report).await
+    }
+
+    async fn upload_pipelined_from(
+        &mut self,
+        handle: &[u8],
+        file: File,
+        start_offset: u64,
+        report: Report<'_>,
+    ) -> Result<Attrs> {
         let (original, mut file) = local(move || Ok((file.metadata()?, file))).await?;
         let size = original.len();
-        let mut progress = Progress::new(report, Some(size));
+        if start_offset > size {
+            return Err(Error::SourceChanged);
+        }
+        let mut progress = Progress::starting_at(report, start_offset, Some(size));
         let mut parallel = true;
-        let mut offset = 0;
+        let mut offset = start_offset;
         let mut data = Vec::new();
         while offset < size {
             let count =
@@ -693,6 +892,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         handle: &[u8],
         file: File,
         report: Report<'_>,
+        digest: Option<&mut Sha256>,
+    ) -> Result<u64> {
+        self.upload_body_from(handle, file, 0, report, digest).await
+    }
+
+    async fn upload_body_from(
+        &mut self,
+        handle: &[u8],
+        file: File,
+        start_offset: u64,
+        report: Report<'_>,
         mut digest: Option<&mut Sha256>,
     ) -> Result<u64> {
         let (mut file, total) = local(move || {
@@ -700,9 +910,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             Ok((file, total))
         })
         .await?;
-        let mut progress = Progress::new(report, Some(total));
+        if start_offset > total {
+            return Err(Error::SourceChanged);
+        }
+        let mut progress = Progress::starting_at(report, start_offset, Some(total));
         let mut buf = vec![0; CHUNK];
-        let mut offset = 0u64;
+        let mut offset = start_offset;
         loop {
             let count;
             (file, buf, count) = local(move || loop {
@@ -725,6 +938,32 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             progress.copied(offset);
         }
     }
+}
+
+fn deterministic_upload_token(dest: &str, meta: &Metadata) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"fastshell-upload-resume-v1\0");
+    hash.update(dest.as_bytes());
+    hash.update(meta.len().to_be_bytes());
+    #[cfg(unix)]
+    {
+        hash.update(meta.mtime().to_be_bytes());
+        hash.update(meta.mtime_nsec().to_be_bytes());
+    }
+    #[cfg(windows)]
+    if let Ok(modified) = meta.modified() {
+        if let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH) {
+            hash.update(dur.as_secs().to_be_bytes());
+            hash.update(dur.subsec_nanos().to_be_bytes());
+        }
+    }
+    let digest = hash.finalize();
+    let mut out = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 // A v3 identity describes what the server actually exposes; v3 has no inode

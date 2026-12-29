@@ -12,6 +12,8 @@ use pty_windows as pty;
 #[cfg(feature = "ssh")]
 mod ssh;
 
+pub mod zmodem;
+
 #[cfg(unix)]
 mod worker;
 #[cfg(windows)]
@@ -742,6 +744,21 @@ impl Engine {
         #[cfg(feature = "ssh")]
         return ssh::decode_private_key(key, passphrase)
             .map(|_| ())
+            .map_err(Problem::SshKey);
+        #[cfg(not(feature = "ssh"))]
+        Err(Problem::Unavailable)
+    }
+
+    pub fn convert_ppk_to_openssh(
+        ppk: &[u8],
+        passphrase: &[u8],
+    ) -> Result<Vec<u8>, Problem> {
+        if !valid_key_input(ppk, passphrase) {
+            return Err(Problem::Invalid);
+        }
+        #[cfg(feature = "ssh")]
+        return ssh::convert_ppk_to_openssh(ppk, passphrase)
+            .map(|z| z.to_vec())
             .map_err(Problem::SshKey);
         #[cfg(not(feature = "ssh"))]
         Err(Problem::Unavailable)

@@ -11,6 +11,7 @@ struct TerminalDirectoryReport: Equatable {
 final class TerminalSurface: TerminalViewDelegate {
     let view: ShellTerminalView
     let assistant = TerminalAssistantSession()
+    let zmodem = TerminalZmodemController()
     private var feedingTerminal = false
     private var appliedSettings: TerminalSettings
     private let remoteAddress: String?
@@ -143,6 +144,13 @@ final class TerminalSurface: TerminalViewDelegate {
         view.collapseBrightColorsToBase = false
         view.setPalette(settings.palette)
         view.applyLanguage(settings.language, remoteAddress: remoteAddress)
+        zmodem.hostView = view
+        zmodem.onSendBytes = { [weak self] wire in self?.onInput?(wire) }
+        zmodem.onNotice = { [weak self] msg in
+            guard let self else { return }
+            if let msg { self.view.onNotice?(msg) }
+        }
+        zmodem.onBookmark = { [weak self] label in self?.injectLocalVisualBookmark(label) }
         settingsSubscription = settingsStore.$current.dropFirst().sink { [weak self] settings in
             self?.updateSettings(settings)
         }
@@ -169,8 +177,10 @@ final class TerminalSurface: TerminalViewDelegate {
     }
 
     func feed(_ bytes: [UInt8]) {
+        let nonZmodemBytes = zmodem.processIncoming(bytes)
+        guard !nonZmodemBytes.isEmpty else { return }
         let previousOsc7 = filter.remoteDirectory
-        var printable = filter.process(bytes)
+        var printable = filter.process(nonZmodemBytes)
         if filter.remoteDirectory != nil, filter.remoteDirectory != previousOsc7 {
             probedRemoteDirectory = nil
         }

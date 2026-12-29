@@ -63,6 +63,9 @@ func (m *Mutations) ClearBrowseState() {
 }
 
 func (m *Mutations) Edit(ctx context.Context, r *WireReader, w *WireWriter, apply bool) error {
+	if m.session.ReadOnly() {
+		return Reject(ErrReadOnly)
+	}
 	snapID, err := r.ReadU32()
 	if err != nil {
 		return err
@@ -147,7 +150,7 @@ func (m *Mutations) Edit(ctx context.Context, r *WireReader, w *WireWriter, appl
 		return err
 	}
 
-	execSQL := "UPDATE " + m.session.Engine.EditSource(shape) + " SET " + shape.ColumnIdent(colIdx) + " = ? WHERE " + where
+	execSQL := "UPDATE " + m.session.Engine.EditSource(shape) + " SET " + shape.ColumnIdent(colIdx) + " = " + col.ValuePlaceholder(m.session.Engine) + " WHERE " + where
 	if fullRow {
 		execSQL += " LIMIT 1"
 	}
@@ -156,10 +159,14 @@ func (m *Mutations) Edit(ctx context.Context, r *WireReader, w *WireWriter, appl
 	qctx, cancel := m.session.QueryContext(ctx, 25)
 	defer cancel()
 
-	if !apply {
-		if err := m.verifyLiveShape(qctx, shape); err != nil {
-			return err
+	if err := m.verifyLiveShape(qctx, shape); err != nil {
+		if apply {
+			m.snapshots.Clear()
 		}
+		return err
+	}
+
+	if !apply {
 		if err := m.verifySingleRowCell(qctx, shape, where, locator, colIdx, origRow[colIdx]); err != nil {
 			return err
 		}
@@ -167,55 +174,40 @@ func (m *Mutations) Edit(ctx context.Context, r *WireReader, w *WireWriter, appl
 		return nil
 	}
 
-	tx, err := m.session.DB().BeginTx(qctx, nil)
-	if err != nil {
-		return m.session.WrapError(err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
+	err = m.session.RunInMutationTx(qctx, func(tx ExecQuerier) error {
+		if err := m.verifySingleRowCellQuery(qctx, tx, shape, where, locator, colIdx, origRow[colIdx]); err != nil {
+			return err
 		}
-	}()
+		args := make([]any, 0, 1+len(locator))
+		if repVal == nil {
+			args = append(args, nil)
+		} else {
+			args = append(args, repVal.Raw)
+		}
+		args = append(args, locator...)
 
-	if err := m.verifyLiveShape(qctx, shape); err != nil {
-		m.snapshots.Clear()
-		return err
-	}
-	if err := m.verifySingleRowCellTx(qctx, tx, shape, where, locator, colIdx, origRow[colIdx]); err != nil {
-		m.snapshots.Clear()
-		return err
-	}
-
-	args := make([]any, 0, 1+len(locator))
-	if repVal == nil {
-		args = append(args, nil)
-	} else {
-		args = append(args, repVal.Raw)
-	}
-	args = append(args, locator...)
-
-	res, err := tx.ExecContext(qctx, displaySQL, args...)
-	if err != nil {
-		m.snapshots.Clear()
-		return m.wrapMutationError(err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil || affected != 1 {
-		m.snapshots.Clear()
-		return Reject(ErrEditConflict)
-	}
-	if err := tx.Commit(); err != nil {
-		m.snapshots.Clear()
-		return m.wrapMutationError(err)
-	}
-	committed = true
+		res, execErr := tx.ExecContext(qctx, displaySQL, args...)
+		if execErr != nil {
+			return m.wrapMutationError(execErr)
+		}
+		affected, affErr := res.RowsAffected()
+		if affErr != nil || affected != 1 {
+			return Reject(ErrEditConflict)
+		}
+		return nil
+	})
 	m.snapshots.Clear()
+	if err != nil {
+		return err
+	}
 	w.WriteI64(1)
 	return nil
 }
 
 func (m *Mutations) Mutate(ctx context.Context, r *WireReader, w *WireWriter, op uint8) error {
+	if m.session.ReadOnly() {
+		return Reject(ErrReadOnly)
+	}
 	pending := m.plan
 	m.plan = nil
 	if !m.session.EditContext() {
@@ -401,7 +393,7 @@ func (m *Mutations) planInsert(ctx context.Context, r *WireReader) (*plannedInse
 	for _, colIdx := range orderedCols {
 		values = append(values, supplied[colIdx])
 		colNames = append(colNames, shape.ColumnIdent(colIdx))
-		placeholders = append(placeholders, "?")
+		placeholders = append(placeholders, shape.Columns[colIdx].ValuePlaceholder(m.session.Engine))
 	}
 
 	execSQL := "INSERT INTO " + shape.Qualified
@@ -501,70 +493,52 @@ func (m *Mutations) planDelete(ctx context.Context, r *WireReader) (*plannedDele
 }
 
 func (m *Mutations) applyInsert(ctx context.Context, ins *plannedInsert) (int64, error) {
-	tx, err := m.session.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return 0, m.session.WrapError(err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-
 	if err := m.verifyLiveShape(ctx, ins.shape); err != nil {
 		return 0, err
 	}
-	args := make([]any, len(ins.values))
-	for i, v := range ins.values {
-		args[i] = v.Raw
-	}
-	res, err := tx.ExecContext(ctx, ins.displaySQL, args...)
+	err := m.session.RunInMutationTx(ctx, func(tx ExecQuerier) error {
+		args := make([]any, len(ins.values))
+		for i, v := range ins.values {
+			args[i] = v.Raw
+		}
+		res, execErr := tx.ExecContext(ctx, ins.displaySQL, args...)
+		if execErr != nil {
+			return m.wrapMutationError(execErr)
+		}
+		affected, affErr := res.RowsAffected()
+		if affErr == nil && affected != 1 {
+			return Reject(ErrEditConflict)
+		}
+		return nil
+	})
 	if err != nil {
-		return 0, m.wrapMutationError(err)
+		return 0, err
 	}
-	affected, err := res.RowsAffected()
-	if err == nil && affected != 1 {
-		return 0, Reject(ErrEditConflict)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, m.wrapMutationError(err)
-	}
-	committed = true
 	return 1, nil
 }
 
 func (m *Mutations) applyDelete(ctx context.Context, del *plannedDelete) (int64, error) {
-	tx, err := m.session.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return 0, m.session.WrapError(err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-
 	if err := m.verifyLiveShape(ctx, del.shape); err != nil {
 		return 0, err
 	}
-	for _, item := range del.rows {
-		if err := m.verifyFullDeleteRow(ctx, tx, del.shape, del.where, item); err != nil {
-			return 0, err
+	err := m.session.RunInMutationTx(ctx, func(tx ExecQuerier) error {
+		for _, item := range del.rows {
+			if err := m.verifyFullDeleteRow(ctx, tx, del.shape, del.where, item); err != nil {
+				return err
+			}
+			res, execErr := tx.ExecContext(ctx, del.displaySQL, item.keys...)
+			if execErr != nil {
+				return m.wrapMutationError(execErr)
+			}
+			if aff, affErr := res.RowsAffected(); affErr != nil || aff != 1 {
+				return Reject(ErrEditConflict)
+			}
 		}
-		res, err := tx.ExecContext(ctx, del.displaySQL, item.keys...)
-		if err != nil {
-			return 0, m.wrapMutationError(err)
-		}
-		if aff, err := res.RowsAffected(); err != nil || aff != 1 {
-			return 0, Reject(ErrEditConflict)
-		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, m.wrapMutationError(err)
-	}
-	committed = true
 	return int64(len(del.rows)), nil
 }
 
@@ -577,7 +551,12 @@ func (m *Mutations) verifyLiveShape(ctx context.Context, expected *TableShape) e
 }
 
 func (m *Mutations) verifySingleRowCell(ctx context.Context, shape *TableShape, where string, locator []any, colIdx int, expected Cell) error {
-	return m.verifySingleRowCellQuery(ctx, m.session.DB(), shape, where, locator, colIdx, expected)
+	runner, _, unlock := m.session.AcquireExecQuerier()
+	if runner == nil {
+		return Reject(ErrLaneClosed)
+	}
+	defer unlock()
+	return m.verifySingleRowCellQuery(ctx, runner, shape, where, locator, colIdx, expected)
 }
 
 func (m *Mutations) verifySingleRowCellTx(ctx context.Context, tx *sql.Tx, shape *TableShape, where string, locator []any, colIdx int, expected Cell) error {
@@ -612,10 +591,14 @@ func (m *Mutations) verifySingleRowCellQuery(ctx context.Context, q queryRunner,
 	return nil
 }
 
-func (m *Mutations) verifyFullDeleteRow(ctx context.Context, tx *sql.Tx, shape *TableShape, where string, item deleteRowItem) error {
-	var q queryRunner = m.session.DB()
-	if tx != nil {
-		q = tx
+func (m *Mutations) verifyFullDeleteRow(ctx context.Context, q queryRunner, shape *TableShape, where string, item deleteRowItem) error {
+	if q == nil {
+		runner, _, unlock := m.session.AcquireExecQuerier()
+		if runner == nil {
+			return Reject(ErrLaneClosed)
+		}
+		defer unlock()
+		q = runner
 	}
 	projs := make([]string, len(shape.Columns))
 	for i := range shape.Columns {
@@ -684,6 +667,8 @@ func (m *Mutations) mysqlFullRowWhere(shape *TableShape, row []Cell) (string, []
 		name := shape.ColumnIdent(i)
 		if col.Type == ValText || col.Type == ValMySQLJSON {
 			parts = append(parts, "CAST(CAST("+name+" AS CHAR CHARACTER SET utf8mb4) AS BINARY) <=> CAST(? AS BINARY)")
+		} else if col.Type == ValBit {
+			parts = append(parts, "CAST("+name+" AS UNSIGNED) <=> ?")
 		} else {
 			parts = append(parts, name+" <=> ?")
 		}

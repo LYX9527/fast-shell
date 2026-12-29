@@ -11,25 +11,151 @@ import (
 	"time"
 )
 
-// 6. insertOne
-func execInsertOne(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
+func isNullOrEmptyJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
+}
+
+// 5b. getMore & killCursors
+func execGetMore(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
 	var p struct {
-		DB         string          `json:"db"`
-		Collection string          `json:"collection"`
-		Document   json.RawMessage `json:"document"`
+		DB         string `json:"db"`
+		Database   string `json:"database"`
+		Collection string `json:"collection"`
+		CursorID   int64  `json:"cursorId"`
+		BatchSize  int    `json:"batchSize,omitempty"`
+		Limit      int    `json:"limit,omitempty"`
 	}
 	if err := decodeParams(rawParams, &p); err != nil {
 		return nil, err
 	}
-	db := resolveDBName(p.DB, cfg)
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
 	coll, err := requireCollectionName(p.Collection)
 	if err != nil {
 		return nil, err
 	}
-	if len(bytes.TrimSpace(p.Document)) == 0 {
+	if p.CursorID == 0 {
+		return map[string]any{
+			"db":         db,
+			"database":   db,
+			"collection": coll,
+			"documents":  []json.RawMessage{},
+			"columns":    []string{},
+			"cursorId":   int64(0),
+			"hasMore":    false,
+		}, nil
+	}
+	batchSize := p.BatchSize
+	if batchSize <= 0 {
+		batchSize = p.Limit
+	}
+	if batchSize <= 0 || batchSize > mongoMaxFindLimit {
+		batchSize = mongoDefaultBatchSize
+	}
+
+	gmCmd := BSONDoc{
+		{Key: "getMore", Value: p.CursorID},
+		{Key: "collection", Value: coll},
+		{Key: "batchSize", Value: int32(batchSize)},
+	}
+	gmReply, err := wc.RunCommand(ctx, db, gmCmd)
+	if err != nil {
+		return nil, err
+	}
+	docs, nextCursorID := extractSingleCursorBatch(gmReply, "nextBatch", batchSize)
+	ejsonDocs := make([]json.RawMessage, len(docs))
+	for i, d := range docs {
+		rawDoc, mErr := MarshalRelaxedEJSONDoc(d)
+		if mErr != nil {
+			return nil, &MongoError{Code: "SERIALIZE_ERROR", Message: mErr.Error()}
+		}
+		ejsonDocs[i] = rawDoc
+	}
+	return map[string]any{
+		"db":         db,
+		"database":   db,
+		"collection": coll,
+		"documents":  ejsonDocs,
+		"columns":    ExtractFlattenedColumns(docs),
+		"cursorId":   nextCursorID,
+		"hasMore":    nextCursorID != 0,
+	}, nil
+}
+
+func execKillCursors(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
+	var p struct {
+		DB         string  `json:"db"`
+		Database   string  `json:"database"`
+		Collection string  `json:"collection"`
+		CursorID   int64   `json:"cursorId,omitempty"`
+		Cursors    []int64 `json:"cursors,omitempty"`
+	}
+	if err := decodeParams(rawParams, &p); err != nil {
+		return nil, err
+	}
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
+	coll, err := requireCollectionName(p.Collection)
+	if err != nil {
+		return nil, err
+	}
+	var ids BSONArray
+	for _, id := range p.Cursors {
+		if id != 0 {
+			ids = append(ids, id)
+		}
+	}
+	if p.CursorID != 0 && len(ids) == 0 {
+		ids = append(ids, p.CursorID)
+	}
+	if len(ids) == 0 {
+		return map[string]any{"cursorsKilled": []int64{}}, nil
+	}
+	reply, err := wc.RunCommand(ctx, db, BSONDoc{
+		{Key: "killCursors", Value: coll},
+		{Key: "cursors", Value: ids},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var killed []int64
+	if arr, ok := reply.LookupArray("cursorsKilled"); ok {
+		for _, v := range arr {
+			if n, ok := v.(int64); ok {
+				killed = append(killed, n)
+			}
+		}
+	}
+	if killed == nil {
+		killed = []int64{}
+	}
+	return map[string]any{"cursorsKilled": killed}, nil
+}
+
+// 6. insertOne
+func execInsertOne(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
+	var p struct {
+		DB         string          `json:"db"`
+		Database   string          `json:"database"`
+		Collection string          `json:"collection"`
+		Document   json.RawMessage `json:"document"`
+		Doc        json.RawMessage `json:"doc,omitempty"`
+	}
+	if err := decodeParams(rawParams, &p); err != nil {
+		return nil, err
+	}
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
+	coll, err := requireCollectionName(p.Collection)
+	if err != nil {
+		return nil, err
+	}
+	rawDoc := p.Document
+	if isNullOrEmptyJSON(rawDoc) {
+		rawDoc = p.Doc
+	}
+	if isNullOrEmptyJSON(rawDoc) {
 		return nil, &MongoError{Code: "INVALID_REQUEST", Message: "missing document"}
 	}
-	doc, err := ParseFlexibleEJSONDoc(p.Document)
+	doc, err := ParseFlexibleEJSONDoc(rawDoc)
 	if err != nil {
 		return nil, &MongoError{Code: "INVALID_DOCUMENT", Message: err.Error()}
 	}
@@ -59,19 +185,25 @@ func execInsertOne(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams 
 func execInsertMany(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
 	var p struct {
 		DB         string          `json:"db"`
+		Database   string          `json:"database"`
 		Collection string          `json:"collection"`
 		Documents  json.RawMessage `json:"documents"`
+		Docs       json.RawMessage `json:"docs,omitempty"`
 		Ordered    *bool           `json:"ordered,omitempty"`
 	}
 	if err := decodeParams(rawParams, &p); err != nil {
 		return nil, err
 	}
-	db := resolveDBName(p.DB, cfg)
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
 	coll, err := requireCollectionName(p.Collection)
 	if err != nil {
 		return nil, err
 	}
-	docs, err := ParseFlexibleEJSONArray(p.Documents)
+	rawDocs := p.Documents
+	if isNullOrEmptyJSON(rawDocs) {
+		rawDocs = p.Docs
+	}
+	docs, err := ParseFlexibleEJSONArray(rawDocs)
 	if err != nil || len(docs) == 0 {
 		return nil, &MongoError{Code: "INVALID_DOCUMENT", Message: "documents must be a non-empty JSON array of objects"}
 	}
@@ -122,29 +254,31 @@ func execInsertMany(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams
 func execUpdateOne(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
 	var p struct {
 		DB          string          `json:"db"`
+		Database    string          `json:"database"`
 		Collection  string          `json:"collection"`
 		Filter      json.RawMessage `json:"filter,omitempty"`
 		ID          json.RawMessage `json:"id,omitempty"`
 		Replacement json.RawMessage `json:"replacement,omitempty"`
 		Update      json.RawMessage `json:"update,omitempty"`
+		Document    json.RawMessage `json:"document,omitempty"`
 		Upsert      bool            `json:"upsert,omitempty"`
 	}
 	if err := decodeParams(rawParams, &p); err != nil {
 		return nil, err
 	}
-	db := resolveDBName(p.DB, cfg)
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
 	coll, err := requireCollectionName(p.Collection)
 	if err != nil {
 		return nil, err
 	}
 
 	var filterDoc BSONDoc
-	if len(bytes.TrimSpace(p.Filter)) > 0 && !bytes.Equal(bytes.TrimSpace(p.Filter), []byte("null")) {
+	if !isNullOrEmptyJSON(p.Filter) {
 		filterDoc, err = ParseFlexibleEJSONDoc(p.Filter)
 		if err != nil {
 			return nil, &MongoError{Code: "INVALID_FILTER", Message: err.Error()}
 		}
-	} else if len(bytes.TrimSpace(p.ID)) > 0 && !bytes.Equal(bytes.TrimSpace(p.ID), []byte("null")) {
+	} else if !isNullOrEmptyJSON(p.ID) {
 		idVal, idErr := ParseEJSONValue(p.ID)
 		if idErr != nil {
 			return nil, &MongoError{Code: "INVALID_FILTER", Message: idErr.Error()}
@@ -161,7 +295,7 @@ func execUpdateOne(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams 
 	}
 
 	var uDoc BSONDoc
-	if len(bytes.TrimSpace(p.Replacement)) > 0 && !bytes.Equal(bytes.TrimSpace(p.Replacement), []byte("null")) {
+	if !isNullOrEmptyJSON(p.Replacement) {
 		repDoc, err := ParseFlexibleEJSONDoc(p.Replacement)
 		if err != nil {
 			return nil, &MongoError{Code: "INVALID_DOCUMENT", Message: err.Error()}
@@ -173,7 +307,7 @@ func execUpdateOne(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams 
 			}
 		}
 		uDoc = repDoc.WithoutField("_id")
-	} else if len(bytes.TrimSpace(p.Update)) > 0 && !bytes.Equal(bytes.TrimSpace(p.Update), []byte("null")) {
+	} else if !isNullOrEmptyJSON(p.Update) {
 		parsedUpd, err := ParseFlexibleEJSONDoc(p.Update)
 		if err != nil || len(parsedUpd) == 0 {
 			return nil, &MongoError{Code: "INVALID_DOCUMENT", Message: "invalid update document"}
@@ -190,8 +324,25 @@ func execUpdateOne(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams 
 		} else {
 			uDoc = BSONDoc{{Key: "$set", Value: parsedUpd}}
 		}
+	} else if !isNullOrEmptyJSON(p.Document) {
+		parsedDoc, err := ParseFlexibleEJSONDoc(p.Document)
+		if err != nil {
+			return nil, &MongoError{Code: "INVALID_DOCUMENT", Message: err.Error()}
+		}
+		hasOperator := false
+		for _, e := range parsedDoc {
+			if strings.HasPrefix(e.Key, "$") {
+				hasOperator = true
+				break
+			}
+		}
+		if hasOperator {
+			uDoc = parsedDoc
+		} else {
+			uDoc = parsedDoc.WithoutField("_id")
+		}
 	} else {
-		return nil, &MongoError{Code: "INVALID_REQUEST", Message: "updateOne requires either replacement or update"}
+		return nil, &MongoError{Code: "INVALID_REQUEST", Message: "updateOne requires either replacement, update, or document"}
 	}
 
 	updSpec := BSONDoc{
@@ -233,13 +384,14 @@ func execUpdateOne(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams 
 func execDelete(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage, limit int32) (any, error) {
 	var p struct {
 		DB         string          `json:"db"`
+		Database   string          `json:"database"`
 		Collection string          `json:"collection"`
 		Filter     json.RawMessage `json:"filter"`
 	}
 	if err := decodeParams(rawParams, &p); err != nil {
 		return nil, err
 	}
-	db := resolveDBName(p.DB, cfg)
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
 	coll, err := requireCollectionName(p.Collection)
 	if err != nil {
 		return nil, err
@@ -281,16 +433,20 @@ type AggregateStageInfo struct {
 
 func execAggregate(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
 	var p struct {
-		DB            string          `json:"db"`
-		Collection    string          `json:"collection"`
-		Pipeline      json.RawMessage `json:"pipeline"`
-		ExplainStages bool            `json:"explainStages,omitempty"`
-		Limit         int             `json:"limit,omitempty"`
+		DB             string          `json:"db"`
+		Database       string          `json:"database"`
+		Collection     string          `json:"collection"`
+		Pipeline       json.RawMessage `json:"pipeline"`
+		ExplainStages  bool            `json:"explainStages,omitempty"`
+		Limit          int             `json:"limit,omitempty"`
+		BatchSize      int             `json:"batchSize,omitempty"`
+		ReadPreference string          `json:"readPreference,omitempty"`
+		KeepCursor     bool            `json:"keepCursor,omitempty"`
 	}
 	if err := decodeParams(rawParams, &p); err != nil {
 		return nil, err
 	}
-	db := resolveDBName(p.DB, cfg)
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
 	coll, err := requireCollectionName(p.Collection)
 	if err != nil {
 		return nil, err
@@ -301,8 +457,18 @@ func execAggregate(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams 
 	}
 
 	maxDocs := p.Limit
-	if maxDocs <= 0 || maxDocs > mongoMaxFindLimit {
+	if maxDocs <= 0 {
+		maxDocs = mongoDefaultBatchSize
+	}
+	if maxDocs > mongoMaxFindLimit {
 		maxDocs = mongoMaxFindLimit
+	}
+	batchSize := p.BatchSize
+	if batchSize <= 0 || batchSize > maxDocs {
+		batchSize = maxDocs
+		if batchSize > mongoDefaultBatchSize {
+			batchSize = mongoDefaultBatchSize
+		}
 	}
 
 	pipeArr := make(BSONArray, len(stages))
@@ -313,15 +479,23 @@ func execAggregate(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams 
 	cmd := BSONDoc{
 		{Key: "aggregate", Value: coll},
 		{Key: "pipeline", Value: pipeArr},
-		{Key: "cursor", Value: BSONDoc{{Key: "batchSize", Value: int32(maxDocs)}}},
+		{Key: "cursor", Value: BSONDoc{{Key: "batchSize", Value: int32(batchSize)}}},
 	}
-	reply, err := wc.RunCommand(ctx, db, cmd)
+	reply, err := wc.RunCommandWithReadPref(ctx, db, p.ReadPreference, cmd)
 	if err != nil {
 		return nil, err
 	}
-	docs, err := drainCursorDocs(ctx, wc, db, reply, maxDocs)
-	if err != nil {
-		return nil, err
+	var (
+		docs     []BSONDoc
+		cursorID int64
+	)
+	if p.KeepCursor {
+		docs, cursorID = extractSingleCursorBatch(reply, "firstBatch", maxDocs)
+	} else {
+		docs, err = drainCursorDocsWithReadPref(ctx, wc, db, p.ReadPreference, reply, maxDocs, batchSize)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	ejsonDocs := make([]json.RawMessage, len(docs))
@@ -406,9 +580,14 @@ func execAggregate(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams 
 
 	res := map[string]any{
 		"db":         db,
+		"database":   db,
 		"collection": coll,
 		"documents":  ejsonDocs,
 		"columns":    ExtractFlattenedColumns(docs),
+	}
+	if p.KeepCursor || cursorID != 0 {
+		res["cursorId"] = cursorID
+		res["hasMore"] = cursorID != 0
 	}
 	if p.ExplainStages {
 		if stageMetrics == nil {
@@ -431,19 +610,21 @@ type IndexItem struct {
 
 func execListIndexes(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
 	var p struct {
-		DB         string `json:"db"`
-		Collection string `json:"collection"`
+		DB             string `json:"db"`
+		Database       string `json:"database"`
+		Collection     string `json:"collection"`
+		ReadPreference string `json:"readPreference,omitempty"`
 	}
 	if err := decodeParams(rawParams, &p); err != nil {
 		return nil, err
 	}
-	db := resolveDBName(p.DB, cfg)
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
 	coll, err := requireCollectionName(p.Collection)
 	if err != nil {
 		return nil, err
 	}
 
-	reply, err := wc.RunCommand(ctx, db, BSONDoc{{Key: "listIndexes", Value: coll}})
+	reply, err := wc.RunCommandWithReadPref(ctx, db, p.ReadPreference, BSONDoc{{Key: "listIndexes", Value: coll}})
 	if err != nil {
 		// Non-existent collection returns NamespaceNotFound (code 26) -> empty index list
 		var me *MongoError
@@ -482,27 +663,34 @@ func execListIndexes(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParam
 func execCreateIndex(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
 	var p struct {
 		DB                 string          `json:"db"`
+		Database           string          `json:"database"`
 		Collection         string          `json:"collection"`
 		Keys               json.RawMessage `json:"keys"`
+		Key                json.RawMessage `json:"key,omitempty"`
 		Unique             bool            `json:"unique,omitempty"`
 		Sparse             bool            `json:"sparse,omitempty"`
 		Name               string          `json:"name,omitempty"`
+		IndexName          string          `json:"indexName,omitempty"`
 		ExpireAfterSeconds *int64          `json:"expireAfterSeconds,omitempty"`
 	}
 	if err := decodeParams(rawParams, &p); err != nil {
 		return nil, err
 	}
-	db := resolveDBName(p.DB, cfg)
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
 	coll, err := requireCollectionName(p.Collection)
 	if err != nil {
 		return nil, err
 	}
-	keysDoc, err := ParseFlexibleEJSONDoc(p.Keys)
+	rawKeys := p.Keys
+	if isNullOrEmptyJSON(rawKeys) {
+		rawKeys = p.Key
+	}
+	keysDoc, err := ParseFlexibleEJSONDoc(rawKeys)
 	if err != nil || len(keysDoc) == 0 {
 		return nil, &MongoError{Code: "INVALID_REQUEST", Message: "createIndex requires a non-empty keys object"}
 	}
 
-	idxName := strings.TrimSpace(p.Name)
+	idxName := strings.TrimSpace(nonEmptyStr(p.Name, p.IndexName))
 	if idxName == "" {
 		parts := make([]string, 0, len(keysDoc)*2)
 		for _, e := range keysDoc {
@@ -545,18 +733,21 @@ func execCreateIndex(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParam
 func execDropIndex(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
 	var p struct {
 		DB         string `json:"db"`
+		Database   string `json:"database"`
 		Collection string `json:"collection"`
 		Name       string `json:"name"`
+		IndexName  string `json:"indexName,omitempty"`
+		Index      string `json:"index,omitempty"`
 	}
 	if err := decodeParams(rawParams, &p); err != nil {
 		return nil, err
 	}
-	db := resolveDBName(p.DB, cfg)
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
 	coll, err := requireCollectionName(p.Collection)
 	if err != nil {
 		return nil, err
 	}
-	idxName := strings.TrimSpace(p.Name)
+	idxName := strings.TrimSpace(nonEmptyStr(nonEmptyStr(p.Name, p.IndexName), p.Index))
 	if idxName == "" {
 		return nil, &MongoError{Code: "INVALID_REQUEST", Message: "dropIndex requires index name"}
 	}
@@ -578,18 +769,25 @@ func execDropIndex(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams 
 // 14. runCommand
 func execRunCommand(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
 	var p struct {
-		DB      string          `json:"db"`
-		Command json.RawMessage `json:"command"`
+		DB             string          `json:"db"`
+		Database       string          `json:"database"`
+		Command        json.RawMessage `json:"command"`
+		Cmd            json.RawMessage `json:"cmd,omitempty"`
+		ReadPreference string          `json:"readPreference,omitempty"`
 	}
 	if err := decodeParams(rawParams, &p); err != nil {
 		return nil, err
 	}
-	db := resolveDBName(p.DB, cfg)
-	cmdDoc, err := ParseFlexibleEJSONDoc(p.Command)
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
+	rawCmd := p.Command
+	if isNullOrEmptyJSON(rawCmd) {
+		rawCmd = p.Cmd
+	}
+	cmdDoc, err := ParseFlexibleEJSONDoc(rawCmd)
 	if err != nil || len(cmdDoc) == 0 {
 		return nil, &MongoError{Code: "INVALID_REQUEST", Message: "runCommand requires a non-empty command EJSON object"}
 	}
-	reply, err := wc.RunCommand(ctx, db, cmdDoc)
+	reply, err := wc.RunCommandWithReadPref(ctx, db, p.ReadPreference, cmdDoc)
 	if err != nil {
 		return nil, err
 	}
@@ -604,10 +802,47 @@ func execRunCommand(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams
 // Cursor & Write Helpers
 // ============================================================================
 
+func extractSingleCursorBatch(reply BSONDoc, batchKey string, capDocs int) ([]BSONDoc, int64) {
+	cursorDoc, ok := reply.LookupDoc("cursor")
+	if !ok {
+		return []BSONDoc{}, 0
+	}
+	var out []BSONDoc
+	if batch, ok := cursorDoc.LookupArray(batchKey); ok {
+		for _, item := range batch {
+			if capDocs > 0 && len(out) >= capDocs {
+				break
+			}
+			if d, ok := item.(BSONDoc); ok {
+				out = append(out, d)
+			}
+		}
+	}
+	if out == nil {
+		out = []BSONDoc{}
+	}
+	return out, cursorDoc.LookupInt64("id")
+}
+
 func drainCursorDocs(ctx context.Context, wc *WireConn, db string, initialReply BSONDoc, maxDocs int) ([]BSONDoc, error) {
+	return drainCursorDocsWithReadPref(ctx, wc, db, "", initialReply, maxDocs, mongoDefaultBatchSize)
+}
+
+func drainCursorDocsWithReadPref(
+	ctx context.Context,
+	wc *WireConn,
+	db string,
+	readPref string,
+	initialReply BSONDoc,
+	maxDocs int,
+	batchSizeCap int,
+) ([]BSONDoc, error) {
 	cursorDoc, ok := initialReply.LookupDoc("cursor")
 	if !ok {
 		return []BSONDoc{}, nil
+	}
+	if batchSizeCap <= 0 {
+		batchSizeCap = mongoDefaultBatchSize
 	}
 
 	var out []BSONDoc
@@ -628,16 +863,34 @@ func drainCursorDocs(ctx context.Context, wc *WireConn, db string, initialReply 
 
 	cursorID := cursorDoc.LookupInt64("id")
 	ns := cursorDoc.LookupString("ns")
-	_, collName, _ := strings.Cut(ns, ".")
+	nsDB, collName, hasDot := strings.Cut(ns, ".")
+	cursorDB := db
+	if hasDot && nsDB != "" {
+		cursorDB = nsDB
+	}
+
+	defer func() {
+		if cursorID != 0 && collName != "" && !wc.Broken() {
+			killCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_, _ = wc.RunCommand(killCtx, cursorDB, BSONDoc{
+				{Key: "killCursors", Value: collName},
+				{Key: "cursors", Value: BSONArray{cursorID}},
+			})
+			cancel()
+		}
+	}()
 
 	for cursorID != 0 && len(out) < maxDocs && collName != "" {
 		rem := maxDocs - len(out)
+		if rem > batchSizeCap {
+			rem = batchSizeCap
+		}
 		gmCmd := BSONDoc{
 			{Key: "getMore", Value: cursorID},
 			{Key: "collection", Value: collName},
 			{Key: "batchSize", Value: int32(rem)},
 		}
-		gmReply, err := wc.RunCommand(ctx, db, gmCmd)
+		gmReply, err := wc.RunCommandWithReadPref(ctx, cursorDB, readPref, gmCmd)
 		if err != nil {
 			return out, err
 		}
@@ -648,22 +901,13 @@ func drainCursorDocs(ctx context.Context, wc *WireConn, db string, initialReply 
 		}
 		cursorID = nextCur.LookupInt64("id")
 		if nextBatch, ok := nextCur.LookupArray("nextBatch"); ok {
-			if len(nextBatch) == 0 {
+			if len(nextBatch) == 0 && cursorID == 0 {
 				break
 			}
 			appendBatch(nextBatch)
 		} else {
 			break
 		}
-	}
-
-	if cursorID != 0 && collName != "" {
-		killCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_, _ = wc.RunCommand(killCtx, db, BSONDoc{
-			{Key: "killCursors", Value: collName},
-			{Key: "cursors", Value: BSONArray{cursorID}},
-		})
-		cancel()
 	}
 
 	if out == nil {

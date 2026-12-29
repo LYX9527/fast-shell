@@ -252,6 +252,9 @@ func ParseHeadersJSON(rawJSON string) ([]kgo.RecordHeader, error) {
 func DecodePayloadString(raw string, encoding string) ([]byte, error) {
 	switch strings.ToLower(strings.TrimSpace(encoding)) {
 	case "", "utf-8", "utf8", "text", "json":
+		if len(raw) > MaxBytes {
+			return nil, Fail("RECORD_TOO_LARGE")
+		}
 		return []byte(raw), nil
 	case "base64", "b64":
 		var clean strings.Builder

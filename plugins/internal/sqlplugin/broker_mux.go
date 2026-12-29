@@ -126,9 +126,18 @@ func (b *Broker) dispatch(reqID, laneID uint32, op uint8, payload []byte) uint8 
 			return ErrBusy
 		}
 		lctx, lcancel := context.WithCancel(context.Background())
+		worker := NewWorker(b.engine, b.memory)
+		worker.session.SetTxHooks(
+			func() *Session {
+				return b.findPeerTxSession(laneID, worker.session.GroupKey())
+			},
+			func() {
+				b.invalidateSiblingSnapshots(laneID, worker.session.GroupKey())
+			},
+		)
 		lane = &laneState{
 			id:         laneID,
-			worker:     NewWorker(b.engine, b.memory),
+			worker:     worker,
 			ctx:        lctx,
 			cancelLane: lcancel,
 		}
@@ -294,16 +303,77 @@ func (b *Broker) Shutdown() {
 	}
 }
 
+func (b *Broker) findPeerTxSession(selfLaneID uint32, groupKey string) *Session {
+	if groupKey == "" || b.stopping.Load() {
+		return nil
+	}
+	b.mu.Lock()
+	var candidates []*laneState
+	for id, l := range b.lanes {
+		if id != selfLaneID && l != nil && !l.closing {
+			candidates = append(candidates, l)
+		}
+	}
+	b.mu.Unlock()
+
+	var best *Session
+	var bestDist uint32 = ^uint32(0)
+	for _, cand := range candidates {
+		sess := cand.worker.session
+		if sess.GroupKey() != groupKey || !sess.HasOwnTransaction() {
+			continue
+		}
+		var dist uint32
+		if cand.id > selfLaneID {
+			dist = cand.id - selfLaneID
+		} else {
+			dist = selfLaneID - cand.id
+		}
+		if best == nil || dist < bestDist {
+			best = sess
+			bestDist = dist
+		}
+	}
+	return best
+}
+
+func (b *Broker) invalidateSiblingSnapshots(selfLaneID uint32, groupKey string) {
+	if groupKey == "" || b.stopping.Load() {
+		return
+	}
+	b.mu.Lock()
+	var siblings []*Worker
+	for id, l := range b.lanes {
+		if id != selfLaneID && l != nil && !l.closing {
+			siblings = append(siblings, l.worker)
+		}
+	}
+	b.mu.Unlock()
+
+	for _, w := range siblings {
+		if w.session.GroupKey() == groupKey {
+			w.snapshots.Clear()
+			w.catalog.ClearShapeCache()
+		}
+	}
+}
+
 type queryExJSONRequest struct {
-	SQL     string `json:"sql"`
-	MaxRows uint32 `json:"maxRows"`
-	Offset  uint32 `json:"offset"`
+	SQL      string `json:"sql"`
+	MaxRows  uint32 `json:"maxRows"`
+	Offset   uint32 `json:"offset"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
 }
 
 func parseQueryExRequest(in *WireReader) (sqlText string, maxRows int, offset int, err error) {
+	sqlText, maxRows, offset, _, err = parseQueryExRequestWithOpts(in)
+	return
+}
+
+func parseQueryExRequestWithOpts(in *WireReader) (sqlText string, maxRows int, offset int, readOnly bool, err error) {
 	rem := in.Remaining()
 	if rem == 0 {
-		return "", 0, 0, Reject(ErrInvalid)
+		return "", 0, 0, false, Reject(ErrInvalid)
 	}
 	raw := in.buf[in.pos:]
 	if rem >= 4 {
@@ -312,67 +382,67 @@ func parseQueryExRequest(in *WireReader) (sqlText string, maxRows int, offset in
 		if firstLen >= 0 && 4+firstLen+8 == rem {
 			s, err := in.ReadText(CellMax, false)
 			if err != nil {
-				return "", 0, 0, err
+				return "", 0, 0, false, err
 			}
 			mr, err := in.ReadU32()
 			if err != nil {
-				return "", 0, 0, err
+				return "", 0, 0, false, err
 			}
 			off, err := in.ReadU32()
 			if err != nil {
-				return "", 0, 0, err
+				return "", 0, 0, false, err
 			}
 			effectiveMax := int(mr)
 			if effectiveMax == 0 {
 				effectiveMax = 1000
 			}
 			if effectiveMax < 1 || effectiveMax > 10_000 || off > 10_000_000 {
-				return "", 0, 0, Reject(ErrInvalid)
+				return "", 0, 0, false, Reject(ErrInvalid)
 			}
-			return s, effectiveMax, int(off), nil
+			return s, effectiveMax, int(off), false, nil
 		}
 		if firstLen >= 0 && 4+firstLen+4 == rem {
 			s, err := in.ReadText(CellMax, false)
 			if err != nil {
-				return "", 0, 0, err
+				return "", 0, 0, false, err
 			}
 			mr, err := in.ReadU32()
 			if err != nil {
-				return "", 0, 0, err
+				return "", 0, 0, false, err
 			}
 			effectiveMax := int(mr)
 			if effectiveMax == 0 {
 				effectiveMax = 1000
 			}
 			if effectiveMax < 1 || effectiveMax > 10_000 {
-				return "", 0, 0, Reject(ErrInvalid)
+				return "", 0, 0, false, Reject(ErrInvalid)
 			}
-			return s, effectiveMax, 0, nil
+			return s, effectiveMax, 0, false, nil
 		}
 	}
 
 	// JSON wire encoding (either WriteText(json) or raw UTF-8 JSON bytes)
 	text, err := ReadTextOrRawPayload(in, CellMax)
 	if err != nil {
-		return "", 0, 0, err
+		return "", 0, 0, false, err
 	}
 	trimmed := strings.TrimSpace(text)
 	if strings.HasPrefix(trimmed, "{") {
 		var req queryExJSONRequest
 		if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
-			return "", 0, 0, Reject(ErrInvalid)
+			return "", 0, 0, false, Reject(ErrInvalid)
 		}
 		effectiveMax := int(req.MaxRows)
 		if effectiveMax == 0 {
 			effectiveMax = 1000
 		}
 		if effectiveMax < 1 || effectiveMax > 10_000 || req.Offset > 10_000_000 {
-			return "", 0, 0, Reject(ErrInvalid)
+			return "", 0, 0, false, Reject(ErrInvalid)
 		}
-		return req.SQL, effectiveMax, int(req.Offset), nil
+		return req.SQL, effectiveMax, int(req.Offset), req.ReadOnly, nil
 	}
 	// Bare WriteText(sql) fallback with defaults maxRows=1000, offset=0
-	return text, 1000, 0, nil
+	return text, 1000, 0, false, nil
 }
 
 func parseOpConnectPayload(engine Engine, in *WireReader) (ConnParams, error) {
@@ -399,21 +469,26 @@ func parseOpConnectPayload(engine Engine, in *WireReader) (ConnParams, error) {
 			CAPEM         string `json:"caPem,omitempty"`
 			TLSServerName string `json:"tlsServerName,omitempty"`
 			Socks5Proxy   string `json:"socks5Proxy,omitempty"`
+			ReadOnly      bool   `json:"readOnly,omitempty"`
 		}
-		if err := ReadJSONPayload(in, 64*1024, &jreq); err != nil {
+		if err := ReadJSONPayload(in, RequestMax, &jreq); err != nil {
 			return ConnParams{}, err
 		}
 		tlsMode := jreq.TLSMode
 		if tlsMode == 0 {
 			tlsMode = TLSAutomatic
 		}
-		var caCert *x509.Certificate
+		var caCerts []*x509.Certificate
+		var firstCA *x509.Certificate
 		if strings.TrimSpace(jreq.CAPEM) != "" {
-			parsedCA, err := parsePEMCACert(jreq.CAPEM)
+			parsedCAs, err := parsePEMCACerts(jreq.CAPEM)
 			if err != nil {
 				return ConnParams{}, err
 			}
-			caCert = parsedCA
+			caCerts = parsedCAs
+			if len(caCerts) > 0 {
+				firstCA = caCerts[0]
+			}
 		}
 		return ConnParams{
 			Engine:        engine,
@@ -423,9 +498,11 @@ func parseOpConnectPayload(engine Engine, in *WireReader) (ConnParams, error) {
 			User:          jreq.User,
 			Password:      jreq.Password,
 			TLSMode:       tlsMode,
-			CustomCA:      caCert,
+			CustomCA:      firstCA,
+			CustomCAs:     caCerts,
 			TLSServerName: strings.TrimSpace(jreq.TLSServerName),
 			Socks5Proxy:   strings.TrimSpace(jreq.Socks5Proxy),
+			ReadOnly:      jreq.ReadOnly,
 		}, nil
 	}
 
@@ -453,9 +530,13 @@ func parseOpConnectPayload(engine Engine, in *WireReader) (ConnParams, error) {
 	if err != nil {
 		return ConnParams{}, err
 	}
-	caCert, sni, socks5Proxy, err := ParseCustomCAAndOptions(in, tlsMode)
+	caCerts, sni, socks5Proxy, readOnly, err := ParseCustomCAChainAndOptions(in, tlsMode)
 	if err != nil {
 		return ConnParams{}, err
+	}
+	var firstCA *x509.Certificate
+	if len(caCerts) > 0 {
+		firstCA = caCerts[0]
 	}
 	return ConnParams{
 		Engine:        engine,
@@ -465,9 +546,11 @@ func parseOpConnectPayload(engine Engine, in *WireReader) (ConnParams, error) {
 		User:          user,
 		Password:      password,
 		TLSMode:       tlsMode,
-		CustomCA:      caCert,
+		CustomCA:      firstCA,
+		CustomCAs:     caCerts,
 		TLSServerName: sni,
 		Socks5Proxy:   socks5Proxy,
+		ReadOnly:      readOnly,
 	}, nil
 }
 
@@ -479,11 +562,15 @@ func handleTxControl(ctx context.Context, session *Session, in *WireReader, body
 	action := strings.ToLower(strings.TrimSpace(text))
 	if strings.HasPrefix(action, "{") {
 		var obj struct {
-			Action  string `json:"action"`
-			Command string `json:"command"`
+			Action   string `json:"action"`
+			Command  string `json:"command"`
+			ReadOnly *bool  `json:"readOnly,omitempty"`
 		}
 		if err := json.Unmarshal([]byte(text), &obj); err != nil {
 			return Reject(ErrInvalid)
+		}
+		if obj.ReadOnly != nil {
+			session.SetReadOnly(*obj.ReadOnly)
 		}
 		if obj.Action != "" {
 			action = strings.ToLower(strings.TrimSpace(obj.Action))
@@ -505,7 +592,11 @@ func handleTxControl(ctx context.Context, session *Session, in *WireReader, body
 		if err := session.RollbackTx(ctx); err != nil {
 			return err
 		}
-	case "status":
+	case "readonly_on", "readonly":
+		session.SetReadOnly(true)
+	case "readonly_off", "readwrite":
+		session.SetReadOnly(false)
+	case "status", "":
 		// Just inspect current state below
 	default:
 		return Reject(ErrInvalid)
@@ -513,7 +604,9 @@ func handleTxControl(ctx context.Context, session *Session, in *WireReader, body
 
 	return WriteJSONText(body, struct {
 		InTransaction bool `json:"inTransaction"`
+		ReadOnly      bool `json:"readOnly,omitempty"`
 	}{
 		InTransaction: session.InTransaction(),
+		ReadOnly:      session.ReadOnly(),
 	})
 }

@@ -31,6 +31,7 @@ type ConnConfig struct {
 	Password       string
 	CAPEM          string
 	PKCS12Path     string
+	PKCS12Password string
 	Socks5Proxy    string
 	TLSServerName  string
 	SchemaRegistry SchemaRegistryConfig
@@ -113,7 +114,8 @@ func BuildClientOptions(req *Request, extraOpts ...kgo.Opt) (*ClientOptions, err
 
 func BuildClientOptionsFromConfig(cfg ConnConfig, extraOpts ...kgo.Opt) (*ClientOptions, error) {
 	if len(cfg.Bootstrap) > 8192 || len(cfg.Protocol) > 16 || len(cfg.Mechanism) > 16 ||
-		len(cfg.Username) > 4096 || len(cfg.Password) > 4096 || len(cfg.CAPEM) > 256*1024 || len(cfg.PKCS12Path) > 4096 {
+		len(cfg.Username) > 4096 || len(cfg.Password) > 4096 || len(cfg.CAPEM) > 256*1024 ||
+		len(cfg.PKCS12Path) > 4096 || len(cfg.PKCS12Password) > 4096 {
 		return nil, Fail("LIMIT_EXCEEDED")
 	}
 	if strings.TrimSpace(cfg.Bootstrap) == "" || HasControls(cfg.Bootstrap) {
@@ -142,7 +144,6 @@ func BuildClientOptionsFromConfig(cfg ConnConfig, extraOpts ...kgo.Opt) (*Client
 		return nil, Fail("INVALID_SECURITY")
 	}
 	if (!useSSL && (cfg.CAPEM != "" || cfg.PKCS12Path != "")) ||
-		(useSASL && cfg.PKCS12Path != "") ||
 		(!useSASL && (mechanism != "" || cfg.Username != "" || (cfg.PKCS12Path == "" && cfg.Password != ""))) {
 		return nil, Fail("INVALID_SECURITY")
 	}
@@ -205,7 +206,16 @@ func BuildClientOptionsFromConfig(cfg ConnConfig, extraOpts ...kgo.Opt) (*Client
 			tlsCfg.RootCAs = pool
 		}
 		if cfg.PKCS12Path != "" {
-			cert, err := loadClientPKCS12(cfg.PKCS12Path, cfg.Password)
+			p12Pass := cfg.PKCS12Password
+			allowEmptyFallback := false
+			if p12Pass == "" {
+				p12Pass = cfg.Password
+				allowEmptyFallback = useSASL && p12Pass != ""
+			}
+			cert, err := loadClientPKCS12(cfg.PKCS12Path, p12Pass)
+			if err != nil && allowEmptyFallback {
+				cert, err = loadClientPKCS12(cfg.PKCS12Path, "")
+			}
 			if err != nil {
 				return nil, err
 			}

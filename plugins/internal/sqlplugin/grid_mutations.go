@@ -76,6 +76,9 @@ func (g *Grid) QueryEx(ctx context.Context, sqlText string, maxRows int, offset 
 	if trimmed == "" {
 		return QueryResult{}, Reject(ErrInvalid)
 	}
+	if g.session.ReadOnly() && !IsReadOnlySQL(trimmed, g.session.Engine) {
+		return QueryResult{}, Reject(ErrReadOnly)
+	}
 	if maxRows <= 0 {
 		maxRows = 1000
 	}
@@ -92,15 +95,24 @@ func (g *Grid) QueryEx(ctx context.Context, sqlText string, maxRows int, offset 
 		}
 	}
 
-	// Keep manual Session transaction synchronized if user explicitly executes COMMIT / ROLLBACK SQL
-	if g.session.InTransaction() {
-		switch normalizeTxControlKeyword(trimmed) {
-		case "COMMIT":
+	// Keep manual Session transaction synchronized if user explicitly executes BEGIN / COMMIT / ROLLBACK SQL
+	switch normalizeTxControlKeyword(trimmed) {
+	case "BEGIN":
+		if !g.session.InTransaction() {
+			if err := g.session.BeginTx(ctx); err != nil {
+				return QueryResult{}, err
+			}
+			return QueryResult{Columns: []string{}, Rows: [][]Cell{}, More: false, Updates: 0}, nil
+		}
+	case "COMMIT":
+		if g.session.InTransaction() {
 			if err := g.session.CommitTx(ctx); err != nil {
 				return QueryResult{}, err
 			}
 			return QueryResult{Columns: []string{}, Rows: [][]Cell{}, More: false, Updates: 0}, nil
-		case "ROLLBACK":
+		}
+	case "ROLLBACK":
+		if g.session.InTransaction() {
 			if err := g.session.RollbackTx(ctx); err != nil {
 				return QueryResult{}, err
 			}
@@ -111,14 +123,15 @@ func (g *Grid) QueryEx(ctx context.Context, sqlText string, maxRows int, offset 
 	qctx, cancel := g.session.QueryContext(ctx, 60)
 	defer cancel()
 
-	runner, inTx := g.session.ActiveExecQuerier()
+	runner, inTx, unlock := g.session.AcquireExecQuerier()
 	if runner == nil {
 		return QueryResult{}, Reject(ErrLaneClosed)
 	}
+	defer unlock()
 
-	// Heuristic read-vs-write execution: QueryContext returns rows for SELECT/SHOW/EXPLAIN/WITH/RETURNING;
-	// for pure DML/DDL statements that return 0 columns, capture RowsAffected via ExecContext.
-	if looksLikeResultSetQuery(trimmed) {
+	// Lexical read-vs-write execution: QueryContext returns rows for SELECT/SHOW/EXPLAIN/read-only WITH/RETURNING;
+	// for pure DML/DDL statements (including writable CTEs without RETURNING) that return 0 columns, capture RowsAffected via ExecContext.
+	if IsResultSetReturningSQL(trimmed, g.session.Engine) {
 		rows, err := runner.QueryContext(qctx, sqlText)
 		if err != nil {
 			return QueryResult{}, g.session.WrapError(err)
@@ -159,6 +172,8 @@ func normalizeTxControlKeyword(trimmed string) string {
 	s := strings.TrimSpace(strings.TrimRight(trimmed, "; \t\r\n"))
 	upper := strings.ToUpper(s)
 	switch upper {
+	case "BEGIN", "BEGIN WORK", "BEGIN TRAN", "BEGIN TRANSACTION", "START TRANSACTION":
+		return "BEGIN"
 	case "COMMIT", "COMMIT WORK", "COMMIT TRAN", "COMMIT TRANSACTION":
 		return "COMMIT"
 	case "ROLLBACK", "ROLLBACK WORK", "ROLLBACK TRAN", "ROLLBACK TRANSACTION":
@@ -259,7 +274,12 @@ func (g *Grid) TableData(ctx context.Context, r *WireReader, w *WireWriter) erro
 
 	qctx, cancel := g.session.QueryContext(ctx, 35)
 	defer cancel()
-	rows, err := g.session.DB().QueryContext(qctx, g.session.Engine.RebindPlaceholders(browseSQL), bindings...)
+	runner, _, unlock := g.session.AcquireExecQuerier()
+	if runner == nil {
+		return Reject(ErrLaneClosed)
+	}
+	defer unlock()
+	rows, err := runner.QueryContext(qctx, g.session.Engine.RebindPlaceholders(browseSQL), bindings...)
 	if err != nil {
 		return g.session.WrapError(err)
 	}
@@ -622,6 +642,7 @@ func (g *Grid) buildFilter(shape *TableShape, f filterSpec, bindings *[]any) (st
 		return "", Reject(ErrFilterValue)
 	}
 	name := shape.ColumnIdent(idx)
+	ph := col.ValuePlaceholder(g.session.Engine)
 	switch f.Op {
 	case 9:
 		return name + " IS NULL", nil
@@ -630,6 +651,10 @@ func (g *Grid) buildFilter(shape *TableShape, f filterSpec, bindings *[]any) (st
 	case 6, 7, 8, 12:
 		if col.Type != ValText {
 			return "", Reject(ErrFilterValue)
+		}
+		likeTarget := name
+		if col.PGCastType != "" && g.session.Engine.IsPostgresFamily() {
+			likeTarget = "(" + name + "::pg_catalog.text)"
 		}
 		val := strings.ReplaceAll(f.First, "!", "!!")
 		val = strings.ReplaceAll(val, "%", "!%")
@@ -650,7 +675,7 @@ func (g *Grid) buildFilter(shape *TableShape, f filterSpec, bindings *[]any) (st
 		if f.Op == 12 {
 			opStr = " NOT LIKE ? ESCAPE '!'"
 		}
-		return name + opStr, nil
+		return likeTarget + opStr, nil
 	case 11:
 		v1, err := ParseTypedValue(g.session.Engine, col, f.First)
 		if err != nil {
@@ -661,7 +686,7 @@ func (g *Grid) buildFilter(shape *TableShape, f filterSpec, bindings *[]any) (st
 			return "", err
 		}
 		*bindings = append(*bindings, v1.Raw, v2.Raw)
-		return name + " BETWEEN ? AND ?", nil
+		return name + " BETWEEN " + ph + " AND " + ph, nil
 	default:
 		v1, err := ParseTypedValue(g.session.Engine, col, f.First)
 		if err != nil {
@@ -670,17 +695,17 @@ func (g *Grid) buildFilter(shape *TableShape, f filterSpec, bindings *[]any) (st
 		*bindings = append(*bindings, v1.Raw)
 		switch f.Op {
 		case 0:
-			return name + " = ?", nil
+			return name + " = " + ph, nil
 		case 1:
-			return name + " <> ?", nil
+			return name + " <> " + ph, nil
 		case 2:
-			return name + " < ?", nil
+			return name + " < " + ph, nil
 		case 3:
-			return name + " <= ?", nil
+			return name + " <= " + ph, nil
 		case 4:
-			return name + " > ?", nil
+			return name + " > " + ph, nil
 		case 5:
-			return name + " >= ?", nil
+			return name + " >= " + ph, nil
 		default:
 			return "", Reject(ErrInvalid)
 		}

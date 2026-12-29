@@ -630,6 +630,7 @@ type SearchRecordsParams struct {
 
 type SearchRecordsResult struct {
 	Matches      []ConsumedRecord `json:"matches"`
+	Records      []ConsumedRecord `json:"records"`
 	ScannedCount int              `json:"scannedCount"`
 	DurationMs   int64            `json:"durationMs"`
 	Truncated    bool             `json:"truncated"`
@@ -924,6 +925,7 @@ func ExecuteSearchRecords(
 
 	return &SearchRecordsResult{
 		Matches:      matches,
+		Records:      matches,
 		ScannedCount: scannedCount,
 		DurationMs:   time.Since(started).Milliseconds(),
 		Truncated:    truncated,

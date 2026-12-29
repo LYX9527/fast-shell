@@ -11,14 +11,14 @@ import (
 type ListExtendedObjectsRequest struct {
 	Database       string `json:"database"`
 	Schema         string `json:"schema"`
-	Kind           string `json:"kind"`           // "all" | "functions" | "procedures" | "triggers" | "sequences" | "matviews"
+	Kind           string `json:"kind"`           // "all" | "functions" | "procedures" | "triggers" | "sequences" | "matviews" | "events"
 	RefreshMatView string `json:"refreshMatView"` // optional materialized view name to refresh
 }
 
 type ExtendedObjectItem struct {
 	Name       string `json:"name"`
 	Schema     string `json:"schema"`
-	Kind       string `json:"kind"` // "function" | "procedure" | "trigger" | "sequence" | "matview"
+	Kind       string `json:"kind"` // "function" | "procedure" | "trigger" | "sequence" | "matview" | "event"
 	Detail     string `json:"detail"`
 	Definition string `json:"definition"`
 }
@@ -34,12 +34,13 @@ type extendedKindMask struct {
 	triggers   bool
 	sequences  bool
 	matviews   bool
+	events     bool
 }
 
 func parseExtendedKindMask(raw string) (extendedKindMask, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "all":
-		return extendedKindMask{true, true, true, true, true}, nil
+		return extendedKindMask{true, true, true, true, true, true}, nil
 	case "functions", "function":
 		return extendedKindMask{functions: true}, nil
 	case "procedures", "procedure":
@@ -50,6 +51,8 @@ func parseExtendedKindMask(raw string) (extendedKindMask, error) {
 		return extendedKindMask{sequences: true}, nil
 	case "matviews", "matview", "materialized_views":
 		return extendedKindMask{matviews: true}, nil
+	case "events", "event":
+		return extendedKindMask{events: true}, nil
 	default:
 		return extendedKindMask{}, Reject(ErrInvalid)
 	}
@@ -111,6 +114,9 @@ func handleListExtendedObjects(ctx context.Context, session *Session, in *WireRe
 }
 
 func executeRefreshMatView(ctx context.Context, session *Session, database, schema, mvName string) error {
+	if session.ReadOnly() {
+		return Reject(ErrReadOnly)
+	}
 	mvName = strings.TrimSpace(mvName)
 	sch := strings.TrimSpace(schema)
 	if dot := strings.IndexByte(mvName, '.'); dot > 0 && sch == "" {
@@ -318,6 +324,79 @@ func listMySQLExtendedObjects(ctx context.Context, session *Session, database, s
 				}
 			}
 			rows.Close()
+		}
+	}
+
+	if mask.events {
+		rows, err := session.DB().QueryContext(ctx, `
+			SELECT EVENT_NAME, COALESCE(EVENT_TYPE, ''), COALESCE(INTERVAL_VALUE, ''),
+			       COALESCE(INTERVAL_FIELD, ''), COALESCE(CAST(EXECUTE_AT AS CHAR), ''),
+			       COALESCE(STATUS, ''), COALESCE(EVENT_DEFINITION, '')
+			FROM information_schema.EVENTS
+			WHERE EVENT_SCHEMA = ?
+			  AND CAST(EVENT_SCHEMA AS BINARY) = CAST(? AS BINARY)
+			ORDER BY EVENT_NAME`, dbName, dbName)
+		if err == nil {
+			startIdx := len(out)
+			for rows.Next() {
+				var name, evType, intVal, intField, execAt, status, bodyDef string
+				if err := rows.Scan(&name, &evType, &intVal, &intField, &execAt, &status, &bodyDef); err != nil {
+					continue
+				}
+				var detail string
+				if strings.EqualFold(evType, "RECURRING") && strings.TrimSpace(intVal) != "" {
+					detail = strings.TrimSpace(fmt.Sprintf("EVERY %s %s", strings.TrimSpace(intVal), strings.TrimSpace(intField)))
+				} else if strings.TrimSpace(execAt) != "" {
+					detail = "AT " + strings.TrimSpace(execAt)
+				} else {
+					detail = strings.TrimSpace(evType)
+				}
+				if strings.TrimSpace(status) != "" {
+					if detail != "" {
+						detail += " [" + strings.TrimSpace(status) + "]"
+					} else {
+						detail = "[" + strings.TrimSpace(status) + "]"
+					}
+				}
+				schedClause := "ON SCHEDULE EVERY 1 DAY"
+				if strings.EqualFold(evType, "RECURRING") && strings.TrimSpace(intVal) != "" && strings.TrimSpace(intField) != "" {
+					schedClause = fmt.Sprintf("ON SCHEDULE EVERY %s %s", strings.TrimSpace(intVal), strings.TrimSpace(intField))
+				} else if strings.TrimSpace(execAt) != "" {
+					schedClause = fmt.Sprintf("ON SCHEDULE AT '%s'", strings.ReplaceAll(strings.TrimSpace(execAt), "'", "''"))
+				}
+				synthDef := fmt.Sprintf("CREATE EVENT %s %s DO %s",
+					session.Engine.QuoteIdent(name), schedClause, strings.TrimSpace(bodyDef))
+				out = append(out, ExtendedObjectItem{
+					Name:       name,
+					Schema:     dbName,
+					Kind:       "event",
+					Detail:     detail,
+					Definition: synthDef,
+				})
+			}
+			rows.Close()
+
+			// Populate full SHOW CREATE EVENT DDL when available (within <= 100 events)
+			if len(out)-startIdx <= 100 {
+				for i := startIdx; i < len(out); i++ {
+					qual := session.Engine.QuoteIdent(dbName) + "." + session.Engine.QuoteIdent(out[i].Name)
+					if sRows, sErr := session.DB().QueryContext(ctx, "SHOW CREATE EVENT "+qual); sErr == nil {
+						if cols, cErr := sRows.Columns(); cErr == nil && len(cols) >= 4 && sRows.Next() {
+							vals := make([]any, len(cols))
+							ptrs := make([]any, len(cols))
+							for j := range vals {
+								ptrs[j] = &vals[j]
+							}
+							if sRows.Scan(ptrs...) == nil && vals[3] != nil {
+								if fullDDL := strings.TrimSpace(formatScalarString(vals[3])); fullDDL != "" {
+									out[i].Definition = fullDDL
+								}
+							}
+						}
+						sRows.Close()
+					}
+				}
+			}
 		}
 	}
 

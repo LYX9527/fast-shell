@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -336,10 +337,24 @@ func appendCheckedColumn(cols *[]Column, col Column) error {
 	return nil
 }
 
+func (c *Catalog) queryRunner() (ExecQuerier, error) {
+	runner, _ := c.session.ActiveExecQuerier()
+	if runner == nil {
+		return nil, Reject(ErrLaneClosed)
+	}
+	return runner, nil
+}
+
 func (c *Catalog) inspectPostgres(ctx context.Context, obj ObjectRef) (TableDetails, error) {
-	rows, err := c.session.DB().QueryContext(ctx, `
+	runner, rErr := c.queryRunner()
+	if rErr != nil {
+		return TableDetails{}, rErr
+	}
+	rows, err := runner.QueryContext(ctx, `
 		SELECT c.oid::text, c.relkind::text, c.relpersistence::text, c.relhasrules, c.relhassubclass,
-		       a.attname, a.attnum, tn.nspname, t.typname, a.atttypid::text, a.atttypmod, a.attcollation::text,
+		       a.attname, a.attnum, tn.nspname, t.typname, t.typtype::text, t.typcategory::text,
+		       pg_catalog.format_type(a.atttypid, a.atttypmod),
+		       a.atttypid::text, a.atttypmod, a.attcollation::text,
 		       a.attnotnull, COALESCE(a.attgenerated::text, ''), COALESCE(a.attidentity::text, ''),
 		       COALESCE(pk.seq, 0), COALESCE(pk.indimmediate, true),
 		       COALESCE(pg_catalog.md5(defaults.expression), ''),
@@ -376,21 +391,18 @@ func (c *Catalog) inspectPostgres(ctx context.Context, obj ObjectRef) (TableDeta
 
 	for rows.Next() {
 		var (
-			oid, relkind, relpers, attname, typns, typname, typid, attcoll, attgen, attident, defMD5 string
-			hasRules, hasSub, notNull, indImm, restricted, seqDef                                    bool
-			attnum, typmod, pkSeq                                                                    int
+			oid, relkind, relpers, attname, typns, typname, typtype, typcat, fmtType, typid, attcoll, attgen, attident, defMD5 string
+			hasRules, hasSub, notNull, indImm, restricted, seqDef                                                              bool
+			attnum, typmod, pkSeq                                                                                              int
 		)
 		if err := rows.Scan(&oid, &relkind, &relpers, &hasRules, &hasSub, &attname, &attnum,
-			&typns, &typname, &typid, &typmod, &attcoll, &notNull, &attgen, &attident,
+			&typns, &typname, &typtype, &typcat, &fmtType, &typid, &typmod, &attcoll, &notNull, &attgen, &attident,
 			&pkSeq, &indImm, &defMD5, &restricted, &seqDef); err != nil {
 			return TableDetails{}, c.session.WrapError(err)
 		}
 		identity = oid + ":" + relkind + ":" + relpers
 		editCapable = IsBaseTable(obj) && strings.TrimSpace(relkind) == "r" && strings.TrimSpace(relpers) != "t" && !hasRules && !hasSub
-		vt := ValUnknown
-		if typns == "pg_catalog" || typns == "sys_catalog" {
-			vt = postgresValueType(typname)
-		}
+		vt, pgCast := classifyPostgresColumnType(typns, typname, typtype, typcat, fmtType)
 		g := strings.TrimSpace(attgen)
 		idCol := strings.TrimSpace(attident)
 		mutationRestricted = restricted
@@ -399,6 +411,7 @@ func (c *Catalog) inspectPostgres(ctx context.Context, obj ObjectRef) (TableDeta
 			Position:           attnum,
 			Type:               vt,
 			RawType:            strings.ToLower(typname),
+			PGCastType:         pgCast,
 			IntegerBits:        IntegerBits(typname),
 			Writable:           g == "" && idCol == "",
 			Nullable:           !notNull,
@@ -427,13 +440,43 @@ func (c *Catalog) inspectPostgres(ctx context.Context, obj ObjectRef) (TableDeta
 	}, nil
 }
 
+func classifyPostgresColumnType(typns, typname, typtype, typcat, fmtType string) (ValueType, string) {
+	lower := strings.ToLower(strings.TrimSpace(typname))
+	if lower == "bytea" || lower == "_bytea" {
+		return ValUnknown, ""
+	}
+	if typns == "pg_catalog" || typns == "sys_catalog" {
+		if vt := postgresValueType(lower); vt != ValUnknown {
+			return vt, ""
+		}
+	}
+	tt := strings.ToLower(strings.TrimSpace(typtype))
+	tc := strings.ToUpper(strings.TrimSpace(typcat))
+	castTarget := strings.TrimSpace(fmtType)
+	if castTarget == "" && typns != "" && typname != "" {
+		castTarget = `"` + strings.ReplaceAll(typns, `"`, `""`) + `"."` + strings.ReplaceAll(typname, `"`, `""`) + `"`
+	}
+	// PG custom ENUMs ('e'), arrays (typcategory 'A' or leading '_'), domains ('d'),
+	// ranges/multiranges ('r'/'m'), composites ('c'), and text-castable base types ('b' excluding pseudo 'p').
+	if tt == "e" || tt == "d" || tt == "r" || tt == "m" || tt == "c" || tc == "A" || strings.HasPrefix(lower, "_") {
+		if castTarget != "" {
+			return ValText, castTarget
+		}
+		return ValText, ""
+	}
+	if tt == "b" && castTarget != "" {
+		return ValText, castTarget
+	}
+	return ValUnknown, ""
+}
+
 func postgresValueType(name string) ValueType {
 	switch strings.ToLower(name) {
-	case "text", "varchar", "bpchar":
+	case "text", "varchar", "bpchar", "name", "char":
 		return ValText
 	case "json", "jsonb":
 		return ValMySQLJSON
-	case "int2", "int4", "int8":
+	case "int2", "int4", "int8", "oid":
 		return ValInteger
 	case "numeric":
 		return ValDecimal
@@ -461,11 +504,15 @@ func postgresValueType(name string) ValueType {
 var mysqlDDLColPattern = regexp.MustCompile("^  (`(?:``|[^`]){0,128}`|\"(?:\"\"|[^\"]){0,128}\") ")
 
 func (c *Catalog) inspectMySQL(ctx context.Context, obj ObjectRef, qualified string) (TableDetails, error) {
+	runner, rErr := c.queryRunner()
+	if rErr != nil {
+		return TableDetails{}, rErr
+	}
 	cat := obj.Catalog
 	if cat == "" {
 		cat = c.session.Database()
 	}
-	rows, err := c.session.DB().QueryContext(ctx, `
+	rows, err := runner.QueryContext(ctx, `
 		SELECT t.TABLE_TYPE, COALESCE(t.ENGINE, ''),
 		       c.COLUMN_NAME, c.ORDINAL_POSITION, LOWER(c.DATA_TYPE), c.COLUMN_TYPE,
 		       COALESCE(c.COLLATION_NAME, ''), c.IS_NULLABLE, COALESCE(c.EXTRA, ''),
@@ -505,13 +552,24 @@ func (c *Catalog) inspectMySQL(ctx context.Context, obj ObjectRef, qualified str
 		autoInc := strings.Contains(lowerExtra, "auto_increment")
 		writable := !hasGen && !autoInc && !strings.Contains(lowerExtra, "generated always") &&
 			!strings.Contains(lowerExtra, "virtual generated") && !strings.Contains(lowerExtra, "stored generated")
+		vt := mysqlValueType(c.session.Engine, dataType, colType)
+		intBits := IntegerBits(dataType)
+		unsigned := strings.Contains(strings.ToLower(colType), "unsigned")
+		switch strings.ToLower(dataType) {
+		case "bit":
+			intBits = mysqlBitWidth(colType)
+			unsigned = true
+		case "year":
+			intBits = 16
+			unsigned = true
+		}
 		err := appendCheckedColumn(&cols, Column{
 			Name:                  name,
 			Position:              pos,
-			Type:                  mysqlValueType(c.session.Engine, dataType, colType),
+			Type:                  vt,
 			RawType:               strings.ToLower(dataType),
-			IntegerBits:           IntegerBits(dataType),
-			Unsigned:              strings.Contains(strings.ToLower(colType), "unsigned"),
+			IntegerBits:           intBits,
+			Unsigned:              unsigned,
 			Writable:              writable,
 			Nullable:              isNull == "YES",
 			Descriptor:            colType + ":" + collation + ":" + lowerExtra,
@@ -528,7 +586,7 @@ func (c *Catalog) inspectMySQL(ctx context.Context, obj ObjectRef, qualified str
 	}
 
 	if IsBaseTable(obj) && len(cols) > 0 && cat != "" {
-		idxRows, err := c.session.DB().QueryContext(ctx, `
+		idxRows, err := runner.QueryContext(ctx, `
 			SELECT SEQ_IN_INDEX, COLUMN_NAME, SUB_PART
 			FROM information_schema.STATISTICS
 			WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
@@ -567,27 +625,39 @@ func (c *Catalog) inspectMySQL(ctx context.Context, obj ObjectRef, qualified str
 	}, nil
 }
 
+func mysqlBitWidth(colType string) int {
+	s := strings.ToLower(strings.TrimSpace(colType))
+	if strings.HasPrefix(s, "bit(") && strings.HasSuffix(s, ")") {
+		if n, err := strconv.Atoi(strings.TrimSpace(s[4 : len(s)-1])); err == nil && n >= 1 && n <= 64 {
+			return n
+		}
+	}
+	return 64
+}
+
 func mysqlValueType(engine Engine, dataType, colType string) ValueType {
 	switch strings.ToLower(dataType) {
-	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext":
+	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set":
 		return ValText
 	case "json":
 		if engine == EngineMySQL {
 			return ValMySQLJSON
 		}
 		return ValText
-	case "tinyint":
-		if strings.EqualFold(colType, "tinyint(1)") {
+	case "tinyint", "bool", "boolean":
+		if strings.EqualFold(colType, "tinyint(1)") || strings.EqualFold(dataType, "bool") || strings.EqualFold(dataType, "boolean") {
 			return ValTinyIntBool
 		}
 		return ValInteger
-	case "smallint", "mediumint", "int", "bigint":
+	case "smallint", "mediumint", "int", "integer", "bigint", "year":
 		return ValInteger
-	case "decimal":
+	case "bit":
+		return ValBit
+	case "decimal", "numeric", "dec", "fixed":
 		return ValDecimal
 	case "float":
 		return ValReal
-	case "double":
+	case "double", "real":
 		return ValDouble
 	case "date":
 		return ValDate
@@ -613,6 +683,10 @@ func (c *Catalog) CompleteMySQLMutationShape(ctx context.Context, shape *TableSh
 }
 
 func (c *Catalog) checkMySQLMutationShape(ctx context.Context, shape *TableShape) bool {
+	runner, rErr := c.queryRunner()
+	if rErr != nil {
+		return false
+	}
 	qctx, cancel := c.session.QueryContext(ctx, 5)
 	defer cancel()
 	for i, col := range shape.Columns {
@@ -621,10 +695,10 @@ func (c *Catalog) checkMySQLMutationShape(ctx context.Context, shape *TableShape
 		}
 	}
 	var quoted int
-	if err := c.session.DB().QueryRowContext(qctx, "SELECT @@session.sql_quote_show_create").Scan(&quoted); err != nil || quoted == 0 {
+	if err := runner.QueryRowContext(qctx, "SELECT @@session.sql_quote_show_create").Scan(&quoted); err != nil || quoted == 0 {
 		return false
 	}
-	rows, err := c.session.DB().QueryContext(qctx, "SHOW CREATE TABLE "+shape.Qualified)
+	rows, err := runner.QueryContext(qctx, "SHOW CREATE TABLE "+shape.Qualified)
 	if err != nil {
 		return false
 	}
@@ -666,7 +740,11 @@ func (c *Catalog) checkMySQLMutationShape(ctx context.Context, shape *TableShape
 }
 
 func (c *Catalog) inspectSQLServer(ctx context.Context, obj ObjectRef) (TableDetails, error) {
-	rows, err := c.session.DB().QueryContext(ctx, `
+	runner, rErr := c.queryRunner()
+	if rErr != nil {
+		return TableDetails{}, rErr
+	}
+	rows, err := runner.QueryContext(ctx, `
 		SELECT CAST(o.object_id AS VARCHAR(32)), o.type, c.name, c.column_id,
 		       LOWER(t.name),
 		       UPPER(t.name) + CASE
@@ -774,12 +852,16 @@ func sqlServerValueType(baseType string) ValueType {
 }
 
 func (c *Catalog) inspectOracleFamily(ctx context.Context, obj ObjectRef) (TableDetails, error) {
+	runner, rErr := c.queryRunner()
+	if rErr != nil {
+		return TableDetails{}, rErr
+	}
 	var (
 		rows *sql.Rows
 		err  error
 	)
 	if c.session.Engine == EngineOracle {
-		rows, err = c.session.DB().QueryContext(ctx, `
+		rows, err = runner.QueryContext(ctx, `
 			SELECT c.COLUMN_NAME, c.COLUMN_ID, c.DATA_TYPE, c.DATA_PRECISION, c.DATA_SCALE, c.CHAR_LENGTH,
 			       c.NULLABLE, COALESCE(c.VIRTUAL_COLUMN, 'NO'), COALESCE(c.IDENTITY_COLUMN, 'NO'),
 			       CASE WHEN c.DATA_DEFAULT IS NOT NULL THEN 'default' ELSE '' END
@@ -787,7 +869,7 @@ func (c *Catalog) inspectOracleFamily(ctx context.Context, obj ObjectRef) (Table
 			WHERE c.OWNER = :1 AND c.TABLE_NAME = :2 AND COALESCE(c.HIDDEN_COLUMN, 'NO') = 'NO'
 			ORDER BY c.COLUMN_ID`, obj.Schema, obj.Name)
 	} else {
-		rows, err = c.session.DB().QueryContext(ctx, `
+		rows, err = runner.QueryContext(ctx, `
 			SELECT c.COLUMN_NAME, c.COLUMN_ID, c.DATA_TYPE, c.DATA_PRECISION, c.DATA_SCALE, c.DATA_LENGTH,
 			       c.NULLABLE, 'NO', 'NO',
 			       CASE WHEN c.DATA_DEFAULT IS NOT NULL THEN 'default' ELSE '' END

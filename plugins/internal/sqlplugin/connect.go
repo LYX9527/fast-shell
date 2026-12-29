@@ -1,18 +1,22 @@
 package sqlplugin
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
 	"database/sql/driver"
-	"encoding/pem"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,23 +76,16 @@ func registerDMSocks5DialName(proxySpec string) string {
 	return actual.(string)
 }
 
+func parsePEMCACerts(caPEM string) ([]*x509.Certificate, error) {
+	return ParseCustomCACerts([]byte(strings.TrimSpace(caPEM)))
+}
+
 func parsePEMCACert(caPEM string) (*x509.Certificate, error) {
-	rest := []byte(strings.TrimSpace(caPEM))
-	for len(rest) > 0 {
-		var blk *pem.Block
-		blk, rest = pem.Decode(rest)
-		if blk == nil {
-			break
-		}
-		if blk.Type == "CERTIFICATE" {
-			cert, err := x509.ParseCertificate(blk.Bytes)
-			if err != nil {
-				return nil, Reject(ErrCustomCA)
-			}
-			return cert, nil
-		}
+	certs, err := parsePEMCACerts(caPEM)
+	if err != nil || len(certs) == 0 {
+		return nil, Reject(ErrCustomCA)
 	}
-	return nil, Reject(ErrCustomCA)
+	return certs[0], nil
 }
 
 func sqlValueString(v any) string {
@@ -104,8 +101,56 @@ type ConnParams struct {
 	Password      string
 	TLSMode       uint8
 	CustomCA      *x509.Certificate
+	CustomCAs     []*x509.Certificate
 	TLSServerName string
 	Socks5Proxy   string
+	ReadOnly      bool
+}
+
+func (p ConnParams) effectiveCustomCAs() []*x509.Certificate {
+	if len(p.CustomCAs) > 0 {
+		if p.CustomCA == nil {
+			return p.CustomCAs
+		}
+		for _, c := range p.CustomCAs {
+			if c != nil && bytes.Equal(c.Raw, p.CustomCA.Raw) {
+				return p.CustomCAs
+			}
+		}
+		out := make([]*x509.Certificate, 0, len(p.CustomCAs)+1)
+		out = append(out, p.CustomCA)
+		out = append(out, p.CustomCAs...)
+		return out
+	}
+	if p.CustomCA != nil {
+		return []*x509.Certificate{p.CustomCA}
+	}
+	return nil
+}
+
+func (p ConnParams) sessionGroupFingerprint() string {
+	h := sha256.New()
+	for _, s := range []string{
+		string(p.Engine),
+		strings.ToLower(strings.TrimSpace(p.Host)),
+		strconv.Itoa(int(p.Port)),
+		strings.TrimSpace(p.Database),
+		p.User,
+		p.Password,
+		strconv.Itoa(int(p.TLSMode)),
+		strings.TrimSpace(p.TLSServerName),
+		strings.TrimSpace(p.Socks5Proxy),
+	} {
+		h.Write([]byte(s))
+		h.Write([]byte{0})
+	}
+	for _, c := range p.effectiveCustomCAs() {
+		if c != nil {
+			h.Write(c.Raw)
+			h.Write([]byte{0})
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func OpenDatabase(ctx context.Context, p ConnParams) (*sql.DB, string, error) {
@@ -122,7 +167,7 @@ func OpenDatabase(ctx context.Context, p ConnParams) (*sql.DB, string, error) {
 		}
 	}
 
-	if p.TLSMode == TLSMySQLEncryptOnly && p.Engine != EngineMySQL {
+	if p.TLSMode == TLSMySQLEncryptOnly && !p.Engine.IsMySQLFamily() && p.Engine != EngineDM {
 		return nil, "", Reject(ErrInvalid)
 	}
 	if p.Port == 0 || strings.TrimSpace(p.User) == "" || !validHost(p.Host) {
@@ -137,8 +182,13 @@ func OpenDatabase(ctx context.Context, p ConnParams) (*sql.DB, string, error) {
 	if hasControlChars(p.User) || hasControlChars(p.Database) || len(p.Database) > 512 {
 		return nil, "", Reject(ErrInvalid)
 	}
-	if p.CustomCA != nil && p.TLSMode != TLSVerify {
+	customCAs := p.effectiveCustomCAs()
+	if len(customCAs) > 0 && p.TLSMode != TLSVerify {
 		return nil, "", Reject(ErrCustomCA)
+	}
+	p.CustomCAs = customCAs
+	if p.CustomCA == nil && len(customCAs) > 0 {
+		p.CustomCA = customCAs[0]
 	}
 	serverName := p.Host
 	if p.TLSServerName != "" {
@@ -163,12 +213,12 @@ func OpenDatabase(ctx context.Context, p ConnParams) (*sql.DB, string, error) {
 	case EngineOracle:
 		db, resolvedCat, err = openOracle(connectCtx, p, serverName)
 	case EngineDM:
-		db, resolvedCat, err = openDM(connectCtx, p)
+		db, resolvedCat, err = openDM(connectCtx, p, serverName)
 	default:
 		return nil, "", Reject(ErrDriver)
 	}
 	if err != nil {
-		return nil, "", ClassifySQLError(p.Engine, err, true, p.CustomCA != nil)
+		return nil, "", ClassifySQLError(p.Engine, err, true, len(customCAs) > 0)
 	}
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(2)
@@ -176,12 +226,13 @@ func OpenDatabase(ctx context.Context, p ConnParams) (*sql.DB, string, error) {
 	return db, resolvedCat, nil
 }
 
-func buildTLSConfig(mode uint8, serverName string, customCA *x509.Certificate) (*tls.Config, error) {
+func buildTLSConfig(mode uint8, serverName string, customCAs []*x509.Certificate) (*tls.Config, error) {
 	switch mode {
 	case TLSLoopbackPlain:
 		return nil, nil
 	case TLSMySQLEncryptOnly, TLSAutomatic:
 		return &tls.Config{
+			ServerName:         serverName,
 			InsecureSkipVerify: true,
 			MinVersion:         tls.VersionTLS12,
 		}, nil
@@ -190,10 +241,64 @@ func buildTLSConfig(mode uint8, serverName string, customCA *x509.Certificate) (
 			ServerName: serverName,
 			MinVersion: tls.VersionTLS12,
 		}
-		if customCA != nil {
+		if len(customCAs) > 0 {
 			pool := x509.NewCertPool()
-			pool.AddCert(customCA)
+			hasNonCALeaf := false
+			for _, c := range customCAs {
+				if c != nil {
+					pool.AddCert(c)
+					if !c.IsCA {
+						hasNonCALeaf = true
+					}
+				}
+			}
 			cfg.RootCAs = pool
+			if hasNonCALeaf {
+				pinned := append([]*x509.Certificate(nil), customCAs...)
+				expectedSNI := serverName
+				cfg.InsecureSkipVerify = true
+				cfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+					if len(rawCerts) == 0 {
+						return errors.New("x509: server presented no certificates")
+					}
+					parsed := make([]*x509.Certificate, len(rawCerts))
+					for i, raw := range rawCerts {
+						c, err := x509.ParseCertificate(raw)
+						if err != nil {
+							return err
+						}
+						parsed[i] = c
+					}
+					inter := x509.NewCertPool()
+					for _, ic := range parsed[1:] {
+						inter.AddCert(ic)
+					}
+					opts := x509.VerifyOptions{
+						DNSName:       expectedSNI,
+						Roots:         pool,
+						Intermediates: inter,
+					}
+					if _, verifyErr := parsed[0].Verify(opts); verifyErr == nil {
+						return nil
+					} else {
+						now := time.Now()
+						if now.Before(parsed[0].NotBefore) || now.After(parsed[0].NotAfter) {
+							return verifyErr
+						}
+						if expectedSNI != "" {
+							if hostErr := parsed[0].VerifyHostname(expectedSNI); hostErr != nil {
+								return hostErr
+							}
+						}
+						for _, p := range pinned {
+							if p != nil && bytes.Equal(parsed[0].Raw, p.Raw) {
+								return nil
+							}
+						}
+						return verifyErr
+					}
+				}
+			}
 		}
 		return cfg, nil
 	default:
@@ -210,7 +315,7 @@ func openPostgresFamily(ctx context.Context, p ConnParams, serverName string) (*
 			candidates = []string{"postgres"}
 		}
 	}
-	tlsCfg, err := buildTLSConfig(p.TLSMode, serverName, p.CustomCA)
+	tlsCfg, err := buildTLSConfig(p.TLSMode, serverName, p.effectiveCustomCAs())
 	if err != nil {
 		return nil, "", err
 	}
@@ -317,7 +422,7 @@ func openMySQLFamily(ctx context.Context, p ConnParams, serverName string) (*sql
 	case TLSMySQLEncryptOnly:
 		cfg.TLSConfig = "skip-verify"
 	case TLSVerify:
-		tlsCfg, err := buildTLSConfig(TLSVerify, serverName, p.CustomCA)
+		tlsCfg, err := buildTLSConfig(TLSVerify, serverName, p.effectiveCustomCAs())
 		if err != nil {
 			return nil, "", err
 		}
@@ -376,7 +481,7 @@ func openSQLServer(ctx context.Context, p ConnParams, serverName string) (*sql.D
 		cfg.TrustServerCertificate = true
 	case TLSVerify:
 		cfg.Encryption = msdsn.EncryptionRequired
-		tlsCfg, err := buildTLSConfig(TLSVerify, serverName, p.CustomCA)
+		tlsCfg, err := buildTLSConfig(TLSVerify, serverName, p.effectiveCustomCAs())
 		if err != nil {
 			return nil, "", err
 		}
@@ -456,7 +561,7 @@ func openOracle(ctx context.Context, p ConnParams, serverName string) (*sql.DB, 
 		var tlsCfg *tls.Config
 		if p.TLSMode == TLSVerify {
 			var err error
-			tlsCfg, err = buildTLSConfig(TLSVerify, serverName, p.CustomCA)
+			tlsCfg, err = buildTLSConfig(TLSVerify, serverName, p.effectiveCustomCAs())
 			if err != nil {
 				return nil, "", err
 			}
@@ -480,30 +585,346 @@ func openOracle(ctx context.Context, p ConnParams, serverName string) (*sql.DB, 
 	return db, currentSchema, nil
 }
 
-func openDM(ctx context.Context, p ConnParams) (*sql.DB, string, error) {
-	query := url.Values{}
-	query.Set("connectTimeout", "8000")
-	query.Set("socketTimeout", "20000")
-	if p.Database != "" {
-		query.Set("schema", p.Database)
+// dmStartTLSConn intercepts DM8's initial 64-byte startup negotiation packet (cmd = 200) so we can:
+// 1. Strictly enforce TLS encryption when requireTLS is true (TLSVerify / TLSMySQLEncryptOnly),
+//    closing the socket BEFORE any credentials/login packets are transmitted if the DM8 server
+//    reports ENABLE_ENCRYPT=0 (sslEncrypt=0) or auth-only unencrypted data mode (sslEncrypt=2);
+// 2. Perform a real Go crypto/tls handshake with full X.509 CA chain, self-signed leaf pinning,
+//    and SNI hostname verification (replacing gitee.com/chunanyong/dm's hardcoded InsecureSkipVerify: true!).
+type dmStartTLSConn struct {
+	mu          sync.Mutex
+	raw         net.Conn
+	tlsConn     *tls.Conn
+	tlsCfg      *tls.Config
+	requireTLS  bool
+	handshakeOK bool
+	stage       int // 0 = awaiting startup reply header, 1 = reading startup reply body, 2 = active
+	hdrBuf      bytes.Buffer
+	outBuf      bytes.Buffer
+	remBody     int
+	lastErr     *atomic.Value
+}
+
+const (
+	dmPacketHeaderSize = 64
+	dmStartupCmdCode   = 200
+)
+
+func (c *dmStartTLSConn) activeConn() net.Conn {
+	if c.tlsConn != nil {
+		return c.tlsConn
 	}
-	if p.Socks5Proxy != "" {
-		query.Set("dialName", registerDMSocks5DialName(p.Socks5Proxy))
+	return c.raw
+}
+
+func (c *dmStartTLSConn) recordErr(err error) error {
+	if err != nil && c.lastErr != nil {
+		c.lastErr.Store(err)
 	}
-	u := &url.URL{
-		Scheme:   "dm",
-		User:     url.UserPassword(p.User, p.Password),
-		Host:     FormatEndpoint(p.Host, p.Port),
-		RawQuery: query.Encode(),
+	return err
+}
+
+func (c *dmStartTLSConn) Read(b []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.outBuf.Len() > 0 {
+		n, err := c.outBuf.Read(b)
+		if c.outBuf.Len() == 0 && c.stage == 1 && c.remBody == 0 {
+			if upgErr := c.finishStartupAndUpgradeTLS(); upgErr != nil {
+				_ = c.raw.Close()
+				return 0, c.recordErr(upgErr)
+			}
+		}
+		return n, err
 	}
-	db, err := sql.Open("dm", u.String())
+
+	if c.stage == 2 {
+		return c.activeConn().Read(b)
+	}
+
+	if c.stage == 0 {
+		var tmp [dmPacketHeaderSize]byte
+		for c.hdrBuf.Len() < dmPacketHeaderSize {
+			need := dmPacketHeaderSize - c.hdrBuf.Len()
+			n, err := c.raw.Read(tmp[:need])
+			if n > 0 {
+				c.hdrBuf.Write(tmp[:n])
+			}
+			if err != nil {
+				return 0, err
+			}
+		}
+		hdr := append([]byte(nil), c.hdrBuf.Bytes()...)
+		c.hdrBuf.Reset()
+
+		cmd := int16(binary.LittleEndian.Uint16(hdr[4:6]))
+		bodyLen := int(int32(binary.LittleEndian.Uint32(hdr[6:10])))
+		retCode := int32(binary.LittleEndian.Uint32(hdr[10:14]))
+		sslEncrypt := int32(binary.LittleEndian.Uint32(hdr[20:24]))
+
+		if cmd != dmStartupCmdCode || bodyLen < 0 || bodyLen > 1024*1024 {
+			if c.requireTLS {
+				_ = c.raw.Close()
+				return 0, c.recordErr(errors.New("tls: unexpected non-DM8 or TLS-wrapped startup response"))
+			}
+			c.stage = 2
+			c.outBuf.Write(hdr)
+			return c.outBuf.Read(b)
+		}
+
+		if retCode >= 0 {
+			switch sslEncrypt {
+			case 0:
+				if c.requireTLS {
+					_ = c.raw.Close()
+					return 0, c.recordErr(errors.New("tls: DM8 server refused SSL/TLS encryption (ENABLE_ENCRYPT=0); refusing plaintext downgrade"))
+				}
+				c.stage = 2
+				c.outBuf.Write(hdr)
+				return c.outBuf.Read(b)
+
+			case 2:
+				if c.requireTLS {
+					_ = c.raw.Close()
+					return 0, c.recordErr(errors.New("tls: DM8 server ENABLE_ENCRYPT=2 leaves SQL session traffic unencrypted and requires mTLS client keypair"))
+				}
+				c.stage = 2
+				c.outBuf.Write(hdr)
+				return c.outBuf.Read(b)
+
+			case 1, 4:
+				if c.tlsCfg == nil {
+					_ = c.raw.Close()
+					return 0, c.recordErr(errors.New("tls: DM8 server requires SSL/TLS encryption, but connection TLS mode is plaintext"))
+				}
+				// Zero sslEncrypt in the header delivered to gitee.com/chunanyong/dm so it uses our
+				// verified *tls.Conn directly instead of wrapping a second unverified InsecureSkipVerify layer.
+				// (Header byte 19 XOR checksum only covers bytes 0..18, so bytes 20..23 do not affect it.)
+				binary.LittleEndian.PutUint32(hdr[20:24], 0)
+				c.remBody = bodyLen
+				c.stage = 1
+				c.outBuf.Write(hdr)
+				if c.remBody == 0 {
+					if upgErr := c.finishStartupAndUpgradeTLS(); upgErr != nil {
+						_ = c.raw.Close()
+						return 0, c.recordErr(upgErr)
+					}
+				}
+				return c.outBuf.Read(b)
+
+			default:
+				if c.requireTLS {
+					_ = c.raw.Close()
+					return 0, c.recordErr(fmt.Errorf("tls: unsupported DM8 sslEncrypt mode %d", sslEncrypt))
+				}
+				c.stage = 2
+				c.outBuf.Write(hdr)
+				return c.outBuf.Read(b)
+			}
+		}
+
+		c.stage = 2
+		c.outBuf.Write(hdr)
+		return c.outBuf.Read(b)
+	}
+
+	// stage == 1: read exact remaining body bytes of startup response before TLS ClientHello
+	if c.remBody > 0 {
+		limit := len(b)
+		if limit > c.remBody {
+			limit = c.remBody
+		}
+		n, err := c.raw.Read(b[:limit])
+		c.remBody -= n
+		if err != nil {
+			return n, err
+		}
+		if c.remBody == 0 {
+			if upgErr := c.finishStartupAndUpgradeTLS(); upgErr != nil {
+				_ = c.raw.Close()
+				return 0, c.recordErr(upgErr)
+			}
+		}
+		return n, nil
+	}
+
+	if upgErr := c.finishStartupAndUpgradeTLS(); upgErr != nil {
+		_ = c.raw.Close()
+		return 0, c.recordErr(upgErr)
+	}
+	return c.activeConn().Read(b)
+}
+
+func (c *dmStartTLSConn) finishStartupAndUpgradeTLS() error {
+	if c.stage == 2 {
+		return nil
+	}
+	hctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	tc := tls.Client(c.raw, c.tlsCfg.Clone())
+	if err := tc.HandshakeContext(hctx); err != nil {
+		return err
+	}
+	c.tlsConn = tc
+	c.handshakeOK = true
+	c.stage = 2
+	return nil
+}
+
+func (c *dmStartTLSConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
+	conn := c.activeConn()
+	c.mu.Unlock()
+	return conn.Write(b)
+}
+
+func (c *dmStartTLSConn) Close() error {
+	c.mu.Lock()
+	conn := c.activeConn()
+	c.mu.Unlock()
+	return conn.Close()
+}
+
+func (c *dmStartTLSConn) LocalAddr() net.Addr {
+	c.mu.Lock()
+	conn := c.activeConn()
+	c.mu.Unlock()
+	return conn.LocalAddr()
+}
+
+func (c *dmStartTLSConn) RemoteAddr() net.Addr {
+	c.mu.Lock()
+	conn := c.activeConn()
+	c.mu.Unlock()
+	return conn.RemoteAddr()
+}
+
+func (c *dmStartTLSConn) SetDeadline(t time.Time) error {
+	c.mu.Lock()
+	conn := c.activeConn()
+	c.mu.Unlock()
+	return conn.SetDeadline(t)
+}
+
+func (c *dmStartTLSConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	conn := c.activeConn()
+	c.mu.Unlock()
+	return conn.SetReadDeadline(t)
+}
+
+func (c *dmStartTLSConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	conn := c.activeConn()
+	c.mu.Unlock()
+	return conn.SetWriteDeadline(t)
+}
+
+func openDM(ctx context.Context, p ConnParams, serverName string) (*sql.DB, string, error) {
+	tlsCfg, err := buildTLSConfig(p.TLSMode, serverName, p.effectiveCustomCAs())
 	if err != nil {
 		return nil, "", err
 	}
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
+	requireTLS := p.TLSMode == TLSVerify || p.TLSMode == TLSMySQLEncryptOnly
+
+	tryOpenWithMode := func(directTLS bool) (*sql.DB, *atomic.Value, error) {
+		var dialErrBox atomic.Value
+		dialName := fmt.Sprintf("fastshell-dm-dial-%d", dmSocksDialSeq.Add(1))
+		proxySpec := p.Socks5Proxy
+		dm.RegisterDialContext(dialName, func(dctx context.Context, addr string) (net.Conn, error) {
+			tctx, cancel := context.WithTimeout(dctx, 8*time.Second)
+			defer cancel()
+
+			var (
+				rawConn net.Conn
+				dErr    error
+			)
+			if proxySpec != "" {
+				rawConn, dErr = socks5dial.DialContext(tctx, proxySpec, "tcp", addr)
+			} else {
+				nd := &net.Dialer{Timeout: 8 * time.Second}
+				rawConn, dErr = nd.DialContext(tctx, "tcp", addr)
+			}
+			if dErr != nil {
+				dialErrBox.Store(dErr)
+				return nil, dErr
+			}
+
+			if directTLS {
+				tc := tls.Client(rawConn, tlsCfg.Clone())
+				if hErr := tc.HandshakeContext(tctx); hErr != nil {
+					_ = rawConn.Close()
+					dialErrBox.Store(hErr)
+					return nil, hErr
+				}
+				// Wrap direct TLS connection in dmStartTLSConn with stage=0? No, inside a TLS-terminating proxy
+				// the backend DM8 server typically has ENABLE_ENCRYPT=0; if DM8 also negotiates inner STARTTLS,
+				// stage=2 passes bytes straight over the verified outer TLS tunnel.
+				return tc, nil
+			}
+
+			return &dmStartTLSConn{
+				raw:        rawConn,
+				tlsCfg:     tlsCfg,
+				requireTLS: requireTLS,
+				lastErr:    &dialErrBox,
+			}, nil
+		})
+
+		query := url.Values{}
+		query.Set("connectTimeout", "8000")
+		query.Set("socketTimeout", "20000")
+		query.Set("dialName", dialName)
+		if p.Database != "" {
+			query.Set("schema", p.Database)
+		}
+		u := &url.URL{
+			Scheme:   "dm",
+			User:     url.UserPassword(p.User, p.Password),
+			Host:     FormatEndpoint(p.Host, p.Port),
+			RawQuery: query.Encode(),
+		}
+		db, openErr := sql.Open("dm", u.String())
+		if openErr != nil {
+			return nil, &dialErrBox, openErr
+		}
+		if pingErr := db.PingContext(ctx); pingErr != nil {
+			_ = db.Close()
+			if stored := dialErrBox.Load(); stored != nil {
+				if realErr, ok := stored.(error); ok && realErr != nil {
+					return nil, &dialErrBox, realErr
+				}
+			}
+			return nil, &dialErrBox, pingErr
+		}
+		return db, &dialErrBox, nil
+	}
+
+	db, errBox, err := tryOpenWithMode(false)
+	if err != nil && requireTLS && tlsCfg != nil {
+		// If STARTTLS failed before DM8 returned an explicit ENABLE_ENCRYPT=0/2 header or x509 cert error
+		// (for instance, DM8 is behind an external TLS-terminating proxy expecting ClientHello on byte 0),
+		// probe direct TLS-on-connect once while still enforcing strict certificate/CA verification!
+		lower := strings.ToLower(err.Error())
+		explicitDowngradeOrCert := strings.Contains(lower, "enable_encrypt=") ||
+			strings.Contains(lower, "x509:") ||
+			strings.Contains(lower, "certificate")
+		if !explicitDowngradeOrCert {
+			if directDB, _, directErr := tryOpenWithMode(true); directErr == nil {
+				db = directDB
+				err = nil
+			} else if strings.Contains(strings.ToLower(directErr.Error()), "x509:") ||
+				strings.Contains(strings.ToLower(directErr.Error()), "certificate") {
+				err = directErr
+			}
+		}
+		_ = errBox
+	}
+	if err != nil {
 		return nil, "", err
 	}
+
 	schema := p.Database
 	if schema == "" {
 		_ = db.QueryRowContext(ctx, "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL").Scan(&schema)

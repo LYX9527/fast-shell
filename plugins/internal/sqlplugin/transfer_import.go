@@ -30,6 +30,9 @@ type ImportDataResponse struct {
 // ============================================================================
 
 func handleImportData(ctx context.Context, session *Session, catalog *Catalog, in *WireReader, body *WireWriter) error {
+	if session.ReadOnly() {
+		return Reject(ErrReadOnly)
+	}
 	var req ImportDataRequest
 	if err := ReadJSONPayload(in, 64*1024, &req); err != nil {
 		return err
@@ -71,31 +74,19 @@ func handleImportData(ctx context.Context, session *Session, catalog *Catalog, i
 	qctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 
-	tx, err := session.DB().BeginTx(qctx, nil)
-	if err != nil {
-		return session.WrapError(err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-
 	var imported int64
-	if format == "csv" {
-		imported, err = importCSVStream(qctx, tx, session.Engine, shape, f, req.HasHeader, nullSet, hasCustomNulls)
-	} else {
-		imported, err = importJSONStream(qctx, tx, session.Engine, shape, f, req.HasHeader, nullSet, hasCustomNulls)
-	}
+	err = session.RunInMutationTx(qctx, func(tx ExecQuerier) error {
+		var impErr error
+		if format == "csv" {
+			imported, impErr = importCSVStream(qctx, tx, session.Engine, shape, f, req.HasHeader, nullSet, hasCustomNulls)
+		} else {
+			imported, impErr = importJSONStream(qctx, tx, session.Engine, shape, f, req.HasHeader, nullSet, hasCustomNulls)
+		}
+		return impErr
+	})
 	if err != nil {
 		return err
 	}
-
-	if err := tx.Commit(); err != nil {
-		return session.WrapError(err)
-	}
-	committed = true
 
 	return WriteJSONText(body, ImportDataResponse{
 		RowsImported: imported,
@@ -104,7 +95,7 @@ func handleImportData(ctx context.Context, session *Session, catalog *Catalog, i
 
 type batchInserter struct {
 	ctx           context.Context
-	tx            *sql.Tx
+	tx            ExecQuerier
 	engine        Engine
 	shape         *TableShape
 	targetCols    []Column
@@ -117,7 +108,7 @@ type batchInserter struct {
 	totalRows     int64
 }
 
-func newBatchInserter(ctx context.Context, tx *sql.Tx, engine Engine, shape *TableShape, targetCols []Column) (*batchInserter, error) {
+func newBatchInserter(ctx context.Context, tx ExecQuerier, engine Engine, shape *TableShape, targetCols []Column) (*batchInserter, error) {
 	if len(targetCols) == 0 {
 		return nil, RejectSQL(ErrQuery, "", 0, "no matching writable columns found for import")
 	}
@@ -174,11 +165,20 @@ func (b *batchInserter) buildMultiRowInsertSQL(rowCount int) string {
 			if c > 0 {
 				sb.WriteString(", ")
 			}
-			switch b.engine {
-			case EngineMySQL, EngineMariaDB, EngineDM:
-				sb.WriteByte('?')
-			default:
+			col := b.targetCols[c]
+			if col.PGCastType != "" && b.engine.IsPostgresFamily() {
+				sb.WriteString("CAST(")
 				sb.WriteString(b.engine.Placeholder(paramIdx))
+				sb.WriteString(" AS ")
+				sb.WriteString(col.PGCastType)
+				sb.WriteByte(')')
+			} else {
+				switch b.engine {
+				case EngineMySQL, EngineMariaDB, EngineDM:
+					sb.WriteByte('?')
+				default:
+					sb.WriteString(b.engine.Placeholder(paramIdx))
+				}
 			}
 			paramIdx++
 		}
@@ -313,7 +313,7 @@ func defaultWritableColumns(shape *TableShape) []Column {
 
 func importCSVStream(
 	ctx context.Context,
-	tx *sql.Tx,
+	tx ExecQuerier,
 	engine Engine,
 	shape *TableShape,
 	r io.Reader,
@@ -426,7 +426,7 @@ func importCSVStream(
 
 func importJSONStream(
 	ctx context.Context,
-	tx *sql.Tx,
+	tx ExecQuerier,
 	engine Engine,
 	shape *TableShape,
 	r io.Reader,

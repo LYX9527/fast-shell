@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"strings"
@@ -15,7 +16,7 @@ import (
 const (
 	Version            = 3
 	HeaderSize         = 10
-	RequestMax         = 256 * 1024
+	RequestMax         = 512 * 1024
 	ReplyMax           = 1024 * 1024
 	CellMax            = 32 * 1024 * 1024
 	BrowseCellMax      = 1024 * 1024
@@ -24,7 +25,7 @@ const (
 	EditRequestMax     = CellMax + HeaderSize + 64
 	RowMax             = 500
 	ObjectMax          = 1000
-	ColMax             = 128
+	ColMax             = 2048
 	TextMax            = 512
 	DDLMax             = 64 * 1024
 	ValueMax           = 4096
@@ -109,7 +110,7 @@ const (
 	TLSLoopbackPlain    = 2
 	TLSMySQLEncryptOnly = 3
 	TLSAutomatic        = 4
-	CAMaxBytes          = 16 * 1024
+	CAMaxBytes          = 256 * 1024
 )
 
 type RejectedError struct {
@@ -434,55 +435,178 @@ func ReadFrame(r io.Reader, maxPayload int) (reqID uint32, laneID uint32, op uin
 	return reqID, laneID, op, payload, nil
 }
 
-// ParseCustomCAAndSNI parses optional custom CA DER bytes and optional TLS ServerName override
+// ParseCustomCACerts parses one or more X.509 certificates from either a PEM bundle
+// (multi-certificate chain) or single/concatenated DER bytes. Both CA certificates (IsCA=true)
+// and pinned/self-signed server leaf certificates (!IsCA) are accepted as long as they are
+// structurally valid and currently within their validity period.
+func ParseCustomCACerts(raw []byte) ([]*x509.Certificate, error) {
+	if len(raw) == 0 || len(raw) > CAMaxBytes {
+		return nil, Reject(ErrCustomCA)
+	}
+	now := time.Now()
+	validateCert := func(c *x509.Certificate, der []byte) error {
+		if c == nil || !hasDefiniteDERLengths(der) || !bytes.Equal(c.Raw, der) {
+			return Reject(ErrCustomCA)
+		}
+		if now.Before(c.NotBefore) || now.After(c.NotAfter) {
+			return Reject(ErrCustomCA)
+		}
+		// If the certificate explicitly asserts BasicConstraints CA:TRUE with KeyUsage set,
+		// it must include KeyUsageCertSign. Leaf certificates (!c.IsCA) are allowed so users
+		// can pin self-signed or server leaf certificates directly.
+		if c.BasicConstraintsValid && c.IsCA && c.KeyUsage != 0 && (c.KeyUsage&x509.KeyUsageCertSign) == 0 {
+			return Reject(ErrCustomCA)
+		}
+		return nil
+	}
+
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Contains(trimmed, []byte("-----BEGIN")) {
+		var certs []*x509.Certificate
+		rest := trimmed
+		for len(rest) > 0 {
+			var blk *pem.Block
+			blk, rest = pem.Decode(rest)
+			if blk == nil {
+				if len(bytes.TrimSpace(rest)) > 0 && len(certs) == 0 {
+					return nil, Reject(ErrCustomCA)
+				}
+				break
+			}
+			if strings.Contains(strings.ToUpper(blk.Type), "PRIVATE KEY") {
+				return nil, Reject(ErrCustomCA)
+			}
+			if blk.Type != "CERTIFICATE" {
+				continue
+			}
+			c, err := x509.ParseCertificate(blk.Bytes)
+			if err != nil {
+				return nil, Reject(ErrCustomCA)
+			}
+			if err := validateCert(c, blk.Bytes); err != nil {
+				return nil, err
+			}
+			certs = append(certs, c)
+			if len(certs) > 32 {
+				return nil, Reject(ErrCustomCA)
+			}
+		}
+		if len(certs) == 0 {
+			return nil, Reject(ErrCustomCA)
+		}
+		return certs, nil
+	}
+
+	// Single or concatenated DER certificates
+	var certs []*x509.Certificate
+	rest := raw
+	for len(rest) > 0 {
+		elemLen, ok := firstDERElementLength(rest)
+		if !ok || elemLen <= 0 || elemLen > len(rest) {
+			return nil, Reject(ErrCustomCA)
+		}
+		oneDER := rest[:elemLen]
+		c, err := x509.ParseCertificate(oneDER)
+		if err != nil {
+			return nil, Reject(ErrCustomCA)
+		}
+		if err := validateCert(c, oneDER); err != nil {
+			return nil, err
+		}
+		certs = append(certs, c)
+		if len(certs) > 32 {
+			return nil, Reject(ErrCustomCA)
+		}
+		rest = rest[elemLen:]
+	}
+	if len(certs) == 0 {
+		return nil, Reject(ErrCustomCA)
+	}
+	return certs, nil
+}
+
+func firstDERElementLength(encoded []byte) (int, bool) {
+	if len(encoded) < 2 || encoded[0] != 0x30 {
+		return 0, false
+	}
+	offset := 1
+	length := int(encoded[offset])
+	offset++
+	if length >= 128 {
+		count := length & 0x7f
+		if count == 0 || count > 3 || count > len(encoded)-offset || encoded[offset] == 0 {
+			return 0, false
+		}
+		length = 0
+		for i := 0; i < count; i++ {
+			length = (length << 8) | int(encoded[offset])
+			offset++
+		}
+		if length < 128 {
+			return 0, false
+		}
+	}
+	total := offset + length
+	if total > len(encoded) {
+		return 0, false
+	}
+	return total, true
+}
+
+// ParseCustomCAAndSNI parses optional custom CA DER/PEM bytes and optional TLS ServerName override
 // (used when connecting through an SSH local port forward bound to 127.0.0.1).
 func ParseCustomCAAndSNI(r *WireReader, tlsMode uint8) (*x509.Certificate, string, error) {
 	cert, sni, _, err := ParseCustomCAAndOptions(r, tlsMode)
 	return cert, sni, err
 }
 
-// ParseCustomCAAndOptions parses optional custom CA DER bytes, optional TLS ServerName override,
+// ParseCustomCAAndOptions parses optional custom CA DER/PEM bytes, optional TLS ServerName override,
 // and optional SOCKS5 proxy address (either as a trailing text field or JSON options object).
 func ParseCustomCAAndOptions(r *WireReader, tlsMode uint8) (*x509.Certificate, string, string, error) {
+	certs, sni, socks5Proxy, _, err := ParseCustomCAChainAndOptions(r, tlsMode)
+	if err != nil {
+		return nil, "", "", err
+	}
+	var first *x509.Certificate
+	if len(certs) > 0 {
+		first = certs[0]
+	}
+	return first, sni, socks5Proxy, nil
+}
+
+// ParseCustomCAChainAndOptions parses optional custom CA DER/PEM certificate chain, optional TLS ServerName override,
+// optional SOCKS5 proxy address, and optional readOnly session flag.
+func ParseCustomCAChainAndOptions(r *WireReader, tlsMode uint8) ([]*x509.Certificate, string, string, bool, error) {
 	if r.Remaining() == 0 {
-		return nil, "", "", nil
+		return nil, "", "", false, nil
 	}
 	caLen, err := r.ReadI32()
 	if err != nil {
-		return nil, "", "", Reject(ErrCustomCA)
+		return nil, "", "", false, Reject(ErrCustomCA)
 	}
-	var cert *x509.Certificate
+	var certs []*x509.Certificate
 	if caLen > 0 {
 		if tlsMode != TLSVerify || caLen > CAMaxBytes || int(caLen) > r.Remaining() {
-			return nil, "", "", Reject(ErrCustomCA)
+			return nil, "", "", false, Reject(ErrCustomCA)
 		}
-		der, err := r.ReadBytes(int(caLen))
-		if err != nil || !hasDefiniteDERLengths(der) {
-			return nil, "", "", Reject(ErrCustomCA)
+		caBytes, err := r.ReadBytes(int(caLen))
+		if err != nil {
+			return nil, "", "", false, Reject(ErrCustomCA)
 		}
-		parsed, err := x509.ParseCertificate(der)
-		if err != nil || !bytes.Equal(parsed.Raw, der) {
-			return nil, "", "", Reject(ErrCustomCA)
+		parsedCerts, err := ParseCustomCACerts(caBytes)
+		if err != nil {
+			return nil, "", "", false, err
 		}
-		if !parsed.BasicConstraintsValid || !parsed.IsCA {
-			return nil, "", "", Reject(ErrCustomCA)
-		}
-		if parsed.KeyUsage != 0 && (parsed.KeyUsage&x509.KeyUsageCertSign) == 0 {
-			return nil, "", "", Reject(ErrCustomCA)
-		}
-		now := time.Now()
-		if now.Before(parsed.NotBefore) || now.After(parsed.NotAfter) {
-			return nil, "", "", Reject(ErrCustomCA)
-		}
-		cert = parsed
+		certs = parsedCerts
 	} else if caLen < 0 {
-		return nil, "", "", Reject(ErrCustomCA)
+		return nil, "", "", false, Reject(ErrCustomCA)
 	}
 	var sni, socks5Proxy string
+	var readOnly bool
 	if r.Remaining() > 0 {
-		firstOpt, err := r.ReadText(2048, false)
+		firstOpt, err := r.ReadText(4096, false)
 		if err != nil {
-			return nil, "", "", Reject(ErrInvalid)
+			return nil, "", "", false, Reject(ErrInvalid)
 		}
 		trimmed := strings.TrimSpace(firstOpt)
 		if strings.HasPrefix(trimmed, "{") {
@@ -490,35 +614,38 @@ func ParseCustomCAAndOptions(r *WireReader, tlsMode uint8) (*x509.Certificate, s
 				TLSServerName string `json:"tlsServerName"`
 				SNI           string `json:"sni"`
 				Socks5Proxy   string `json:"socks5Proxy"`
+				ReadOnly      bool   `json:"readOnly"`
 			}
 			if err := json.Unmarshal([]byte(trimmed), &opts); err != nil {
-				return nil, "", "", Reject(ErrInvalid)
+				return nil, "", "", false, Reject(ErrInvalid)
 			}
 			sni = strings.TrimSpace(opts.TLSServerName)
 			if sni == "" {
 				sni = strings.TrimSpace(opts.SNI)
 			}
 			socks5Proxy = strings.TrimSpace(opts.Socks5Proxy)
+			readOnly = opts.ReadOnly
 		} else {
 			if len(firstOpt) > 1024 {
-				return nil, "", "", Reject(ErrInvalid)
+				return nil, "", "", false, Reject(ErrInvalid)
 			}
 			sni = firstOpt
 		}
 	}
 	if r.Remaining() > 0 {
-		secondOpt, err := r.ReadText(2048, false)
+		secondOpt, err := r.ReadText(4096, false)
 		if err != nil {
-			return nil, "", "", Reject(ErrInvalid)
+			return nil, "", "", false, Reject(ErrInvalid)
 		}
 		trimmed := strings.TrimSpace(secondOpt)
 		if strings.HasPrefix(trimmed, "{") {
 			var opts struct {
 				TLSServerName string `json:"tlsServerName"`
 				Socks5Proxy   string `json:"socks5Proxy"`
+				ReadOnly      bool   `json:"readOnly"`
 			}
 			if err := json.Unmarshal([]byte(trimmed), &opts); err != nil {
-				return nil, "", "", Reject(ErrInvalid)
+				return nil, "", "", false, Reject(ErrInvalid)
 			}
 			if opts.TLSServerName != "" && sni == "" {
 				sni = strings.TrimSpace(opts.TLSServerName)
@@ -526,17 +653,20 @@ func ParseCustomCAAndOptions(r *WireReader, tlsMode uint8) (*x509.Certificate, s
 			if opts.Socks5Proxy != "" {
 				socks5Proxy = strings.TrimSpace(opts.Socks5Proxy)
 			}
+			if opts.ReadOnly {
+				readOnly = true
+			}
 		} else {
 			if len(secondOpt) > 1024 {
-				return nil, "", "", Reject(ErrInvalid)
+				return nil, "", "", false, Reject(ErrInvalid)
 			}
 			socks5Proxy = strings.TrimSpace(secondOpt)
 		}
 	}
 	if err := r.RequireEnd(); err != nil {
-		return nil, "", "", Reject(ErrCustomCA)
+		return nil, "", "", false, Reject(ErrCustomCA)
 	}
-	return cert, sni, socks5Proxy, nil
+	return certs, sni, socks5Proxy, readOnly, nil
 }
 
 func hasDefiniteDERLengths(encoded []byte) bool {
@@ -576,7 +706,7 @@ func hasDefiniteDERLengths(encoded []byte) bool {
 		offset++
 		if length >= 128 {
 			count := length & 0x7f
-			if count == 0 || count > 2 || count > end-offset || encoded[offset] == 0 {
+			if count == 0 || count > 3 || count > end-offset || encoded[offset] == 0 {
 				return false
 			}
 			length = 0

@@ -2,10 +2,12 @@ package sqlplugin
 
 import (
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"math"
 	"math/big"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +36,7 @@ const (
 	ValMySQLJSON
 	ValInteger
 	ValTinyIntBool
+	ValBit
 	ValDecimal
 	ValReal
 	ValDouble
@@ -50,6 +53,7 @@ type Column struct {
 	Position              int
 	Type                  ValueType
 	RawType               string
+	PGCastType            string
 	IntegerBits           int
 	Unsigned              bool
 	Writable              bool
@@ -61,13 +65,20 @@ type Column struct {
 	SequenceDefault       bool
 }
 
+func (c Column) ValuePlaceholder(engine Engine) string {
+	if c.PGCastType != "" && engine.IsPostgresFamily() {
+		return "CAST(? AS " + c.PGCastType + ")"
+	}
+	return "?"
+}
+
 func (c Column) Omittable() bool {
-	return !c.Writable || c.Nullable || c.DefaultFingerprint != ""
+	return !c.Writable || c.Nullable || c.DefaultFingerprint != "" || c.SequenceDefault || c.GeneratedKey
 }
 
 func (c Column) UsableKey() bool {
 	switch c.Type {
-	case ValText, ValInteger, ValTinyIntBool, ValDecimal, ValBoolean, ValDate, ValUUID:
+	case ValText, ValInteger, ValTinyIntBool, ValBit, ValDecimal, ValBoolean, ValDate, ValUUID:
 		return true
 	default:
 		return false
@@ -100,12 +111,18 @@ func (s *TableShape) ColumnIdent(idx int) string {
 
 func (s *TableShape) Projection(idx int) string {
 	col := s.ColumnIdent(idx)
-	if s.Columns[idx].Type == ValTinyIntBool && s.Engine.IsMySQLFamily() {
-		return "CAST(" + col + " AS SIGNED) AS " + col
+	c := s.Columns[idx]
+	if s.Engine.IsMySQLFamily() {
+		if c.Type == ValTinyIntBool {
+			return "CAST(" + col + " AS SIGNED) AS " + col
+		}
+		if c.Type == ValBit || strings.EqualFold(c.RawType, "bit") {
+			return "CAST(" + col + " AS UNSIGNED) AS " + col
+		}
 	}
 	if s.Engine.IsPostgresFamily() {
-		raw := strings.ToLower(s.Columns[idx].RawType)
-		if raw == "json" || raw == "jsonb" {
+		raw := strings.ToLower(c.RawType)
+		if raw == "json" || raw == "jsonb" || c.PGCastType != "" {
 			return col + "::pg_catalog.text AS " + col
 		}
 	}
@@ -125,6 +142,9 @@ func (s *TableShape) BrowseProjection(idx int) string {
 	case s.Engine.IsMySQLFamily():
 		if c.Type == ValTinyIntBool {
 			return "CAST(" + col + " AS SIGNED) AS " + col
+		}
+		if c.Type == ValBit || raw == "bit" {
+			return "CAST(" + col + " AS UNSIGNED) AS " + col
 		}
 		switch raw {
 		case "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection", "geomcollection":
@@ -146,6 +166,9 @@ func (s *TableShape) BrowseProjection(idx int) string {
 			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN pg_catalog.octet_length(" + col + "::pg_catalog.text) > 1048576 THEN pg_catalog.chr(30) || 'FS_TRUNC' || pg_catalog.chr(31) || pg_catalog.left(" + col + "::pg_catalog.text, 16384) ELSE " + col + "::pg_catalog.text END AS " + col
 		case "geometry", "geography", "xml":
 			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN pg_catalog.pg_column_size(" + col + ") > 1048576 THEN pg_catalog.chr(30) || 'FS_TRUNC' || pg_catalog.chr(31) || pg_catalog.left(" + col + "::pg_catalog.text, 16384) ELSE " + col + "::pg_catalog.text END AS " + col
+		}
+		if c.PGCastType != "" {
+			return "CASE WHEN " + col + " IS NULL THEN NULL WHEN pg_catalog.octet_length(" + col + "::pg_catalog.text) > 1048576 THEN pg_catalog.chr(30) || 'FS_TRUNC' || pg_catalog.chr(31) || pg_catalog.left(" + col + "::pg_catalog.text, 16384) ELSE " + col + "::pg_catalog.text END AS " + col
 		}
 	case s.Engine == EngineSQLServer:
 		upperDesc := strings.ToUpper(c.Descriptor)
@@ -183,7 +206,7 @@ func IntegerBits(typeName string) int {
 	switch strings.ToLower(typeName) {
 	case "tinyint":
 		return 8
-	case "smallint", "int2":
+	case "smallint", "int2", "year":
 		return 16
 	case "mediumint":
 		return 24
@@ -343,9 +366,9 @@ func ParseTypedValue(engine Engine, col Column, text string) (TypedValue, error)
 	case ValTinyIntBool:
 		switch strings.ToLower(text) {
 		case "true", "t":
-			return TypedValue{Kind: col.Type, Raw: int64(1)}, nil
+			return TypedValue{Kind: col.Type, Raw: int64(1), Decimal: decimal.NewFromInt(1)}, nil
 		case "false", "f":
-			return TypedValue{Kind: col.Type, Raw: int64(0)}, nil
+			return TypedValue{Kind: col.Type, Raw: int64(0), Decimal: decimal.NewFromInt(0)}, nil
 		default:
 			n, err := parseInteger(col, text)
 			if err != nil {
@@ -353,6 +376,13 @@ func ParseTypedValue(engine Engine, col Column, text string) (TypedValue, error)
 			}
 			return makeIntValue(col.Type, n), nil
 		}
+	case ValBit:
+		u, err := parseBitUnsigned(col, text)
+		if err != nil {
+			return TypedValue{}, err
+		}
+		n := new(big.Int).SetUint64(u)
+		return makeIntValue(ValBit, n), nil
 	case ValDecimal:
 		d, err := parseDecimalChecked(text)
 		if err != nil {
@@ -447,6 +477,43 @@ func ParseTypedValue(engine Engine, col Column, text string) (TypedValue, error)
 	}
 }
 
+func parseBitUnsigned(col Column, text string) (uint64, error) {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return 0, Reject(ErrFilterValue)
+	}
+	var (
+		u   uint64
+		err error
+	)
+	lower := strings.ToLower(s)
+	switch {
+	case lower == "true" || lower == "t":
+		u = 1
+	case lower == "false" || lower == "f":
+		u = 0
+	case strings.HasPrefix(lower, "b'") && strings.HasSuffix(lower, "'") && len(s) >= 3:
+		u, err = strconv.ParseUint(s[2:len(s)-1], 2, 64)
+	case strings.HasPrefix(lower, "0b") && len(s) >= 3:
+		u, err = strconv.ParseUint(s[2:], 2, 64)
+	case strings.HasPrefix(lower, "0x") && len(s) >= 3:
+		u, err = strconv.ParseUint(s[2:], 16, 64)
+	default:
+		u, err = strconv.ParseUint(s, 10, 64)
+	}
+	if err != nil {
+		return 0, Reject(ErrFilterValue)
+	}
+	bits := col.IntegerBits
+	if bits <= 0 || bits > 64 {
+		bits = 64
+	}
+	if bits < 64 && (u>>uint(bits)) != 0 {
+		return 0, Reject(ErrFilterValue)
+	}
+	return u, nil
+}
+
 func makeIntValue(kind ValueType, n *big.Int) TypedValue {
 	if n.IsInt64() {
 		return TypedValue{Kind: kind, Raw: n.Int64(), Decimal: decimal.NewFromBigInt(n, 0)}
@@ -503,7 +570,7 @@ func SameTypedValue(a, b *TypedValue) bool {
 		return a == nil && b == nil
 	}
 	switch a.Kind {
-	case ValDecimal, ValInteger, ValTinyIntBool:
+	case ValDecimal, ValInteger, ValTinyIntBool, ValBit:
 		if !a.Decimal.IsZero() || !b.Decimal.IsZero() {
 			da, errA := decimal.NewFromString(toDecimalString(a))
 			db, errB := decimal.NewFromString(toDecimalString(b))
@@ -757,12 +824,28 @@ func convertScannedCell(val any, dbType string, limit int) (Cell, error) {
 		strings.Contains(upperType, "DOUBLE") ||
 		strings.Contains(upperType, "REAL") ||
 		strings.Contains(upperType, "MONEY") ||
-		upperType == "NUMBER"
+		upperType == "NUMBER" ||
+		upperType == "YEAR"
 
 	switch v := val.(type) {
 	case []byte:
 		if v == nil {
 			return NullCell, nil
+		}
+		if upperType == "BIT" && len(v) >= 1 && len(v) <= 8 {
+			allASCIIBitDigits := true
+			for _, b := range v {
+				if b != '0' && b != '1' {
+					allASCIIBitDigits = false
+					break
+				}
+			}
+			if !allASCIIBitDigits {
+				var padded [8]byte
+				copy(padded[8-len(v):], v)
+				u := binary.BigEndian.Uint64(padded[:])
+				return Cell{Kind: 1, Value: strconv.FormatUint(u, 10)}, nil
+			}
 		}
 		if isBinaryType {
 			return convertBinaryWithLimit(v, limit), nil

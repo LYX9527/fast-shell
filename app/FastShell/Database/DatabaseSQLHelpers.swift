@@ -7,98 +7,222 @@ enum DatabaseReadOnlyGuard {
         "SELECT", "WITH", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "VALUES"
     ]
 
-    private static let forbiddenTokens: Set<String> = [
-        "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "REPLACE",
-        "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "COMMENT",
+    private static let forbiddenKeywords: Set<String> = [
+        "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT",
+        "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME",
         "GRANT", "REVOKE", "CALL", "EXEC", "EXECUTE", "COPY", "LOAD",
         "VACUUM", "REINDEX", "OPTIMIZE", "ANALYZE", "ATTACH", "DETACH",
-        "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "SET", "USE"
+        "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "SET", "USE",
+        "LOCK", "UNLOCK", "KILL", "SHUTDOWN", "HANDLER", "INTO"
     ]
 
-    /// Returns `true` only when every statement in `sql` is strictly read-only.
+    private enum LexToken: Equatable {
+        case word(String)
+        case lparen
+        case rparen
+        case equals
+        case other
+    }
+
+    /// Returns `true` only when every statement in `sql` is strictly read-only,
+    /// blocking writable CTEs (`WITH d AS (DELETE/UPDATE/INSERT/MERGE/REPLACE ...)`),
+    /// `EXPLAIN ANALYZE DELETE ...`, `SELECT ... INTO ...`, and MySQL `/*! ... */` comment bypasses.
     static func isReadOnlySQL(_ sql: String) -> Bool {
         let statements = JDBCSQLStatementSplitter.split(sql)
         guard !statements.isEmpty else { return true }
         for statement in statements {
-            let cleaned = stripCommentsAndLiterals(statement)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleaned.isEmpty else { continue }
-            let tokens = cleaned
-                .uppercased()
-                .split(whereSeparator: { !$0.isASCII || (!$0.isLetter && !$0.isNumber && $0 != "_") })
-                .map(String.init)
-            guard let first = tokens.first else { continue }
+            let tokens = tokenizeSQL(statement)
+            let words = tokens.compactMap { tok -> String? in
+                if case let .word(w) = tok { return w }
+                return nil
+            }
+            guard let first = words.first else { continue }
             if first == "PRAGMA" {
-                if cleaned.contains("=") { return false }
-                let mutatingPragmas = ["WAL_CHECKPOINT", "SHRINK_MEMORY", "OPTIMIZE", "INTEGRITY_CHECK"]
-                if tokens.dropFirst().first.map({ mutatingPragmas.contains($0) }) == true {
-                    continue
+                if tokens.contains(.equals) { return false }
+                let mutatingPragmas: Set<String> = [
+                    "WAL_CHECKPOINT", "SHRINK_MEMORY", "OPTIMIZE", "AUTO_VACUUM",
+                    "INCREMENTAL_VACUUM", "JOURNAL_MODE", "SYNCHRONOUS", "WRITABLE_SCHEMA"
+                ]
+                if let second = words.dropFirst().first, mutatingPragmas.contains(second) {
+                    return false
                 }
                 continue
             }
             guard allowedLeadingKeywords.contains(first) else {
                 return false
             }
-            if tokens.contains(where: { forbiddenTokens.contains($0) }) {
-                return false
-            }
-            if tokens.contains("INTO") && (tokens.contains("OUTFILE") || tokens.contains("DUMPFILE")) {
-                return false
+            for idx in tokens.indices {
+                guard case let .word(w) = tokens[idx] else { continue }
+                if forbiddenKeywords.contains(w) {
+                    return false
+                }
+                // `REPLACE INTO t ...` or `(REPLACE ...)` writable CTE is mutating DML,
+                // whereas `REPLACE(col, 'a', 'b')` immediately followed by `(` is a read-only scalar function.
+                if w == "REPLACE" {
+                    let nextIsLParen = (idx + 1 < tokens.count) && (tokens[idx + 1] == .lparen)
+                    if !nextIsLParen {
+                        return false
+                    }
+                }
+                // `COMMENT ON TABLE/COLUMN ...` is mutating DDL, whereas `SELECT comment FROM ...` is a column name.
+                if w == "COMMENT" {
+                    if idx + 1 < tokens.count, tokens[idx + 1] == .word("ON") {
+                        return false
+                    }
+                }
             }
         }
         return true
     }
 
-    private static func stripCommentsAndLiterals(_ sql: String) -> String {
-        var result = ""
-        result.reserveCapacity(sql.count)
+    private static func tokenizeSQL(_ sql: String) -> [LexToken] {
+        var tokens: [LexToken] = []
         let chars = Array(sql)
         var i = 0
         while i < chars.count {
             let ch = chars[i]
+            if ch.isWhitespace {
+                i += 1
+                continue
+            }
+            // Line comments: `-- ...` or `# ...`
             if ch == "-" && i + 1 < chars.count && chars[i + 1] == "-" {
                 i += 2
-                while i < chars.count && chars[i] != "\n" { i += 1 }
-                result.append(" ")
-            } else if ch == "#" {
+                while i < chars.count && chars[i] != "\n" && chars[i] != "\r" { i += 1 }
+                continue
+            }
+            if ch == "#" {
                 i += 1
-                while i < chars.count && chars[i] != "\n" { i += 1 }
-                result.append(" ")
-            } else if ch == "/" && i + 1 < chars.count && chars[i + 1] == "*" {
+                while i < chars.count && chars[i] != "\n" && chars[i] != "\r" { i += 1 }
+                continue
+            }
+            // Block comments `/* ... */` (supports nested block comments; unwraps MySQL `/*! ... */` executable comments!)
+            if ch == "/" && i + 1 < chars.count && chars[i + 1] == "*" {
+                if i + 2 < chars.count && chars[i + 2] == "!" {
+                    // MySQL conditional execution comment `/*!50000 DELETE ... */`: unwrap digits and inspect inner tokens!
+                    i += 3
+                    while i < chars.count && chars[i].isASCII && chars[i].isNumber { i += 1 }
+                    continue
+                }
                 i += 2
-                while i + 1 < chars.count && !(chars[i] == "*" && chars[i + 1] == "/") { i += 1 }
+                var depth = 1
+                while i < chars.count && depth > 0 {
+                    if chars[i] == "/" && i + 1 < chars.count && chars[i + 1] == "*" {
+                        depth += 1
+                        i += 2
+                    } else if chars[i] == "*" && i + 1 < chars.count && chars[i + 1] == "/" {
+                        depth -= 1
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                }
+                continue
+            }
+            if ch == "*" && i + 1 < chars.count && chars[i + 1] == "/" {
+                // Closing marker of an unwrapped MySQL `/*! ... */` block
                 i += 2
-                result.append(" ")
-            } else if ch == "'" || ch == "\"" || ch == "`" {
+                continue
+            }
+            // Single-quoted string literal `'...'`
+            if ch == "'" {
+                i += 1
+                while i < chars.count {
+                    if chars[i] == "'" {
+                        if i + 1 < chars.count && chars[i + 1] == "'" { i += 2; continue }
+                        i += 1
+                        break
+                    }
+                    if chars[i] == "\\" { i += 2; continue }
+                    i += 1
+                }
+                tokens.append(.other)
+                continue
+            }
+            // Quoted identifiers: `"..."`, `` `...` ``, `[...]` -> opaque identifier, never a SQL keyword
+            if ch == "\"" || ch == "`" {
                 let quote = ch
                 i += 1
                 while i < chars.count {
                     if chars[i] == quote {
-                        if i + 1 < chars.count && chars[i + 1] == quote {
-                            i += 2
-                            continue
-                        }
+                        if i + 1 < chars.count && chars[i + 1] == quote { i += 2; continue }
                         i += 1
                         break
                     }
-                    if chars[i] == "\\" && quote != "\"" {
-                        i += 2
-                        continue
-                    }
                     i += 1
                 }
-                result.append(" '' ")
-            } else if ch == "[" {
+                tokens.append(.word("__QUOTED_IDENT__"))
+                continue
+            }
+            if ch == "[" {
                 i += 1
                 while i < chars.count && chars[i] != "]" { i += 1 }
+                if i < chars.count { i += 1 }
+                tokens.append(.word("__QUOTED_IDENT__"))
+                continue
+            }
+            // PostgreSQL dollar-quoted string literal `$$...$$` or `$tag$...$tag$`
+            if ch == "$", let closeIdx = consumeDollarQuotedLiteral(chars, from: i) {
+                i = closeIdx
+                tokens.append(.other)
+                continue
+            }
+            if ch == "(" {
+                tokens.append(.lparen)
                 i += 1
-                result.append(" ident ")
-            } else {
-                result.append(ch)
+                continue
+            }
+            if ch == ")" {
+                tokens.append(.rparen)
                 i += 1
+                continue
+            }
+            if ch == "=" {
+                tokens.append(.equals)
+                i += 1
+                continue
+            }
+            if ch.isASCII && (ch.isLetter || ch == "_") {
+                let start = i
+                i += 1
+                while i < chars.count && chars[i].isASCII && (chars[i].isLetter || chars[i].isNumber || chars[i] == "_" || chars[i] == "$") {
+                    i += 1
+                }
+                let word = String(chars[start..<i]).uppercased()
+                tokens.append(.word(word))
+                continue
+            }
+            tokens.append(.other)
+            i += 1
+        }
+        return tokens
+    }
+
+    private static func consumeDollarQuotedLiteral(_ chars: [Character], from start: Int) -> Int? {
+        guard chars[start] == "$" else { return nil }
+        var tagEnd = start + 1
+        if tagEnd < chars.count && (chars[tagEnd].isLetter || chars[tagEnd] == "_") {
+            tagEnd += 1
+            while tagEnd < chars.count && (chars[tagEnd].isLetter || chars[tagEnd].isNumber || chars[tagEnd] == "_") {
+                tagEnd += 1
             }
         }
-        return result
+        guard tagEnd < chars.count, chars[tagEnd] == "$" else { return nil }
+        let tag = Array(chars[start...tagEnd])
+        let tagLen = tag.count
+        var scan = tagEnd + 1
+        while scan + tagLen <= chars.count {
+            var matched = true
+            for k in 0..<tagLen where chars[scan + k] != tag[k] {
+                matched = false
+                break
+            }
+            if matched {
+                return scan + tagLen
+            }
+            scan += 1
+        }
+        return chars.count
     }
 }
 

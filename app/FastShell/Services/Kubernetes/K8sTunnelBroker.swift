@@ -74,6 +74,11 @@ final class K8sTunnelBroker: ObservableObject {
         }
         let secret = try? await store.readServicePassword(for: kubeProfile)
         let kubeDoc = try KubeconfigParser.resolve(for: kubeProfile, secret: secret)
+        if let explicitCtx = kubeProfile.kubernetes?.contextName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicitCtx.isEmpty,
+           !kubeDoc.contexts.contains(where: { $0.name == explicitCtx }) {
+            throw KubeconfigError.contextNotFound(explicitCtx)
+        }
         guard let ctx = kubeDoc.contexts.first(where: { $0.name == kubeDoc.currentContext }) ?? kubeDoc.contexts.first else {
             throw KubeconfigError.noContexts
         }

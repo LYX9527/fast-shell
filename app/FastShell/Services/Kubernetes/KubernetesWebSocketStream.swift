@@ -64,10 +64,18 @@ final class KubeChannelWebSocket: @unchecked Sendable {
             connectPort = acquired.localPort
         }
 
-        let secIdentity: SecIdentity? = if let cert = context.clientCertPEM, let key = context.clientKeyPEM {
+        var resolvedBearerToken = context.bearerToken
+        var secIdentity: SecIdentity? = if let cert = context.clientCertPEM, let key = context.clientKeyPEM {
             KubeClientIdentityLoader.loadSecIdentity(certPEM: cert, keyPEM: key)
         } else {
             nil
+        }
+        if (resolvedBearerToken == nil || resolvedBearerToken?.isEmpty == true) && secIdentity == nil,
+           let dyn = try await KubeExecCredentialCache.shared.credential(for: context) {
+            resolvedBearerToken = dyn.token
+            if let cert = dyn.clientCertificatePEM, let key = dyn.clientKeyPEM {
+                secIdentity = KubeClientIdentityLoader.loadSecIdentity(certPEM: cert, keyPEM: key)
+            }
         }
 
         let tcp = NWProtocolTCP.Options()
@@ -89,19 +97,19 @@ final class KubeChannelWebSocket: @unchecked Sendable {
                 sec_protocol_options_set_verify_block(secOpts, { _, _, complete in
                     complete(true)
                 }, Self.trustQueue)
-            } else if let caPEM = context.caPEM {
-                let body = caPEM.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("-----") }.joined()
-                if let der = Data(base64Encoded: body) {
-                    sec_protocol_options_set_verify_block(secOpts, { _, trustRef, complete in
-                        guard let cert = SecCertificateCreateWithData(nil, der as CFData) else { complete(false); return }
-                        let trust = sec_trust_copy_ref(trustRef).takeRetainedValue()
-                        let policy = SecPolicyCreateSSL(true, cleanSNI as CFString)
-                        guard SecTrustSetPolicies(trust, policy) == errSecSuccess,
-                              SecTrustSetAnchorCertificates(trust, [cert] as CFArray) == errSecSuccess,
-                              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess else { complete(false); return }
-                        complete(SecTrustEvaluateWithError(trust, nil))
-                    }, Self.trustQueue)
-                }
+            } else if let caPEM = context.caPEM,
+                      let ders = try? HTTPTransport.decodeCAPEMToDERCertificates(caPEM),
+                      !ders.isEmpty {
+                sec_protocol_options_set_verify_block(secOpts, { _, trustRef, complete in
+                    let certs = ders.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+                    guard certs.count == ders.count else { complete(false); return }
+                    let trust = sec_trust_copy_ref(trustRef).takeRetainedValue()
+                    let policy = SecPolicyCreateSSL(true, cleanSNI as CFString)
+                    guard SecTrustSetPolicies(trust, policy) == errSecSuccess,
+                          SecTrustSetAnchorCertificates(trust, certs as CFArray) == errSecSuccess,
+                          SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess else { complete(false); return }
+                    complete(SecTrustEvaluateWithError(trust, nil))
+                }, Self.trustQueue)
             } else if lease != nil {
                 sec_protocol_options_set_verify_block(secOpts, { _, trustRef, complete in
                     let trust = sec_trust_copy_ref(trustRef).takeRetainedValue()
@@ -144,7 +152,7 @@ final class KubeChannelWebSocket: @unchecked Sendable {
                 "Sec-WebSocket-Key: \(wsKey)",
                 "Sec-WebSocket-Protocol: v4.channel.k8s.io, channel.k8s.io"
             ]
-            if let token = context.bearerToken, !token.isEmpty {
+            if let token = resolvedBearerToken, !token.isEmpty {
                 lines.append("Authorization: Bearer \(token)")
             }
             let upgradeReq = Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)

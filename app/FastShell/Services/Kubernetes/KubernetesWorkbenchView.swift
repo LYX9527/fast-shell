@@ -183,6 +183,15 @@ struct KubernetesWorkbenchView: View {
                 filterText: filterText,
                 onRequestPortForward: { portForwardTarget = $0 }
             )
+        case .events:
+            KubernetesEventsListView(
+                events: session.events,
+                filterText: filterText,
+                onSelectPod: { podName, preferPrevious in
+                    podInspectorMode = .logs
+                    Task { await session.jumpToPodLogs(podName: podName, preferPrevious: preferPrevious) }
+                }
+            )
         case .configMaps, .secrets:
             KubernetesKeyValueSplitView(
                 session: session,
@@ -210,6 +219,7 @@ struct KubernetesWorkbenchView: View {
                         session.stopFollowingLogs()
                         session.selectedPodID = pod.id
                         session.selectedContainer = pod.containers.first ?? ""
+                        session.showPreviousLogs = false
                         Task { await session.loadPodLogs() }
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
@@ -261,6 +271,7 @@ struct KubernetesWorkbenchView: View {
                             selection: Binding(
                                 get: { session.selectedContainer },
                                 set: { c in
+                                    session.stopFollowingLogs()
                                     session.selectedContainer = c
                                     _ = Task<Void, Never> { await session.loadPodLogs() }
                                 }
@@ -285,13 +296,25 @@ struct KubernetesWorkbenchView: View {
                     HStack(spacing: 8) {
                         WorkbenchField(label: localized("过滤日志"), text: $logSearchText, placeholder: localized("筛选当前日志行…"), icon: "magnifyingglass")
                         WorkbenchTogglePill(
-                            session.followingLogs ? "正在实时跟随 (Follow)" : "实时跟随日志",
+                            "前一次崩溃日志 (previous)",
+                            isOn: Binding(
+                                get: { session.showPreviousLogs },
+                                set: { next in _ = Task<Void, Never> { await session.setShowPreviousLogs(next) } }
+                            )
+                        )
+                        .help(pod.restarts > 0
+                              ? localized("查看该容器上一次退出/崩溃前的日志 (previous=true，已重启 \(pod.restarts) 次)")
+                              : localized("切换查看前一次终止容器实例日志 (previous=true)"))
+                        WorkbenchTogglePill(
+                            session.followingLogs ? "正在流式追加 (follow)" : "实时跟随 (follow)",
                             isOn: Binding(
                                 get: { session.followingLogs },
                                 set: { _ in session.toggleFollowLogs() }
                             )
                         )
+                        .disabled(session.showPreviousLogs)
                         WorkbenchAction("刷新日志", compact: true) { Task { await session.loadPodLogs() } }
+                            .disabled(session.followingLogs)
                         WorkbenchAction("复制", compact: true) {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(session.podLogsText, forType: .string)

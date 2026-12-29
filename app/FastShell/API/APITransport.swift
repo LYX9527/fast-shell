@@ -140,9 +140,7 @@ enum APITransport {
                 }
                 try addAuthHeader("Authorization", "Basic " + Data("\(username):\(secret)".utf8).base64EncodedString())
             case .bearer:
-                let token = secret.utf8.prefix(while: { $0 != 61 })
-                guard !token.isEmpty, token.allSatisfy({ isUnreserved($0) || $0 == 43 || $0 == 47 }),
-                      secret.utf8.dropFirst(token.count).allSatisfy({ $0 == 61 }) else {
+                guard Self.isValidBearerToken(secret) else {
                     throw APIProblem(localized: "Bearer 身份验证凭据格式无效。")
                 }
                 try addAuthHeader("Authorization", "Bearer " + secret)
@@ -227,6 +225,12 @@ enum APITransport {
 
     static func isToken(_ text: String) -> Bool {
         !text.isEmpty && text.utf8.allSatisfy { isUnreserved($0) || "!#$%&'*+^`|".utf8.contains($0) }
+    }
+
+    /// Permits visible RFC 9110 VCHAR tokens (0x21...0x7E), including `|` (e.g. Laravel Sanctum `1|xxxx`),
+    /// `:`, `;`, `=`, `.`, `-`, `_`, `+`, `/`, `~`, while blocking spaces, empty tokens, and CTL/CRLF injection.
+    static func isValidBearerToken(_ secret: String) -> Bool {
+        !secret.isEmpty && secret.utf8.allSatisfy { (0x21...0x7E).contains($0) }
     }
 
     static func isHeaderValue(_ text: String) -> Bool {

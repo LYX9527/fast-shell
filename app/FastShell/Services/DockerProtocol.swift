@@ -9,14 +9,44 @@ struct DockerProblem: LocalizedError {
     static let invalid = Self("Docker 响应无效、过大，或当前账户无法读取容器。")
 }
 
-enum DockerSocket: String, Sendable {
-    case system, rootless
+enum DockerSocket: Equatable, Sendable {
+    case system
+    case rootless
+    case local(path: String, runtimeName: String)
+
+    var sshWireValue: String {
+        switch self {
+        case .system: "system"
+        case .rootless: "rootless"
+        case let .local(path, _): path
+        }
+    }
+
+    var isLocal: Bool {
+        if case .local = self { return true }
+        return false
+    }
+
+    var captionText: String {
+        switch self {
+        case .rootless:
+            return WorkbenchLocalization.string("当前 SSH 用户的 rootless Docker")
+        case .system:
+            return WorkbenchLocalization.string("SSH 主机的系统 Docker")
+        case let .local(path, runtimeName):
+            let displayPath = (path as NSString).abbreviatingWithTildeInPath
+            return WorkbenchLocalization.string("本机 Docker (\(runtimeName) · \(displayPath))")
+        }
+    }
 
     init(_ bytes: [UInt8]) throws {
-        guard bytes.last == 10, let value = Self(rawValue: String(decoding: bytes.dropLast(), as: UTF8.self)) else {
-            throw DockerProblem.invalid
+        guard bytes.last == 10 else { throw DockerProblem.invalid }
+        let raw = String(decoding: bytes.dropLast(), as: UTF8.self)
+        switch raw {
+        case "system": self = .system
+        case "rootless": self = .rootless
+        default: throw DockerProblem.invalid
         }
-        self = value
     }
 }
 
@@ -160,6 +190,19 @@ struct DockerContainer: Identifiable, Sendable {
         state = DockerState(fields[2])
         createdAge = fields[3]
         status = fields[4]
+    }
+
+    init(id: String, name: String, stateRaw: String, createdAge: String, status: String) throws {
+        let cleanID = id.lowercased()
+        let cleanName = name.hasPrefix("/") ? String(name.dropFirst()) : name
+        guard Self.validID(cleanID), !cleanName.isEmpty else {
+            throw DockerProblem.invalid
+        }
+        self.id = cleanID
+        self.name = String(cleanName.prefix(256))
+        self.state = DockerState(stateRaw.lowercased())
+        self.createdAge = String(createdAge.prefix(64))
+        self.status = String(status.prefix(128))
     }
 
     mutating func updateState(_ newState: DockerState) {
@@ -365,5 +408,402 @@ struct DockerDetails: Sendable {
         let wildcardV6 = v6 && withUnsafeBytes(of: &ipv6) { $0.allSatisfy { $0 == 0 } }
         if host.isEmpty || host == "0.0.0.0" || wildcardV6 { return Endpoint(host: nil, port: port) }
         return Endpoint(host: v6 ? "[\(host)]" : host, port: port)
+    }
+}
+
+// MARK: - Native Local macOS Unix Domain Socket Docker Engine Client
+
+enum LocalDockerUnixClient {
+    struct SocketCandidate: Sendable, Equatable {
+        let path: String
+        let runtimeName: String
+    }
+
+    struct HTTPResponse: Sendable {
+        let statusCode: Int
+        let headers: [String: String]
+        let body: Data
+    }
+
+    static func candidateSockets() -> [SocketCandidate] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var list: [SocketCandidate] = []
+        if let envHost = ProcessInfo.processInfo.environment["DOCKER_HOST"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           envHost.hasPrefix("unix://") {
+            let envPath = String(envHost.dropFirst("unix://".count))
+            if !envPath.isEmpty {
+                list.append(SocketCandidate(path: envPath, runtimeName: inferRuntimeName(for: envPath)))
+            }
+        }
+        let defaults: [SocketCandidate] = [
+            SocketCandidate(path: "/var/run/docker.sock", runtimeName: "Docker"),
+            SocketCandidate(path: "\(home)/.orbstack/run/docker.sock", runtimeName: "OrbStack"),
+            SocketCandidate(path: "\(home)/.colima/default/docker.sock", runtimeName: "Colima"),
+            SocketCandidate(path: "\(home)/.docker/run/docker.sock", runtimeName: "Docker Desktop")
+        ]
+        for item in defaults where !list.contains(where: { $0.path == item.path }) {
+            list.append(item)
+        }
+        return list
+    }
+
+    private static func inferRuntimeName(for path: String) -> String {
+        let lower = path.lowercased()
+        if lower.contains("orbstack") { return "OrbStack" }
+        if lower.contains("colima") { return "Colima" }
+        if lower.contains(".docker") { return "Docker Desktop" }
+        return "Local"
+    }
+
+    static func probeAvailableSockets() async -> [DockerSocket] {
+        await Task.detached(priority: .userInitiated) {
+            var discovered: [DockerSocket] = []
+            var seenRealPaths = Set<String>()
+            for cand in candidateSockets() {
+                var st = stat()
+                guard stat(cand.path, &st) == 0,
+                      (st.st_mode & S_IFMT) == S_IFSOCK else {
+                    continue
+                }
+                let canonical = URL(fileURLWithPath: cand.path).resolvingSymlinksInPath().path
+                let runtime = inferRuntimeName(for: canonical) == "Local" ? cand.runtimeName : inferRuntimeName(for: canonical)
+                guard seenRealPaths.insert(canonical).inserted else { continue }
+                if let resp = try? performHTTPSync(socketPath: cand.path, method: "GET", path: "/containers/json?limit=1", body: nil, timeoutSecs: 2.5),
+                   (200..<300).contains(resp.statusCode) {
+                    discovered.append(.local(path: cand.path, runtimeName: runtime))
+                }
+            }
+            return discovered
+        }.value
+    }
+
+    static func listContainers(socketPath: String, offset: Int) async throws -> (items: [DockerContainer], hasMore: Bool) {
+        let resp = try await performHTTP(
+            socketPath: socketPath,
+            method: "GET",
+            path: "/containers/json?all=1",
+            body: nil,
+            timeoutSecs: 10
+        )
+        guard (200..<300).contains(resp.statusCode),
+              let arr = (try? JSONSerialization.jsonObject(with: resp.body)) as? [[String: Any]] else {
+            throw DockerProblem.invalid
+        }
+        let sorted = arr.sorted { a, b in
+            let ca = (a["Created"] as? NSNumber)?.int64Value ?? 0
+            let cb = (b["Created"] as? NSNumber)?.int64Value ?? 0
+            return ca > cb
+        }
+        let capped = Array(sorted.prefix(DockerPage.limit))
+        guard offset < capped.count else {
+            return ([], false)
+        }
+        let sliceEnd = min(capped.count, offset + DockerPage.size)
+        let now = Date()
+        var out: [DockerContainer] = []
+        for item in capped[offset..<sliceEnd] {
+            guard let id = item["Id"] as? String else { continue }
+            let names = (item["Names"] as? [String]) ?? []
+            let rawName = names.first ?? String(id.prefix(12))
+            let state = (item["State"] as? String) ?? "unknown"
+            let status = (item["Status"] as? String) ?? ""
+            let createdEpoch = (item["Created"] as? NSNumber)?.doubleValue ?? 0
+            let age = createdEpoch > 0 ? formatRelativeAge(since: Date(timeIntervalSince1970: createdEpoch), now: now) : ""
+            if let container = try? DockerContainer(id: id, name: rawName, stateRaw: state, createdAge: age, status: status) {
+                out.append(container)
+            }
+        }
+        return (out, sliceEnd < capped.count)
+    }
+
+    static func inspectContainer(socketPath: String, id: String) async throws -> (details: DockerDetails, isTTY: Bool) {
+        guard DockerContainer.validID(id) else { throw DockerProblem.invalid }
+        let resp = try await performHTTP(
+            socketPath: socketPath,
+            method: "GET",
+            path: "/containers/\(id)/json",
+            body: nil,
+            timeoutSecs: 10
+        )
+        guard (200..<300).contains(resp.statusCode),
+              let root = (try? JSONSerialization.jsonObject(with: resp.body)) as? [String: Any] else {
+            throw DockerProblem.invalid
+        }
+        let stateObj = (root["State"] as? [String: Any]) ?? [:]
+        let stateStr = (stateObj["Status"] as? String) ?? "unknown"
+        let netObj = (root["NetworkSettings"] as? [String: Any]) ?? [:]
+        let hostCfg = (root["HostConfig"] as? [String: Any]) ?? [:]
+        let cfg = (root["Config"] as? [String: Any]) ?? [:]
+        let labels = (cfg["Labels"] as? [String: Any]) ?? [:]
+        let isTTY = (cfg["Tty"] as? Bool) == true
+
+        var wireObj: [String: Any] = [
+            "id": (root["Id"] as? String)?.lowercased() ?? id,
+            "state": stateStr
+        ]
+        if let ports = netObj["Ports"] { wireObj["published"] = ports }
+        if let bindings = hostCfg["PortBindings"] { wireObj["configured"] = bindings }
+        if let wd = labels["com.docker.compose.project.working_dir"] as? String {
+            wireObj["workingDirectory"] = wd
+        }
+        if let files = labels["com.docker.compose.project.config_files"] as? String {
+            wireObj["files"] = files
+        }
+        let wireData = try JSONSerialization.data(withJSONObject: wireObj)
+        let details = try DockerDetails(Array(wireData), id: id)
+        return (details, isTTY)
+    }
+
+    static func readStats(socketPath: String, runningIDs: [String]) async -> [String: DockerContainerStats] {
+        let targets = Array(runningIDs.filter(DockerContainer.validID).prefix(12))
+        guard !targets.isEmpty else { return [:] }
+        return await withTaskGroup(of: (String, DockerContainerStats)?.self) { group in
+            for cid in targets {
+                group.addTask {
+                    guard let resp = try? await performHTTP(
+                        socketPath: socketPath,
+                        method: "GET",
+                        path: "/containers/\(cid)/stats?stream=false",
+                        body: nil,
+                        timeoutSecs: 5
+                    ), (200..<300).contains(resp.statusCode),
+                    let obj = (try? JSONSerialization.jsonObject(with: resp.body)) as? [String: Any] else {
+                        return nil
+                    }
+                    let cpuPct = computeCPUPercent(obj)
+                    let memStats = (obj["memory_stats"] as? [String: Any]) ?? [:]
+                    let rawUsage = (memStats["usage"] as? NSNumber)?.uint64Value ?? 0
+                    let inactiveFile = ((memStats["stats"] as? [String: Any])?["inactive_file"] as? NSNumber)?.uint64Value ?? 0
+                    let used = rawUsage > inactiveFile ? (rawUsage - inactiveFile) : rawUsage
+                    let limit = (memStats["limit"] as? NSNumber)?.uint64Value ?? 0
+                    return (cid, DockerContainerStats(cpuPercent: cpuPct, memUsedBytes: used, memLimitBytes: limit))
+                }
+            }
+            var map: [String: DockerContainerStats] = [:]
+            for await pair in group {
+                if let (cid, st) = pair { map[cid] = st }
+            }
+            return map
+        }
+    }
+
+    static func changeContainer(socketPath: String, change: DockerChange, id: String) async throws -> String {
+        guard DockerContainer.validID(id) else { throw DockerProblem.invalid }
+        let (inspected, _) = try await inspectContainer(socketPath: socketPath, id: id)
+        switch change {
+        case .start:
+            guard inspected.state == .created || inspected.state == .exited else { return "stale" }
+        case .stop:
+            guard inspected.state == .running || inspected.state == .restarting else { return "stale" }
+        case .restart:
+            break
+        }
+        let action = switch change {
+        case .start: "start"
+        case .stop: "stop"
+        case .restart: "restart"
+        }
+        let resp = try await performHTTP(
+            socketPath: socketPath,
+            method: "POST",
+            path: "/containers/\(id)/\(action)",
+            body: Data(),
+            timeoutSecs: 25
+        )
+        if (200..<300).contains(resp.statusCode) { return "ok" }
+        if resp.statusCode == 304 { return "stale" }
+        return "invalid"
+    }
+
+    static func connectUnixSocket(path: String) throws -> Int32 {
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw DockerProblem.invalid }
+        _ = Darwin.fcntl(fd, F_SETFD, FD_CLOEXEC)
+        var noSigPipe: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(path.utf8)
+        let maxPathLen = MemoryLayout.size(ofValue: addr.sun_path)
+        guard !pathBytes.isEmpty, pathBytes.count < maxPathLen else {
+            Darwin.close(fd)
+            throw DockerProblem.invalid
+        }
+        withUnsafeMutableBytes(of: &addr.sun_path) { rawBuf in
+            rawBuf.initializeMemory(as: UInt8.self, repeating: 0)
+            for i in 0..<pathBytes.count {
+                rawBuf[i] = pathBytes[i]
+            }
+        }
+        addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.offset(of: \.sun_path)! + pathBytes.count + 1)
+
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard rc == 0 else {
+            Darwin.close(fd)
+            throw DockerProblem.invalid
+        }
+        return fd
+    }
+
+    static func performHTTP(
+        socketPath: String,
+        method: String,
+        path: String,
+        body: Data?,
+        contentType: String? = nil,
+        timeoutSecs: Double = 10
+    ) async throws -> HTTPResponse {
+        try await Task.detached(priority: .userInitiated) {
+            try performHTTPSync(
+                socketPath: socketPath,
+                method: method,
+                path: path,
+                body: body,
+                contentType: contentType,
+                timeoutSecs: timeoutSecs
+            )
+        }.value
+    }
+
+    static func performHTTPSync(
+        socketPath: String,
+        method: String,
+        path: String,
+        body: Data?,
+        contentType: String? = nil,
+        timeoutSecs: Double = 10
+    ) throws -> HTTPResponse {
+        let fd = try connectUnixSocket(path: socketPath)
+        defer { Darwin.close(fd) }
+
+        var tv = timeval(
+            tv_sec: Int(timeoutSecs),
+            tv_usec: __darwin_suseconds_t((timeoutSecs - floor(timeoutSecs)) * 1_000_000)
+        )
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var head = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nConnection: close\r\n"
+        if let contentType {
+            head += "Content-Type: \(contentType)\r\n"
+        }
+        if let body {
+            head += "Content-Length: \(body.count)\r\n"
+        }
+        head += "\r\n"
+
+        var reqBytes = Data(head.utf8)
+        if let body { reqBytes.append(body) }
+        try writeAllSync(fd: fd, data: reqBytes)
+
+        var rawResp = Data()
+        var buf = [UInt8](repeating: 0, count: 16_384)
+        while rawResp.count < 8 * 1024 * 1024 {
+            let n = Darwin.read(fd, &buf, buf.count)
+            if n > 0 {
+                rawResp.append(buf, count: n)
+            } else if n == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw DockerProblem.invalid
+            }
+        }
+
+        let sep = Data([13, 10, 13, 10])
+        guard let sepRange = rawResp.range(of: sep),
+              let headStr = String(data: rawResp[..<sepRange.lowerBound], encoding: .isoLatin1) else {
+            throw DockerProblem.invalid
+        }
+        let lines = headStr.components(separatedBy: "\r\n")
+        guard let statusLine = lines.first else { throw DockerProblem.invalid }
+        let parts = statusLine.split(separator: " ", maxSplits: 2)
+        guard parts.count >= 2, let statusCode = Int(parts[1]) else { throw DockerProblem.invalid }
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() where !line.isEmpty {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            headers[k] = v
+        }
+
+        let rawBody = Data(rawResp[sepRange.upperBound...])
+        let decodedBody: Data = if headers["transfer-encoding"]?.lowercased().contains("chunked") == true {
+            decodeChunkedHTTPBody(rawBody)
+        } else {
+            rawBody
+        }
+        return HTTPResponse(statusCode: statusCode, headers: headers, body: decodedBody)
+    }
+
+    static func writeAllSync(fd: Int32, data: Data) throws {
+        try data.withUnsafeBytes { ptr in
+            guard let base = ptr.baseAddress else { return }
+            var offset = 0
+            while offset < data.count {
+                let n = Darwin.write(fd, base.advanced(by: offset), data.count - offset)
+                if n > 0 {
+                    offset += n
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    throw DockerProblem.invalid
+                }
+            }
+        }
+    }
+
+    static func decodeChunkedHTTPBody(_ raw: Data) -> Data {
+        var out = Data()
+        var pos = raw.startIndex
+        let crlf = Data([13, 10])
+        while pos < raw.endIndex {
+            guard let lineEnd = raw[pos...].range(of: crlf),
+                  let sizeLine = String(data: raw[pos..<lineEnd.lowerBound], encoding: .ascii) else {
+                break
+            }
+            let hexStr = sizeLine.split(separator: ";").first?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard let size = Int(hexStr, radix: 16), size >= 0 else { break }
+            pos = lineEnd.upperBound
+            if size == 0 { break }
+            let chunkEnd = min(raw.endIndex, pos + size)
+            out.append(raw[pos..<chunkEnd])
+            pos = min(raw.endIndex, chunkEnd + 2)
+        }
+        return out
+    }
+
+    private static func computeCPUPercent(_ stats: [String: Any]) -> Double {
+        guard let cpuStats = stats["cpu_stats"] as? [String: Any],
+              let preStats = stats["precpu_stats"] as? [String: Any],
+              let cpuUsage = cpuStats["cpu_usage"] as? [String: Any],
+              let preUsage = preStats["cpu_usage"] as? [String: Any] else {
+            return 0
+        }
+        let curTotal = (cpuUsage["total_usage"] as? NSNumber)?.doubleValue ?? 0
+        let preTotal = (preUsage["total_usage"] as? NSNumber)?.doubleValue ?? 0
+        let curSys = (cpuStats["system_cpu_usage"] as? NSNumber)?.doubleValue ?? 0
+        let preSys = (preStats["system_cpu_usage"] as? NSNumber)?.doubleValue ?? 0
+        let cpuDelta = curTotal - preTotal
+        let sysDelta = curSys - preSys
+        guard cpuDelta > 0, sysDelta > 0 else { return 0 }
+        let onlineCPUs = (cpuStats["online_cpus"] as? NSNumber)?.doubleValue
+            ?? Double(((cpuUsage["percpu_usage"] as? [Any])?.count) ?? 1)
+        return (cpuDelta / sysDelta) * max(1.0, onlineCPUs) * 100.0
+    }
+
+    private static func formatRelativeAge(since date: Date, now: Date) -> String {
+        let sec = max(0, Int(now.timeIntervalSince(date)))
+        if sec < 60 { return "\(sec)s ago" }
+        if sec < 3_600 { return "\(sec / 60)m ago" }
+        if sec < 86_400 { return "\(sec / 3_600)h ago" }
+        return "\(sec / 86_400)d ago"
     }
 }

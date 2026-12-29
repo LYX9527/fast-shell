@@ -14,12 +14,25 @@ struct TerminalCommandAuditContext: Codable, Sendable {
 }
 
 struct TerminalCommandAuditEvent: Codable, Sendable {
+    enum Source: String, CaseIterable, Codable, Sendable {
+        case aiAssistant = "ai_agent"
+        case humanInteractive = "human_terminal"
+        case multiHostBroadcast = "broadcast"
+
+        var titleResource: LocalizedStringResource {
+            switch self {
+            case .aiAssistant: "AI 助手"
+            case .humanInteractive: "终端真人"
+            case .multiHostBroadcast: "多机广播"
+            }
+        }
+    }
     enum Kind: String, CaseIterable, Codable, Sendable {
         case proposed, reviewRequest, decision, userChoice, executionIntent, executionFinished
         var order: Int { Self.allCases.firstIndex(of: self)! }
     }
     enum Decision: String, CaseIterable, Codable, Sendable { case allow, ask, deny }
-    enum DecisionSource: String, Codable, Sendable { case reviewer, manualMode, reviewFallback }
+    enum DecisionSource: String, Codable, Sendable { case reviewer, manualMode, reviewFallback, directUserInput, broadcastDispatch }
     enum UserChoice: String, Codable, Sendable { case approved, declined, notRequired, cancelled }
     enum ChannelState: String, Codable, Sendable { case available, unavailable, exited, failed, cancelled }
 
@@ -27,6 +40,7 @@ struct TerminalCommandAuditEvent: Codable, Sendable {
     let id: UUID
     var timestamp: Date
     let kind: Kind
+    var source: Source?
     var context: TerminalCommandAuditContext?
     var mode: String?
     var argv: [String]?
@@ -59,6 +73,120 @@ struct TerminalCommandAuditEvent: Codable, Sendable {
         self.kind = kind
         self.timestamp = timestamp
     }
+
+    var effectiveSource: Source {
+        if let source { return source }
+        switch mode {
+        case Source.humanInteractive.rawValue: return .humanInteractive
+        case Source.multiHostBroadcast.rawValue: return .multiHostBroadcast
+        default: return .aiAssistant
+        }
+    }
+}
+
+/// Automatic zero-trust credential & secret parameter redactor for human terminal and broadcast commands
+/// before persisting them to `TerminalCommandAudit-v1`.
+enum TerminalCommandRedactor {
+    private static let uriPasswordPattern = try? NSRegularExpression(
+        pattern: #"([A-Za-z][A-Za-z0-9+.-]*://[^:@/\s'"]+:)(?:[^@/\s'"]+)(@)"#,
+        options: []
+    )
+    private static let envSecretPattern = try? NSRegularExpression(
+        pattern: #"\b([A-Za-z_][A-Za-z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|PASSPHRASE|AUTH)[A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)"#,
+        options: [.caseInsensitive]
+    )
+    private static let eqFlagSecretPattern = try? NSRegularExpression(
+        pattern: #"(--(?:password|pass|passwd|token|api-key|apikey|secret|secret-key|access-key-secret|client-secret|passphrase|auth-token|bearer)=)("[^"]*"|'[^']*'|\S+)"#,
+        options: [.caseInsensitive]
+    )
+    private static let spaceFlagSecretPattern = try? NSRegularExpression(
+        pattern: #"((?:^|\s)--(?:password|pass|passwd|token|api-key|apikey|secret|secret-key|access-key-secret|client-secret|passphrase|auth-token|bearer)\s+)("[^"]*"|'[^']*'|\S+)"#,
+        options: [.caseInsensitive]
+    )
+    private static let curlUserPattern = try? NSRegularExpression(
+        pattern: #"((?:^|\s)(?:-u|--user)\s+["']?[^:\s"']+:)(?:[^\s"']+)(["']?)"#,
+        options: []
+    )
+    private static let authHeaderPattern = try? NSRegularExpression(
+        pattern: #"(Authorization\s*:\s*(?:Bearer|Basic|Token|ApiKey)\s+)([^\s"']+)"#,
+        options: [.caseInsensitive]
+    )
+    private static let sshpassFlagPattern = try? NSRegularExpression(
+        pattern: #"(\bsshpass\s+-p\s*)("[^"]*"|'[^']*'|\S+)"#,
+        options: [.caseInsensitive]
+    )
+    private static let mysqlShortPassPattern = try? NSRegularExpression(
+        pattern: #"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]*?\s-p)([^\s"']+)"#,
+        options: [.caseInsensitive]
+    )
+    private static let redisAuthFlagPattern = try? NSRegularExpression(
+        pattern: #"(\bredis-cli\b[^\n]*?\s-a\s+)("[^"]*"|'[^']*'|\S+)"#,
+        options: [.caseInsensitive]
+    )
+    private static let redisInlineAuthCmdPattern = try? NSRegularExpression(
+        pattern: #"(\bAUTH\s+(?:[^\s"']+\s+)?)("[^"]*"|'[^']*'|\S+)"#,
+        options: [.caseInsensitive]
+    )
+    private static let knownSecretTokenPattern = try? NSRegularExpression(
+        pattern: #"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+)\b"#,
+        options: []
+    )
+
+    static func redact(_ rawCommand: String) -> String {
+        var out = rawCommand.trimmingCharacters(in: .newlines)
+        guard !out.isEmpty else { return "" }
+
+        if let re = uriPasswordPattern {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<REDACTED>$2")
+        }
+        if let re = envSecretPattern {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1=<REDACTED>")
+        }
+        if let re = eqFlagSecretPattern {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<REDACTED>")
+        }
+        if let re = spaceFlagSecretPattern {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<REDACTED>")
+        }
+        if let re = curlUserPattern {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<REDACTED>$2")
+        }
+        if let re = authHeaderPattern {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<REDACTED>")
+        }
+        if let re = sshpassFlagPattern {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<REDACTED>")
+        }
+        if let re = mysqlShortPassPattern {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<REDACTED>")
+        }
+        if let re = redisAuthFlagPattern {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<REDACTED>")
+        }
+        if out.lowercased().contains("redis-cli"), let re = redisInlineAuthCmdPattern {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<REDACTED>")
+        }
+        if let re = knownSecretTokenPattern {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "<REDACTED_TOKEN>")
+        }
+        if out.utf8.count > 8_192 {
+            out = String(decoding: out.utf8.prefix(8_192), as: UTF8.self) + " …[truncated]"
+        }
+        return out
+    }
+
+    static func isPasswordOrSecretPromptLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return false }
+        let needles = [
+            "password:", "password for ", "passphrase", "enter pin", "verification code",
+            "otp:", "one-time password", "secret key:", "token:", "密码:", "密码：", "口令:", "口令："
+        ]
+        if needles.contains(where: { trimmed.contains($0) }) && (trimmed.hasSuffix(":") || trimmed.hasSuffix("：")) {
+            return true
+        }
+        return false
+    }
 }
 
 /// Separate from opt-in, rotating diagnostics. One new private file per event: no in-app replacement,
@@ -73,6 +201,7 @@ actor TerminalCommandAudit {
     struct Query: Sendable {
         var since: Date?
         var decision: TerminalCommandAuditEvent.Decision?
+        var source: TerminalCommandAuditEvent.Source?
         var keyword = ""
     }
 
@@ -94,6 +223,31 @@ actor TerminalCommandAudit {
         }
     }
 
+    /// Records a human interactive terminal command or multi-host broadcast command after automatic secret redaction.
+    func recordUserOrBroadcastCommand(
+        rawCommand: String,
+        source: TerminalCommandAuditEvent.Source,
+        context: TerminalCommandAuditContext
+    ) {
+        let trimmed = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let redacted = TerminalCommandRedactor.redact(trimmed)
+        guard !redacted.isEmpty else { return }
+
+        let id = UUID()
+        let now = Date()
+        var proposed = TerminalCommandAuditEvent(id: id, kind: .proposed, timestamp: now)
+        proposed.source = source
+        proposed.mode = source.rawValue
+        proposed.context = context
+        proposed.command = redacted
+        proposed.decision = .allow
+        proposed.decisionSource = (source == .multiHostBroadcast) ? .broadcastDispatch : .directUserInput
+        proposed.userChoice = .approved
+        proposed.channelState = .available
+        try? append(proposed)
+    }
+
     func search(_ query: Query) throws -> [TerminalCommandAuditEvent] {
         let events = try withDirectory(create: false) { fd in
             try Self.readEvents(fd)
@@ -102,8 +256,10 @@ actor TerminalCommandAudit {
         let ids = Set(Dictionary(grouping: events, by: \.id).compactMap { id, group -> UUID? in
             guard let proposal = group.first(where: { $0.kind == .proposed }),
                   query.since.map({ proposal.timestamp >= $0 }) ?? true,
+                  query.source.map({ proposal.effectiveSource == $0 }) ?? true,
                   query.keyword.isEmpty || proposal.command?.localizedCaseInsensitiveContains(query.keyword) == true
-                    || proposal.argv?.joined(separator: " ").localizedCaseInsensitiveContains(query.keyword) == true,
+                    || proposal.argv?.joined(separator: " ").localizedCaseInsensitiveContains(query.keyword) == true
+                    || proposal.context?.host?.localizedCaseInsensitiveContains(query.keyword) == true,
                   query.decision.map({ decision in group.contains { $0.decision == decision } }) ?? true else { return nil }
             return id
         })

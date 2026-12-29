@@ -212,6 +212,14 @@ struct ObjectStorageWorkbenchView: View {
                 }
                 .disabled(session.selectedBucket.isEmpty)
 
+                if let prog = session.uploadProgressText, session.uploading {
+                    Text(verbatim: prog)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(PanelPalette.accent)
+                        .lineLimit(1)
+                        .frame(maxWidth: 220)
+                }
+
                 WorkbenchAction(
                     session.uploading ? "上传中…" : "上传文件",
                     systemImage: "arrow.up.doc",
@@ -241,6 +249,32 @@ struct ObjectStorageWorkbenchView: View {
                         ForEach(visible) { entry in
                             objectRow(entry)
                             Divider().overlay(PanelPalette.track.opacity(0.5))
+                        }
+                        if session.canLoadMore {
+                            HStack(spacing: 10) {
+                                Text("已加载 \(session.entries.count) 个对象，服务端仍有更多内容")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(PanelPalette.muted)
+                                Spacer()
+                                WorkbenchAction(
+                                    session.loadingMore ? "正在加载更多…" : "加载更多",
+                                    systemImage: "arrow.down.circle",
+                                    primary: true,
+                                    compact: true
+                                ) {
+                                    Task { await session.loadMoreObjects() }
+                                }
+                                .disabled(session.loadingMore || session.busy)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(PanelPalette.raised)
+                        } else if !session.entries.isEmpty {
+                            Text("共 \(session.entries.count) 项")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(PanelPalette.muted)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
                         }
                         if visible.isEmpty && !session.busy {
                             Text("当前目录为空，支持将本地文件直接拖拽至此处上传。")

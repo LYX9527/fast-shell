@@ -13,6 +13,7 @@ final class HTTPTunnelURLProtocol: URLProtocol, @unchecked Sendable {
     static let tunnelPortProperty = "com.fastshell.http.tunnelLocalPort"
     static let insecureTLSProperty = "com.fastshell.http.insecureSkipTLS"
     static let customCADERProperty = "com.fastshell.http.customCADER"
+    static let customCADERsProperty = "com.fastshell.http.customCADERs"
     static let identityProperty = "com.fastshell.http.secIdentity"
 
     private let queue = DispatchQueue(label: "com.fastshell.http.tunnel-proto", qos: .userInitiated)
@@ -37,7 +38,13 @@ final class HTTPTunnelURLProtocol: URLProtocol, @unchecked Sendable {
 
         let isHTTPS = url.scheme?.lowercased() == "https"
         let insecure = (URLProtocol.property(forKey: Self.insecureTLSProperty, in: request) as? Bool) == true
-        let customCADER = URLProtocol.property(forKey: Self.customCADERProperty, in: request) as? Data
+        let customCADERs: [Data]? = if let multi = URLProtocol.property(forKey: Self.customCADERsProperty, in: request) as? [Data], !multi.isEmpty {
+            multi
+        } else if let single = URLProtocol.property(forKey: Self.customCADERProperty, in: request) as? Data {
+            [single]
+        } else {
+            nil
+        }
         let secIdentityBox = URLProtocol.property(forKey: Self.identityProperty, in: request) as? SecIdentityBox
 
         let tcp = NWProtocolTCP.Options()
@@ -62,9 +69,10 @@ final class HTTPTunnelURLProtocol: URLProtocol, @unchecked Sendable {
                 let trust = sec_trust_copy_ref(peer).takeRetainedValue()
                 let policy = SecPolicyCreateSSL(true, sniHost as CFString)
                 guard SecTrustSetPolicies(trust, policy) == errSecSuccess else { complete(false); return }
-                if let customCADER {
-                    guard let caCert = SecCertificateCreateWithData(nil, customCADER as CFData),
-                          SecTrustSetAnchorCertificates(trust, [caCert] as CFArray) == errSecSuccess,
+                if let customCADERs, !customCADERs.isEmpty {
+                    let caCerts = customCADERs.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+                    guard caCerts.count == customCADERs.count,
+                          SecTrustSetAnchorCertificates(trust, caCerts as CFArray) == errSecSuccess,
                           SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess else {
                         complete(false)
                         return
@@ -391,15 +399,22 @@ public enum HTTPTunnelSessionBuilder {
 
     public static func decorate(_ request: URLRequest, tunnelLocalPort: UInt16?,
                                 insecureSkipTLSVerify: Bool = false,
-                                customCADER: Data? = nil) -> URLRequest {
+                                customCADER: Data? = nil,
+                                customCADERs: [Data]? = nil,
+                                clientIdentity: HTTPTransport.ClientIdentity? = nil) -> URLRequest {
         guard let localPort = tunnelLocalPort, localPort > 0 else { return request }
         let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
         URLProtocol.setProperty(NSNumber(value: localPort), forKey: HTTPTunnelURLProtocol.tunnelPortProperty, in: mutable)
         if insecureSkipTLSVerify {
             URLProtocol.setProperty(true, forKey: HTTPTunnelURLProtocol.insecureTLSProperty, in: mutable)
         }
-        if let customCADER {
-            URLProtocol.setProperty(customCADER, forKey: HTTPTunnelURLProtocol.customCADERProperty, in: mutable)
+        if let customCADERs, !customCADERs.isEmpty {
+            URLProtocol.setProperty(customCADERs, forKey: HTTPTunnelURLProtocol.customCADERsProperty, in: mutable)
+        } else if let customCADER {
+            URLProtocol.setProperty([customCADER], forKey: HTTPTunnelURLProtocol.customCADERsProperty, in: mutable)
+        }
+        if let clientIdentity {
+            URLProtocol.setProperty(clientIdentity.secIdentity, forKey: HTTPTunnelURLProtocol.identityProperty, in: mutable)
         }
         return mutable as URLRequest
     }

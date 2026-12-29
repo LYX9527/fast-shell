@@ -18,6 +18,7 @@ final class KubernetesWorkbenchSession {
     private(set) var pods: [KubePodItem] = []
     private(set) var deployments: [KubeDeploymentItem] = []
     private(set) var services: [KubeServiceItem] = []
+    private(set) var events: [KubeEventItem] = []
     private(set) var configMaps: [KubeKeyValueResource] = []
     private(set) var secrets: [KubeKeyValueResource] = []
 
@@ -29,6 +30,7 @@ final class KubernetesWorkbenchSession {
 
     // Pod Logs & Exec state
     var selectedContainer: String = ""
+    var showPreviousLogs = false
     private(set) var podLogsText: String = ""
     private(set) var followingLogs = false
     private(set) var execOutput: String = ""
@@ -78,6 +80,11 @@ final class KubernetesWorkbenchSession {
 
         do {
             let doc = try KubeconfigParser.resolve(for: profile, secret: password)
+            if let explicitCtx = profile.kubernetes?.contextName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !explicitCtx.isEmpty,
+               !doc.contexts.contains(where: { $0.name == explicitCtx }) {
+                throw KubeconfigError.contextNotFound(explicitCtx)
+            }
             self.document = doc
             self.selectedContextName = doc.currentContext
             if let ctx = activeContext {
@@ -110,8 +117,10 @@ final class KubernetesWorkbenchSession {
         pods = []
         deployments = []
         services = []
+        events = []
         configMaps = []
         secrets = []
+        showPreviousLogs = false
         podLogsText = ""
         execOutput = ""
     }
@@ -180,6 +189,10 @@ final class KubernetesWorkbenchSession {
                 let list = try await client.listServices(namespace: targetNS)
                 guard activeTab == targetTab, selectedNamespace == targetNS else { return }
                 services = list
+            case .events:
+                let list = try await client.listEvents(namespace: targetNS)
+                guard activeTab == targetTab, selectedNamespace == targetNS else { return }
+                events = list
             case .configMaps:
                 let list = try await client.listConfigMaps(namespace: targetNS)
                 guard activeTab == targetTab, selectedNamespace == targetNS else { return }
@@ -199,22 +212,53 @@ final class KubernetesWorkbenchSession {
 
     // MARK: - Pod Logs & Streaming Follow
 
+    private static let maxRetainedLogUTF8Bytes = 512 * 1024
+
+    func setShowPreviousLogs(_ previous: Bool, tailLines: Int = 300) async {
+        guard showPreviousLogs != previous else { return }
+        if previous { stopFollowingLogs() }
+        showPreviousLogs = previous
+        await loadPodLogs(tailLines: tailLines)
+    }
+
+    func jumpToPodLogs(podName: String, preferPrevious: Bool = false) async {
+        stopFollowingLogs()
+        if pods.isEmpty, let client = currentClient {
+            pods = (try? await client.listPods(namespace: selectedNamespace)) ?? []
+        }
+        if let hit = pods.first(where: { $0.name == podName }) {
+            activeTab = .pods
+            selectedPodID = hit.id
+            selectedContainer = hit.containers.first ?? ""
+            showPreviousLogs = preferPrevious && hit.restarts > 0
+            await loadPodLogs()
+        }
+    }
+
     func loadPodLogs(tailLines: Int = 300) async {
         guard let pod = selectedPod, let client = currentClient else { return }
         let container = selectedContainer.isEmpty ? pod.containers.first : selectedContainer
+        let wantPrevious = showPreviousLogs
         do {
             let text = try await client.fetchPodLogs(
                 namespace: pod.namespace,
                 pod: pod.name,
                 container: container,
-                tailLines: tailLines
+                tailLines: tailLines,
+                previous: wantPrevious
             )
-            guard selectedPod?.id == pod.id else { return }
+            guard selectedPod?.id == pod.id, showPreviousLogs == wantPrevious else { return }
             podLogsText = text
             error = nil
         } catch {
-            guard !isWorkbenchCancellation(error), selectedPod?.id == pod.id else { return }
-            self.error = error.localizedDescription
+            guard !isWorkbenchCancellation(error), selectedPod?.id == pod.id, showPreviousLogs == wantPrevious else { return }
+            let desc = error.localizedDescription
+            if wantPrevious && (desc.localizedCaseInsensitiveContains("previous terminated container") || desc.contains("HTTP 400")) {
+                podLogsText = WorkbenchLocalization.string("该容器尚无前一次崩溃/终止实例日志 (previous=true)。")
+                self.error = nil
+            } else {
+                self.error = desc
+            }
         }
     }
 
@@ -223,26 +267,60 @@ final class KubernetesWorkbenchSession {
             stopFollowingLogs()
             return
         }
-        guard selectedPod != nil else { return }
+        guard let pod = selectedPod, let client = currentClient else { return }
+        if showPreviousLogs {
+            showPreviousLogs = false
+        }
+        let targetPodID = pod.id
+        let container = selectedContainer.isEmpty ? pod.containers.first : selectedContainer
         followingLogs = true
+        podLogsText = ""
+        error = nil
         logFollowTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.followingLogs, let pod = self.selectedPod, let client = self.currentClient else { break }
-                let container = self.selectedContainer.isEmpty ? pod.containers.first : self.selectedContainer
-                if let latest = try? await client.fetchPodLogs(
+            do {
+                let stream = client.streamPodLogs(
                     namespace: pod.namespace,
                     pod: pod.name,
                     container: container,
-                    tailLines: tailLines
-                ) {
-                    self.podLogsText = latest
+                    tailLines: tailLines,
+                    previous: false
+                )
+                for try await chunk in stream {
+                    guard !Task.isCancelled else { break }
+                    guard let self, self.followingLogs, self.selectedPod?.id == targetPodID else { break }
+                    self.appendStreamedLogChunk(chunk)
                 }
-                try? await Task.sleep(for: .seconds(2))
+            } catch {
+                if !Task.isCancelled && !isWorkbenchCancellation(error) {
+                    if let self, self.selectedPod?.id == targetPodID {
+                        self.error = error.localizedDescription
+                    }
+                }
             }
-            await MainActor.run { [weak self] in
-                self?.followingLogs = false
-                self?.logFollowTask = nil
+            if let self {
+                self.followingLogs = false
+                self.logFollowTask = nil
             }
+        }
+    }
+
+    private func appendStreamedLogChunk(_ chunk: String) {
+        guard !chunk.isEmpty else { return }
+        podLogsText.append(chunk)
+        let utf8Count = podLogsText.utf8.count
+        if utf8Count > Self.maxRetainedLogUTF8Bytes {
+            let dropTarget = utf8Count - (Self.maxRetainedLogUTF8Bytes * 3 / 4)
+            var dropped = 0
+            var cutIdx = podLogsText.startIndex
+            while cutIdx < podLogsText.endIndex && dropped < dropTarget {
+                let next = podLogsText.index(after: cutIdx)
+                dropped += podLogsText[cutIdx..<next].utf8.count
+                cutIdx = next
+            }
+            if let nl = podLogsText[cutIdx...].firstIndex(of: "\n") {
+                cutIdx = podLogsText.index(after: nl)
+            }
+            podLogsText.removeSubrange(podLogsText.startIndex..<cutIdx)
         }
     }
 

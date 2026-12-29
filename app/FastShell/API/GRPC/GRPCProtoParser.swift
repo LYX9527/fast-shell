@@ -71,6 +71,7 @@ enum GRPCProtoParser {
         var fields: [GRPCFieldDescriptor] = []
         var nestedMessages: [GRPCMessageDescriptor] = []
         var nestedEnums: [GRPCEnumDescriptor] = []
+        var nextOneofIndex = 0
 
         while let tok = cursor.peek(), tok != "}" {
             switch tok {
@@ -85,11 +86,15 @@ enum GRPCProtoParser {
             case "oneof":
                 cursor.advance()
                 _ = try cursor.readIdent()
+                let groupIdx = nextOneofIndex
+                nextOneofIndex += 1
                 try cursor.expect("{")
                 while let inner = cursor.peek(), inner != "}" {
                     if inner == "option" || inner == ";" { cursor.skipOptionStatement() }
                     else {
-                        fields.append(try parseField(&cursor, defaultLabel: .optional, mapHost: &nestedMessages))
+                        var oneofField = try parseField(&cursor, defaultLabel: .optional, mapHost: &nestedMessages)
+                        oneofField.oneofIndex = groupIdx
+                        fields.append(oneofField)
                     }
                 }
                 try cursor.expect("}")

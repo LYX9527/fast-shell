@@ -75,6 +75,8 @@ extension GRPCProtobufCodec {
     private static func decodeFieldDescriptorProto(_ data: Data) throws -> GRPCFieldDescriptor {
         var name = "", jsonName = "", typeName = ""
         var number = 0, labelRaw = 1, typeRaw = 9
+        var rawOneofIndex: Int?
+        var proto3Optional = false
         var reader = WireReader(data: data)
         while !reader.isAtEnd {
             let tag = try reader.readVarint()
@@ -85,7 +87,9 @@ extension GRPCProtobufCodec {
             case (4, 0): labelRaw = Int(try reader.readVarint())
             case (5, 0): typeRaw = Int(try reader.readVarint())
             case (6, 2): typeName = String(decoding: try reader.readLengthDelimited(), as: UTF8.self)
+            case (9, 0): rawOneofIndex = Int(Int32(truncatingIfNeeded: Int64(bitPattern: try reader.readVarint())))
             case (10, 2): jsonName = String(decoding: try reader.readLengthDelimited(), as: UTF8.self)
+            case (17, 0): proto3Optional = (try reader.readVarint()) != 0
             default: try reader.skip(wireType: wt)
             }
         }
@@ -95,7 +99,8 @@ extension GRPCProtobufCodec {
             number: number,
             label: GRPCFieldLabel(rawValue: labelRaw) ?? .optional,
             type: GRPCFieldType(rawValue: typeRaw) ?? .string,
-            typeName: typeName
+            typeName: typeName,
+            oneofIndex: proto3Optional ? nil : rawOneofIndex
         )
     }
 

@@ -6,6 +6,7 @@ import WorkbenchCore
 final class DockerInspectorSession {
     private var connection: DockerConnectorSession?
     private var cursor: DockerConnectorSession.Cursor?
+    private(set) var availableLocalSockets: [DockerSocket] = []
     var socket: DockerSocket? { connection?.socket }
     private(set) var busy = false
     private(set) var rows: [DockerContainer] = []
@@ -23,12 +24,45 @@ final class DockerInspectorSession {
     @ObservationIgnored private var probe: Task<Void, Never>?
 
     func detect(model: WorkspaceModel, session: UInt64) {
-        guard !attempted, model.hasRemoteSession(session) else { return }
-        attempted = true
-        // Cache with the SSH session so rapid tab changes cannot cancel and lose detection.
-        probe = Task {
-            await detectOnSession(model: model, session: session)
-            probe = nil
+        guard !attempted else { return }
+        if model.hasRemoteSession(session) {
+            attempted = true
+            // Cache with the SSH session so rapid tab changes cannot cancel and lose detection.
+            probe = Task {
+                await detectOnSession(model: model, session: session)
+                probe = nil
+            }
+        } else if model.hasLocalShellSession(session) {
+            attempted = true
+            probe = Task {
+                await detectLocalSockets(model: model, session: session)
+                probe = nil
+            }
+        }
+    }
+
+    func switchLocalSocket(_ targetSocket: DockerSocket, model: WorkspaceModel, session: UInt64) {
+        guard targetSocket.isLocal, targetSocket != connection?.socket else { return }
+        task?.cancel()
+        busy = false
+        rows = []
+        statsByID = [:]
+        cursor = nil
+        hasMore = false
+        loaded = false
+        connection?.close()
+        connection = DockerConnectorSession(model: model, session: session, socket: targetSocket)
+        refresh(model: model, session: session)
+    }
+
+    private func detectLocalSockets(model: WorkspaceModel, session: UInt64) async {
+        let discovered = await LocalDockerUnixClient.probeAvailableSockets()
+        guard !Task.isCancelled else { return }
+        self.availableLocalSockets = discovered
+        if let first = discovered.first {
+            self.connection = DockerConnectorSession(model: model, session: session, socket: first)
+        } else {
+            attempted = false
         }
     }
 
@@ -76,7 +110,7 @@ final class DockerInspectorSession {
     }
 
     func toggle(_ id: String, model: WorkspaceModel, session: UInt64) {
-        guard rows.contains(where: { $0.id == id }), model.hasRemoteSession(session) else { return }
+        guard rows.contains(where: { $0.id == id }), isSessionAlive(model: model, session: session) else { return }
         cache.toggle(id)
         readSelected(model: model, session: session)
     }
@@ -137,8 +171,15 @@ final class DockerInspectorSession {
         cursor = nil
     }
 
+    private func isSessionAlive(model: WorkspaceModel, session: UInt64) -> Bool {
+        if connection?.socket.isLocal == true {
+            return model.hasLocalShellSession(session)
+        }
+        return model.hasRemoteSession(session)
+    }
+
     private func run(model: WorkspaceModel, session: UInt64, _ body: @escaping @MainActor (DockerConnectorSession) async throws -> Void) {
-        guard !busy, model.hasRemoteSession(session), let connection else { return }
+        guard !busy, isSessionAlive(model: model, session: session), let connection else { return }
         busy = true
         issue = nil
         note = nil
@@ -155,7 +196,7 @@ final class DockerInspectorSession {
                 try Task.checkCancellation()
                 try await body(connection)
             } catch {
-                guard !Task.isCancelled, model.hasRemoteSession(session) else { return }
+                guard !Task.isCancelled, isSessionAlive(model: model, session: session) else { return }
                 issue = (error as? DockerProblem)?.message ?? (error as? WorkspaceModel.ToolFailure)?.message ?? DockerProblem.invalid.message
             }
         }
@@ -217,8 +258,22 @@ struct DockerInspector: View {
                 WorkbenchAction("刷新", compact: true) { docker.refresh(model: model, session: session) }
                     .disabled(docker.busy)
             }
-            Text(docker.socket == .rootless ? "当前 SSH 用户的 rootless Docker" : "SSH 主机的系统 Docker")
+            Text(docker.socket?.captionText ?? localized("Docker"))
                 .foregroundStyle(PanelPalette.muted)
+            if docker.availableLocalSockets.count > 1, let activeSock = docker.socket {
+                WorkbenchDropdown(
+                    localized("本机 Docker 运行时"),
+                    selection: Binding(
+                        get: { activeSock.sshWireValue },
+                        set: { nextPath in
+                            if let chosen = docker.availableLocalSockets.first(where: { $0.sshWireValue == nextPath }) {
+                                docker.switchLocalSocket(chosen, model: model, session: session)
+                            }
+                        }
+                    ),
+                    choices: docker.availableLocalSockets.map { ($0.sshWireValue, $0.captionText) }
+                )
+            }
             if docker.busy && docker.rows.isEmpty { WorkbenchActivityLine().accessibilityLabel("正在读取 Docker 容器") }
             if let note = docker.note { Text(note).foregroundStyle(PanelPalette.ink) }
             if let issue = docker.issue { Text(issue).foregroundStyle(PanelPalette.error) }
@@ -348,7 +403,8 @@ struct DockerInspector: View {
                 Text(details.configOnly ? "端口映射（未运行，显示配置）" : "端口映射").fontWeight(.semibold)
                 if details.ports.isEmpty { Text("没有端口映射。").foregroundStyle(PanelPalette.muted) }
                 else {
-                    Text("SSH 主机端口:容器端口").font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
+                    Text(docker.socket?.isLocal == true ? "本机端口:容器端口" : "SSH 主机端口:容器端口")
+                        .font(.system(size: 10)).foregroundStyle(PanelPalette.muted)
                     Text(verbatim: details.ports.flatMap { $0.displayLines(locale: locale) }.joined(separator: "\n"))
                         .monospaced().textSelection(.enabled)
                 }
@@ -358,10 +414,10 @@ struct DockerInspector: View {
             case .unavailable:
                 Text("容器未记录 Compose 配置文件路径。").foregroundStyle(PanelPalette.muted)
             case .missingWorkingDirectory:
-                Text("Compose 只记录了相对路径，没有可用的工作目录，无法在 SFTP 定位。")
+                Text("Compose 只记录了相对路径，没有可用的工作目录，无法定位。")
                     .foregroundStyle(PanelPalette.warning)
             case .invalid:
-                Text("Compose 标记包含不支持的文件路径，无法在 SFTP 定位。")
+                Text("Compose 标记包含不支持的文件路径，无法定位。")
                     .foregroundStyle(PanelPalette.warning)
             case let .paths(paths):
                 ForEach(paths) { path in
@@ -369,7 +425,9 @@ struct DockerInspector: View {
                         Text(verbatim: path.path).lineLimit(2).truncationMode(.middle).help(path.path)
                             .font(.system(size: 10, design: .monospaced)).textSelection(.enabled)
                         Spacer(minLength: 3)
-                        WorkbenchAction("在 SFTP 定位", compact: true) { locate(path) }.fixedSize()
+                        WorkbenchAction(docker.socket?.isLocal == true ? "在访达中显示" : "在 SFTP 定位", compact: true) {
+                            locate(path)
+                        }.fixedSize()
                     }.foregroundStyle(PanelPalette.muted)
                 }
             }
@@ -419,6 +477,15 @@ struct DockerConnector: Connector {
     func listObjects(_: Void, after cursor: Cursor?) async throws -> ConnectorPage<DockerContainer, Cursor> {
         if let cursor, cursor.scope != scope { throw DockerProblem("容器列表已变化，请刷新后继续。") }
         let offset = cursor?.offset ?? 0
+        if case let .local(socketPath, _) = socket {
+            let page = try await LocalDockerUnixClient.listContainers(socketPath: socketPath, offset: offset)
+            let nextOffset = offset + page.items.count
+            let limited = page.hasMore && nextOffset >= DockerPage.limit
+            let next = page.hasMore && !limited ? page.items.last.map {
+                Cursor(scope: scope, offset: nextOffset, previous: $0.id)
+            } : nil
+            return .init(items: page.items, next: next, limited: limited)
+        }
         let bytes = try await request(FS_SSH_DOCKER_LIST, path: String(offset))
         let page = try DockerPage(bytes, after: cursor?.previous)
         let nextOffset = offset + page.items.count
@@ -430,16 +497,36 @@ struct DockerConnector: Connector {
     }
 
     func readDetail(_ id: String) async throws -> DockerDetails {
+        if case let .local(socketPath, _) = socket {
+            return try await LocalDockerUnixClient.inspectContainer(socketPath: socketPath, id: id).details
+        }
         let bytes = try await request(FS_SSH_DOCKER_INSPECT, path: id)
         return try DockerDetails(bytes, id: id)
     }
 
     func readStats() async throws -> [String: DockerContainerStats] {
+        if case let .local(socketPath, _) = socket {
+            let page = try await LocalDockerUnixClient.listContainers(socketPath: socketPath, offset: 0)
+            let running = page.items.filter { $0.state == .running }.map(\.id)
+            return await LocalDockerUnixClient.readStats(socketPath: socketPath, runningIDs: running)
+        }
         let bytes = try await request(FS_SSH_DOCKER_STATS, path: "")
         return DockerContainerStats.parseNDJSON(bytes)
     }
 
     func performOperation(_ operation: Operation) async throws -> ChangeResult {
+        if case let .local(socketPath, _) = socket {
+            let reply = try await LocalDockerUnixClient.changeContainer(
+                socketPath: socketPath,
+                change: operation.change,
+                id: operation.id
+            )
+            return switch reply {
+            case "ok": .applied
+            case "stale": .stale
+            default: .invalidReply
+            }
+        }
         let opCode: Int32 = switch operation.change {
         case .start: FS_SSH_DOCKER_START
         case .stop: FS_SSH_DOCKER_STOP
@@ -456,7 +543,7 @@ struct DockerConnector: Connector {
 
     private func request(_ operation: Int32, path: String) async throws -> [UInt8] {
         guard let model else { throw ConnectorSessionError.closed }
-        let bytes = try await model.sshTool(session, operation: operation, path: path, other: socket.rawValue)
+        let bytes = try await model.sshTool(session, operation: operation, path: path, other: socket.sshWireValue)
         try Task.checkCancellation()
         guard self.model != nil else { throw ConnectorSessionError.closed }
         return bytes

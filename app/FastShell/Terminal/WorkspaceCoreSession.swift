@@ -167,12 +167,65 @@ extension WorkspaceModel {
         }
     }
 
+    func hasLocalShellSession(_ id: UInt64) -> Bool {
+        tabs.contains { tab in
+            tab.id == id && tab.profile == nil && !tab.isExternalTerminal && tab.phase == .active
+        }
+    }
+
     func openDockerExec(_ target: DockerChannelTarget, parent: UInt64, in window: UUID) {
-        guard controlsEnabled, let layout = windows[window], layout.selectedID == parent,
-              hasRemoteSession(parent), let bridge else { return }
+        guard controlsEnabled, var layout = windows[window], layout.selectedID == parent else { return }
         let destination = TabDestination(layout)
         let initialSize = preferredTerminalSize(in: window, destination: destination, replacing: parent)
-        let opened = bridge.openDocker(parent, container: target.containerID, socket: target.socket.rawValue,
+
+        if case let .local(socketPath, _) = target.socket {
+            guard hasLocalShellSession(parent) else { return }
+            let id = allocateAppTabID()
+            let surface = TerminalSurface(remoteAddress: nil)
+            surface.view.acceptsShellInput = false
+            let connection = NativeTerminalConnection(
+                endpoint: .localDockerExec(socketPath: socketPath, containerID: target.containerID),
+                initialSize: initialSize,
+                onData: { [weak surface] bytes in
+                    surface?.feed(bytes)
+                },
+                onReady: { [weak self] in
+                    guard let self, let index = self.tabs.firstIndex(where: { $0.id == id }) else { return }
+                    self.tabs[index].phase = .active
+                    self.tabs[index].surface.view.acceptsShellInput = true
+                },
+                onFailure: { [weak self] failure in
+                    self?.endNativeTerminal(id, phase: .blocked(failure.localizedDescription))
+                },
+                onEnd: { [weak self] in
+                    self?.endNativeTerminal(id, phase: .exited(0, 0))
+                }
+            )
+            surface.onInput = { [weak self, weak connection] bytes in
+                self?.auditInteractiveInputBytes(bytes, sourceSessionID: id)
+                connection?.send(bytes)
+            }
+            surface.onSize = { [weak connection] in connection?.resize($0) }
+            surface.view.onNotice = { [weak self] in self?.noticeFor(id, $0) }
+            let title = WorkbenchLocalization.string("Docker Exec：\(target.name)")
+            var tab = SessionTab(id: id, windowID: window, title: title, surface: surface, profile: nil, phase: .starting)
+            tab.shellOpened = true
+            tab.dockerTarget = target
+            tab.nativeConnection = connection
+            let pane = destination.pane
+            layout[tabsIn: pane].append(id)
+            layout[pane] = id
+            layout.selectContent(.terminal, in: pane)
+            tabs.append(tab)
+            windows[window] = layout
+            updateNotice(in: window, for: id)
+            focusWorkbenchPane(in: window)
+            connection.start()
+            return
+        }
+
+        guard hasRemoteSession(parent), let bridge else { return }
+        let opened = bridge.openDocker(parent, container: target.containerID, socket: target.socket.sshWireValue,
                                        interactive: true, size: initialSize)
         guard opened.status == FS_OK else {
             windowNotices[window] = DockerChannelNotice.admission(opened.status, interactive: true)
@@ -379,7 +432,10 @@ extension WorkspaceModel {
             releaseBox.fire()
             self?.endNativeTerminal(id, phase: .exited(0, 0))
         })
-        surface.onInput = { [weak connection] in connection?.send($0) }
+        surface.onInput = { [weak self, weak connection] bytes in
+            self?.auditInteractiveInputBytes(bytes, sourceSessionID: id)
+            connection?.send(bytes)
+        }
         surface.onSize = { [weak connection] in connection?.resize($0) }
         surface.view.onNotice = { [weak self] in self?.noticeFor(id, $0) }
         var tab = SessionTab(id: id, windowID: window, title: profile.name, surface: surface, profile: nil, phase: .starting)
@@ -490,12 +546,35 @@ extension WorkspaceModel {
     func dispatchTerminalText(_ text: String, to ids: Set<UInt64>, in window: UUID, submit: Bool) -> Int {
         guard controlsEnabled, TerminalCommandText.acceptsMultiline(text) else { return 0 }
         var accepted = 0
+        var acceptedTabs: [SessionTab] = []
         for tab in tabs where tab.windowID == window && ids.contains(tab.id) {
             guard tab.phase.allowsInput, tab.shellOpened, tab.supportsCommandInsertion, !submit || tab.profile != nil,
                   pending[tab.id] == nil, let terminal = terminalSessions[tab.id],
                   let bytes = tab.surface.commandBytes(text, submit: submit),
                   (try? terminal.performOperation(.init(bytes: bytes))) == FS_OK else { continue }
             accepted += 1
+            acceptedTabs.append(tab)
+        }
+        if submit && !acceptedTabs.isEmpty {
+            let source: TerminalCommandAuditEvent.Source = (ids.count > 1 || acceptedTabs.count > 1)
+                ? .multiHostBroadcast
+                : .humanInteractive
+            let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
+                .components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            for tab in acceptedTabs {
+                let ctx = makeAuditContext(for: tab)
+                for cmdLine in lines {
+                    Task {
+                        await TerminalCommandAudit.shared.recordUserOrBroadcastCommand(
+                            rawCommand: cmdLine,
+                            source: source,
+                            context: ctx
+                        )
+                    }
+                }
+            }
         }
         return accepted
     }
@@ -528,6 +607,7 @@ extension WorkspaceModel {
     }
 
     private func send(_ bytes: [UInt8], to id: UInt64) {
+        auditInteractiveInputBytes(bytes, sourceSessionID: id)
         sendSingle(bytes, to: id)
         if let sourceTab = tabs.first(where: { $0.id == id }),
            let broadcastSet = liveBroadcastTargets[sourceTab.windowID],
@@ -536,6 +616,102 @@ extension WorkspaceModel {
                 sendSingle(bytes, to: peerID)
             }
         }
+    }
+
+    private func auditInteractiveInputBytes(_ bytes: [UInt8], sourceSessionID: UInt64) {
+        guard controlsEnabled,
+              !bytes.isEmpty,
+              let sourceTab = tabs.first(where: { $0.id == sourceSessionID }),
+              sourceTab.phase.allowsInput else { return }
+
+        let submittedCommands = sourceTab.surface.captureSubmittedCommands(from: bytes)
+        guard !submittedCommands.isEmpty else { return }
+
+        if let broadcastSet = liveBroadcastTargets[sourceTab.windowID],
+           broadcastSet.count >= 2,
+           broadcastSet.contains(sourceSessionID) {
+            let targetTabs = tabs.filter {
+                $0.windowID == sourceTab.windowID && broadcastSet.contains($0.id) && $0.phase.allowsInput
+            }
+            for tab in targetTabs {
+                let ctx = makeAuditContext(for: tab)
+                for cmd in submittedCommands {
+                    Task {
+                        await TerminalCommandAudit.shared.recordUserOrBroadcastCommand(
+                            rawCommand: cmd,
+                            source: .multiHostBroadcast,
+                            context: ctx
+                        )
+                    }
+                }
+            }
+        } else {
+            let ctx = makeAuditContext(for: sourceTab)
+            for cmd in submittedCommands {
+                Task {
+                    await TerminalCommandAudit.shared.recordUserOrBroadcastCommand(
+                        rawCommand: cmd,
+                        source: .humanInteractive,
+                        context: ctx
+                    )
+                }
+            }
+        }
+    }
+
+    private func makeAuditContext(for tab: SessionTab) -> TerminalCommandAuditContext {
+        if let profile = tab.profile {
+            let cwd = tab.surface.currentRemoteDirectory ?? tab.lastRemoteDirectory
+            return TerminalCommandAuditContext(
+                sessionID: tab.id,
+                transport: tab.isMosh ? "mosh" : "ssh",
+                platform: "posix",
+                host: profile.host,
+                port: Int(profile.port),
+                user: profile.user,
+                isRoot: profile.user == "root",
+                workingDirectory: cwd,
+                workingDirectorySource: tab.surface.currentRemoteDirectory != nil ? "probe_or_osc7" : "unknown"
+            )
+        }
+        if let docker = tab.dockerTarget {
+            return TerminalCommandAuditContext(
+                sessionID: tab.id,
+                transport: docker.socket.isLocal ? "docker_local" : "docker_ssh",
+                platform: "linux",
+                host: "\(docker.host)/\(docker.name)",
+                port: nil,
+                user: nil,
+                isRoot: nil,
+                workingDirectory: nil,
+                workingDirectorySource: "container"
+            )
+        }
+        if let ext = tab.externalProfile {
+            return TerminalCommandAuditContext(
+                sessionID: tab.id,
+                transport: ext.kind.rawValue,
+                platform: "external",
+                host: ext.host.isEmpty ? ext.device : ext.host,
+                port: ext.port > 0 ? Int(ext.port) : nil,
+                user: nil,
+                isRoot: nil,
+                workingDirectory: nil,
+                workingDirectorySource: "none"
+            )
+        }
+        let localCwd = tab.surface.currentRemoteDirectory
+        return TerminalCommandAuditContext(
+            sessionID: tab.id,
+            transport: "local_pty",
+            platform: "macos",
+            host: "localhost",
+            port: nil,
+            user: NSUserName(),
+            isRoot: geteuid() == 0,
+            workingDirectory: localCwd,
+            workingDirectorySource: localCwd != nil ? "osc7" : "local"
+        )
     }
 
     private func sendSingle(_ bytes: [UInt8], to id: UInt64) {

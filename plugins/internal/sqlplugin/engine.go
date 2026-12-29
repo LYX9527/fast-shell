@@ -125,6 +125,30 @@ func (e Engine) EditSource(shape *TableShape) string {
 	return shape.Qualified
 }
 
+func (e Engine) SavepointSQL(name string) string {
+	if e == EngineSQLServer {
+		return "SAVE TRANSACTION " + name
+	}
+	return "SAVEPOINT " + name
+}
+
+func (e Engine) RollbackToSavepointSQL(name string) string {
+	if e == EngineSQLServer {
+		return "ROLLBACK TRANSACTION " + name
+	}
+	return "ROLLBACK TO SAVEPOINT " + name
+}
+
+func (e Engine) ReleaseSavepointSQL(name string) string {
+	switch e {
+	case EnginePostgres, EngineKingbase, EngineMySQL, EngineMariaDB:
+		return "RELEASE SAVEPOINT " + name
+	default:
+		// Oracle, DM, and SQL Server do not use RELEASE SAVEPOINT
+		return ""
+	}
+}
+
 // RebindPlaceholders converts '?' placeholders outside string/identifier literals to the engine's native parameter syntax.
 func (e Engine) RebindPlaceholders(query string) string {
 	switch e {

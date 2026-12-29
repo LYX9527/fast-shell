@@ -495,7 +495,7 @@ func (c *Catalog) WriteColumns(ctx context.Context, w *WireWriter, obj ObjectRef
 	var outRows [][]Cell
 	more := false
 	for rows.Next() {
-		if len(outRows) == RowMax {
+		if len(outRows) == ColMax {
 			more = true
 			break
 		}

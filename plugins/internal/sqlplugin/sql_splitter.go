@@ -29,6 +29,9 @@ type RunSQLFileResponse struct {
 // ============================================================================
 
 func handleRunSQLFile(ctx context.Context, session *Session, in *WireReader, body *WireWriter) error {
+	if session.ReadOnly() {
+		return Reject(ErrReadOnly)
+	}
 	var req RunSQLFileRequest
 	if err := ReadJSONPayload(in, 64*1024, &req); err != nil {
 		return err
@@ -864,4 +867,392 @@ func matchDollarQuoteTag(s string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+type sqlLexToken struct {
+	word  string // uppercase identifier/keyword, or "" for punctuation
+	punct byte   // '(' | ')' | ',' | ';' | '.' etc. when word == ""
+	depth int    // parenthesis nesting depth at the moment token occurred
+}
+
+// scanSQLTokens lexically tokenizes a single SQL statement while skipping comments,
+// single/double/backtick/bracket quotes, and PostgreSQL dollar-quoted literals.
+func scanSQLTokens(sqlText string, engine Engine) []sqlLexToken {
+	var out []sqlLexToken
+	n := len(sqlText)
+	i := 0
+	depth := 0
+	var prevIdent bool
+
+	for i < n {
+		ch := sqlText[i]
+		// Whitespace
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			prevIdent = false
+			i++
+			continue
+		}
+		// '--' line comment
+		if ch == '-' && i+1 < n && sqlText[i+1] == '-' {
+			prevIdent = false
+			i += 2
+			for i < n && sqlText[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		// MySQL '#' line comment
+		if ch == '#' && (engine.IsMySQLFamily() || (engine == "" && !prevIdent)) {
+			prevIdent = false
+			i++
+			for i < n && sqlText[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		// '/* ... */' block comment (Note: MySQL conditional execution comments /*!...*/ ARE executable SQL!)
+		if ch == '/' && i+1 < n && sqlText[i+1] == '*' {
+			prevIdent = false
+			if i+2 < n && sqlText[i+2] == '!' {
+				// Step into MySQL conditional comment body so /*!50000 DELETE ... */ cannot bypass guards!
+				i += 3
+				for i < n && sqlText[i] >= '0' && sqlText[i] <= '9' {
+					i++
+				}
+				continue
+			}
+			i += 2
+			for i+1 < n && !(sqlText[i] == '*' && sqlText[i+1] == '/') {
+				i++
+			}
+			i += 2
+			continue
+		}
+		if ch == '*' && i+1 < n && sqlText[i+1] == '/' {
+			prevIdent = false
+			i += 2
+			continue
+		}
+		// Single-quoted string literal
+		if ch == '\'' {
+			escapeBackslash := engine.IsMySQLFamily() || ((engine.IsPostgresFamily() || engine == "") && prevIdent)
+			prevIdent = false
+			i++
+			for i < n {
+				if escapeBackslash && sqlText[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if sqlText[i] == '\'' {
+					if i+1 < n && sqlText[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Double-quoted identifier/string
+		if ch == '"' {
+			prevIdent = false
+			i++
+			for i < n {
+				if engine.IsMySQLFamily() && sqlText[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if sqlText[i] == '"' {
+					if i+1 < n && sqlText[i+1] == '"' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Backtick identifier
+		if ch == '`' {
+			prevIdent = false
+			i++
+			for i < n {
+				if sqlText[i] == '`' {
+					if i+1 < n && sqlText[i+1] == '`' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Bracket identifier
+		if ch == '[' && (engine == EngineSQLServer || engine == "") {
+			prevIdent = false
+			i++
+			for i < n {
+				if sqlText[i] == ']' {
+					if i+1 < n && sqlText[i+1] == ']' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// PostgreSQL dollar-quoted literal
+		if ch == '$' && (engine.IsPostgresFamily() || engine == "") && !prevIdent {
+			if tag, ok := matchDollarQuoteTag(sqlText[i:]); ok {
+				i += len(tag)
+				endIdx := strings.Index(sqlText[i:], tag)
+				if endIdx >= 0 {
+					i += endIdx + len(tag)
+				} else {
+					i = n
+				}
+				prevIdent = false
+				continue
+			}
+		}
+
+		if isSQLIdentByte(ch) {
+			start := i
+			for i < n && isSQLIdentByte(sqlText[i]) {
+				i++
+			}
+			out = append(out, sqlLexToken{
+				word:  strings.ToUpper(sqlText[start:i]),
+				depth: depth,
+			})
+			prevIdent = true
+			continue
+		}
+
+		prevIdent = false
+		if ch == '(' {
+			out = append(out, sqlLexToken{punct: '(', depth: depth})
+			depth++
+		} else if ch == ')' {
+			if depth > 0 {
+				depth--
+			}
+			out = append(out, sqlLexToken{punct: ')', depth: depth})
+		} else {
+			out = append(out, sqlLexToken{punct: ch, depth: depth})
+		}
+		i++
+	}
+	return out
+}
+
+func isDMLOrDDLWriteKeyword(word string) bool {
+	switch word {
+	case "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE", "UPSERT",
+		"CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME",
+		"GRANT", "REVOKE", "CALL", "EXEC", "EXECUTE",
+		"COPY", "LOAD", "IMPORT", "DO", "LOCK", "VACUUM",
+		"REFRESH", "REINDEX", "CLUSTER", "COMMENT":
+		return true
+	default:
+		return false
+	}
+}
+
+// HasWritableCTE reports whether sqlText contains a writable CTE (such as
+// `WITH d AS (DELETE FROM ...)` or `WITH src AS (SELECT ...) INSERT/UPDATE/DELETE/MERGE ...`).
+func HasWritableCTE(sqlText string, engine Engine) bool {
+	stmts, err := SplitSQLStatements(sqlText, engine)
+	if err != nil || len(stmts) == 0 {
+		stmts = []string{sqlText}
+	}
+	for _, stmt := range stmts {
+		tokens := scanSQLTokens(stmt, engine)
+		if len(tokens) == 0 || tokens[0].word != "WITH" {
+			continue
+		}
+		if hasWritableCTETokens(tokens) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasWritableCTETokens(tokens []sqlLexToken) bool {
+	if len(tokens) == 0 || tokens[0].word != "WITH" {
+		return false
+	}
+	for idx, tok := range tokens {
+		if tok.word == "" {
+			continue
+		}
+		// Avoid false positive when a column/alias is named after a keyword following '.' or 'AS'
+		if idx > 0 && (tokens[idx-1].punct == '.' || tokens[idx-1].word == "AS") {
+			continue
+		}
+		switch tok.word {
+		case "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE", "UPSERT":
+			// Allow `FOR UPDATE` check separately; `FOR UPDATE` has previous word "FOR"
+			if tok.word == "UPDATE" && idx > 0 && tokens[idx-1].word == "FOR" {
+				continue
+			}
+			// Also ignore `ON UPDATE` / `ON DELETE` if somehow inside type/constraint, though invalid in SELECT
+			if idx > 0 && tokens[idx-1].word == "ON" {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// IsReadOnlySQL strictly verifies that every statement in sqlText is a pure read-only query
+// (SELECT / read-only WITH ... SELECT / SHOW / DESCRIBE / EXPLAIN without ANALYZE-write / VALUES / TABLE / PRAGMA read),
+// blocking all DML, DDL, procedural calls, SELECT ... INTO, FOR UPDATE locking, and writable CTEs
+// (`WITH d AS (DELETE/UPDATE/INSERT/MERGE ...) SELECT ...` or `WITH s AS (...) INSERT/UPDATE/DELETE/MERGE ...`).
+func IsReadOnlySQL(sqlText string, engine Engine) bool {
+	trimmed := strings.TrimSpace(sqlText)
+	if trimmed == "" {
+		return false
+	}
+	stmts, err := SplitSQLStatements(trimmed, engine)
+	if err != nil || len(stmts) == 0 {
+		return false
+	}
+	for _, stmt := range stmts {
+		if !isSingleStmtReadOnly(stmt, engine) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSingleStmtReadOnly(stmt string, engine Engine) bool {
+	tokens := scanSQLTokens(stmt, engine)
+	if len(tokens) == 0 {
+		return true
+	}
+	first := tokens[0].word
+	switch first {
+	case "SELECT", "WITH", "VALUES", "TABLE":
+		if first == "WITH" && hasWritableCTETokens(tokens) {
+			return false
+		}
+		for idx, tok := range tokens {
+			if tok.word == "" {
+				continue
+			}
+			if idx > 0 && (tokens[idx-1].punct == '.' || tokens[idx-1].word == "AS") {
+				continue
+			}
+			// Block any embedded DML/DDL keyword (including writable CTE subqueries or trailing DML)
+			if tok.word == "UPDATE" && idx > 0 && tokens[idx-1].word == "FOR" {
+				// Block locking SELECT ... FOR UPDATE in read-only mode
+				return false
+			}
+			if tok.word == "SHARE" && idx > 0 && tokens[idx-1].word == "FOR" {
+				return false
+			}
+			if isDMLOrDDLWriteKeyword(tok.word) {
+				return false
+			}
+			// Block top-level SELECT ... INTO <new_table>
+			if tok.word == "INTO" && tok.depth == 0 {
+				return false
+			}
+		}
+		return true
+
+	case "SHOW", "DESC", "DESCRIBE":
+		return true
+
+	case "EXPLAIN":
+		// Block `EXPLAIN ANALYZE INSERT/UPDATE/DELETE/MERGE/CREATE...` because EXPLAIN ANALYZE actually executes the statement!
+		hasAnalyze := false
+		for idx := 1; idx < len(tokens); idx++ {
+			w := tokens[idx].word
+			if w == "" {
+				continue
+			}
+			if w == "ANALYZE" || w == "ANALYSE" {
+				hasAnalyze = true
+				continue
+			}
+			if idx > 0 && (tokens[idx-1].punct == '.' || tokens[idx-1].word == "AS") {
+				continue
+			}
+			if hasAnalyze {
+				if isDMLOrDDLWriteKeyword(w) || (w == "INTO" && tokens[idx].depth == 0) {
+					return false
+				}
+			}
+		}
+		return true
+
+	default:
+		return false
+	}
+}
+
+// IsResultSetReturningSQL determines whether executing stmt via QueryContext returns a tabular result set
+// (as opposed to a pure row-count mutation like `WITH cte AS (...) INSERT/UPDATE/DELETE/MERGE` without `RETURNING`).
+func IsResultSetReturningSQL(stmt string, engine Engine) bool {
+	tokens := scanSQLTokens(stmt, engine)
+	if len(tokens) == 0 {
+		return false
+	}
+	hasReturning := false
+	for idx, tok := range tokens {
+		if tok.word == "RETURNING" && (idx == 0 || tokens[idx-1].punct != '.') {
+			hasReturning = true
+			break
+		}
+		// T-SQL OUTPUT clause (`INSERT/UPDATE/DELETE ... OUTPUT INSERTED.*`)
+		if engine == EngineSQLServer && tok.word == "OUTPUT" && tok.depth == 0 && idx > 0 && tokens[idx-1].punct != '.' {
+			hasReturning = true
+			break
+		}
+	}
+
+	switch tokens[0].word {
+	case "SELECT", "SHOW", "DESC", "DESCRIBE", "EXPLAIN", "PRAGMA", "VALUES", "TABLE":
+		// Note: SELECT ... INTO <table_name> in PostgreSQL / SQL Server creates a table and returns 0 columns
+		if tokens[0].word == "SELECT" {
+			for _, tok := range tokens[1:] {
+				if tok.word == "INTO" && tok.depth == 0 {
+					return false
+				}
+			}
+		}
+		return true
+	case "WITH":
+		if hasReturning {
+			return true
+		}
+		// Find the main top-level query keyword after WITH ctes (`WITH a AS (...), b AS (...) <MAIN_KW>`)
+		for idx := 1; idx < len(tokens); idx++ {
+			tok := tokens[idx]
+			if tok.depth != 0 || tok.word == "" {
+				continue
+			}
+			switch tok.word {
+			case "SELECT", "VALUES", "TABLE":
+				return true
+			case "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE":
+				return false
+			}
+		}
+		return true
+	default:
+		return hasReturning
+	}
 }

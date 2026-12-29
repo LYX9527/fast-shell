@@ -28,13 +28,19 @@ func (d *Daemon) dispatch(ctx context.Context, req DaemonRequest, writeStarted *
 			Encoding            string `json:"encoding"`
 			DecodeFormat        string `json:"decodeFormat"`
 			LocalSchemaKind     string `json:"localSchemaKind,omitempty"`
+			SchemaKind          string `json:"schemaKind,omitempty"`
 			LocalSchemaText     string `json:"localSchemaText,omitempty"`
+			SchemaText          string `json:"schemaText,omitempty"`
 			ProtobufMessageType string `json:"protobufMessageType,omitempty"`
+			MessageType         string `json:"messageType,omitempty"`
 		}
 		if err := decodeDaemonParams(req.Params, &p); err != nil {
 			return nil, err
 		}
-		localSchema, err := CompileLocalSchema(p.LocalSchemaKind, p.LocalSchemaText, p.ProtobufMessageType)
+		schemaKind := nonEmptyKafkaStr(p.LocalSchemaKind, p.SchemaKind)
+		schemaText := nonEmptyKafkaStr(p.LocalSchemaText, p.SchemaText)
+		msgType := nonEmptyKafkaStr(p.ProtobufMessageType, p.MessageType)
+		localSchema, err := CompileLocalSchema(schemaKind, schemaText, msgType)
 		if err != nil {
 			return nil, err
 		}
@@ -92,13 +98,20 @@ func (d *Daemon) dispatch(ctx context.Context, req DaemonRequest, writeStarted *
 			CursorCSV           string           `json:"cursorCsv,omitempty"`
 			DecodeFormat        string           `json:"decodeFormat,omitempty"`
 			LocalSchemaKind     string           `json:"localSchemaKind,omitempty"`
+			SchemaKind          string           `json:"schemaKind,omitempty"`
 			LocalSchemaText     string           `json:"localSchemaText,omitempty"`
+			SchemaText          string           `json:"schemaText,omitempty"`
 			ProtobufMessageType string           `json:"protobufMessageType,omitempty"`
+			MessageType         string           `json:"messageType,omitempty"`
 		}
 		if err := decodeDaemonParams(req.Params, &p); err != nil {
 			return nil, err
 		}
-		localSchema, err := CompileLocalSchema(p.LocalSchemaKind, p.LocalSchemaText, p.ProtobufMessageType)
+		localSchema, err := CompileLocalSchema(
+			nonEmptyKafkaStr(p.LocalSchemaKind, p.SchemaKind),
+			nonEmptyKafkaStr(p.LocalSchemaText, p.SchemaText),
+			nonEmptyKafkaStr(p.ProtobufMessageType, p.MessageType),
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -180,30 +193,47 @@ func (d *Daemon) dispatch(ctx context.Context, req DaemonRequest, writeStarted *
 			StartTimestampMs    *int64 `json:"startTimestampMs,omitempty"`
 			EndTimestampMs      *int64 `json:"endTimestampMs,omitempty"`
 			Query               string `json:"query"`
+			Keyword             string `json:"keyword,omitempty"`
 			Regex               bool   `json:"regex"`
 			MaxScan             int    `json:"maxScan,omitempty"`
 			MaxMatches          int    `json:"maxMatches,omitempty"`
+			Limit               int    `json:"limit,omitempty"`
 			DecodeFormat        string `json:"decodeFormat,omitempty"`
 			LocalSchemaKind     string `json:"localSchemaKind,omitempty"`
+			SchemaKind          string `json:"schemaKind,omitempty"`
 			LocalSchemaText     string `json:"localSchemaText,omitempty"`
+			SchemaText          string `json:"schemaText,omitempty"`
 			ProtobufMessageType string `json:"protobufMessageType,omitempty"`
+			MessageType         string `json:"messageType,omitempty"`
 		}
 		if err := decodeDaemonParams(req.Params, &p); err != nil {
 			return nil, err
 		}
-		localSchema, err := CompileLocalSchema(p.LocalSchemaKind, p.LocalSchemaText, p.ProtobufMessageType)
+		localSchema, err := CompileLocalSchema(
+			nonEmptyKafkaStr(p.LocalSchemaKind, p.SchemaKind),
+			nonEmptyKafkaStr(p.LocalSchemaText, p.SchemaText),
+			nonEmptyKafkaStr(p.ProtobufMessageType, p.MessageType),
+		)
 		if err != nil {
 			return nil, err
+		}
+		queryStr := p.Query
+		if queryStr == "" {
+			queryStr = p.Keyword
+		}
+		maxMatches := p.MaxMatches
+		if maxMatches <= 0 {
+			maxMatches = p.Limit
 		}
 		sParams := SearchRecordsParams{
 			Topic:            p.Topic,
 			Partition:        p.Partition,
 			StartTimestampMs: p.StartTimestampMs,
 			EndTimestampMs:   p.EndTimestampMs,
-			Query:            p.Query,
+			Query:            queryStr,
 			Regex:            p.Regex,
 			MaxScan:          p.MaxScan,
-			MaxMatches:       p.MaxMatches,
+			MaxMatches:       maxMatches,
 			DecodeFormat:     p.DecodeFormat,
 			LocalSchema:      localSchema,
 		}
@@ -221,76 +251,13 @@ func (d *Daemon) dispatch(ctx context.Context, req DaemonRequest, writeStarted *
 	}
 
 	if op == "replayRecord" {
-		var p struct {
-			TargetTopic     string  `json:"targetTopic"`
-			TargetPartition *int32  `json:"targetPartition,omitempty"`
-			KeyBase64       *string `json:"keyBase64,omitempty"`
-			KeyNull         *bool   `json:"keyNull,omitempty"`
-			ValueBase64     *string `json:"valueBase64,omitempty"`
-			ValueNull       *bool   `json:"valueNull,omitempty"`
-			Headers         []struct {
-				Key         string  `json:"key"`
-				ValueBase64 *string `json:"valueBase64,omitempty"`
-				IsNull      bool    `json:"isNull,omitempty"`
-			} `json:"headers,omitempty"`
-		}
+		var p replayRecordParams
 		if err := decodeDaemonParams(req.Params, &p); err != nil {
 			return nil, err
 		}
-		topic, err := ValidateTopicName(p.TargetTopic)
+		topic, manualPart, keyBytes, keyIsNull, valBytes, valIsNull, headers, err := prepareReplayRecordPayload(p)
 		if err != nil {
 			return nil, err
-		}
-		if len(p.Headers) > MaxHeaderCnt {
-			return nil, Fail("LIMIT_EXCEEDED")
-		}
-		headers := make([]kgo.RecordHeader, 0, len(p.Headers))
-		var totalHdrBytes int
-		for _, h := range p.Headers {
-			if len(h.Key) > 4096 {
-				return nil, Fail("INVALID_REQUEST")
-			}
-			var valBytes []byte
-			if !h.IsNull && h.ValueBase64 != nil {
-				decoded, err := DecodePayloadString(*h.ValueBase64, "base64")
-				if err != nil {
-					return nil, err
-				}
-				valBytes = decoded
-			}
-			totalHdrBytes += len(h.Key) + len(valBytes)
-			if totalHdrBytes > MaxBytes {
-				return nil, Fail("RECORD_TOO_LARGE")
-			}
-			headers = append(headers, kgo.RecordHeader{
-				Key:   h.Key,
-				Value: valBytes,
-			})
-		}
-
-		var keyBytes []byte
-		keyIsNull := p.KeyBase64 == nil || (p.KeyNull != nil && *p.KeyNull)
-		if !keyIsNull {
-			keyBytes, err = DecodePayloadString(*p.KeyBase64, "base64")
-			if err != nil {
-				return nil, err
-			}
-		}
-
-		var valBytes []byte
-		valIsNull := p.ValueBase64 == nil || (p.ValueNull != nil && *p.ValueNull)
-		if !valIsNull {
-			valBytes, err = DecodePayloadString(*p.ValueBase64, "base64")
-			if err != nil {
-				return nil, err
-			}
-		}
-
-		var manualPart *int32
-		if p.TargetPartition != nil && *p.TargetPartition >= 0 {
-			manualPart = p.TargetPartition
-		} else if p.TargetPartition != nil && *p.TargetPartition < -1 {
-			return nil, Fail("INVALID_REQUEST")
 		}
 
 		sharedClient, releaseShared, err := d.pool.AcquireShared(cfg, false)
@@ -641,4 +608,136 @@ func (d *Daemon) dispatch(ctx context.Context, req DaemonRequest, writeStarted *
 	default:
 		return nil, Fail("INVALID_REQUEST")
 	}
+}
+
+func nonEmptyKafkaStr(primary, fallback string) string {
+	if strings.TrimSpace(primary) != "" {
+		return primary
+	}
+	return fallback
+}
+
+type replayHeaderParam struct {
+	Key         string  `json:"key"`
+	ValueBase64 *string `json:"valueBase64,omitempty"`
+	Value       *string `json:"value,omitempty"`
+	ValueUTF8   *string `json:"valueUtf8,omitempty"`
+	Encoding    string  `json:"encoding,omitempty"`
+	IsNull      bool    `json:"isNull,omitempty"`
+}
+
+type replayRecordParams struct {
+	TargetTopic     string              `json:"targetTopic"`
+	Topic           string              `json:"topic,omitempty"`
+	TargetPartition *int32              `json:"targetPartition,omitempty"`
+	Partition       *int32              `json:"partition,omitempty"`
+	KeyBase64       *string             `json:"keyBase64,omitempty"`
+	Key             *string             `json:"key,omitempty"`
+	KeyEncoding     string              `json:"keyEncoding,omitempty"`
+	KeyNull         *bool               `json:"keyNull,omitempty"`
+	ValueBase64     *string             `json:"valueBase64,omitempty"`
+	Value           *string             `json:"value,omitempty"`
+	ValEncoding     string              `json:"valueEncoding,omitempty"`
+	ValueNull       *bool               `json:"valueNull,omitempty"`
+	Headers         []replayHeaderParam `json:"headers,omitempty"`
+}
+
+func prepareReplayRecordPayload(p replayRecordParams) (
+	topic string,
+	manualPart *int32,
+	keyBytes []byte,
+	keyIsNull bool,
+	valBytes []byte,
+	valIsNull bool,
+	headers []kgo.RecordHeader,
+	err error,
+) {
+	rawTopic := nonEmptyKafkaStr(p.TargetTopic, p.Topic)
+	topic, err = ValidateTopicName(rawTopic)
+	if err != nil {
+		return
+	}
+	if len(p.Headers) > MaxHeaderCnt {
+		err = Fail("LIMIT_EXCEEDED")
+		return
+	}
+	headers = make([]kgo.RecordHeader, 0, len(p.Headers))
+	var totalHdrBytes int
+	for _, h := range p.Headers {
+		if len(h.Key) > 4096 {
+			err = Fail("INVALID_REQUEST")
+			return
+		}
+		var hb []byte
+		if !h.IsNull {
+			switch {
+			case h.ValueBase64 != nil:
+				hb, err = DecodePayloadString(*h.ValueBase64, "base64")
+			case h.Value != nil:
+				hb, err = DecodePayloadString(*h.Value, h.Encoding)
+			case h.ValueUTF8 != nil:
+				hb, err = DecodePayloadString(*h.ValueUTF8, "utf-8")
+			}
+			if err != nil {
+				return
+			}
+		}
+		totalHdrBytes += len(h.Key) + len(hb)
+		if totalHdrBytes > MaxBytes {
+			err = Fail("RECORD_TOO_LARGE")
+			return
+		}
+		headers = append(headers, kgo.RecordHeader{
+			Key:   h.Key,
+			Value: hb,
+		})
+	}
+
+	if p.KeyNull != nil && *p.KeyNull {
+		keyIsNull = true
+	} else if p.KeyBase64 != nil {
+		keyBytes, err = DecodePayloadString(*p.KeyBase64, "base64")
+		if err != nil {
+			return
+		}
+		keyIsNull = false
+	} else if p.Key != nil {
+		keyBytes, err = DecodePayloadString(*p.Key, p.KeyEncoding)
+		if err != nil {
+			return
+		}
+		keyIsNull = false
+	} else {
+		keyIsNull = true
+	}
+
+	if p.ValueNull != nil && *p.ValueNull {
+		valIsNull = true
+	} else if p.ValueBase64 != nil {
+		valBytes, err = DecodePayloadString(*p.ValueBase64, "base64")
+		if err != nil {
+			return
+		}
+		valIsNull = false
+	} else if p.Value != nil {
+		valBytes, err = DecodePayloadString(*p.Value, p.ValEncoding)
+		if err != nil {
+			return
+		}
+		valIsNull = false
+	} else {
+		valIsNull = true
+	}
+
+	partPtr := p.TargetPartition
+	if partPtr == nil {
+		partPtr = p.Partition
+	}
+	if partPtr != nil && *partPtr >= 0 {
+		manualPart = partPtr
+	} else if partPtr != nil && *partPtr < -1 {
+		err = Fail("INVALID_REQUEST")
+		return
+	}
+	return
 }

@@ -32,6 +32,9 @@ type batchRowUpdate struct {
 }
 
 func (m *Mutations) BatchEdit(ctx context.Context, r *WireReader, w *WireWriter, apply bool) error {
+	if m.session.ReadOnly() {
+		return Reject(ErrReadOnly)
+	}
 	snapID, err := r.ReadU32()
 	if err != nil {
 		return err
@@ -154,7 +157,7 @@ func (m *Mutations) BatchEdit(ctx context.Context, r *WireReader, w *WireWriter,
 		}
 		setParts := make([]string, len(assigns))
 		for idx, a := range assigns {
-			setParts[idx] = shape.ColumnIdent(a.colIdx) + " = ?"
+			setParts[idx] = shape.ColumnIdent(a.colIdx) + " = " + shape.Columns[a.colIdx].ValuePlaceholder(m.session.Engine)
 		}
 		execSQL := "UPDATE " + m.session.Engine.EditSource(shape) + " SET " + strings.Join(setParts, ", ") + " WHERE " + where
 		if fullRow {
@@ -174,12 +177,21 @@ func (m *Mutations) BatchEdit(ctx context.Context, r *WireReader, w *WireWriter,
 	qctx, cancel := m.session.QueryContext(ctx, 45)
 	defer cancel()
 
-	if !apply {
-		if err := m.verifyLiveShape(qctx, shape); err != nil {
-			return err
+	if err := m.verifyLiveShape(qctx, shape); err != nil {
+		if apply {
+			m.snapshots.Clear()
 		}
+		return err
+	}
+
+	if !apply {
+		runner, _, unlock := m.session.AcquireExecQuerier()
+		if runner == nil {
+			return Reject(ErrLaneClosed)
+		}
+		defer unlock()
 		for _, u := range updates {
-			if err := m.verifyRowAssignCells(qctx, m.session.DB(), shape, u.where, u.locator, u.assigns, snap.Rows[u.rowIdx]); err != nil {
+			if err := m.verifyRowAssignCells(qctx, runner, shape, u.where, u.locator, u.assigns, snap.Rows[u.rowIdx]); err != nil {
 				return err
 			}
 		}
@@ -187,52 +199,35 @@ func (m *Mutations) BatchEdit(ctx context.Context, r *WireReader, w *WireWriter,
 		return nil
 	}
 
-	tx, err := m.session.DB().BeginTx(qctx, nil)
-	if err != nil {
-		return m.session.WrapError(err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-
-	if err := m.verifyLiveShape(qctx, shape); err != nil {
-		m.snapshots.Clear()
-		return err
-	}
-	for _, u := range updates {
-		if err := m.verifyRowAssignCells(qctx, tx, shape, u.where, u.locator, u.assigns, snap.Rows[u.rowIdx]); err != nil {
-			m.snapshots.Clear()
-			return err
-		}
-		args := make([]any, 0, len(u.assigns)+len(u.locator))
-		for _, a := range u.assigns {
-			if a.val == nil {
-				args = append(args, nil)
-			} else {
-				args = append(args, a.val.Raw)
+	err = m.session.RunInMutationTx(qctx, func(tx ExecQuerier) error {
+		for _, u := range updates {
+			if err := m.verifyRowAssignCells(qctx, tx, shape, u.where, u.locator, u.assigns, snap.Rows[u.rowIdx]); err != nil {
+				return err
+			}
+			args := make([]any, 0, len(u.assigns)+len(u.locator))
+			for _, a := range u.assigns {
+				if a.val == nil {
+					args = append(args, nil)
+				} else {
+					args = append(args, a.val.Raw)
+				}
+			}
+			args = append(args, u.locator...)
+			res, execErr := tx.ExecContext(qctx, u.displaySQL, args...)
+			if execErr != nil {
+				return m.wrapMutationError(execErr)
+			}
+			affected, affErr := res.RowsAffected()
+			if affErr != nil || affected != 1 {
+				return Reject(ErrEditConflict)
 			}
 		}
-		args = append(args, u.locator...)
-		res, err := tx.ExecContext(qctx, u.displaySQL, args...)
-		if err != nil {
-			m.snapshots.Clear()
-			return m.wrapMutationError(err)
-		}
-		affected, err := res.RowsAffected()
-		if err != nil || affected != 1 {
-			m.snapshots.Clear()
-			return Reject(ErrEditConflict)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		m.snapshots.Clear()
-		return m.wrapMutationError(err)
-	}
-	committed = true
+		return nil
+	})
 	m.snapshots.Clear()
+	if err != nil {
+		return err
+	}
 	w.WriteI64(int64(count))
 	return nil
 }
@@ -267,6 +262,9 @@ func (m *Mutations) verifyRowAssignCells(ctx context.Context, q queryRunner, sha
 }
 
 func (m *Mutations) BatchInsert(ctx context.Context, r *WireReader, w *WireWriter, apply bool) error {
+	if m.session.ReadOnly() {
+		return Reject(ErrReadOnly)
+	}
 	if !m.session.EditContext() {
 		return Reject(ErrMutationUnavailable)
 	}
@@ -387,7 +385,7 @@ func (m *Mutations) BatchInsert(ctx context.Context, r *WireReader, w *WireWrite
 		for _, colIdx := range orderedCols {
 			values = append(values, supplied[colIdx])
 			colNames = append(colNames, shape.ColumnIdent(colIdx))
-			placeholders = append(placeholders, "?")
+			placeholders = append(placeholders, shape.Columns[colIdx].ValuePlaceholder(m.session.Engine))
 		}
 		execSQL := "INSERT INTO " + shape.Qualified
 		if len(orderedCols) == 0 {
@@ -420,37 +418,28 @@ func (m *Mutations) BatchInsert(ctx context.Context, r *WireReader, w *WireWrite
 		return nil
 	}
 
-	tx, err := m.session.DB().BeginTx(qctx, nil)
-	if err != nil {
-		return m.session.WrapError(err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-
 	if err := m.verifyLiveShape(qctx, shape); err != nil {
 		return err
 	}
-	for _, p := range plans {
-		args := make([]any, len(p.values))
-		for i, v := range p.values {
-			args[i] = v.Raw
+	err = m.session.RunInMutationTx(qctx, func(tx ExecQuerier) error {
+		for _, p := range plans {
+			args := make([]any, len(p.values))
+			for i, v := range p.values {
+				args[i] = v.Raw
+			}
+			res, execErr := tx.ExecContext(qctx, p.displaySQL, args...)
+			if execErr != nil {
+				return m.wrapMutationError(execErr)
+			}
+			if affected, affErr := res.RowsAffected(); affErr == nil && affected != 1 {
+				return Reject(ErrEditConflict)
+			}
 		}
-		res, err := tx.ExecContext(qctx, p.displaySQL, args...)
-		if err != nil {
-			return m.wrapMutationError(err)
-		}
-		if affected, err := res.RowsAffected(); err == nil && affected != 1 {
-			return Reject(ErrEditConflict)
-		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return m.wrapMutationError(err)
-	}
-	committed = true
 	m.ClearBrowseState()
 	w.WriteI64(int64(len(plans)))
 	return nil

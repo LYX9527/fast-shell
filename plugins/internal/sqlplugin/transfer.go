@@ -78,6 +78,9 @@ func handleExportData(ctx context.Context, session *Session, in *WireReader, bod
 	var targetTable string
 	if strings.TrimSpace(req.SQL) != "" {
 		querySQL = strings.TrimSpace(req.SQL)
+		if !IsReadOnlySQL(querySQL, session.Engine) {
+			return Reject(ErrReadOnly)
+		}
 		if session.Engine == EngineOracle {
 			querySQL = strings.TrimRight(querySQL, "; \t\r\n")
 		}
@@ -99,10 +102,11 @@ func handleExportData(ctx context.Context, session *Session, in *WireReader, bod
 	qctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 
-	runner, inTx := session.ActiveExecQuerier()
+	runner, inTx, unlock := session.AcquireExecQuerier()
 	if runner == nil {
 		return Reject(ErrLaneClosed)
 	}
+	defer unlock()
 	rows, err := runner.QueryContext(qctx, querySQL)
 	if err != nil {
 		return session.WrapError(err)

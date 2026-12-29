@@ -39,6 +39,7 @@ type DaemonConnParams struct {
 	Password                  string                    `json:"password,omitempty"`
 	CAPEM                     string                    `json:"caPem,omitempty"`
 	PKCS12Path                string                    `json:"pkcs12Path,omitempty"`
+	PKCS12Password            string                    `json:"pkcs12Password,omitempty"`
 	Socks5Proxy               string                    `json:"socks5Proxy,omitempty"`
 	TLSServerName             string                    `json:"tlsServerName,omitempty"`
 	SchemaRegistryURL         string                    `json:"schemaRegistryUrl,omitempty"`
@@ -47,6 +48,8 @@ type DaemonConnParams struct {
 	SchemaRegistryUsername    string                    `json:"schemaRegistryUsername,omitempty"`
 	SchemaRegistryPassword    string                    `json:"schemaRegistryPassword,omitempty"`
 	SchemaRegistryBearerToken string                    `json:"schemaRegistryBearerToken,omitempty"`
+	KafkaSchemaRegistryUser   string                    `json:"kafkaSchemaRegistryUser,omitempty"`
+	KafkaSchemaRegistrySecret string                    `json:"kafkaSchemaRegistrySecret,omitempty"`
 }
 
 func (p DaemonConnParams) ToConnConfig() (ConnConfig, error) {
@@ -93,6 +96,12 @@ func (p DaemonConnParams) ToConnConfig() (ConnConfig, error) {
 				srCfg.BearerToken = tok
 			}
 		}
+		if p.KafkaSchemaRegistryUser != "" || p.KafkaSchemaRegistrySecret != "" {
+			if srCfg.Username == "" && srCfg.Password == "" {
+				srCfg.Username = p.KafkaSchemaRegistryUser
+				srCfg.Password = p.KafkaSchemaRegistrySecret
+			}
+		}
 		if p.SchemaRegistryUsername != "" || p.SchemaRegistryPassword != "" {
 			srCfg.Username = p.SchemaRegistryUsername
 			srCfg.Password = p.SchemaRegistryPassword
@@ -119,6 +128,7 @@ func (p DaemonConnParams) ToConnConfig() (ConnConfig, error) {
 		Password:       p.Password,
 		CAPEM:          p.CAPEM,
 		PKCS12Path:     p.PKCS12Path,
+		PKCS12Password: p.PKCS12Password,
 		Socks5Proxy:    socks5Proxy,
 		TLSServerName:  tlsServerName,
 		SchemaRegistry: srCfg,
@@ -198,6 +208,7 @@ func connHashKey(cfg ConnConfig) string {
 		cfg.Password,
 		cfg.CAPEM,
 		cfg.PKCS12Path,
+		cfg.PKCS12Password,
 		p12Stamp,
 		strings.TrimSpace(cfg.Socks5Proxy),
 		strings.TrimSpace(cfg.TLSServerName),

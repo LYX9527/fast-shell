@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	maxMongoRequestLine = 16 * 1024 * 1024
-	mongoPoolIdleTTL    = 3 * time.Minute
-	mongoMaxConcurrent  = 32
-	mongoMaxFindLimit   = 500
+	maxMongoRequestLine   = 16 * 1024 * 1024
+	mongoPoolIdleTTL      = 3 * time.Minute
+	mongoMaxConcurrent    = 32
+	mongoMaxFindLimit     = 10_000
+	mongoDefaultBatchSize = 500
 )
 
 type RPCRequest struct {
@@ -410,6 +411,10 @@ func (d *Daemon) dispatch(ctx context.Context, req RPCRequest) (any, error) {
 			return execListCollections(ctx, wc, cfg, req.Params)
 		case "find":
 			return execFind(ctx, wc, cfg, req.Params)
+		case "getMore":
+			return execGetMore(ctx, wc, cfg, req.Params)
+		case "killCursors":
+			return execKillCursors(ctx, wc, cfg, req.Params)
 		case "insertOne":
 			return execInsertOne(ctx, wc, cfg, req.Params)
 		case "insertMany":
@@ -584,14 +589,16 @@ type CollectionSummary struct {
 
 func execListCollections(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
 	var p struct {
-		DB string `json:"db"`
+		DB             string `json:"db"`
+		Database       string `json:"database"`
+		ReadPreference string `json:"readPreference,omitempty"`
 	}
 	if err := decodeParams(rawParams, &p); err != nil {
 		return nil, err
 	}
-	db := resolveDBName(p.DB, cfg)
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
 
-	reply, err := wc.RunCommand(ctx, db, BSONDoc{{Key: "listCollections", Value: int32(1)}})
+	reply, err := wc.RunCommandWithReadPref(ctx, db, p.ReadPreference, BSONDoc{{Key: "listCollections", Value: int32(1)}})
 	if err != nil {
 		return nil, err
 	}
@@ -632,23 +639,32 @@ func execListCollections(ctx context.Context, wc *WireConn, cfg ConnConfig, rawP
 // 5. find
 func execFind(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.RawMessage) (any, error) {
 	var p struct {
-		DB         string          `json:"db"`
-		Collection string          `json:"collection"`
-		Filter     json.RawMessage `json:"filter,omitempty"`
-		Projection json.RawMessage `json:"projection,omitempty"`
-		Sort       json.RawMessage `json:"sort,omitempty"`
-		Skip       int64           `json:"skip,omitempty"`
-		Limit      int             `json:"limit,omitempty"`
+		DB             string          `json:"db"`
+		Database       string          `json:"database"`
+		Collection     string          `json:"collection"`
+		Filter         json.RawMessage `json:"filter,omitempty"`
+		Query          json.RawMessage `json:"query,omitempty"`
+		Projection     json.RawMessage `json:"projection,omitempty"`
+		Sort           json.RawMessage `json:"sort,omitempty"`
+		Skip           int64           `json:"skip,omitempty"`
+		Limit          int             `json:"limit,omitempty"`
+		BatchSize      int             `json:"batchSize,omitempty"`
+		ReadPreference string          `json:"readPreference,omitempty"`
+		KeepCursor     bool            `json:"keepCursor,omitempty"`
 	}
 	if err := decodeParams(rawParams, &p); err != nil {
 		return nil, err
 	}
-	db := resolveDBName(p.DB, cfg)
+	db := resolveDBName(nonEmptyStr(p.DB, p.Database), cfg)
 	coll, err := requireCollectionName(p.Collection)
 	if err != nil {
 		return nil, err
 	}
-	filterDoc, err := ParseFlexibleEJSONDoc(p.Filter)
+	rawFilter := p.Filter
+	if isNullOrEmptyJSON(rawFilter) {
+		rawFilter = p.Query
+	}
+	filterDoc, err := ParseFlexibleEJSONDoc(rawFilter)
 	if err != nil {
 		return nil, &MongoError{Code: "INVALID_FILTER", Message: "invalid filter EJSON: " + err.Error()}
 	}
@@ -671,13 +687,23 @@ func execFind(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.
 	if p.Skip < 0 {
 		p.Skip = 0
 	}
+	batchSize := p.BatchSize
+	if batchSize <= 0 || batchSize > limit {
+		batchSize = limit
+		if batchSize > mongoDefaultBatchSize {
+			batchSize = mongoDefaultBatchSize
+		}
+	}
 
 	findCmd := BSONDoc{
 		{Key: "find", Value: coll},
 		{Key: "filter", Value: filterDoc},
-		{Key: "limit", Value: int32(limit)},
-		{Key: "batchSize", Value: int32(limit)},
-		{Key: "singleBatch", Value: true},
+		{Key: "batchSize", Value: int32(batchSize)},
+	}
+	if !p.KeepCursor {
+		findCmd = append(findCmd, BSONElem{Key: "limit", Value: int64(limit)})
+	} else if p.Limit > 0 {
+		findCmd = append(findCmd, BSONElem{Key: "limit", Value: int64(limit)})
 	}
 	if p.Skip > 0 {
 		findCmd = append(findCmd, BSONElem{Key: "skip", Value: p.Skip})
@@ -689,13 +715,22 @@ func execFind(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.
 		findCmd = append(findCmd, BSONElem{Key: "sort", Value: sortDoc})
 	}
 
-	reply, err := wc.RunCommand(ctx, db, findCmd)
+	reply, err := wc.RunCommandWithReadPref(ctx, db, p.ReadPreference, findCmd)
 	if err != nil {
 		return nil, err
 	}
-	docs, err := drainCursorDocs(ctx, wc, db, reply, limit)
-	if err != nil {
-		return nil, err
+
+	var (
+		docs     []BSONDoc
+		cursorID int64
+	)
+	if p.KeepCursor {
+		docs, cursorID = extractSingleCursorBatch(reply, "firstBatch", limit)
+	} else {
+		docs, err = drainCursorDocsWithReadPref(ctx, wc, db, p.ReadPreference, reply, limit, batchSize)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	ejsonDocs := make([]json.RawMessage, len(docs))
@@ -709,24 +744,30 @@ func execFind(ctx context.Context, wc *WireConn, cfg ConnConfig, rawParams json.
 	columns := ExtractFlattenedColumns(docs)
 
 	// Fetch totalCount via count command
-	totalCount := int64(len(docs))
+	totalCount := int64(len(docs)) + p.Skip
 	countCmd := BSONDoc{
 		{Key: "count", Value: coll},
 	}
 	if len(filterDoc) > 0 {
 		countCmd = append(countCmd, BSONElem{Key: "query", Value: filterDoc})
 	}
-	if cReply, cErr := wc.RunCommand(ctx, db, countCmd); cErr == nil {
+	if cReply, cErr := wc.RunCommandWithReadPref(ctx, db, p.ReadPreference, countCmd); cErr == nil {
 		totalCount = cReply.LookupInt64("n")
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"db":         db,
+		"database":   db,
 		"collection": coll,
 		"documents":  ejsonDocs,
 		"columns":    columns,
 		"totalCount": totalCount,
 		"skip":       p.Skip,
 		"limit":      limit,
-	}, nil
+	}
+	if p.KeepCursor || cursorID != 0 {
+		out["cursorId"] = cursorID
+		out["hasMore"] = cursorID != 0
+	}
+	return out, nil
 }

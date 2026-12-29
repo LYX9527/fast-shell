@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,11 @@ const (
 	opCodeMsg         int32  = 2013 // OP_MSG (MongoDB 3.6+)
 	opMsgFlagChecksum uint32 = 1 << 0
 	maxWireFrameBytes        = 64 * 1024 * 1024
+)
+
+var (
+	lookupMongoSRV = net.LookupSRV
+	lookupMongoTXT = net.LookupTXT
 )
 
 type MongoError struct {
@@ -52,8 +58,11 @@ type ConnParams struct {
 	User               string `json:"user,omitempty"` // alias
 	Password           string `json:"password,omitempty"`
 	Database           string `json:"database,omitempty"`
+	DB                 string `json:"db,omitempty"` // alias
 	AuthSource         string `json:"authSource,omitempty"`
 	AuthMechanism      string `json:"authMechanism,omitempty"`
+	ReadPreference     string `json:"readPreference,omitempty"`
+	ReplicaSet         string `json:"replicaSet,omitempty"`
 	TLSEnabled         bool   `json:"tlsEnabled,omitempty"`
 	CAPEM              string `json:"caPem,omitempty"`
 	InsecureSkipVerify bool   `json:"insecureSkipVerify,omitempty"`
@@ -69,6 +78,8 @@ type ConnConfig struct {
 	DefaultDB          string
 	AuthSource         string
 	AuthMechanism      string // "" (auto) | "SCRAM-SHA-256" | "SCRAM-SHA-1"
+	ReadPreference     string // "" / "primary" | "primaryPreferred" | "secondary" | "secondaryPreferred" | "nearest"
+	ReplicaSet         string
 	TLSEnabled         bool
 	CAPEM              string
 	InsecureSkipVerify bool
@@ -77,13 +88,47 @@ type ConnConfig struct {
 	DirectConnection   bool
 }
 
+func normalizeReadPreference(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	switch strings.ToLower(trimmed) {
+	case "primary":
+		return "primary", nil
+	case "primarypreferred", "primary_preferred", "primary-preferred":
+		return "primaryPreferred", nil
+	case "secondary":
+		return "secondary", nil
+	case "secondarypreferred", "secondary_preferred", "secondary-preferred":
+		return "secondaryPreferred", nil
+	case "nearest":
+		return "nearest", nil
+	default:
+		return "", &MongoError{
+			Code:    "INVALID_REQUEST",
+			Message: fmt.Sprintf("unsupported readPreference %q", raw),
+		}
+	}
+}
+
 func (p ConnParams) Normalize() (ConnConfig, error) {
+	defaultDB := strings.TrimSpace(p.Database)
+	if defaultDB == "" {
+		defaultDB = strings.TrimSpace(p.DB)
+	}
+	rp, err := normalizeReadPreference(p.ReadPreference)
+	if err != nil {
+		return ConnConfig{}, err
+	}
 	cfg := ConnConfig{
 		Username:           p.Username,
 		Password:           p.Password,
-		DefaultDB:          strings.TrimSpace(p.Database),
+		DefaultDB:          defaultDB,
 		AuthSource:         strings.TrimSpace(p.AuthSource),
 		AuthMechanism:      strings.ToUpper(strings.TrimSpace(p.AuthMechanism)),
+		ReadPreference:     rp,
+		ReplicaSet:         strings.TrimSpace(p.ReplicaSet),
 		TLSEnabled:         p.TLSEnabled,
 		CAPEM:              p.CAPEM,
 		InsecureSkipVerify: p.InsecureSkipVerify,
@@ -99,7 +144,7 @@ func (p ConnParams) Normalize() (ConnConfig, error) {
 
 	rawURI := strings.TrimSpace(p.URI)
 	if rawURI != "" {
-		if err := applyMongoURI(&cfg, rawURI, p.DirectConnection != nil); err != nil {
+		if err := applyMongoURI(&cfg, rawURI, p.DirectConnection != nil, p.TLSEnabled); err != nil {
 			return ConnConfig{}, err
 		}
 	} else {
@@ -107,20 +152,40 @@ func (p ConnParams) Normalize() (ConnConfig, error) {
 		if host == "" {
 			return ConnConfig{}, &MongoError{Code: "INVALID_REQUEST", Message: "missing MongoDB host or uri"}
 		}
-		port := p.Port
-		if port == 0 {
-			port = 27017
-		}
-		if port < 1 || port > 65535 {
-			return ConnConfig{}, &MongoError{Code: "INVALID_REQUEST", Message: "invalid MongoDB port"}
-		}
-		if _, _, err := net.SplitHostPort(host); err == nil {
-			cfg.Hosts = []string{host}
+		// Tolerate full mongodb:// or mongodb+srv:// URI passed in the Host field
+		lowerHost := strings.ToLower(host)
+		if strings.HasPrefix(lowerHost, "mongodb://") || strings.HasPrefix(lowerHost, "mongodb+srv://") {
+			if err := applyMongoURI(&cfg, host, p.DirectConnection != nil, p.TLSEnabled); err != nil {
+				return ConnConfig{}, err
+			}
 		} else {
-			cfg.Hosts = []string{net.JoinHostPort(host, strconv.Itoa(port))}
-		}
-		if p.DirectConnection == nil {
-			cfg.DirectConnection = true
+			port := p.Port
+			if port == 0 {
+				port = 27017
+			}
+			if port < 1 || port > 65535 {
+				return ConnConfig{}, &MongoError{Code: "INVALID_REQUEST", Message: "invalid MongoDB port"}
+			}
+			var hosts []string
+			for _, part := range strings.Split(host, ",") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				if _, _, err := net.SplitHostPort(part); err == nil {
+					hosts = append(hosts, part)
+				} else {
+					hosts = append(hosts, net.JoinHostPort(strings.Trim(part, "[]"), strconv.Itoa(port)))
+				}
+			}
+			if len(hosts) == 0 {
+				return ConnConfig{}, &MongoError{Code: "INVALID_REQUEST", Message: "missing MongoDB host or uri"}
+			}
+			cfg.Hosts = hosts
+			if p.DirectConnection == nil && len(cfg.Hosts) == 1 && cfg.ReplicaSet == "" &&
+				(cfg.ReadPreference == "" || cfg.ReadPreference == "primary") {
+				cfg.DirectConnection = true
+			}
 		}
 	}
 
@@ -155,12 +220,24 @@ func (p ConnParams) Normalize() (ConnConfig, error) {
 	return cfg, nil
 }
 
-func applyMongoURI(cfg *ConnConfig, rawURI string, explicitDirect bool) error {
-	const prefix = "mongodb://"
-	if !strings.HasPrefix(strings.ToLower(rawURI), prefix) {
-		return &MongoError{Code: "INVALID_REQUEST", Message: "MongoDB URI must start with mongodb://"}
+func applyMongoURI(cfg *ConnConfig, rawURI string, explicitDirect bool, explicitTLS bool) error {
+	const (
+		prefixStd = "mongodb://"
+		prefixSRV = "mongodb+srv://"
+	)
+	lowerURI := strings.ToLower(rawURI)
+	isSRV := false
+	var rest string
+	switch {
+	case strings.HasPrefix(lowerURI, prefixSRV):
+		isSRV = true
+		rest = rawURI[len(prefixSRV):]
+		cfg.TLSEnabled = true
+	case strings.HasPrefix(lowerURI, prefixStd):
+		rest = rawURI[len(prefixStd):]
+	default:
+		return &MongoError{Code: "INVALID_REQUEST", Message: "MongoDB URI must start with mongodb:// or mongodb+srv://"}
 	}
-	rest := rawURI[len(prefix):]
 
 	var queryPart string
 	if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 {
@@ -194,26 +271,143 @@ func applyMongoURI(cfg *ConnConfig, rawURI string, explicitDirect bool) error {
 		}
 	}
 
-	var hosts []string
-	for _, hPart := range strings.Split(rest, ",") {
-		hPart = strings.TrimSpace(hPart)
-		if hPart == "" {
-			continue
-		}
-		if _, pStr, err := net.SplitHostPort(hPart); err == nil {
-			pNum, pErr := strconv.Atoi(pStr)
-			if pErr != nil || pNum < 1 || pNum > 65535 {
-				return &MongoError{Code: "INVALID_REQUEST", Message: "invalid port in MongoDB URI"}
+	explicitAuthSource := cfg.AuthSource != ""
+	explicitAuthMech := cfg.AuthMechanism != ""
+	explicitReadPref := cfg.ReadPreference != ""
+	explicitReplicaSet := cfg.ReplicaSet != ""
+	hasQueryAuthSource := false
+	hasQueryDirectConn := false
+
+	applyQueryOptions := func(rawQ string, fromTXT bool) error {
+		qVals, err := url.ParseQuery(rawQ)
+		if err != nil {
+			if fromTXT {
+				return &MongoError{Code: "CONNECT_FAILED", Message: "invalid MongoDB TXT record options"}
 			}
-			hosts = append(hosts, hPart)
-		} else {
-			hosts = append(hosts, net.JoinHostPort(strings.Trim(hPart, "[]"), "27017"))
+			return &MongoError{Code: "INVALID_REQUEST", Message: "invalid query string in MongoDB URI"}
 		}
+		for k, vals := range qVals {
+			if len(vals) == 0 {
+				continue
+			}
+			v := strings.TrimSpace(vals[len(vals)-1])
+			lowerK := strings.ToLower(k)
+			if fromTXT {
+				switch lowerK {
+				case "authsource", "replicaset", "tls", "ssl", "loadbalanced", "readpreference":
+				default:
+					continue
+				}
+			}
+			switch lowerK {
+			case "authsource":
+				hasQueryAuthSource = true
+				if !explicitAuthSource {
+					cfg.AuthSource = v
+				}
+			case "authmechanism":
+				if !explicitAuthMech {
+					cfg.AuthMechanism = strings.ToUpper(v)
+				}
+			case "replicaset":
+				if !explicitReplicaSet {
+					cfg.ReplicaSet = v
+				}
+			case "readpreference":
+				if !explicitReadPref {
+					rp, rpErr := normalizeReadPreference(v)
+					if rpErr != nil {
+						return rpErr
+					}
+					cfg.ReadPreference = rp
+				}
+			case "tls", "ssl":
+				if strings.EqualFold(v, "true") || v == "1" {
+					cfg.TLSEnabled = true
+				} else if (strings.EqualFold(v, "false") || v == "0") && !explicitTLS {
+					cfg.TLSEnabled = false
+				}
+			case "tlsinsecure", "tlsallowinvalidcertificates":
+				if strings.EqualFold(v, "true") || v == "1" {
+					cfg.InsecureSkipVerify = true
+				}
+			case "directconnection":
+				hasQueryDirectConn = true
+				if !explicitDirect {
+					cfg.DirectConnection = strings.EqualFold(v, "true") || v == "1"
+				}
+			}
+		}
+		return nil
 	}
-	if len(hosts) == 0 {
-		return &MongoError{Code: "INVALID_REQUEST", Message: "missing host in MongoDB URI"}
+
+	if isSRV {
+		srvHost := strings.TrimSpace(rest)
+		if srvHost == "" {
+			return &MongoError{Code: "INVALID_REQUEST", Message: "missing host in mongodb+srv:// URI"}
+		}
+		if strings.Contains(srvHost, ",") {
+			return &MongoError{Code: "INVALID_REQUEST", Message: "mongodb+srv:// URI cannot contain multiple hosts"}
+		}
+		if _, _, err := net.SplitHostPort(srvHost); err == nil {
+			return &MongoError{Code: "INVALID_REQUEST", Message: "mongodb+srv:// URI cannot include a port number"}
+		}
+		srvHost = strings.TrimSuffix(strings.Trim(srvHost, "[]"), ".")
+		_, srvRecords, err := lookupMongoSRV("mongodb", "tcp", srvHost)
+		if err != nil || len(srvRecords) == 0 {
+			msg := fmt.Sprintf("failed to resolve DNS SRV _mongodb._tcp.%s", srvHost)
+			if err != nil {
+				msg += ": " + err.Error()
+			}
+			return &MongoError{Code: "CONNECT_FAILED", Message: msg}
+		}
+		hosts := make([]string, 0, len(srvRecords))
+		for _, rec := range srvRecords {
+			if rec == nil {
+				continue
+			}
+			target := strings.TrimSuffix(strings.TrimSpace(rec.Target), ".")
+			if target == "" || rec.Port == 0 {
+				continue
+			}
+			hosts = append(hosts, net.JoinHostPort(target, strconv.Itoa(int(rec.Port))))
+		}
+		if len(hosts) == 0 {
+			return &MongoError{Code: "CONNECT_FAILED", Message: fmt.Sprintf("DNS SRV _mongodb._tcp.%s returned no valid targets", srvHost)}
+		}
+		cfg.Hosts = hosts
+
+		if txtRecords, txtErr := lookupMongoTXT(srvHost); txtErr == nil && len(txtRecords) > 0 {
+			// Per MongoDB Initial DNS Seedlist Discovery spec, concatenate TXT strings (if split across records/chunks)
+			joinedTXT := strings.TrimSpace(strings.Join(txtRecords, "&"))
+			if joinedTXT != "" {
+				if err := applyQueryOptions(joinedTXT, true); err != nil {
+					return err
+				}
+			}
+		}
+	} else {
+		var hosts []string
+		for _, hPart := range strings.Split(rest, ",") {
+			hPart = strings.TrimSpace(hPart)
+			if hPart == "" {
+				continue
+			}
+			if _, pStr, err := net.SplitHostPort(hPart); err == nil {
+				pNum, pErr := strconv.Atoi(pStr)
+				if pErr != nil || pNum < 1 || pNum > 65535 {
+					return &MongoError{Code: "INVALID_REQUEST", Message: "invalid port in MongoDB URI"}
+				}
+				hosts = append(hosts, hPart)
+			} else {
+				hosts = append(hosts, net.JoinHostPort(strings.Trim(hPart, "[]"), "27017"))
+			}
+		}
+		if len(hosts) == 0 {
+			return &MongoError{Code: "INVALID_REQUEST", Message: "missing host in MongoDB URI"}
+		}
+		cfg.Hosts = hosts
 	}
-	cfg.Hosts = hosts
 
 	if pathDB != "" && cfg.DefaultDB == "" {
 		dbDec, err := url.PathUnescape(pathDB)
@@ -222,50 +416,23 @@ func applyMongoURI(cfg *ConnConfig, rawURI string, explicitDirect bool) error {
 		}
 	}
 
-	hasURIAUthSource := false
 	if queryPart != "" {
-		qVals, err := url.ParseQuery(queryPart)
-		if err != nil {
-			return &MongoError{Code: "INVALID_REQUEST", Message: "invalid query string in MongoDB URI"}
-		}
-		for k, vals := range qVals {
-			if len(vals) == 0 {
-				continue
-			}
-			v := strings.TrimSpace(vals[len(vals)-1])
-			switch strings.ToLower(k) {
-			case "authsource":
-				hasURIAUthSource = true
-				if cfg.AuthSource == "" {
-					cfg.AuthSource = v
-				}
-			case "authmechanism":
-				if cfg.AuthMechanism == "" {
-					cfg.AuthMechanism = strings.ToUpper(v)
-				}
-			case "tls", "ssl":
-				if strings.EqualFold(v, "true") || v == "1" {
-					cfg.TLSEnabled = true
-				}
-			case "tlsinsecure", "tlsallowinvalidcertificates":
-				if strings.EqualFold(v, "true") || v == "1" {
-					cfg.InsecureSkipVerify = true
-				}
-			case "directconnection":
-				if !explicitDirect {
-					cfg.DirectConnection = strings.EqualFold(v, "true") || v == "1"
-				}
-			}
+		if err := applyQueryOptions(queryPart, false); err != nil {
+			return err
 		}
 	}
 
-	// Per MongoDB URI spec: if URI specifies /db and no authSource query param, authSource defaults to /db when credentials exist,
-	// with automatic fallback to "admin" handled if needed, or "admin" when /db is omitted.
-	if !hasURIAUthSource && cfg.AuthSource == "" && pathDB != "" {
+	// Per MongoDB URI spec: if URI specifies /db and no authSource query/TXT param, authSource defaults to /db
+	if !hasQueryAuthSource && cfg.AuthSource == "" && pathDB != "" {
 		cfg.AuthSource = cfg.DefaultDB
 	}
-	if !explicitDirect && len(cfg.Hosts) == 1 {
-		cfg.DirectConnection = true
+	if !explicitDirect && !hasQueryDirectConn {
+		if isSRV {
+			cfg.DirectConnection = false
+		} else if len(cfg.Hosts) == 1 && cfg.ReplicaSet == "" &&
+			(cfg.ReadPreference == "" || cfg.ReadPreference == "primary") {
+			cfg.DirectConnection = true
+		}
 	}
 	return nil
 }
@@ -279,6 +446,8 @@ func (c ConnConfig) HashKey() string {
 		c.DefaultDB,
 		c.AuthSource,
 		c.AuthMechanism,
+		c.ReadPreference,
+		c.ReplicaSet,
 		strconv.FormatBool(c.TLSEnabled),
 		c.CAPEM,
 		strconv.FormatBool(c.InsecureSkipVerify),
@@ -297,7 +466,9 @@ type ServerHelloInfo struct {
 	Topology          string // "standalone" | "replicaSet" | "mongos"
 	SetName           string
 	Primary           string
+	Hosts             []string
 	IsWritablePrimary bool
+	Secondary         bool
 	MaxWireVersion    int32
 	SASLMechs         []string
 }
@@ -313,6 +484,9 @@ type WireConn struct {
 }
 
 func DialAndAuthenticate(ctx context.Context, cfg ConnConfig) (*WireConn, error) {
+	rp := cfg.ReadPreference
+	preferSecondary := rp == "secondary" || rp == "secondaryPreferred"
+
 	var lastErr error
 	for _, hostAddr := range cfg.Hosts {
 		wc, err := dialSingleNode(ctx, cfg, hostAddr)
@@ -320,8 +494,49 @@ func DialAndAuthenticate(ctx context.Context, cfg ConnConfig) (*WireConn, error)
 			lastErr = err
 			continue
 		}
-		// If multi-host replica set discovery found a different primary and directConnection is false, hop to primary
-		if !cfg.DirectConnection && !wc.hello.IsWritablePrimary && wc.hello.Primary != "" && wc.hello.Primary != hostAddr {
+		if cfg.DirectConnection || wc.hello.Topology != "replicaSet" {
+			return wc, nil
+		}
+
+		if preferSecondary {
+			if wc.hello.Secondary && !wc.hello.IsWritablePrimary {
+				return wc, nil
+			}
+			// Landed on Primary or Arbiter; probe replica set peers for a Secondary
+			seen := map[string]bool{hostAddr: true}
+			var candidates []string
+			for _, h := range wc.hello.Hosts {
+				if h != "" && !seen[h] {
+					seen[h] = true
+					candidates = append(candidates, h)
+				}
+			}
+			for _, h := range cfg.Hosts {
+				if h != "" && !seen[h] {
+					seen[h] = true
+					candidates = append(candidates, h)
+				}
+			}
+			for _, candAddr := range candidates {
+				if secWC, sErr := dialSingleNode(ctx, cfg, candAddr); sErr == nil {
+					if secWC.hello.Secondary && !secWC.hello.IsWritablePrimary {
+						_ = wc.Close()
+						return secWC, nil
+					}
+					_ = secWC.Close()
+				}
+			}
+			if rp == "secondary" {
+				_ = wc.Close()
+				lastErr = &MongoError{Code: "CONNECT_FAILED", Message: "no reachable MongoDB secondary found for readPreference=secondary"}
+				continue
+			}
+			// secondaryPreferred falls back to primary wc
+			return wc, nil
+		}
+
+		// Primary / primaryPreferred / nearest: hop to writable primary if discovered
+		if !wc.hello.IsWritablePrimary && wc.hello.Primary != "" && wc.hello.Primary != hostAddr {
 			if primaryWC, pErr := dialSingleNode(ctx, cfg, wc.hello.Primary); pErr == nil {
 				_ = wc.Close()
 				return primaryWC, nil
@@ -365,12 +580,12 @@ func dialSingleNode(ctx context.Context, cfg ConnConfig, hostAddr string) (*Wire
 			tlsCfg.ServerName = h
 		}
 		if strings.TrimSpace(cfg.CAPEM) != "" {
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM([]byte(cfg.CAPEM)) {
+			certs, parseErr := parseMongoPEMCerts(cfg.CAPEM)
+			if parseErr != nil {
 				_ = rawConn.Close()
 				return nil, &MongoError{Code: "TLS_FAILED", Message: "invalid CA certificate PEM"}
 			}
-			tlsCfg.RootCAs = pool
+			applyMongoCustomCerts(tlsCfg, certs)
 		}
 		tlsConn := tls.Client(rawConn, tlsCfg)
 		if err := tlsConn.HandshakeContext(dctx); err != nil {
@@ -435,7 +650,17 @@ func (wc *WireConn) performHelloAndAuth(ctx context.Context, hostAddr string) er
 		SetName:           reply.LookupString("setName"),
 		Primary:           reply.LookupString("primary"),
 		IsWritablePrimary: reply.LookupBool("isWritablePrimary") || reply.LookupBool("ismaster"),
+		Secondary:         reply.LookupBool("secondary"),
 		MaxWireVersion:    int32(reply.LookupInt64("maxWireVersion")),
+	}
+	for _, field := range []string{"hosts", "passives"} {
+		if arr, ok := reply.LookupArray(field); ok {
+			for _, item := range arr {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					info.Hosts = append(info.Hosts, strings.TrimSpace(s))
+				}
+			}
+		}
 	}
 	if reply.LookupString("msg") == "isdbgrid" {
 		info.Topology = "mongos"
@@ -486,6 +711,125 @@ func (wc *WireConn) performHelloAndAuth(ctx context.Context, hostAddr string) er
 	return authenticateSCRAM(ctx, wc, MechSCRAMSHA1, wc.cfg.Username, wc.cfg.Password, wc.cfg.AuthSource)
 }
 
+func applyMongoCustomCerts(tlsCfg *tls.Config, certs []*x509.Certificate) {
+	pool := x509.NewCertPool()
+	hasNonCALeaf := false
+	for _, c := range certs {
+		pool.AddCert(c)
+		if !c.IsCA {
+			hasNonCALeaf = true
+		}
+	}
+	tlsCfg.RootCAs = pool
+	if hasNonCALeaf && !tlsCfg.InsecureSkipVerify {
+		serverName := tlsCfg.ServerName
+		pinned := append([]*x509.Certificate(nil), certs...)
+		tlsCfg.InsecureSkipVerify = true
+		tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return errors.New("tls: server presented no certificates")
+			}
+			parsed := make([]*x509.Certificate, len(rawCerts))
+			for i, raw := range rawCerts {
+				c, err := x509.ParseCertificate(raw)
+				if err != nil {
+					return err
+				}
+				parsed[i] = c
+			}
+			inter := x509.NewCertPool()
+			for _, ic := range parsed[1:] {
+				inter.AddCert(ic)
+			}
+			opts := x509.VerifyOptions{
+				DNSName:       serverName,
+				Roots:         pool,
+				Intermediates: inter,
+			}
+			verifyErr := func() error {
+				_, err := parsed[0].Verify(opts)
+				return err
+			}()
+			if verifyErr == nil {
+				return nil
+			}
+			now := time.Now()
+			if now.Before(parsed[0].NotBefore) || now.After(parsed[0].NotAfter) {
+				return verifyErr
+			}
+			if serverName != "" {
+				if err := parsed[0].VerifyHostname(serverName); err != nil {
+					return err
+				}
+			}
+			for _, p := range pinned {
+				if bytes.Equal(parsed[0].Raw, p.Raw) {
+					return nil
+				}
+			}
+			return verifyErr
+		}
+	}
+}
+
+func parseMongoPEMCerts(caPEM string) ([]*x509.Certificate, error) {
+	rest := []byte(strings.TrimSpace(caPEM))
+	var certs []*x509.Certificate
+	for len(rest) > 0 {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		c, err := x509.ParseCertificate(blk.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		certs = append(certs, c)
+	}
+	if len(certs) == 0 {
+		return nil, errors.New("no PEM certificates found")
+	}
+	return certs, nil
+}
+
+func isMongoReadPrefCommand(cmdName string) bool {
+	switch strings.ToLower(strings.TrimSpace(cmdName)) {
+	case "find", "aggregate", "count", "distinct", "listcollections", "listindexes", "collstats", "dbstats":
+		return true
+	default:
+		return false
+	}
+}
+
+func (wc *WireConn) RunCommandWithReadPref(ctx context.Context, dbName string, readPrefOverride string, cmd BSONDoc) (BSONDoc, error) {
+	rp := strings.TrimSpace(readPrefOverride)
+	if rp != "" {
+		norm, err := normalizeReadPreference(rp)
+		if err != nil {
+			return nil, err
+		}
+		rp = norm
+	}
+	wc.mu.Lock()
+	defer wc.mu.Unlock()
+	if rp != "" && len(cmd) > 0 {
+		if _, hasRP := cmd.Lookup("$readPreference"); !hasRP && isMongoReadPrefCommand(cmd[0].Key) && rp != "primary" {
+			withRP := make(BSONDoc, 0, len(cmd)+1)
+			withRP = append(withRP, cmd...)
+			withRP = append(withRP, BSONElem{
+				Key:   "$readPreference",
+				Value: BSONDoc{{Key: "mode", Value: rp}},
+			})
+			cmd = withRP
+		}
+	}
+	return wc.runCommandUnlocked(ctx, dbName, cmd)
+}
+
 func (wc *WireConn) RunCommand(ctx context.Context, dbName string, cmd BSONDoc) (BSONDoc, error) {
 	wc.mu.Lock()
 	defer wc.mu.Unlock()
@@ -504,8 +848,24 @@ func (wc *WireConn) runCommandUnlocked(ctx context.Context, dbName string, cmd B
 	}
 	fullCmd := cmd
 	if _, hasDB := fullCmd.Lookup("$db"); !hasDB {
-		fullCmd = append(make(BSONDoc, 0, len(cmd)+1), cmd...)
+		fullCmd = append(make(BSONDoc, 0, len(cmd)+2), cmd...)
 		fullCmd = append(fullCmd, BSONElem{Key: "$db", Value: dbName})
+	}
+	if _, hasRP := fullCmd.Lookup("$readPreference"); !hasRP && isMongoReadPrefCommand(cmd[0].Key) {
+		rp := wc.cfg.ReadPreference
+		if (rp == "" || rp == "primary") && wc.hello.Topology == "replicaSet" && !wc.hello.IsWritablePrimary {
+			// Direct or fallback connection to a replicaSet secondary requires non-primary $readPreference in OP_MSG
+			rp = "secondaryPreferred"
+		}
+		if rp != "" && rp != "primary" && wc.hello.Topology != "standalone" {
+			if len(fullCmd) == len(cmd) {
+				fullCmd = append(make(BSONDoc, 0, len(cmd)+1), cmd...)
+			}
+			fullCmd = append(fullCmd, BSONElem{
+				Key:   "$readPreference",
+				Value: BSONDoc{{Key: "mode", Value: rp}},
+			})
+		}
 	}
 
 	bodyBSON, err := EncodeBSONDoc(fullCmd)

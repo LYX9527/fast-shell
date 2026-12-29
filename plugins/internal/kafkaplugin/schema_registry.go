@@ -380,7 +380,7 @@ func CompileLocalSchema(kind, schemaText, protobufMessageType string) (*Compiled
 			HasExplicit: msgType != "",
 		}, nil
 
-	case "avro":
+	case "avro", "avsc":
 		av, err := ParseAvroSchema(txt)
 		if err != nil || av == nil {
 			return nil, Fail("INVALID_REQUEST")

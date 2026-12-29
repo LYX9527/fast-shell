@@ -256,31 +256,19 @@ fn trust_configuration(trust: &Trust) -> Result<rustls::ClientConfig, Phase> {
     Ok(config)
 }
 
-async fn negotiate(
-    options: &Options,
-    shared: &Shared,
-) -> Result<
-    (
-        ClientConnector,
-        ironrdp_tokio::ShouldUpgrade,
-        TlsStream<MeteredSocket>,
-    ),
-    Phase,
-> {
-    let stream = TcpStream::connect((options.host.as_str(), options.port))
-        .await
-        .map_err(|_| Phase::Network)?;
-    stream.set_nodelay(true).map_err(|_| Phase::Network)?;
-    let address = stream.local_addr().map_err(|_| Phase::Network)?;
-    shared.phase(Phase::Negotiating);
-    let mut wire = TokioFramed::new(MeteredSocket {
-        stream,
-        traffic: Arc::clone(&shared.traffic),
-    });
-    let config = connector::Config {
-        // This disables the TLS-only (Winlogon) downgrade, not TLS within NLA.
-        enable_tls: false,
-        enable_credssp: true,
+fn is_supported_enhanced_security(protocol: SecurityProtocol) -> bool {
+    protocol == SecurityProtocol::SSL
+        || protocol == SecurityProtocol::HYBRID
+        || protocol == SecurityProtocol::HYBRID_EX
+}
+
+fn build_connector_config(enable_credssp: bool) -> connector::Config {
+    connector::Config {
+        // Advertise Pure TLS (`PROTOCOL_SSL`) alongside CredSSP (`PROTOCOL_HYBRID[_EX]`)
+        // so non-NLA Windows hosts and standard Linux `xrdp` negotiate TLS seamlessly,
+        // while NLA-capable Windows hosts still select CredSSP.
+        enable_tls: true,
+        enable_credssp,
         credentials: Credentials::UsernamePassword {
             username: String::new(),
             password: String::new(),
@@ -316,7 +304,32 @@ async fn negotiate(
         timezone_info: TimezoneInfo::default(),
         alternate_shell: String::new(),
         work_dir: String::new(),
-    };
+    }
+}
+
+async fn negotiate_once(
+    options: &Options,
+    shared: &Shared,
+    enable_credssp: bool,
+) -> Result<
+    (
+        ClientConnector,
+        ironrdp_tokio::ShouldUpgrade,
+        TlsStream<MeteredSocket>,
+    ),
+    Phase,
+> {
+    let stream = TcpStream::connect((options.host.as_str(), options.port))
+        .await
+        .map_err(|_| Phase::Network)?;
+    stream.set_nodelay(true).map_err(|_| Phase::Network)?;
+    let address = stream.local_addr().map_err(|_| Phase::Network)?;
+    shared.phase(Phase::Negotiating);
+    let mut wire = TokioFramed::new(MeteredSocket {
+        stream,
+        traffic: Arc::clone(&shared.traffic),
+    });
+    let config = build_connector_config(enable_credssp);
     let drdynvc = DrdynvcClient::new()
         .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     let mut connector = ClientConnector::new(config, address)
@@ -325,9 +338,11 @@ async fn negotiate(
     let upgrade = ironrdp_tokio::connect_begin(&mut wire, &mut connector)
         .await
         .map_err(|_| Phase::Protocol)?;
-    if !matches!(connector.state, ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol }
-        if selected_protocol == SecurityProtocol::HYBRID || selected_protocol == SecurityProtocol::HYBRID_EX)
-    {
+    if !matches!(
+        connector.state,
+        ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol }
+            if is_supported_enhanced_security(selected_protocol)
+    ) {
         return Err(Phase::Protocol);
     }
     let (stream, leftover) = wire.into_inner();
@@ -351,27 +366,50 @@ async fn negotiate(
     Ok((connector, upgrade, stream))
 }
 
-async fn connect(
-    options: Options,
+async fn negotiate(
+    options: &Options,
     shared: &Shared,
-) -> Result<(connector::ConnectionResult, Framed), Phase> {
-    let (mut connector, upgrade, stream) =
-        time::timeout(START_TIMEOUT, negotiate(&options, shared))
-            .await
-            .map_err(|_| Phase::Timeout)??;
+) -> Result<
+    (
+        ClientConnector,
+        ironrdp_tokio::ShouldUpgrade,
+        TlsStream<MeteredSocket>,
+    ),
+    Phase,
+> {
+    match negotiate_once(options, shared, true).await {
+        Ok(ok) => Ok(ok),
+        // Retry with Pure TLS (`PROTOCOL_SSL` only) if the server rejected the combined
+        // `SSL | HYBRID | HYBRID_EX` X.224 negotiation flags (e.g. legacy `xrdp` builds).
+        Err(Phase::Protocol) => negotiate_once(options, shared, false).await,
+        Err(other) => Err(other),
+    }
+}
+
+async fn connect_with_mode(
+    options: &Options,
+    shared: &Shared,
+    enable_credssp: bool,
+) -> Result<(connector::ConnectionResult, Framed), (Phase, bool)> {
+    let negotiated = if enable_credssp {
+        negotiate(options, shared).await
+    } else {
+        negotiate_once(options, shared, false).await
+    };
+    let (mut connector, upgrade, stream) = negotiated.map_err(|phase| (phase, false))?;
     let leaf = stream
         .get_ref()
         .1
         .peer_certificates()
         .and_then(|chain| chain.first())
-        .ok_or(Phase::Certificate)?;
+        .ok_or((Phase::Certificate, false))?;
     let public_key = Certificate::from_der(leaf)
-        .map_err(|_| Phase::Certificate)?
+        .map_err(|_| (Phase::Certificate, false))?
         .tbs_certificate
         .subject_public_key_info
         .subject_public_key
         .as_bytes()
-        .ok_or(Phase::Certificate)?
+        .ok_or((Phase::Certificate, false))?
         .to_vec();
 
     if let Trust::Fingerprint { pinned } = &options.trust {
@@ -379,41 +417,50 @@ async fn connect(
         if pinned.as_ref() != Some(&presented) {
             time::timeout(CERTIFICATE_TIMEOUT, shared.await_certificate(presented))
                 .await
-                .map_err(|_| Phase::Timeout)?;
+                .map_err(|_| (Phase::Timeout, false))?;
         }
     }
 
     // Install credentials only after verifying the peer on this very socket.
     let credssp_server_name = options.tls_server_name().to_owned();
     let activation_config = connector.config.clone();
+    let has_credentials = !options.user.is_empty() && !options.password.is_empty();
     connector.config.credentials = Credentials::UsernamePassword {
-        username: options.user,
-        password: options.password,
+        username: options.user.clone(),
+        password: options.password.clone(),
     };
-    connector.config.domain = options.domain;
-    shared.phase(Phase::Authenticating);
+    connector.config.domain = options.domain.clone();
     let upgraded = ironrdp_tokio::mark_as_upgraded(upgrade, &mut connector);
     if !connector.should_perform_credssp() {
-        return Err(Phase::Protocol);
+        // Pure TLS (Winlogon / standard Linux `xrdp`): send `INFO_AUTOLOGON` in `ClientInfoPdu`
+        // over the verified TLS channel when non-empty credentials were supplied.
+        connector.config.autologon = has_credentials;
     }
+    shared.phase(Phase::Authenticating);
     let mut framed = TokioFramed::new(stream);
+    let mut kdc = NoKdc::default();
     let mut result = time::timeout(
         START_TIMEOUT,
         ironrdp_tokio::connect_finalize(
             upgraded,
             connector,
             &mut framed,
-            &mut NoKdc,
+            &mut kdc,
             credssp_server_name.into(),
             public_key,
             None,
         ),
     )
     .await
-    .map_err(|_| Phase::Timeout)?
-    .map_err(|error| match error.kind() {
-        ConnectorErrorKind::Credssp(_) | ConnectorErrorKind::AccessDenied => Phase::Authentication,
-        _ => Phase::Protocol,
+    .map_err(|_| (Phase::Timeout, false))?
+    .map_err(|error| {
+        let phase = match error.kind() {
+            ConnectorErrorKind::Credssp(_) | ConnectorErrorKind::AccessDenied => {
+                Phase::Authentication
+            }
+            _ => Phase::Protocol,
+        };
+        (phase, kdc.requested)
     })?;
     // Upstream retains the connector config in the reactivation sequence. The active
     // desktop and its subsequent capability exchanges never require the password.
@@ -425,13 +472,36 @@ async fn connect(
     Ok((result, framed))
 }
 
+async fn connect(
+    options: Options,
+    shared: &Shared,
+) -> Result<(connector::ConnectionResult, Framed), Phase> {
+    let first = time::timeout(START_TIMEOUT, connect_with_mode(&options, shared, true))
+        .await
+        .map_err(|_| Phase::Timeout)?;
+    match first {
+        Ok(connected) => Ok(connected),
+        // If CredSSP failed specifically because the server demanded an external Kerberos KDC
+        // exchange (not bad NTLM credentials), attempt a graceful Pure TLS fallback if allowed.
+        Err((_, true)) => time::timeout(START_TIMEOUT, connect_with_mode(&options, shared, false))
+            .await
+            .map_err(|_| Phase::Timeout)?
+            .map_err(|(phase, _)| phase),
+        Err((phase, false)) => Err(phase),
+    }
+}
+
 // Password/NLA with NTLM, no external KDC discovery or arbitrary side requests.
-struct NoKdc;
+#[derive(Default)]
+struct NoKdc {
+    requested: bool,
+}
 impl ironrdp_tokio::NetworkClient for NoKdc {
     async fn send(
         &mut self,
         _: &connector::sspi::generator::NetworkRequest,
     ) -> connector::ConnectorResult<Vec<u8>> {
+        self.requested = true;
         Err(connector::general_err!(
             "external CredSSP requests are not enabled"
         ))
@@ -1201,5 +1271,61 @@ impl InputState {
             }
             Input::Resize { .. } => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironrdp::core::encode_vec;
+    use ironrdp::pdu::nego::{ConnectionConfirm, ResponseFlags};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    #[test]
+    fn pure_tls_and_credssp_security_protocols_are_accepted_while_rc4_is_rejected() {
+        assert!(is_supported_enhanced_security(SecurityProtocol::SSL));
+        assert!(is_supported_enhanced_security(SecurityProtocol::HYBRID));
+        assert!(is_supported_enhanced_security(SecurityProtocol::HYBRID_EX));
+        assert!(!is_supported_enhanced_security(SecurityProtocol::empty()));
+    }
+
+    #[test]
+    fn connector_negotiates_pure_tls_fallback_for_non_nla_and_xrdp_servers() {
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 50000);
+        let cfg = build_connector_config(true);
+        assert!(cfg.enable_tls && cfg.enable_credssp);
+
+        let mut connector = ClientConnector::new(cfg, addr);
+        let mut out = WriteBuf::new();
+        connector.step(&[], &mut out).unwrap();
+        assert!(!out.filled().is_empty());
+
+        // Simulate an `xrdp` / non-NLA Windows server confirming `SecurityProtocol::SSL`
+        let confirm = X224(ConnectionConfirm::Response {
+            flags: ResponseFlags::empty(),
+            protocol: SecurityProtocol::SSL,
+        });
+        let confirm_bytes = encode_vec(&confirm).unwrap();
+        out.clear();
+        connector.step(&confirm_bytes, &mut out).unwrap();
+
+        assert!(matches!(
+            connector.state,
+            ClientConnectorState::EnhancedSecurityUpgrade {
+                selected_protocol
+            } if is_supported_enhanced_security(selected_protocol)
+                && selected_protocol == SecurityProtocol::SSL
+        ));
+
+        // After TLS upgrade completes, Pure TLS skips CredSSP (`!should_perform_credssp()`)
+        // and enters MCS BasicSettingsExchange directly!
+        connector.mark_security_upgrade_as_done();
+        assert!(!connector.should_perform_credssp());
+        assert!(matches!(
+            connector.state,
+            ClientConnectorState::BasicSettingsExchangeSendInitial {
+                selected_protocol: SecurityProtocol::SSL
+            }
+        ));
     }
 }

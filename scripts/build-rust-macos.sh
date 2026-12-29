@@ -29,7 +29,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/build/rust}"
 destination="${BUILT_PRODUCTS_DIR:-$root/build/rust-library-$target_arch}"
 cargo_command=(cargo)
 args=(build --manifest-path "$root/core/Cargo.toml" --locked -p fastshell-core --target "$rust_target" --no-default-features)
-if [[ "${FASTSHELL_EXPERIMENTAL_SSH:-0}" == 1 ]]; then
+if [[ "${FASTSHELL_EXPERIMENTAL_SSH:-1}" == 1 ]]; then
   scratch="$(mktemp -d)"
   trap 'rm -rf "$scratch"' EXIT
   upstream="$(bash "$root/scripts/prepare-russh.sh" "$scratch")"

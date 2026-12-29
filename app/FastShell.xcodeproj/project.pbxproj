@@ -311,6 +311,7 @@
 		39A203873B7BC54F4982B4D9 /* ServiceTogglePill.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F66AF6B795800F417745B40; };
 		9458C7919DD44DF2DB7822ED /* WorkbenchModalControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEFA453D79B5C4C3D3DAFF4B; };
 		8F1FF77EB06570ABB57B7E24 /* TerminalKeywordHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 927CB7D2ADEA1ADD215EB027; };
+		C7290D000000000000000001 /* TerminalZmodemSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7290D000000000000000101; };
 		60206D16BAE8CF317F2F0436 /* VectorDBBatchTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D63C6166A196C8C2B4CC6EE4; };
 		A34569B40814CA2FE3F23781 /* IncidentTimelineExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4EA03A23D8020873A4E3FBC; };
 		FBD0E31FCCC8B549923F8B64 /* WorkbenchCommandFuzzy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 830261740CEB20AF91B86C71; };
@@ -324,6 +325,7 @@
 
 /* Begin PBXFileReference section */
 		FA4A0A730000000000000102 /* WorkbenchPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchPalette.swift; sourceTree = "<group>"; };
+		C7290D000000000000000101 /* TerminalZmodemSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalZmodemSession.swift; sourceTree = "<group>"; };
 		FA4A0A730000000000000101 /* WorkbenchAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchAppearance.swift; sourceTree = "<group>"; };
 		AC2DBED932AC000000000103 /* TerminalAssistantHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantHistory.swift; sourceTree = "<group>"; };
 		AC2DBED932AC000000000104 /* TerminalAssistantTranscript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAssistantTranscript.swift; sourceTree = "<group>"; };
@@ -799,6 +801,7 @@
 				9A0B673F09CF9918E42ECF1A /* WorkspaceCoreSession.swift */,
 				56054825A5E8290E1787734C /* TerminalSnippetEngine.swift */,
 				927CB7D2ADEA1ADD215EB027 /* TerminalKeywordHighlighter.swift */,
+				C7290D000000000000000101 /* TerminalZmodemSession.swift */,
 			);
 			path = Terminal;
 			sourceTree = "<group>";
@@ -1493,6 +1496,7 @@
 				39A203873B7BC54F4982B4D9 /* ServiceTogglePill.swift in Sources */,
 				9458C7919DD44DF2DB7822ED /* WorkbenchModalControls.swift in Sources */,
 				8F1FF77EB06570ABB57B7E24 /* TerminalKeywordHighlighter.swift in Sources */,
+				C7290D000000000000000001 /* TerminalZmodemSession.swift in Sources */,
 				60206D16BAE8CF317F2F0436 /* VectorDBBatchTransfer.swift in Sources */,
 				A34569B40814CA2FE3F23781 /* IncidentTimelineExporter.swift in Sources */,
 				FBD0E31FCCC8B549923F8B64 /* WorkbenchCommandFuzzy.swift in Sources */,
@@ -1565,6 +1569,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = org.yltf.fastshell;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				OTHER_LDFLAGS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/libfastshell_rdp.a", "-framework", Security, "-framework", CoreFoundation, "-liconv", "-lz",);
+				FASTSHELL_EXPERIMENTAL_SSH = 1;
 				SWIFT_INCLUDE_PATHS = ("$(inherited)", "$(SRCROOT)/../core/include",);
 			};
 			name = Release;

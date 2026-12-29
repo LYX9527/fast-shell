@@ -151,19 +151,33 @@ struct SFTPConnector: Connector {
     }
 
     enum FileCommand: Sendable {
-        case download(Download), upload(pipelined: Bool, overwrite: Bool = false), replaceEdit(baseline: String)
+        case download(Download)
+        case upload(pipelined: Bool, overwrite: Bool = false, resume: Bool = false, stageToken: String? = nil)
+        case replaceEdit(baseline: String)
 
         var wire: (operation: Int32, options: String) {
             switch self {
-            case .download(.stream): (4, "")
-            case .download(.snapshot): (4, "snapshot-v1")
-            case .download(.fresh): (4, "fresh-v1")
-            case let .download(.checked(identity)): (4, "download-v1:\(identity)")
-            case let .download(.resume(identity)): (4, "resume-v1:\(identity)")
-            case .download(.probe): (10, "")
-            case let .upload(pipelined, overwrite):
-                (5, overwrite ? (pipelined ? "pipeline-overwrite-v1" : "overwrite-v1") : (pipelined ? "pipeline-v1" : ""))
-            case let .replaceEdit(baseline): (11, baseline)
+            case .download(.stream): return (4, "")
+            case .download(.snapshot): return (4, "snapshot-v1")
+            case .download(.fresh): return (4, "fresh-v1")
+            case let .download(.checked(identity)): return (4, "download-v1:\(identity)")
+            case let .download(.resume(identity)): return (4, "resume-v1:\(identity)")
+            case .download(.probe): return (10, "")
+            case let .upload(pipelined, overwrite, resume, stageToken):
+                if resume {
+                    let base = overwrite
+                        ? (pipelined ? "pipeline-resume-overwrite-v1" : "resume-overwrite-v1")
+                        : (pipelined ? "pipeline-resume-v1" : "resume-v1")
+                    return (5, stageToken.map { "\(base):\($0)" } ?? base)
+                } else if let stageToken {
+                    let base = overwrite
+                        ? (pipelined ? "pipeline-stage-overwrite-v1" : "stage-overwrite-v1")
+                        : (pipelined ? "pipeline-stage-v1" : "stage-v1")
+                    return (5, "\(base):\(stageToken)")
+                } else {
+                    return (5, overwrite ? (pipelined ? "pipeline-overwrite-v1" : "overwrite-v1") : (pipelined ? "pipeline-v1" : ""))
+                }
+            case let .replaceEdit(baseline): return (11, baseline)
             }
         }
     }
@@ -190,7 +204,7 @@ struct SFTPConnector: Connector {
         var effect: ConnectorOperationEffect {
             switch request {
             case .directory(.remove), .file(.replaceEdit, _, _): .destructive
-            case let .file(.upload(_, overwrite), _, _) where overwrite: .destructive
+            case let .file(.upload(_, overwrite, _, _), _, _) where overwrite: .destructive
             case .file(.download, _, _): .readOnly
             default: .modifies
             }

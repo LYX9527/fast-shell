@@ -41,9 +41,13 @@ const AGENT_LIMIT: Duration = Duration::from_secs(120);
 
 // The OpenSSH default is 16; cap work encoded by the file before starting bcrypt.
 const MAX_BCRYPT_ROUNDS: u32 = 512;
+const MAX_ARGON2_MEMORY_KIB: u32 = 512 * 1024;
+const MAX_ARGON2_PASSES: u32 = 256;
+const MAX_ARGON2_PARALLELISM: u32 = 64;
 
 pub(crate) fn decode_private_key(key: &[u8], passphrase: &[u8]) -> Result<PrivateKey, SshKeyError> {
-    let key = key.trim_ascii();
+    let stripped = key.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(key);
+    let key = stripped.trim_ascii();
     let decoded = if key.starts_with(b"-----BEGIN OPENSSH PRIVATE KEY-----") {
         let key = PrivateKey::from_openssh(key).map_err(|error| match error {
             ssh_key::Error::AlgorithmUnknown | ssh_key::Error::AlgorithmUnsupported { .. } => {
@@ -67,13 +71,140 @@ pub(crate) fn decode_private_key(key: &[u8], passphrase: &[u8]) -> Result<Privat
     } else if key.starts_with(b"-----BEGIN ") {
         decode_legacy_pem_key(key, passphrase)?
     } else if key.starts_with(b"PuTTY-User-Key-File-") {
-        return Err(SshKeyError::Unsupported);
+        decode_putty_ppk_key(key, passphrase)?
     } else {
         return Err(SshKeyError::Invalid);
     };
 
     validate_key_algorithm(&decoded)?;
     Ok(decoded)
+}
+
+pub(crate) fn convert_ppk_to_openssh(
+    ppk: &[u8],
+    passphrase: &[u8],
+) -> Result<zeroize::Zeroizing<Vec<u8>>, SshKeyError> {
+    let stripped = ppk.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(ppk);
+    let trimmed = stripped.trim_ascii();
+    if !trimmed.starts_with(b"PuTTY-User-Key-File-") {
+        return Err(SshKeyError::Invalid);
+    }
+    let decoded = decode_putty_ppk_key(trimmed, passphrase)?;
+    validate_key_algorithm(&decoded)?;
+    let openssh = decoded
+        .to_openssh(ssh_key::LineEnding::LF)
+        .map_err(|_| SshKeyError::Invalid)?;
+    Ok(zeroize::Zeroizing::new(openssh.as_bytes().to_vec()))
+}
+
+fn decode_putty_ppk_key(raw: &[u8], passphrase: &[u8]) -> Result<PrivateKey, SshKeyError> {
+    let text = std::str::from_utf8(raw).map_err(|_| SshKeyError::Invalid)?;
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut clean_lines: Vec<&str> = Vec::new();
+    let mut lines = normalized.lines();
+
+    let first_header = lines
+        .find(|l| !l.trim().is_empty())
+        .ok_or(SshKeyError::Invalid)?
+        .trim();
+    if !first_header.starts_with("PuTTY-User-Key-File-2:")
+        && !first_header.starts_with("PuTTY-User-Key-File-3:")
+    {
+        return Err(SshKeyError::Unsupported);
+    }
+    clean_lines.push(first_header);
+
+    let mut encryption = "none";
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((raw_k, raw_v)) = trimmed.split_once(':') else {
+            return Err(SshKeyError::Invalid);
+        };
+        let k = raw_k.trim();
+        let v = raw_v.trim();
+        match k {
+            "Public-Lines" | "Private-Lines" => {
+                let count: usize = v.parse().map_err(|_| SshKeyError::Invalid)?;
+                if count == 0 || count > 2048 {
+                    return Err(SshKeyError::Invalid);
+                }
+                clean_lines.push(trimmed);
+                for _ in 0..count {
+                    let b64_line = lines.next().ok_or(SshKeyError::Invalid)?.trim();
+                    clean_lines.push(b64_line);
+                }
+            }
+            "Encryption" => {
+                encryption = v;
+                clean_lines.push(trimmed);
+            }
+            "Argon2-Memory" => {
+                let mem: u32 = v.parse().map_err(|_| SshKeyError::Invalid)?;
+                if !(8..=MAX_ARGON2_MEMORY_KIB).contains(&mem) {
+                    return Err(SshKeyError::Unsupported);
+                }
+                clean_lines.push(trimmed);
+            }
+            "Argon2-Passes" => {
+                let passes: u32 = v.parse().map_err(|_| SshKeyError::Invalid)?;
+                if !(1..=MAX_ARGON2_PASSES).contains(&passes) {
+                    return Err(SshKeyError::Unsupported);
+                }
+                clean_lines.push(trimmed);
+            }
+            "Argon2-Parallelism" => {
+                let lanes: u32 = v.parse().map_err(|_| SshKeyError::Invalid)?;
+                if !(1..=MAX_ARGON2_PARALLELISM).contains(&lanes) {
+                    return Err(SshKeyError::Unsupported);
+                }
+                clean_lines.push(trimmed);
+            }
+            "Comment" | "Private-MAC" | "Key-Derivation" | "Argon2-Salt" => {
+                clean_lines.push(trimmed);
+            }
+            _ => {
+                // Ignore third-party metadata headers such as `Private-Hash`
+            }
+        }
+    }
+
+    let is_encrypted = !encryption.eq_ignore_ascii_case("none");
+    if is_encrypted && !encryption.eq_ignore_ascii_case("aes256-cbc") {
+        return Err(SshKeyError::Unsupported);
+    }
+    let pass_opt = if is_encrypted {
+        if passphrase.is_empty() {
+            return Err(SshKeyError::PassphraseRequired);
+        }
+        let pw = std::str::from_utf8(passphrase).map_err(|_| SshKeyError::DecryptFailed)?;
+        Some(pw.to_owned())
+    } else {
+        None
+    };
+
+    let sanitized = clean_lines.join("\n");
+    PrivateKey::from_ppk(&sanitized, pass_opt).map_err(|err| match err {
+        ssh_key::Error::AlgorithmUnknown | ssh_key::Error::AlgorithmUnsupported { .. } => {
+            SshKeyError::Unsupported
+        }
+        ssh_key::Error::Encrypted => SshKeyError::PassphraseRequired,
+        ssh_key::Error::Crypto => SshKeyError::DecryptFailed,
+        other => {
+            let msg = other.to_string().to_ascii_lowercase();
+            if msg.contains("encrypted") {
+                SshKeyError::PassphraseRequired
+            } else if is_encrypted && (msg.contains("mac") || msg.contains("decrypt")) {
+                SshKeyError::DecryptFailed
+            } else if msg.contains("unsupported") {
+                SshKeyError::Unsupported
+            } else {
+                SshKeyError::Invalid
+            }
+        }
+    })
 }
 
 fn allowed_ssh_algorithm(algorithm: &Algorithm) -> bool {
@@ -754,6 +885,66 @@ where
         Ok(Err(AgentAuthError::Send(_))) => Err(Failure::SshTransportLost),
         Ok(Err(_)) => Err(Failure::SshAgentUnavailable),
         Err(_) => Err(Failure::SshPromptExpired),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PPK_V3_ED25519_UNENCRYPTED: &[u8] = b"\
+PuTTY-User-Key-File-3: ssh-ed25519\r\n\
+Encryption: none\r\n\
+Comment: user@example.com\r\n\
+Public-Lines: 2\r\n\
+AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XF\r\n\
+Sqti\r\n\
+Private-Lines: 1\r\n\
+AAAAILYGwiLRDBba4WxwpNRRc0cuxhfgXGVpINJuVsCPtZHt\r\n\
+Private-MAC: 94140d0344fad6aa1bf7b71e9c93db11ccac8a232f8a51e11c024869d608c82d\r\n";
+
+    const PPK_V3_ED25519_ARGON2ID: &[u8] = b"\
+PuTTY-User-Key-File-3: ssh-ed25519\n\
+Encryption: aes256-cbc\n\
+Comment: user@example.com\n\
+Public-Lines: 2\n\
+AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XF\n\
+Sqti\n\
+Key-Derivation: Argon2id\n\
+Argon2-Memory: 8192\n\
+Argon2-Passes: 34\n\
+Argon2-Parallelism: 1\n\
+Argon2-Salt: 63d1d43f7bf7700720496646a2f5ec17\n\
+Private-Lines: 1\n\
+DyWtExZ3dxFutnb12tIwXBC6kWdozrvP+r6faHKBGDb4+qEar9XBiC0BmGySMHUi\n\
+Private-MAC: 52fd00d4ef47ebc506e4e709486c0c6bc0606e24fe2c6cb1b3d168f4da238a66\n";
+
+    #[test]
+    fn putty_ppk_v3_argon2id_decodes_validates_and_converts_to_openssh_pem() {
+        let plain = decode_private_key(PPK_V3_ED25519_UNENCRYPTED, b"").unwrap();
+        assert_eq!(plain.algorithm(), Algorithm::Ed25519);
+
+        // Missing passphrase on Argon2id PPK v3 -> PassphraseRequired
+        assert_eq!(
+            decode_private_key(PPK_V3_ED25519_ARGON2ID, b""),
+            Err(SshKeyError::PassphraseRequired)
+        );
+
+        // Wrong passphrase -> DecryptFailed
+        assert_eq!(
+            decode_private_key(PPK_V3_ED25519_ARGON2ID, b"wrong-passphrase"),
+            Err(SshKeyError::DecryptFailed)
+        );
+
+        // Correct passphrase ("123") -> decodes & matches unencrypted public key
+        let decrypted = decode_private_key(PPK_V3_ED25519_ARGON2ID, b"123").unwrap();
+        assert_eq!(decrypted.public_key().key_data(), plain.public_key().key_data());
+
+        // Conversion to canonical unencrypted OpenSSH PEM round-trips cleanly
+        let openssh_pem = convert_ppk_to_openssh(PPK_V3_ED25519_ARGON2ID, b"123").unwrap();
+        assert!(openssh_pem.starts_with(b"-----BEGIN OPENSSH PRIVATE KEY-----\n"));
+        let roundtrip = decode_private_key(&openssh_pem, b"").unwrap();
+        assert_eq!(roundtrip.public_key().key_data(), plain.public_key().key_data());
     }
 }
 

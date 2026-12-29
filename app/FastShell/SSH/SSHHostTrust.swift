@@ -163,7 +163,11 @@ extension ProfileStore {
             if let route { try bind(route, at: 3, on: row) }
             guard sqlite3_bind_int(row, 2, Int32(endpoint.port)) == SQLITE_OK else { throw StoreError.database }
             switch sqlite3_step(row) {
-            case SQLITE_DONE: return .unknown
+            case SQLITE_DONE:
+                if route == nil, Self.matchesOpenSSHCertAuthority(endpoint: endpoint, offered: offered) {
+                    return .matches
+                }
+                return .unknown
             case SQLITE_ROW:
                 guard let bytes = sqlite3_column_text(row, 0),
                       let encoded = String(bytes: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(row, 0))), encoding: .utf8),
@@ -173,5 +177,81 @@ extension ProfileStore {
             default: throw StoreError.database
             }
         }
+    }
+
+    /// Checks `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` for `@cert-authority`
+    /// entries matching `endpoint` and `offered` (where the Rust engine validated the host
+    /// certificate and supplied the signing CA's public key).
+    private static func matchesOpenSSHCertAuthority(endpoint: SSHHostEndpoint, offered: SSHHostKey) -> Bool {
+        let candidates = [
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh/known_hosts"),
+            URL(fileURLWithPath: "/etc/ssh/ssh_known_hosts"),
+        ]
+        var trustedCA = false
+        for url in candidates {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let size = attrs[.size] as? NSNumber, size.intValue <= 2 * 1024 * 1024,
+                  let contents = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            for rawLine in contents.split(whereSeparator: \.isNewline) {
+                let uncommented = rawLine.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+                let trimmed = uncommented.trimmingCharacters(in: .whitespaces)
+                guard trimmed.hasPrefix("@") else { continue }
+                let fields = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                guard fields.count >= 4 else { continue }
+                let marker = fields[0]
+                let hostList = fields[1]
+                let encodedKey = String(fields[3])
+                guard encodedKey == offered.encoded, let entryKey = SSHHostKey(encoded: encodedKey),
+                      entryKey == offered else { continue }
+                if marker == "@revoked", (hostList == "*" || knownHostsPatternsMatch(String(hostList), endpoint: endpoint)) {
+                    return false
+                }
+                if marker == "@cert-authority", knownHostsPatternsMatch(String(hostList), endpoint: endpoint) {
+                    trustedCA = true
+                }
+            }
+        }
+        return trustedCA
+    }
+
+    private static func knownHostsPatternsMatch(_ list: String, endpoint: SSHHostEndpoint) -> Bool {
+        let host = endpoint.host.lowercased()
+        var matched = false
+        for raw in list.split(separator: ",") {
+            let negated = raw.hasPrefix("!")
+            let token = negated ? String(raw.dropFirst()) : String(raw)
+            let itemMatches: Bool
+            if token.hasPrefix("["), let closeIdx = token.range(of: "]:", options: .backwards) {
+                let patHost = String(token[token.index(after: token.startIndex)..<closeIdx.lowerBound]).lowercased()
+                let patPort = UInt16(token[closeIdx.upperBound...])
+                itemMatches = patPort == endpoint.port && wildcardMatch(pattern: Array(patHost.utf8), text: Array(host.utf8))
+            } else {
+                itemMatches = endpoint.port == 22 && wildcardMatch(pattern: Array(token.lowercased().utf8), text: Array(host.utf8))
+            }
+            if itemMatches {
+                if negated { return false }
+                matched = true
+            }
+        }
+        return matched
+    }
+
+    private static func wildcardMatch(pattern: [UInt8], text: [UInt8]) -> Bool {
+        var p = 0, t = 0
+        var star: Int? = nil
+        var match = 0
+        while t < text.count {
+            if p < pattern.count && (pattern[p] == 0x3f || pattern[p] == text[t]) {
+                p += 1; t += 1
+            } else if p < pattern.count && pattern[p] == 0x2a {
+                star = p; match = t; p += 1
+            } else if let s = star {
+                p = s + 1; match += 1; t = match
+            } else {
+                return false
+            }
+        }
+        while p < pattern.count && pattern[p] == 0x2a { p += 1 }
+        return p == pattern.count
     }
 }

@@ -24,8 +24,7 @@ esac
 export FASTSHELL_TARGET_ARCH="$target_arch"
 
 derived="$root/build/macos"
-ssh_default=0
-if [[ "$configuration" == Debug ]]; then ssh_default=1; fi
+ssh_default=1
 ssh="${FASTSHELL_EXPERIMENTAL_SSH:-$ssh_default}"
 if [[ "$ssh" == 1 ]]; then
   derived="$root/build/macos-ssh"

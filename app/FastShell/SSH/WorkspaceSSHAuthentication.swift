@@ -36,7 +36,7 @@ extension WorkspaceModel {
         guard let index = current(prompt), tabs[index].phase == (saved ? .checkingPassword : .awaitingPassword),
               let scope = passwordScope(for: index), let bridge else { return }
         if bridge.submitPassword(password, session: prompt.session, challenge: prompt.sequence) == FS_OK {
-            if remember, !tabs[index].isMosh, canSavePassword(for: scope.profile.id) {
+            if remember, !tabs[index].isMosh, scope.profile.authentication == .password, canSavePassword(for: scope.profile.id) {
                 pendingPasswords[prompt.session, default: []].append((scope, password, passwordRevisions[scope.profile.id]))
             }
             tabs[index].usedSavedPassword = saved
@@ -292,6 +292,9 @@ extension WorkspaceModel {
             case (FS_SSH_PASSWORD, .password) where awaitingInitialReply: request = .password
             case (FS_SSH_PRIVATE_KEY, .key) where awaitingInitialReply: request = .privateKey
             case (FS_SSH_AGENT, .agent) where awaitingInitialReply: request = .agent
+            case (FS_SSH_PASSWORD, _) where method != .password && !awaitingInitialReply:
+                // Allow second-factor password challenge after partial_success of publickey/agent/keyboard-interactive.
+                request = .password
             case (FS_SSH_KEYBOARD_INTERACTIVE, _) where !awaitingInitialReply:
                 guard let round = SSHKeyboardRound(payload: event.bytes) else {
                     block(index, WorkbenchLocalization.string("服务器发送了无效的 SSH 键盘交互提示。"))

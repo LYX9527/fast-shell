@@ -21,9 +21,11 @@ struct TransferRequest {
     let localURL: URL
     let sizeHint: UInt64?
     var kind: Kind = .file
-    // The queue gives each single-file download a private, in-memory checkpoint.
+    // The queue gives each single-file transfer a private, in-memory checkpoint.
     var downloadCheckpoint: SFTPDownload.Checkpoint? = nil
     var resumesDownload = false
+    var uploadCheckpoint: SFTPUpload.Checkpoint? = nil
+    var resumesUpload = false
 
     enum Kind: Sendable { case file, directory }
 
@@ -158,11 +160,13 @@ final class TransferQueue {
     func endSession(_ session: UInt64) {
         for job in jobs where job.request.session == session && job.state.terminal {
             job.request.downloadCheckpoint?.discard()
+            job.request.uploadCheckpoint?.discard()
         }
         let affected = jobs.filter { $0.request.session == session && !$0.state.terminal }
         for job in affected {
             if job.state == .queued {
                 job.request.downloadCheckpoint?.discard()
+                job.request.uploadCheckpoint?.discard()
                 finish(job.id, state: .failed(WorkbenchLocalization.string("SSH 会话已结束，未开始传输。")))
             } else if let index = jobs.firstIndex(where: { $0.id == job.id }) {
                 jobs[index].sessionEnded = true
@@ -179,7 +183,7 @@ final class TransferQueue {
     }
 
     func canResume(_ job: TransferJob) -> Bool {
-        canRetry(job) && job.request.downloadCheckpoint?.canResume == true
+        canRetry(job) && (job.request.downloadCheckpoint?.canResume == true || job.request.uploadCheckpoint?.canResume == true)
     }
 
     // Retry only on the original authenticated session. Never follow a replaced tab.
@@ -193,12 +197,15 @@ final class TransferQueue {
         guard let index = jobs.firstIndex(where: { $0.id == id }), canRetry(jobs[index]) else {
             throw TransferIssue(WorkbenchLocalization.string("原 SSH 会话已结束，请重新选择文件传输。"))
         }
-        guard !resume || canResume(jobs[index]) else { throw TransferIssue(WorkbenchLocalization.string("没有可续传的下载数据，请从头重试。")) }
+        guard !resume || canResume(jobs[index]) else { throw TransferIssue(WorkbenchLocalization.string("没有可续传的数据，请从头重试。")) }
         guard pendingCount < limit else { throw TransferIssue(WorkbenchLocalization.string("队列已满，请稍后重试。")) }
         var request = jobs.remove(at: index).request
-        if resume { request.resumesDownload = true }
-        else {
+        if resume {
+            if request.direction == .download { request.resumesDownload = true }
+            else { request.resumesUpload = true }
+        } else {
             request.downloadCheckpoint?.discard()
+            request.uploadCheckpoint?.discard()
             request = fresh(request)
         }
         jobs.append(TransferJob(request: request))
@@ -211,19 +218,24 @@ final class TransferQueue {
     private func fresh(_ incoming: TransferRequest) -> TransferRequest {
         var request = incoming
         request.resumesDownload = false
+        request.resumesUpload = false
         request.downloadCheckpoint = request.direction == .download && request.kind == .file ? SFTPDownload.Checkpoint() : nil
+        request.uploadCheckpoint = request.direction == .upload && request.kind == .file ? SFTPUpload.Checkpoint() : nil
         return request
     }
 
     func remove(_ id: UUID) {
         guard let index = jobs.firstIndex(where: { $0.id == id && $0.state.terminal }) else { return }
-        jobs.remove(at: index).request.downloadCheckpoint?.discard()
+        let removed = jobs.remove(at: index)
+        removed.request.downloadCheckpoint?.discard()
+        removed.request.uploadCheckpoint?.discard()
         settlements.removeValue(forKey: id)
     }
 
     func clearHistory() {
         for job in jobs where job.state.terminal {
             job.request.downloadCheckpoint?.discard()
+            job.request.uploadCheckpoint?.discard()
             settlements.removeValue(forKey: job.id)
         }
         jobs.removeAll { $0.state.terminal }
@@ -235,25 +247,26 @@ final class TransferQueue {
     }
 
     private func pruneCheckpoints() {
-        // Each checkpoint owns two descriptors until resumed or discarded.
+        // Each download checkpoint owns two descriptors until resumed or discarded.
         let retained = jobs.filter { $0.request.downloadCheckpoint?.canResume == true }
         for job in retained.lazy.filter({ $0.state.terminal }).prefix(max(0, retained.count - 16)) {
             job.request.downloadCheckpoint?.discard()
         }
+        let retainedUploads = jobs.filter { $0.request.uploadCheckpoint?.canResume == true }
+        for job in retainedUploads.lazy.filter({ $0.state.terminal }).prefix(max(0, retainedUploads.count - 32)) {
+            job.request.uploadCheckpoint?.discard()
+        }
     }
 
     private func canStart(_ request: TransferRequest) -> Bool {
-        var sibling: TransferRequest?
-        for entry in running.values where entry.request.session == request.session {
-            guard sibling == nil else { return false }
-            sibling = entry.request
+        let siblings = running.values.filter { $0.request.session == request.session }
+        if siblings.isEmpty { return true }
+        guard request.kind == .file, siblings.count < 4,
+              siblings.allSatisfy({ $0.request.kind == .file }) else { return false }
+        let incomingName = Self.downloadName(request.name)
+        return siblings.allSatisfy { sibling in
+            sibling.request.direction != request.direction || Self.downloadName(sibling.request.name) != incomingName
         }
-        guard let sibling else { return true }
-        guard request.direction == .download, request.kind == .file,
-              sibling.direction == .download, sibling.kind == .file else { return false }
-        // Compare basenames conservatively, even in different folders: folders may be
-        // aliases, and the destination volume may fold case or Unicode representations.
-        return Self.downloadName(request.name) != Self.downloadName(sibling.name)
     }
 
     private static func downloadName(_ name: String) -> String {
@@ -263,7 +276,7 @@ final class TransferQueue {
 
     private func pump() {
         guard !paused else { return }
-        while running.count < 3 {
+        while running.count < 8 {
             // An exclusive task or a conflicting destination remains ahead of later
             // requests on its session, but need not block another connection.
             var seen: Set<UInt64> = []
@@ -316,6 +329,7 @@ final class TransferQueue {
         jobs[index].savedDownloadURL = savedDownloadURL
         if state == .completed || jobs[index].sessionEnded || !isConnected(jobs[index].request.session) {
             jobs[index].request.downloadCheckpoint?.discard()
+            jobs[index].request.uploadCheckpoint?.discard()
         }
         if let started = jobs[index].started { jobs[index].elapsed = started.duration(to: .now) }
         pruneCheckpoints()
@@ -611,6 +625,31 @@ final class DownloadConflictPresenter {
 }
 
 enum SFTPUpload {
+    @MainActor final class Checkpoint {
+        let stageToken: String
+        var copiedBytes: UInt64 = 0
+        var overwriteConfirmed = false
+        var targetRemotePath: String?
+        private(set) var canResume = false
+
+        init() {
+            stageToken = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        }
+
+        func retainIfUseful() {
+            if copiedBytes > 0 {
+                canResume = true
+            } else {
+                discard()
+            }
+        }
+
+        func discard() {
+            canResume = false
+            copiedBytes = 0
+        }
+    }
+
     @MainActor
     static func read(_ source: URL, send: (Int32) async throws -> Void) async throws {
         guard source.isFileURL else { throw TransferIssue(WorkbenchLocalization.string("请选择本机普通文件。")) }

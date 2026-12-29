@@ -136,6 +136,39 @@ const desktopOverrides: OverrideMap = {
     "zh-Hans": "支持 MQTT 3.1 / 3.1.1 / 5.0 消息订阅、发布与会话筛选。",
     en: "Subscribe, publish, and filter messages across MQTT brokers.",
   },
+  "wb.plugin.duckdbTitle": {
+    "zh-Hans": "DuckDB 跨源联邦 SQL 插件",
+    en: "DuckDB Federated SQL Plugin",
+  },
+  "wb.plugin.duckdbDesc": {
+    "zh-Hans": "为 FileSQL 分析台提供 DuckDB 引擎：直接查询 Parquet / CSV / JSON / Excel，并与 S3 / API / 数据库结果跨源 JOIN。",
+    en: "Powers the FileSQL workbench with DuckDB: query Parquet / CSV / JSON / Excel directly and JOIN across S3, API, and database results.",
+  },
+  "wb.plugin.duckdbRemoveConfirm": {
+    "zh-Hans": "卸载 DuckDB 插件后，FileSQL 分析台将无法执行查询，已挂载的数据文件不会被删除，之后可随时重新安装。",
+    en: "After uninstalling the DuckDB plugin, the FileSQL workbench cannot run queries. Your data files are untouched, and you can reinstall anytime.",
+  },
+  "filesql.pluginMissingTitle": {
+    "zh-Hans": "需要安装 DuckDB 插件",
+    en: "DuckDB plugin required",
+  },
+  "filesql.pluginMissingDesc": {
+    "zh-Hans": "FileSQL 分析台的 Parquet / CSV / JSON / Excel 查询及 S3 / API / 数据库跨源 JOIN 由按需安装的 DuckDB 插件提供。安装或导入离线包后即可直接使用，无需重启。",
+    en: "Parquet / CSV / JSON / Excel queries and cross-source JOINs over S3, API, and databases are provided by the on-demand DuckDB plugin. Install it or import the offline package — no restart required.",
+  },
+  "filesql.pluginInvalidDesc": {
+    "zh-Hans": "已检测到 DuckDB 插件，但校验失败（版本不兼容或文件损坏）。请在插件中心重新安装或导入新的离线包。",
+    en: "A DuckDB plugin was found but failed verification (incompatible version or corrupted files). Reinstall it or import a new offline package from the Plugin Center.",
+  },
+  "filesql.openPluginCenterBtn": {
+    "zh-Hans": "打开插件中心安装或导入 DuckDB 插件",
+    en: "Open Plugin Center to install or import DuckDB",
+  },
+  "filesql.pluginRecheckBtn": { "zh-Hans": "重新检测", en: "Check Again" },
+  "filesql.pluginCrashedHint": {
+    "zh-Hans": "DuckDB 插件进程意外退出，已挂载的数据表可能已失效，请重新挂载数据文件后再试。",
+    en: "The DuckDB plugin process exited unexpectedly. Mounted tables may be lost — please re-mount your data files and retry.",
+  },
   "db.newQuery": { "zh-Hans": "新建查询", en: "New Query" },
   "db.newTable": { "zh-Hans": "新建表", en: "New Table" },
   "db.newTableModalBtn": { "zh-Hans": "新建数据表…", en: "New Table…" },

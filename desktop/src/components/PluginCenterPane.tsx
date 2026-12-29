@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { Database, Layers, Radio, Server } from "lucide-react";
+import { Database, FileSpreadsheet, Layers, Radio, Server } from "lucide-react";
 import { Backend } from "../api";
 import { useI18n } from "../i18n";
 import type { PluginStatusItem } from "../types";
@@ -17,7 +17,7 @@ interface PluginCenterPaneProps {
 /**
  * 1:1 port of `app/FastShell/Drivers/DriverCenter.swift`.
  */
-type ManagedPluginId = "sql" | "mongo" | "kafka";
+type ManagedPluginId = "sql" | "mongo" | "kafka" | "duckdb";
 
 export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
   plugins,
@@ -41,6 +41,16 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
   const sqlPlugin = plugins.find((p) => p.id === "sql");
   const mongoPlugin = plugins.find((p) => p.id === "mongo");
   const kafkaPlugin = plugins.find((p) => p.id === "kafka");
+  const duckdbPlugin = plugins.find((p) => p.id === "duckdb");
+
+  const titleFor = (id: ManagedPluginId) =>
+    id === "sql"
+      ? t("wb.plugin.sqlTitle")
+      : id === "mongo"
+      ? mongoTitle
+      : id === "duckdb"
+      ? t("wb.plugin.duckdbTitle")
+      : t("wb.plugin.kafkaTitle");
 
   const mongoTitle =
     lang === "en" ? "MongoDB Document Plugin" : "MongoDB 文档数据库插件";
@@ -372,6 +382,14 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
                 mongoPlugin
               )}
               {rule}
+              {renderManagedRow(
+                "duckdb",
+                t("wb.plugin.duckdbTitle"),
+                t("wb.plugin.duckdbDesc"),
+                <FileSpreadsheet size={15} />,
+                duckdbPlugin
+              )}
+              {rule}
               {renderBuiltInRow(
                 "SQLite",
                 t("wb.plugin.sqliteDesc"),
@@ -412,14 +430,7 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
         {installingId && (
           <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 6 }}>
             <div style={{ fontSize: 12, color: "var(--fs-accent)" }}>
-              {t(
-                "wb.plugin.installing",
-                installingId === "sql"
-                  ? t("wb.plugin.sqlTitle")
-                  : installingId === "mongo"
-                  ? mongoTitle
-                  : t("wb.plugin.kafkaTitle")
-              )}
+              {t("wb.plugin.installing", titleFor(installingId))}
             </div>
             <div className="fs-activity-line" />
           </div>
@@ -453,6 +464,8 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
               ? lang === "en"
                 ? "Uninstalling the MongoDB plugin keeps your saved MongoDB connections and credentials intact. You can reinstall it anytime."
                 : "卸载 MongoDB 插件后，已保存的 MongoDB 连接配置和凭据均会保留，之后可随时重新安装。"
+              : confirmRemove === "duckdb"
+              ? t("wb.plugin.duckdbRemoveConfirm")
               : t(
                   "卸载 Kafka 消息插件后，已保存的连接配置会保留，之后可随时重新安装。"
                 )

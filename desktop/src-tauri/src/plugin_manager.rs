@@ -12,7 +12,11 @@ pub const APP_VERSION: &str = "1.0.0";
 pub const SQL_REQUIRED_PROTOCOL: u32 = 4;
 pub const KAFKA_REQUIRED_PROTOCOL: u32 = 1;
 pub const MONGO_REQUIRED_PROTOCOL: u32 = 1;
-const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+pub const DUCKDB_REQUIRED_PROTOCOL: u32 = 1;
+/// On-demand plugin ids managed by the Plugin Center (status listing order).
+pub const MANAGED_PLUGIN_IDS: [&str; 4] = ["sql", "kafka", "mongo", "duckdb"];
+/// DuckDB statically linked binaries are large (~60-90 MB), so allow up to 128 MB archives.
+const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +84,7 @@ pub fn required_protocol_for(id: &str) -> Result<u32, String> {
         "sql" => Ok(SQL_REQUIRED_PROTOCOL),
         "kafka" => Ok(KAFKA_REQUIRED_PROTOCOL),
         "mongo" => Ok(MONGO_REQUIRED_PROTOCOL),
+        "duckdb" => Ok(DUCKDB_REQUIRED_PROTOCOL),
         _ => Err(format!("Unsupported plugin id: {id}")),
     }
 }
@@ -272,19 +277,33 @@ pub fn verify_bundle_dir(bundle_dir: &Path, expected_id: Option<&str>) -> Result
     Ok((manifest, bin_path))
 }
 
+/// Locates and verifies `<id>.fsplugin` (manifest + size + SHA-256 + `--plugin-info` handshake).
+///
+/// Errors:
+/// - `Plugin '<id>' is not installed` when no candidate bundle directory exists.
+/// - `Plugin '<id>' is invalid: <reason>` when a bundle exists but none passes verification.
 pub fn resolve_plugin_binary(id: &str) -> Result<(PluginManifest, PathBuf, bool), String> {
+    let mut first_invalid: Option<String> = None;
     for (dir, is_bundled) in candidate_bundle_dirs(id) {
         if dir.is_dir() {
-            if let Ok((manifest, bin)) = verify_bundle_dir(&dir, Some(id)) {
-                return Ok((manifest, bin, is_bundled));
+            match verify_bundle_dir(&dir, Some(id)) {
+                Ok((manifest, bin)) => return Ok((manifest, bin, is_bundled)),
+                Err(e) => {
+                    if first_invalid.is_none() {
+                        first_invalid = Some(e);
+                    }
+                }
             }
         }
     }
-    Err(format!("Plugin '{id}' is not installed"))
+    match first_invalid {
+        Some(reason) => Err(format!("Plugin '{id}' is invalid: {reason}")),
+        None => Err(format!("Plugin '{id}' is not installed")),
+    }
 }
 
 pub fn list_plugin_statuses() -> Vec<PluginStatusItem> {
-    ["sql", "kafka", "mongo"]
+    MANAGED_PLUGIN_IDS
         .into_iter()
         .map(|id| {
             let req = required_protocol_for(id).unwrap_or(1);
@@ -382,6 +401,13 @@ fn default_engines_for(id: &str) -> Vec<String> {
             "kingbase".into(),
         ],
         "mongo" => vec!["mongodb".into()],
+        "duckdb" => vec![
+            "duckdb".into(),
+            "parquet".into(),
+            "csv".into(),
+            "json".into(),
+            "excel".into(),
+        ],
         _ => vec!["kafka".into()],
     }
 }

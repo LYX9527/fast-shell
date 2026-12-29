@@ -4,13 +4,16 @@ import {
   save as saveFileDialog,
 } from "@tauri-apps/plugin-dialog";
 import {
+  AlertTriangle,
   Cloud,
   Download,
   FileSpreadsheet,
   FolderPlus,
   GitMerge,
   Loader2,
+  PackagePlus,
   Play,
+  RefreshCw,
   Server,
   Trash2,
 } from "lucide-react";
@@ -20,6 +23,7 @@ import type {
   ConnectionProfile,
   FileSqlQueryResult,
   FileSqlTableMeta,
+  PluginStatusItem,
   WorkspaceTab,
 } from "../../types";
 import { SyntaxCodeEditor } from "../chrome/SyntaxCodeEditor";
@@ -32,11 +36,42 @@ import {
   queryFederatedDuckSession,
 } from "./federatedSqlBus";
 
+/**
+ * Error-prefix contract of the FileSQL tauri commands (`filesql_query`,
+ * `filesql_federated_op`) once DuckDB is an on-demand `duckdb.fsplugin`.
+ */
+export const DUCKDB_PLUGIN_NOT_INSTALLED = "DUCKDB_PLUGIN_NOT_INSTALLED:";
+export const DUCKDB_PLUGIN_INVALID = "DUCKDB_PLUGIN_INVALID:";
+export const DUCKDB_PLUGIN_CRASHED = "DUCKDB_PLUGIN_CRASHED:";
+
+type DuckPluginState = "unknown" | "ready" | "missing" | "invalid";
+
+export function classifyDuckPluginError(
+  e: unknown
+): "missing" | "invalid" | "crashed" | null {
+  const s = String(e ?? "");
+  if (s.includes(DUCKDB_PLUGIN_NOT_INSTALLED)) return "missing";
+  if (s.includes(DUCKDB_PLUGIN_INVALID)) return "invalid";
+  if (s.includes(DUCKDB_PLUGIN_CRASHED)) return "crashed";
+  return null;
+}
+
+function stripDuckPrefix(s: string): string {
+  return s
+    .replace(DUCKDB_PLUGIN_NOT_INSTALLED, "")
+    .replace(DUCKDB_PLUGIN_INVALID, "")
+    .replace(DUCKDB_PLUGIN_CRASHED, "")
+    .trim();
+}
+
 export const FileSqlWorkbenchPane: React.FC<{
   sessionId?: string;
   initialFiles?: string[];
   activeSshTabs?: WorkspaceTab[];
   s3Profiles?: ConnectionProfile[];
+  /** App-level plugin status list; when DuckDB flips to installed the pane retries automatically. */
+  plugins?: PluginStatusItem[];
+  onOpenPluginCenter?: () => void;
   onChangeFiles?: (paths: string[]) => void;
   onToast: (msg: string) => void;
 }> = ({
@@ -44,10 +79,21 @@ export const FileSqlWorkbenchPane: React.FC<{
   initialFiles = [],
   activeSshTabs = [],
   s3Profiles = [],
+  plugins,
+  onOpenPluginCenter,
   onChangeFiles,
   onToast,
 }) => {
   const { t } = useI18n();
+  const [pluginState, setPluginStateRaw] = useState<DuckPluginState>("unknown");
+  const [pluginDetail, setPluginDetail] = useState<string | null>(null);
+  const [pluginChecking, setPluginChecking] = useState(false);
+  const pluginStateRef = useRef<DuckPluginState>("unknown");
+  const setPluginState = useCallback((next: DuckPluginState) => {
+    pluginStateRef.current = next;
+    setPluginStateRaw(next);
+  }, []);
+  const pluginBlocked = pluginState === "missing" || pluginState === "invalid";
   const [tables, setTables] = useState<FileSqlTableMeta[]>([]);
   const [sql, setSql] = useState<string>("SELECT * FROM file_1 LIMIT 100;");
   const [busy, setBusy] = useState(false);
@@ -58,6 +104,31 @@ export const FileSqlWorkbenchPane: React.FC<{
   const [s3ModalOpen, setS3ModalOpen] = useState(false);
   const mountedInitialRef = useRef<Set<string>>(new Set());
 
+  /** Routes command errors: plugin missing/invalid -> guide card, crashed -> hint, else inline error. */
+  const handleError = useCallback(
+    (e: unknown) => {
+      const raw = String(e ?? "");
+      const kind = classifyDuckPluginError(raw);
+      if (kind === "missing" || kind === "invalid") {
+        setPluginState(kind);
+        setPluginDetail(stripDuckPrefix(raw) || null);
+        setErr(null);
+        return;
+      }
+      if (kind === "crashed") {
+        const detail = stripDuckPrefix(raw);
+        setErr(
+          detail
+            ? `${t("filesql.pluginCrashedHint")}\n${detail}`
+            : t("filesql.pluginCrashedHint")
+        );
+        return;
+      }
+      setErr(raw);
+    },
+    [setPluginState, t]
+  );
+
   const refreshTables = useCallback(async () => {
     try {
       const list = await callFederatedSqlOp<FileSqlTableMeta[]>({
@@ -65,12 +136,13 @@ export const FileSqlWorkbenchPane: React.FC<{
         sessionId,
       });
       setTables(list);
+      if (pluginStateRef.current === "unknown") setPluginState("ready");
       return list;
     } catch (e) {
-      setErr(String(e));
+      handleError(e);
       return [];
     }
-  }, [sessionId]);
+  }, [sessionId, handleError, setPluginState]);
 
   const runQuery = useCallback(
     async (overrideSql?: string) => {
@@ -86,13 +158,14 @@ export const FileSqlWorkbenchPane: React.FC<{
         });
         setResult(res);
         if (res.tables) setTables(res.tables);
+        if (pluginStateRef.current !== "ready") setPluginState("ready");
       } catch (e) {
-        setErr(String(e));
+        handleError(e);
       } finally {
         setBusy(false);
       }
     },
-    [sessionId, sql]
+    [sessionId, sql, handleError, setPluginState]
   );
 
   const mountLocalFiles = useCallback(
@@ -128,28 +201,95 @@ export const FileSqlWorkbenchPane: React.FC<{
           if (res.tables) setTables(res.tables);
         }
       } catch (e) {
-        setErr(String(e));
+        handleError(e);
       } finally {
         setBusy(false);
       }
     },
-    [sessionId, refreshTables, onChangeFiles]
+    [sessionId, refreshTables, onChangeFiles, handleError]
   );
 
-  // Sync existing session tables on mount and release session when tab is closed
+  // Proactively check DuckDB plugin status, then sync existing session tables on mount;
+  // release session when tab is closed.
   useEffect(() => {
-    void refreshTables().then((existing) => {
-      if (existing.length > 0 && !result) {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await Backend.listPlugins();
+        const duck = list.find((p) => p.id === "duckdb");
+        if (cancelled) return;
+        if (duck && !duck.installed) {
+          setPluginState("missing");
+          return;
+        }
+      } catch {
+        // Status check is best-effort; fall through to the real command which reports the contract error.
+      }
+      if (cancelled) return;
+      const existing = await refreshTables();
+      if (!cancelled && existing.length > 0 && !result) {
         const first = existing[existing.length - 1];
         const autoSql = `SELECT * FROM "${first.alias}" LIMIT 200;`;
         setSql(autoSql);
         void runQuery(autoSql);
       }
-    });
+    })();
     return () => {
+      cancelled = true;
       void callFederatedSqlOp({ op: "closeSession", sessionId }).catch(() => {});
     };
   }, [sessionId]);
+
+  /** After the plugin becomes available: re-sync tables and re-mount the tab's files (no restart needed). */
+  const recoverAfterInstall = useCallback(async () => {
+    setPluginState("ready");
+    setPluginDetail(null);
+    setErr(null);
+    const list = await refreshTables();
+    if (pluginStateRef.current !== "ready") return;
+    const mountedPaths = new Set(list.map((tb) => tb.filePath));
+    const pending = initialFiles.filter((fp) => fp && !mountedPaths.has(fp));
+    for (const fp of pending) mountedInitialRef.current.add(fp);
+    if (pending.length > 0) {
+      await mountLocalFiles(pending, "local");
+    } else if (list.length > 0) {
+      const last = list[list.length - 1];
+      const autoSql = `SELECT * FROM "${last.alias}" LIMIT 200;`;
+      setSql(autoSql);
+      await runQuery(autoSql);
+    }
+  }, [initialFiles, mountLocalFiles, refreshTables, runQuery, setPluginState]);
+
+  const recheckPlugin = useCallback(async () => {
+    setPluginChecking(true);
+    try {
+      const list = await Backend.listPlugins();
+      const duck = list.find((p) => p.id === "duckdb");
+      if (duck && !duck.installed) {
+        setPluginState("missing");
+      } else {
+        await recoverAfterInstall();
+      }
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setPluginChecking(false);
+    }
+  }, [recoverAfterInstall, handleError, setPluginState]);
+
+  // React to app-level plugin status changes (install / import / uninstall from the Plugin Center).
+  const duckInstalledProp = plugins?.find((p) => p.id === "duckdb")?.installed;
+  useEffect(() => {
+    if (duckInstalledProp === undefined) return;
+    const cur = pluginStateRef.current;
+    if (duckInstalledProp && (cur === "missing" || cur === "invalid")) {
+      void recoverAfterInstall();
+    } else if (!duckInstalledProp && cur === "ready") {
+      setPluginState("missing");
+      setTables([]);
+      setResult(null);
+    }
+  }, [duckInstalledProp]);
 
   // Mount any initial files passed when opening tab from SFTP or file association
   useEffect(() => {
@@ -200,7 +340,7 @@ export const FileSqlWorkbenchPane: React.FC<{
       setSql(previewSql);
       await runQuery(previewSql);
     } catch (e) {
-      setErr(String(e));
+      handleError(e);
     } finally {
       setBusy(false);
     }
@@ -516,7 +656,7 @@ export const FileSqlWorkbenchPane: React.FC<{
                         .map((x) => x.filePath);
                       onChangeFiles?.(localPaths);
                     } catch (e) {
-                      setErr(String(e));
+                      handleError(e);
                     }
                   }}
                 >
@@ -560,7 +700,7 @@ export const FileSqlWorkbenchPane: React.FC<{
           flexDirection: "column",
         }}
       >
-        {result && (
+        {result && !pluginBlocked && (
           <div
             style={{
               padding: "4px 10px",
@@ -599,7 +739,90 @@ export const FileSqlWorkbenchPane: React.FC<{
         )}
 
         <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
-          {result ? (
+          {pluginBlocked ? (
+            <div
+              style={{
+                height: "100%",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: 24,
+              }}
+            >
+              <div
+                style={{
+                  maxWidth: 520,
+                  width: "100%",
+                  borderRadius: 8,
+                  border: "1px solid var(--fs-edge)",
+                  background: "var(--fs-listing)",
+                  padding: "18px 20px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  {pluginState === "invalid" ? (
+                    <AlertTriangle size={16} color="var(--fs-warning)" />
+                  ) : (
+                    <PackagePlus size={16} color="var(--fs-accent)" />
+                  )}
+                  <strong style={{ fontSize: 13.5 }}>
+                    {t("filesql.pluginMissingTitle")}
+                  </strong>
+                </div>
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: "var(--fs-muted)",
+                    lineHeight: 1.55,
+                  }}
+                >
+                  {pluginState === "invalid"
+                    ? t("filesql.pluginInvalidDesc")
+                    : t("filesql.pluginMissingDesc")}
+                </div>
+                {pluginState === "invalid" && pluginDetail && (
+                  <div
+                    className="fs-mono"
+                    style={{
+                      fontSize: 10.5,
+                      color: "var(--fs-error)",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    {pluginDetail}
+                  </div>
+                )}
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {onOpenPluginCenter && (
+                    <button
+                      type="button"
+                      className="fs-btn fs-btn-primary compact"
+                      onClick={onOpenPluginCenter}
+                    >
+                      <PackagePlus size={12} />
+                      <span>{t("filesql.openPluginCenterBtn")}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    disabled={pluginChecking}
+                    onClick={() => void recheckPlugin()}
+                  >
+                    {pluginChecking ? (
+                      <Loader2 size={12} className="fs-spin" />
+                    ) : (
+                      <RefreshCw size={12} />
+                    )}
+                    <span>{t("filesql.pluginRecheckBtn")}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : result ? (
             <table className="fs-grid-table">
               <thead>
                 <tr>
@@ -668,7 +891,7 @@ export const FileSqlWorkbenchPane: React.FC<{
         open={sftpModalOpen}
         activeSshTabs={activeSshTabs}
         onPulledFile={(localTmp) => void mountLocalFiles([localTmp], "sftp")}
-        onError={setErr}
+        onError={handleError}
         onClose={() => setSftpModalOpen(false)}
       />
 
@@ -683,7 +906,7 @@ export const FileSqlWorkbenchPane: React.FC<{
             void runQuery(nextSql);
           });
         }}
-        onError={setErr}
+        onError={handleError}
         onClose={() => setS3ModalOpen(false)}
       />
     </div>

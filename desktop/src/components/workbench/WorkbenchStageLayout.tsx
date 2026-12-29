@@ -519,6 +519,8 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
           key={tab.id}
           initialFiles={tab.initialFilePaths || []}
           activeSshTabs={tabs.filter((x) => x.kind === "ssh" && x.connected)}
+          plugins={plugins}
+          onOpenPluginCenter={() => onOpenPluginManagerTab("database")}
           onChangeFiles={(paths) =>
             onSetTabs((prev) =>
               prev.map((x) =>

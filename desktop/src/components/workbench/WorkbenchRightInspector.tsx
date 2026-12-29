@@ -42,6 +42,7 @@ export interface WorkbenchRightInspectorProps {
   onReconnectTab: (tab: WorkspaceTab) => void;
   onCloseTab: (tabId: string) => void;
   onRecordTransfer: (job: TransferJobItem) => void;
+  onInspectorTopTabChange?: (tab: "details" | "forwards" | "docker") => void;
   onCopySavedPassword?: (profileId: string) => Promise<boolean>;
   inspectedDbObject: DbObjectEntry | null;
   inspectorColumns: DbColumnInfo[];
@@ -74,6 +75,7 @@ export const WorkbenchRightInspector: React.FC<WorkbenchRightInspectorProps> = (
   onReconnectTab,
   onCloseTab,
   onRecordTransfer,
+  onInspectorTopTabChange,
   onCopySavedPassword,
   inspectedDbObject,
   inspectorColumns,
@@ -302,6 +304,7 @@ export const WorkbenchRightInspector: React.FC<WorkbenchRightInspectorProps> = (
             onReconnectTab={onReconnectTab}
             onCloseTab={onCloseTab}
             onRecordTransfer={onRecordTransfer}
+            onTopTabChange={onInspectorTopTabChange}
             onToast={onToast}
           />
         ) : focusedTab.kind === "database" ? (

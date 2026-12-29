@@ -59,6 +59,7 @@ export interface TerminalInspectorPaneProps {
   onReconnectTab: (tab: WorkspaceTab) => void;
   onCloseTab: (tabId: string) => void;
   onRecordTransfer: (job: TransferJobItem) => void;
+  onTopTabChange?: (tab: InspectorTopTab) => void;
   onToast: (msg: string) => void;
 }
 
@@ -77,10 +78,15 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
   onReconnectTab,
   onCloseTab,
   onRecordTransfer,
+  onTopTabChange,
   onToast,
 }) => {
   const { t } = useI18n();
   const [topTab, setTopTab] = useState<InspectorTopTab>("details");
+
+  useEffect(() => {
+    onTopTabChange?.(topTab);
+  }, [topTab, onTopTabChange]);
 
   const isConnectedSsh = Boolean(
     activeTab &&

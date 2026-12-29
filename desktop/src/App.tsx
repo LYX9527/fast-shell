@@ -158,6 +158,9 @@ export const App: React.FC = () => {
     sshSessionId: number;
     hostName: string;
   } | null>(null);
+  const [inspectorTopTab, setInspectorTopTab] = useState<
+    "details" | "forwards" | "docker"
+  >("details");
   const [confirmAlert, setConfirmAlert] =
     useState<WorkbenchConfirmAlertState | null>(null);
   const [ctxMenu, setCtxMenu] = useState<WorkbenchContextMenuState | null>(
@@ -354,9 +357,15 @@ export const App: React.FC = () => {
     }
   }, [canUseTerminalTools, showTerminalTools]);
 
+  const shouldPollSshTelemetry =
+    (effectiveShowInspector &&
+      showInspectorTools &&
+      inspectorTopTab === "details") ||
+    Boolean(hostOpsSession);
+
   const { sshMetrics, sshFacts } = useSshInspectorTelemetry(
     focusedTab,
-    effectiveShowInspector
+    shouldPollSshTelemetry
   );
 
   const {
@@ -791,6 +800,7 @@ export const App: React.FC = () => {
                     : [job, ...prev];
                 })
               }
+              onInspectorTopTabChange={setInspectorTopTab}
               onCopySavedPassword={copySavedProfilePassword}
               inspectedDbObject={inspectedDbObject}
               inspectorColumns={inspectorColumns}

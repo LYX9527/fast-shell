@@ -632,7 +632,6 @@ export function useSshInspectorTelemetry(
 
   useEffect(() => {
     if (
-      !effectiveShowInspector ||
       !focusedTab ||
       focusedTab.kind !== "ssh" ||
       !focusedTab.connected ||
@@ -640,6 +639,9 @@ export function useSshInspectorTelemetry(
     ) {
       setSshMetrics(null);
       setSshFacts({});
+      return;
+    }
+    if (!effectiveShowInspector) {
       return;
     }
     const sid = focusedTab.terminalSessionId;

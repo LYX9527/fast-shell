@@ -46,10 +46,100 @@ struct MongoConnWire {
     tls_server_name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     socks5_proxy: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direct_connection: Option<bool>,
 }
 
 fn is_zero_u16(v: &u16) -> bool {
     *v == 0
+}
+
+fn percent_encode_query_val(raw: &str) -> String {
+    url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
+}
+
+fn format_mongo_hosts_for_uri(raw_host: &str, default_port: u16) -> String {
+    let port = if default_port == 0 { 27017 } else { default_port };
+    raw_host
+        .split(',')
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(|h| {
+            if h.starts_with('[') {
+                if h.contains("]:") {
+                    h.to_string()
+                } else {
+                    format!("{h}:{port}")
+                }
+            } else if h.matches(':').count() == 1 {
+                h.to_string()
+            } else if h.contains(':') {
+                format!("[{h}]:{port}")
+            } else {
+                format!("{h}:{port}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn apply_replica_set_to_uri_or_host(
+    uri: &str,
+    host: &str,
+    port: u16,
+    database: &str,
+    replica_set: &str,
+) -> (String, String) {
+    let rs = replica_set.trim();
+    if rs.is_empty() {
+        return (uri.to_string(), host.to_string());
+    }
+    let encoded_rs = percent_encode_query_val(rs);
+    if !uri.trim().is_empty() {
+        let u = uri.trim();
+        let has_rs_param = u
+            .split_once('?')
+            .map(|(_, q)| {
+                q.split('&').any(|kv| {
+                    kv.split_once('=')
+                        .map(|(k, _)| k.trim().eq_ignore_ascii_case("replicaSet"))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if has_rs_param {
+            return (u.to_string(), String::new());
+        }
+        if u.contains('?') {
+            let sep = if u.ends_with('?') || u.ends_with('&') {
+                ""
+            } else {
+                "&"
+            };
+            return (format!("{u}{sep}replicaSet={encoded_rs}"), String::new());
+        }
+        let after_scheme = u.split_once("://").map(|(_, r)| r).unwrap_or(u);
+        if after_scheme.contains('/') {
+            return (format!("{u}?replicaSet={encoded_rs}"), String::new());
+        }
+        return (format!("{u}/?replicaSet={encoded_rs}"), String::new());
+    }
+
+    if !host.trim().is_empty() {
+        let hosts_part = format_mongo_hosts_for_uri(host.trim(), port);
+        let db_part = database.trim();
+        let built = if db_part.is_empty() {
+            format!("mongodb://{hosts_part}/?replicaSet={encoded_rs}")
+        } else {
+            format!(
+                "mongodb://{hosts_part}/{}?replicaSet={encoded_rs}",
+                percent_encode_query_val(db_part)
+            )
+        };
+        return (built, String::new());
+    }
+
+    (uri.to_string(), host.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -261,10 +351,12 @@ impl MongoDaemonManager {
         let mut socks5_proxy = String::new();
         let mut tun_sni = String::new();
 
+        let mut is_k8s_tunnel = false;
         if let Some((kh, kp)) = k8s
             .resolve_k8s_tunnel_for_profile(store, term_mgr, profile, 27017)
             .await?
         {
+            is_k8s_tunnel = true;
             tun_sni = raw_host.to_string();
             uri.clear();
             host = kh;
@@ -297,6 +389,32 @@ impl MongoDaemonManager {
             }
         }
 
+        let replica_set = profile
+            .options
+            .get("mongoReplicaSet")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                profile
+                    .options
+                    .get("replicaSet")
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let mut direct_connection = None;
+        if !is_k8s_tunnel && !replica_set.is_empty() {
+            let (next_uri, next_host) = apply_replica_set_to_uri_or_host(
+                &uri,
+                &host,
+                port,
+                profile.database.trim(),
+                &replica_set,
+            );
+            uri = next_uri;
+            host = next_host;
+            direct_connection = Some(false);
+        }
+
         let tls_enabled = matches!(profile.tls_mode.as_str(), "verify" | "encryptOnly" | "tls")
             || profile.options.get("tlsEnabled").is_some_and(|v| v == "true")
             || uri.starts_with("mongodb+srv://")
@@ -314,6 +432,31 @@ impl MongoDaemonManager {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(tun_sni);
 
+        let auth_source = profile
+            .options
+            .get("mongoAuthSource")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                profile
+                    .options
+                    .get("authSource")
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let auth_mechanism = profile
+            .options
+            .get("mongoAuthMechanism")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                profile
+                    .options
+                    .get("authMechanism")
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+
         Ok(MongoConnWire {
             uri,
             host,
@@ -321,13 +464,14 @@ impl MongoDaemonManager {
             username: profile.user.trim().to_string(),
             password,
             database: profile.database.trim().to_string(),
-            auth_source: profile.options.get("authSource").cloned().unwrap_or_default(),
-            auth_mechanism: profile.options.get("authMechanism").cloned().unwrap_or_default(),
+            auth_source,
+            auth_mechanism,
             tls_enabled,
             ca_pem: profile.ca_pem.clone(),
             insecure_skip_verify,
             tls_server_name,
             socks5_proxy,
+            direct_connection,
         })
     }
 
@@ -344,6 +488,7 @@ impl MongoDaemonManager {
         let is_read = matches!(
             op.trim(),
             "ping"
+                | "serverStatus"
                 | "serverOverview"
                 | "listDatabases"
                 | "listCollections"
@@ -363,5 +508,56 @@ impl MongoDaemonManager {
             }
             Err(e) => Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_apply_replica_set_to_uri_or_host() {
+        // 1. Existing URI without query params -> appends ?replicaSet=rs0
+        let (u1, h1) = apply_replica_set_to_uri_or_host(
+            "mongodb://n1:27017,n2:27017/appdb",
+            "",
+            27017,
+            "appdb",
+            "rs0",
+        );
+        assert_eq!(u1, "mongodb://n1:27017,n2:27017/appdb?replicaSet=rs0");
+        assert!(h1.is_empty());
+
+        // 2. Existing URI with query params -> appends &replicaSet=rs-prod
+        let (u2, _) = apply_replica_set_to_uri_or_host(
+            "mongodb://n1:27017/admin?authSource=admin",
+            "",
+            27017,
+            "admin",
+            "rs-prod",
+        );
+        assert_eq!(
+            u2,
+            "mongodb://n1:27017/admin?authSource=admin&replicaSet=rs-prod"
+        );
+
+        // 3. Existing URI already has replicaSet= -> does not duplicate
+        let (u3, _) = apply_replica_set_to_uri_or_host(
+            "mongodb://n1:27017/admin?replicaSet=existingRs",
+            "",
+            27017,
+            "admin",
+            "rs0",
+        );
+        assert_eq!(u3, "mongodb://n1:27017/admin?replicaSet=existingRs");
+
+        // 4. Host + port + replicaSet without explicit URI -> builds URI
+        let (u4, h4) =
+            apply_replica_set_to_uri_or_host("", "10.0.0.1, 10.0.0.2:27018", 27017, "orders", "rs0");
+        assert_eq!(
+            u4,
+            "mongodb://10.0.0.1:27017,10.0.0.2:27018/orders?replicaSet=rs0"
+        );
+        assert!(h4.is_empty());
     }
 }

@@ -5,7 +5,7 @@ use super::es_weaviate_pg::{
     pgvector_query_points_on_lane, pgvector_with_lane,
 };
 use super::models::{
-    apply_vectordb_auth, build_vdb_http_context, check_milvus_business_code,
+    apply_vectordb_auth, build_vdb_http_context, check_milvus_business_code, extract_f32_vector,
     milvus_attach_db_name, resolve_vdb_secret, truncate_str, VectorPointItem,
 };
 use crate::sql_wire::SqlPluginBrokerPool;
@@ -217,17 +217,26 @@ async fn discover_milvus_pk_and_vec_fields(
     (fallback_pk, false, fallback_vec)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn vectordb_query_points(
     profile: &ConnectionProfile,
     collection: String,
     vector: Vec<f32>,
     filter_json: String,
     top_k: u32,
+    include_vectors: Option<bool>,
+    vector_name: Option<String>,
     broker_pool: &Arc<SqlPluginBrokerPool>,
     term_mgr: &Arc<TerminalManager>,
 ) -> Result<Vec<VectorPointItem>, String> {
     let engine = profile.engine.trim().to_ascii_lowercase();
     let limit = top_k.clamp(1, 200);
+    let want_vectors = include_vectors.unwrap_or(true);
+    let clean_vec_name = vector_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     if engine == "pgvector" {
         return pgvector_with_lane(
@@ -236,8 +245,17 @@ pub async fn vectordb_query_points(
             broker_pool,
             term_mgr,
             |proc, lane| async move {
-                pgvector_query_points_on_lane(&proc, lane, &collection, &vector, &filter_json, limit)
-                    .await
+                pgvector_query_points_on_lane(
+                    &proc,
+                    lane,
+                    &collection,
+                    &vector,
+                    &filter_json,
+                    limit,
+                    want_vectors,
+                    clean_vec_name.as_deref(),
+                )
+                .await
             },
         )
         .await;
@@ -262,7 +280,7 @@ pub async fn vectordb_query_points(
                 let mut body = serde_json::json!({
                     "limit": limit,
                     "with_payload": true,
-                    "with_vector": true
+                    "with_vector": want_vectors
                 });
                 if let Some(f) = filter_val {
                     body["filter"] = f;
@@ -271,11 +289,19 @@ pub async fn vectordb_query_points(
                     .post(format!("{base}/collections/{collection}/points/scroll"))
                     .json(&body)
             } else {
+                let vec_payload = if let Some(ref vn) = clean_vec_name {
+                    serde_json::json!({
+                        "name": vn,
+                        "vector": vector,
+                    })
+                } else {
+                    serde_json::json!(vector)
+                };
                 let mut body = serde_json::json!({
-                    "vector": vector,
+                    "vector": vec_payload,
                     "limit": limit,
                     "with_payload": true,
-                    "with_vector": true
+                    "with_vector": want_vectors
                 });
                 if let Some(f) = filter_val {
                     body["filter"] = f;
@@ -301,20 +327,33 @@ pub async fn vectordb_query_points(
                 .unwrap_or_default();
             Ok(points_arr
                 .into_iter()
-                .map(|pt| VectorPointItem {
-                    id: pt
-                        .get("id")
-                        .map(|v| v.to_string().trim_matches('"').to_string())
+                .map(|pt| {
+                    let raw_vec = pt.get("vector").filter(|v| !v.is_null());
+                    let parsed_vec = if want_vectors {
+                        raw_vec.and_then(|v| extract_f32_vector(v, clean_vec_name.as_deref()))
+                    } else {
+                        None
+                    };
+                    let vec_prev = if let Some(ref fv) = parsed_vec {
+                        truncate_str(&serde_json::to_string(fv).unwrap_or_default(), 96)
+                    } else {
+                        raw_vec
+                            .map(|v| truncate_str(&v.to_string(), 96))
+                            .unwrap_or_default()
+                    };
+                    VectorPointItem {
+                        id: pt
+                            .get("id")
+                            .map(|v| v.to_string().trim_matches('"').to_string())
+                            .unwrap_or_default(),
+                        score: pt.get("score").and_then(|s| s.as_f64()),
+                        payload_json: serde_json::to_string_pretty(
+                            pt.get("payload").unwrap_or(&serde_json::Value::Null),
+                        )
                         .unwrap_or_default(),
-                    score: pt.get("score").and_then(|s| s.as_f64()),
-                    payload_json: serde_json::to_string_pretty(
-                        pt.get("payload").unwrap_or(&serde_json::Value::Null),
-                    )
-                    .unwrap_or_default(),
-                    vector_preview: pt
-                        .get("vector")
-                        .map(|v| truncate_str(&v.to_string(), 96))
-                        .unwrap_or_default(),
+                        vector_preview: vec_prev,
+                        vector: parsed_vec,
+                    }
                 })
                 .collect())
         }
@@ -327,8 +366,13 @@ pub async fn vectordb_query_points(
                         .map_err(|e| format!("Invalid Elasticsearch query/filter JSON: {e}"))?,
                 )
             };
-            let vec_field =
-                discover_es_dense_vector_field(client, base, &collection, profile, &secret).await;
+            let vec_field = match clean_vec_name {
+                Some(ref vn) => vn.clone(),
+                None => {
+                    discover_es_dense_vector_field(client, base, &collection, profile, &secret)
+                        .await
+                }
+            };
             let body = if !vector.is_empty() {
                 let mut knn = serde_json::json!({
                     "field": vec_field,
@@ -377,8 +421,13 @@ pub async fn vectordb_query_points(
                 .into_iter()
                 .map(|h| {
                     let src = h.get("_source").unwrap_or(&serde_json::Value::Null);
-                    let vec_prev = src
-                        .get(&vec_field)
+                    let raw_vec = src.get(&vec_field);
+                    let parsed_vec = if want_vectors {
+                        raw_vec.and_then(|v| extract_f32_vector(v, None))
+                    } else {
+                        None
+                    };
+                    let vec_prev = raw_vec
                         .map(|v| truncate_str(&v.to_string(), 96))
                         .unwrap_or_default();
                     VectorPointItem {
@@ -390,6 +439,7 @@ pub async fn vectordb_query_points(
                         score: h.get("_score").and_then(|s| s.as_f64()),
                         payload_json: serde_json::to_string_pretty(src).unwrap_or_default(),
                         vector_preview: vec_prev,
+                        vector: parsed_vec,
                     }
                 })
                 .collect())
@@ -465,10 +515,16 @@ pub async fn vectordb_query_points(
                     .into_iter()
                     .map(|mut row| {
                         let add = row.get("_additional").cloned();
-                        let vec_prev = add
+                        let raw_vec = add
                             .as_ref()
                             .and_then(|a| a.get("vector"))
-                            .filter(|v| !v.is_null())
+                            .filter(|v| !v.is_null());
+                        let parsed_vec = if want_vectors {
+                            raw_vec.and_then(|v| extract_f32_vector(v, clean_vec_name.as_deref()))
+                        } else {
+                            None
+                        };
+                        let vec_prev = raw_vec
                             .map(|v| truncate_str(&v.to_string(), 96))
                             .unwrap_or_default();
                         if let Some(obj) = row.as_object_mut() {
@@ -487,6 +543,7 @@ pub async fn vectordb_query_points(
                                 .and_then(|v| v.as_f64()),
                             payload_json: serde_json::to_string_pretty(&row).unwrap_or_default(),
                             vector_preview: vec_prev,
+                            vector: parsed_vec,
                         }
                     })
                     .collect());
@@ -514,28 +571,40 @@ pub async fn vectordb_query_points(
                 .unwrap_or_default();
             Ok(objs
                 .into_iter()
-                .map(|o| VectorPointItem {
-                    id: o
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    score: None,
-                    payload_json: serde_json::to_string_pretty(
-                        o.get("properties").unwrap_or(&serde_json::Value::Null),
-                    )
-                    .unwrap_or_default(),
-                    vector_preview: o
+                .map(|o| {
+                    let raw_vec = o
                         .get("vector")
-                        .map(|v| truncate_str(&v.to_string(), 96))
+                        .or_else(|| o.get("vectors"))
+                        .filter(|v| !v.is_null());
+                    let parsed_vec = if want_vectors {
+                        raw_vec.and_then(|v| extract_f32_vector(v, clean_vec_name.as_deref()))
+                    } else {
+                        None
+                    };
+                    VectorPointItem {
+                        id: o
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        score: None,
+                        payload_json: serde_json::to_string_pretty(
+                            o.get("properties").unwrap_or(&serde_json::Value::Null),
+                        )
                         .unwrap_or_default(),
+                        vector_preview: raw_vec
+                            .map(|v| truncate_str(&v.to_string(), 96))
+                            .unwrap_or_default(),
+                        vector: parsed_vec,
+                    }
                 })
                 .collect())
         }
         "milvus" => {
-            let (pk_field, _pk_is_str, vec_field_opt) =
+            let (pk_field, _pk_is_str, discovered_vec_opt) =
                 discover_milvus_pk_and_vec_fields(client, base, &collection, profile, &secret)
                     .await;
+            let vec_field_opt = clean_vec_name.clone().or(discovered_vec_opt);
             let raw_filter = filter_json.trim();
             let resolved_filter: Option<String> = if raw_filter.is_empty() {
                 None
@@ -608,11 +677,17 @@ pub async fn vectordb_query_points(
                         .or_else(|| item.get("id"))
                         .map(|v| v.to_string().trim_matches('"').to_string())
                         .unwrap_or_else(|| i.to_string());
-                    let vec_prev = vec_field_opt
+                    let raw_vec = vec_field_opt
                         .as_ref()
                         .and_then(|vf| item.get(vf))
                         .or_else(|| item.get("vector"))
-                        .or_else(|| item.get("embedding"))
+                        .or_else(|| item.get("embedding"));
+                    let parsed_vec = if want_vectors {
+                        raw_vec.and_then(|v| extract_f32_vector(v, None))
+                    } else {
+                        None
+                    };
+                    let vec_prev = raw_vec
                         .map(|v| truncate_str(&v.to_string(), 96))
                         .unwrap_or_default();
                     VectorPointItem {
@@ -620,6 +695,7 @@ pub async fn vectordb_query_points(
                         score: item.get("distance").and_then(|d| d.as_f64()),
                         payload_json: serde_json::to_string_pretty(&item).unwrap_or_default(),
                         vector_preview: vec_prev,
+                        vector: parsed_vec,
                     }
                 })
                 .collect())
@@ -633,6 +709,7 @@ pub async fn vectordb_query_points(
                 &vector,
                 &filter_json,
                 limit,
+                want_vectors,
             )
             .await
         }
@@ -645,6 +722,7 @@ pub async fn vectordb_query_points(
                 &vector,
                 &filter_json,
                 limit,
+                want_vectors,
                 Some(term_mgr),
             )
             .await

@@ -172,6 +172,7 @@ export interface UseDatabaseSessionAndActionsParams {
   externalAction: DatabasePaneProps["externalAction"];
   onSessionChanged: DatabasePaneProps["onSessionChanged"];
   onSelectObjectForInspector: DatabasePaneProps["onSelectObjectForInspector"];
+  onTransactionReset?: () => void;
   onDbError: (err: unknown) => void;
   onStatusMessage: (msg: string) => void;
 }
@@ -216,6 +217,7 @@ export function useDatabaseSessionAndActions({
   externalAction,
   onSessionChanged,
   onSelectObjectForInspector,
+  onTransactionReset,
   onDbError,
   onStatusMessage,
 }: UseDatabaseSessionAndActionsParams) {
@@ -284,6 +286,18 @@ export function useDatabaseSessionAndActions({
     if (externalSwitchDatabase.database === session.database) return;
     void (async () => {
       try {
+        if (session.engine !== "clickhouse") {
+          const hasTx = await Backend.dbHasActiveTransaction({
+            sessionId: session.sessionId,
+            profileId: profile.id,
+          }).catch(() => false);
+          if (hasTx) {
+            await Backend.dbTxControl(session.sessionId, "rollback").catch(
+              () => {}
+            );
+            onTransactionReset?.();
+          }
+        }
         const updated = await Backend.dbSwitchDatabase(
           session.sessionId,
           externalSwitchDatabase.database
@@ -309,6 +323,18 @@ export function useDatabaseSessionAndActions({
         session.engine !== "sqlite"
       ) {
         try {
+          if (session.engine !== "clickhouse") {
+            const hasTx = await Backend.dbHasActiveTransaction({
+              sessionId: session.sessionId,
+              profileId: profile.id,
+            }).catch(() => false);
+            if (hasTx) {
+              await Backend.dbTxControl(session.sessionId, "rollback").catch(
+                () => {}
+              );
+              onTransactionReset?.();
+            }
+          }
           activeSession = await Backend.dbSwitchDatabase(
             session.sessionId,
             targetDb

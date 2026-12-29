@@ -246,7 +246,7 @@ function splitStandardSqlChunk(rawSql: string): string[] {
   return out;
 }
 
-/** Strips comments and string literals to safely inspect SQL keywords without false positives. */
+/** Strips comments, string literals, and quoted identifiers to safely inspect SQL keywords without false positives. */
 export function stripSqlCommentsAndLiterals(sql: string): string {
   let out = "";
   let i = 0;
@@ -264,8 +264,18 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
       out += " ";
     } else if (ch === "/" && next === "*") {
       i += 2;
-      while (i < n && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
-      i += 2;
+      let depth = 1;
+      while (i < n && depth > 0) {
+        if (sql[i] === "/" && sql[i + 1] === "*") {
+          depth++;
+          i += 2;
+        } else if (sql[i] === "*" && sql[i + 1] === "/") {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
       out += " ";
     } else if (ch === "'") {
       i += 1;
@@ -278,6 +288,36 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
         } else i += 1;
       }
       out += " '' ";
+    } else if (ch === '"') {
+      i += 1;
+      while (i < n) {
+        if (sql[i] === '"' && sql[i + 1] === '"') i += 2;
+        else if (sql[i] === '"') {
+          i += 1;
+          break;
+        } else i += 1;
+      }
+      out += " __ident__ ";
+    } else if (ch === "`") {
+      i += 1;
+      while (i < n) {
+        if (sql[i] === "`" && sql[i + 1] === "`") i += 2;
+        else if (sql[i] === "`") {
+          i += 1;
+          break;
+        } else i += 1;
+      }
+      out += " __ident__ ";
+    } else if (ch === "[") {
+      i += 1;
+      while (i < n) {
+        if (sql[i] === "]" && sql[i + 1] === "]") i += 2;
+        else if (sql[i] === "]") {
+          i += 1;
+          break;
+        } else i += 1;
+      }
+      out += " __ident__ ";
     } else if (ch === "$") {
       const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
       if (m) {
@@ -298,16 +338,184 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
   return out;
 }
 
+function unwrapOuterParens(sql: string): string {
+  let s = sql.trim();
+  while (s.startsWith("(") && s.endsWith(")")) {
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === "(") depth++;
+      else if (s[i] === ")") {
+        depth--;
+        if (depth === 0 && i < s.length - 1) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsWhole || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function stripRowLockingClauses(cleanSql: string): string {
+  return cleanSql.replace(
+    /\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b/gi,
+    "FOR __ROWLOCK__"
+  );
+}
+
+function hasTopLevelWhereKeyword(cleanClause: string): boolean {
+  let depth = 0;
+  const n = cleanClause.length;
+  const isWord = (c: string) => /[A-Za-z0-9_$]/.test(c);
+  for (let i = 0; i < n; i++) {
+    const ch = cleanClause[i];
+    if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+    } else if (
+      depth === 0 &&
+      (i === 0 || !isWord(cleanClause[i - 1])) &&
+      (ch === "W" || ch === "w")
+    ) {
+      if (
+        cleanClause.slice(i, i + 5).toUpperCase() === "WHERE" &&
+        (i + 5 >= n || !isWord(cleanClause[i + 5]))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+const WRITABLE_CTE_KEYWORD_RE =
+  /\b(DELETE|UPDATE|INSERT|MERGE|REPLACE|UPSERT|DROP|ALTER|TRUNCATE|CREATE)\b/i;
+
+const WRITE_OR_DDL_LEADING_RE =
+  /^(INSERT|UPDATE|DELETE|MERGE|REPLACE|UPSERT|CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|CALL|EXEC|EXECUTE|VACUUM|OPTIMIZE|REINDEX)\b/i;
+
+/**
+ * Extracts individual CTE subquery bodies `( ... )` and the trailing main query body from a `WITH ...`
+ * statement (on already comment/literal-stripped SQL) so each sub-clause can be inspected independently.
+ */
+function extractWithCteClauses(cleanWithSql: string): string[] {
+  const clauses: string[] = [];
+  const s = unwrapOuterParens(cleanWithSql);
+  const withMatch = /^WITH(?:\s+RECURSIVE)?\b/i.exec(s);
+  if (!withMatch) return [s];
+
+  let i = withMatch[0].length;
+  const n = s.length;
+  const skipSpaces = () => {
+    while (i < n && /\s/.test(s[i])) i++;
+  };
+  const readBalancedParens = (): string | null => {
+    if (i >= n || s[i] !== "(") return null;
+    const contentStart = i + 1;
+    let depth = 1;
+    i += 1;
+    while (i < n && depth > 0) {
+      if (s[i] === "(") depth++;
+      else if (s[i] === ")") depth--;
+      i++;
+    }
+    return depth === 0 ? s.slice(contentStart, i - 1).trim() : null;
+  };
+
+  while (i < n) {
+    skipSpaces();
+    // Read CTE name token
+    const nameStart = i;
+    while (i < n && /[A-Za-z0-9_$]/.test(s[i])) i++;
+    if (i === nameStart) break;
+    skipSpaces();
+
+    // Optional column list: cte_name (col1, col2)
+    if (i < n && s[i] === "(") {
+      if (readBalancedParens() === null) break;
+      skipSpaces();
+    }
+
+    // Expect `AS` (and optional `[NOT] MATERIALIZED`)
+    const asMatch = /^AS\b(?:\s+(?:NOT\s+)?MATERIALIZED\b)?/i.exec(s.slice(i));
+    if (!asMatch) break;
+    i += asMatch[0].length;
+    skipSpaces();
+
+    const cteBody = readBalancedParens();
+    if (cteBody === null) break;
+    if (/^WITH\b/i.test(unwrapOuterParens(cteBody))) {
+      clauses.push(...extractWithCteClauses(cteBody));
+    } else {
+      clauses.push(unwrapOuterParens(cteBody));
+    }
+    skipSpaces();
+
+    // Optional PostgreSQL 14+ SEARCH / CYCLE clause before `,` or main query
+    while (i < n) {
+      const searchOrCycle = /^(SEARCH|CYCLE)\b/i.exec(s.slice(i));
+      if (!searchOrCycle) break;
+      // Advance until top-level `,` or main statement keyword
+      while (i < n && s[i] !== ",") {
+        if (s[i] === "(") {
+          if (readBalancedParens() === null) break;
+        } else {
+          const rest = s.slice(i);
+          if (
+            (i === 0 || !/[A-Za-z0-9_$]/.test(s[i - 1])) &&
+            /^(SELECT|INSERT|UPDATE|DELETE|MERGE|REPLACE|UPSERT|VALUES|TABLE|WITH|DROP|ALTER|TRUNCATE|CREATE)\b/i.test(
+              rest
+            )
+          ) {
+            break;
+          }
+          i++;
+        }
+      }
+      skipSpaces();
+      break;
+    }
+
+    if (i < n && s[i] === ",") {
+      i++;
+      continue;
+    }
+    break;
+  }
+
+  const mainBody = unwrapOuterParens(s.slice(i).trim());
+  if (mainBody) {
+    if (/^WITH\b/i.test(mainBody)) {
+      clauses.push(...extractWithCteClauses(mainBody));
+    } else {
+      clauses.push(mainBody);
+    }
+  }
+  return clauses;
+}
+
 export function isWriteOrDdlSqlBatch(rawSql: string): boolean {
   const stmts = splitSqlStatements(rawSql);
   for (const st of stmts) {
-    const clean = stripSqlCommentsAndLiterals(st).trim();
-    if (
-      /^(INSERT|UPDATE|DELETE|MERGE|REPLACE|UPSERT|CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|CALL|EXEC|EXECUTE|VACUUM|OPTIMIZE|REINDEX)\b/i.test(
-        clean
-      )
-    ) {
+    const clean = unwrapOuterParens(stripSqlCommentsAndLiterals(st));
+    if (!clean) continue;
+    if (WRITE_OR_DDL_LEADING_RE.test(clean)) {
       return true;
+    }
+    if (/^WITH\b/i.test(clean)) {
+      const withoutRowLocks = stripRowLockingClauses(clean);
+      if (WRITABLE_CTE_KEYWORD_RE.test(withoutRowLocks)) {
+        return true;
+      }
+      for (const clause of extractWithCteClauses(withoutRowLocks)) {
+        if (WRITE_OR_DDL_LEADING_RE.test(clause)) {
+          return true;
+        }
+      }
     }
   }
   return false;
@@ -318,12 +526,36 @@ export function detectProdHighRiskSql(
 ): "drop" | "noWhere" | null {
   const stmts = splitSqlStatements(rawSql);
   for (const st of stmts) {
-    const clean = stripSqlCommentsAndLiterals(st).trim();
+    const clean = unwrapOuterParens(stripSqlCommentsAndLiterals(st));
+    if (!clean) continue;
     if (/^(DROP|TRUNCATE)\b/i.test(clean)) {
       return "drop";
     }
-    if (/^(UPDATE|DELETE)\b/i.test(clean) && !/\bWHERE\b/i.test(clean)) {
+    if (/^(UPDATE|DELETE)\b/i.test(clean) && !hasTopLevelWhereKeyword(clean)) {
       return "noWhere";
+    }
+    if (/^WITH\b/i.test(clean)) {
+      const withoutRowLocks = stripRowLockingClauses(clean);
+      const clauses = extractWithCteClauses(withoutRowLocks);
+      for (const clause of clauses) {
+        if (/^(DROP|TRUNCATE|ALTER|CREATE)\b/i.test(clause)) {
+          return "drop";
+        }
+        if (
+          /^(UPDATE|DELETE)\b/i.test(clause) &&
+          !hasTopLevelWhereKeyword(clause)
+        ) {
+          return "noWhere";
+        }
+      }
+      if (/\b(DROP|TRUNCATE|ALTER|CREATE)\b/i.test(withoutRowLocks)) {
+        return "drop";
+      }
+      if (
+        /\b(DELETE|UPDATE|INSERT|MERGE|REPLACE|UPSERT)\b/i.test(withoutRowLocks)
+      ) {
+        return "noWhere";
+      }
     }
   }
   return null;

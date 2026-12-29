@@ -68,6 +68,7 @@ export interface VectorPointRecord {
   score?: number;
   payloadJson: string;
   vectorPreview: string;
+  vector?: number[];
 }
 
 export interface VectorInspectedCollection {
@@ -78,6 +79,8 @@ export interface VectorInspectedCollection {
   status: string;
   primaryField: string;
   vectorField: string;
+  namedVectors?: string[];
+  namedVectorDims?: Record<string, number>;
   fields?: VectorSchemaFieldInfo[];
   indexes?: VectorIndexInfo[];
   rawDescribe?: Record<string, unknown> | null;
@@ -91,9 +94,46 @@ export interface ParsedDescribeMeta {
   status?: string;
   primaryField?: string;
   vectorField?: string;
+  namedVectors?: string[];
+  namedVectorDims?: Record<string, number>;
   fields: VectorSchemaFieldInfo[];
   indexes: VectorIndexInfo[];
   raw: Record<string, unknown>;
+}
+
+/**
+ * Safely extracts a full float vector from `pt.vector`, or from `pt.vectorPreview` ONLY if
+ * the preview is NOT truncated (`…` / `...`) and parses cleanly as a finite number array.
+ */
+export function extractSafePointVector(pt: VectorPointRecord): number[] | null {
+  if (
+    Array.isArray(pt.vector) &&
+    pt.vector.length > 0 &&
+    pt.vector.every((v) => typeof v === "number" && Number.isFinite(v))
+  ) {
+    return pt.vector;
+  }
+  const prev = (pt.vectorPreview || "").trim();
+  if (
+    prev.startsWith("[") &&
+    prev.endsWith("]") &&
+    !prev.includes("…") &&
+    !prev.includes("...")
+  ) {
+    try {
+      const parsed = JSON.parse(prev) as unknown;
+      if (
+        Array.isArray(parsed) &&
+        parsed.length > 0 &&
+        parsed.every((v) => typeof v === "number" && Number.isFinite(v))
+      ) {
+        return parsed as number[];
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 /** Generates a full `dim`-dimensional unit-normalized random float vector (`||v|| = 1`). */
@@ -226,6 +266,8 @@ export function parseDescribePayload(
   let status: string | undefined;
   let primaryField: string | undefined;
   let vectorField: string | undefined;
+  let namedVectors: string[] | undefined;
+  let namedVectorDims: Record<string, number> | undefined;
 
   if (engineKey === "qdrant") {
     const res = (raw.result as Record<string, unknown>) || raw;
@@ -234,6 +276,7 @@ export function parseDescribePayload(
     const cfg = (res.config as Record<string, unknown>) || {};
     const params = (cfg.params as Record<string, unknown>) || {};
     const vecs = params.vectors as Record<string, unknown> | undefined;
+    primaryField = "id";
     if (vecs) {
       if (typeof vecs.size === "number") {
         dimension = vecs.size;
@@ -249,17 +292,26 @@ export function parseDescribePayload(
           metricType: distance,
         });
       } else {
+        const names: string[] = [];
+        const dimsMap: Record<string, number> = {};
+        fields.push({ name: "id", type: "PointId (u64 / UUID)", pk: true });
         for (const [vName, vSpec] of Object.entries(vecs)) {
           if (typeof vSpec === "object" && vSpec !== null) {
             const sp = vSpec as Record<string, unknown>;
             const sz = typeof sp.size === "number" ? sp.size : undefined;
             const dist = String(sp.distance || "Cosine");
+            names.push(vName);
+            if (sz) dimsMap[vName] = sz;
             if (!dimension && sz) dimension = sz;
             if (!distance) distance = dist;
             if (!vectorField) vectorField = vName;
             fields.push({ name: vName, type: "FloatVector", dimension: sz });
             indexes.push({ field: vName, indexType: "HNSW", metricType: dist });
           }
+        }
+        if (names.length > 0) {
+          namedVectors = names;
+          namedVectorDims = dimsMap;
         }
       }
     }
@@ -389,6 +441,87 @@ export function parseDescribePayload(
       indexType: "Serverless/Pod",
       metricType: distance,
     });
+  } else if (engineKey === "pgvector") {
+    if (typeof raw.dimension === "number") dimension = raw.dimension;
+    if (typeof raw.rowCount === "number") count = raw.rowCount;
+    else if (typeof raw.count === "number") count = raw.count;
+    if (typeof raw.vectorField === "string" && raw.vectorField) {
+      vectorField = raw.vectorField;
+    }
+    const rawFields = Array.isArray(raw.fields) ? raw.fields : [];
+    for (const f of rawFields) {
+      if (typeof f !== "object" || f === null) continue;
+      const fo = f as Record<string, unknown>;
+      const fname = String(fo.name || "");
+      const ftype = String(fo.type || fo.udt || "text");
+      const udt = String(fo.udt || "").toLowerCase();
+      const isPk = Boolean(fo.primaryKey);
+      const isVecCol =
+        udt === "vector" ||
+        udt === "halfvec" ||
+        udt === "sparsevec" ||
+        /\b(vector|halfvec|sparsevec)\b/i.test(ftype);
+      let colDim: number | undefined;
+      if (isVecCol) {
+        const m = /\((\d+)\)/.exec(ftype);
+        if (m) colDim = Number(m[1]) || undefined;
+        if (!vectorField && fname) vectorField = fname;
+        if (!dimension && colDim) dimension = colDim;
+      }
+      if (isPk && !primaryField && fname) primaryField = fname;
+      fields.push({
+        name: fname,
+        type: ftype,
+        pk: isPk,
+        dimension: colDim,
+      });
+    }
+    const rawIndexes = Array.isArray(raw.indexes) ? raw.indexes : [];
+    for (const ix of rawIndexes) {
+      if (typeof ix === "string") {
+        const methodMatch = /\bUSING\s+([A-Za-z0-9_]+)/i.exec(ix);
+        const method = (methodMatch?.[1] || "BTREE").toUpperCase();
+        const colMatch =
+          /\bUSING\s+[A-Za-z0-9_]+\s*\(\s*(?:"([^"]+)"|([A-Za-z0-9_]+))/i.exec(
+            ix
+          );
+        const idxCol =
+          colMatch?.[1] ||
+          colMatch?.[2] ||
+          (method === "HNSW" || method === "IVFFLAT"
+            ? vectorField || "embedding"
+            : primaryField || "id");
+        const lower = ix.toLowerCase();
+        let metric = "—";
+        if (lower.includes("_l2_ops")) metric = "L2";
+        else if (lower.includes("_ip_ops")) metric = "IP";
+        else if (lower.includes("_cosine_ops")) metric = "COSINE";
+        else if (lower.includes("_hamming_ops")) metric = "HAMMING";
+        else if (lower.includes("_jaccard_ops")) metric = "JACCARD";
+        if ((method === "HNSW" || method === "IVFFLAT") && !status) {
+          status = method.toLowerCase();
+        }
+        if (!distance && metric !== "—") {
+          distance = metric;
+        }
+        indexes.push({
+          field: idxCol,
+          indexType: method,
+          metricType: metric,
+        });
+      } else if (typeof ix === "object" && ix !== null) {
+        const io = ix as Record<string, unknown>;
+        indexes.push({
+          field: String(io.field || vectorField || "embedding"),
+          indexType: String(io.indexType || "HNSW"),
+          metricType: String(io.metricType || "COSINE"),
+        });
+      }
+    }
+    if (!primaryField) primaryField = "id";
+    if (!vectorField) vectorField = "embedding";
+    if (!distance) distance = "COSINE";
+    if (!status) status = "ready";
   }
 
   return {
@@ -398,6 +531,8 @@ export function parseDescribePayload(
     status,
     primaryField,
     vectorField,
+    namedVectors,
+    namedVectorDims,
     fields,
     indexes,
     raw,
@@ -410,7 +545,8 @@ export function buildExecutedRequestPreview(
   vec: number[],
   filterJson: string,
   limit: number,
-  vectorField: string
+  vectorField: string,
+  vectorName?: string
 ): string {
   const trimmedFilter = filterJson.trim();
   let parsedFilter: unknown = undefined;
@@ -423,16 +559,30 @@ export function buildExecutedRequestPreview(
   }
   if (engineKey === "qdrant") {
     const ep = vec.length === 0 ? "scroll" : "search";
+    const cleanVn = (vectorName || "").trim();
+    const vecPayload =
+      vec.length > 0 && cleanVn ? { name: cleanVn, vector: vec } : vec;
     const body: Record<string, unknown> =
       vec.length === 0
         ? { limit, with_payload: true, with_vector: true }
-        : { vector: vec, limit, with_payload: true, with_vector: false };
+        : { vector: vecPayload, limit, with_payload: true, with_vector: true };
     if (parsedFilter !== undefined) body.filter = parsedFilter;
     return JSON.stringify(
       { endpoint: `POST /collections/${colName}/points/${ep}`, body },
       null,
       2
     );
+  }
+  if (engineKey === "pgvector") {
+    const vf = (vectorName || "").trim() || vectorField || "embedding";
+    const wherePart = trimmedFilter ? ` WHERE (${trimmedFilter})` : "";
+    const sql =
+      vec.length === 0
+        ? `BEGIN READ ONLY; SELECT * FROM ${colName}${wherePart} LIMIT ${limit}; ROLLBACK;`
+        : `BEGIN READ ONLY; SELECT *, (${vf} <=> '[${vec.slice(0, 6).join(",")}${
+            vec.length > 6 ? ",…" : ""
+          }]'::vector) AS score FROM ${colName}${wherePart} ORDER BY score ASC LIMIT ${limit}; ROLLBACK;`;
+    return JSON.stringify({ engine: "pgvector", sql }, null, 2);
   }
   if (engineKey === "milvus") {
     const ep = vec.length === 0 ? "query" : "search";

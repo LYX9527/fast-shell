@@ -458,6 +458,11 @@ export const VectorDbModals: React.FC<{
                       name: createModal.name.trim(),
                       dimension: dim || 1536,
                       distance: createModal.metricType,
+                      primaryField: createModal.primaryField.trim() || null,
+                      idType: createModal.idType || null,
+                      vectorField: createModal.vectorField.trim() || null,
+                      autoId: createModal.autoId,
+                      dynamicField: createModal.dynamicField,
                     });
                     setCreateModal(null);
                     await onRefreshConnection();

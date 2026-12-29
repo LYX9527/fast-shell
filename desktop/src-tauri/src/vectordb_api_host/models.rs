@@ -30,6 +30,59 @@ pub struct VectorPointItem {
     pub score: Option<f64>,
     pub payload_json: String,
     pub vector_preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector: Option<Vec<f32>>,
+}
+
+pub(crate) fn extract_f32_vector(
+    val: &serde_json::Value,
+    vector_name: Option<&str>,
+) -> Option<Vec<f32>> {
+    if let Some(arr) = val.as_array() {
+        let mut out = Vec::with_capacity(arr.len());
+        for x in arr {
+            let n = x.as_f64()?;
+            if !n.is_finite() {
+                return None;
+            }
+            out.push(n as f32);
+        }
+        return (!out.is_empty()).then_some(out);
+    }
+    if let Some(obj) = val.as_object() {
+        if let Some(vn) = vector_name.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(sub) = obj.get(vn) {
+                if let Some(vec) = extract_f32_vector(sub, None) {
+                    return Some(vec);
+                }
+            }
+        }
+        for sub in obj.values() {
+            if let Some(vec) = extract_f32_vector(sub, None) {
+                return Some(vec);
+            }
+        }
+    }
+    if let Some(s) = val.as_str() {
+        return parse_bracketed_f32_vector(s);
+    }
+    None
+}
+
+pub(crate) fn parse_bracketed_f32_vector(raw: &str) -> Option<Vec<f32>> {
+    let inner = raw.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
+    if inner.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for part in inner.split(',') {
+        let v = part.trim().parse::<f32>().ok()?;
+        if !v.is_finite() {
+            return None;
+        }
+        out.push(v);
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -605,7 +658,7 @@ pub async fn ai_chat_complete(
         }
         let resp = req
             .json(&serde_json::json!({
-                "model": model.trim(),
+                "model": if model.trim().is_empty() { "claude-3-5-sonnet-latest" } else { model.trim() },
                 "max_tokens": 2048,
                 "system": system_prompt,
                 "messages": [{ "role": "user", "content": user_prompt }]
@@ -666,7 +719,24 @@ pub async fn ai_chat_complete(
         .to_string())
 }
 
+pub(crate) fn strip_markdown_code_fences(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = match rest.find('\n') {
+            Some(nl) => &rest[nl + 1..],
+            None => rest,
+        };
+        let body = match after_lang.rfind("```") {
+            Some(end_idx) => &after_lang[..end_idx],
+            None => after_lang,
+        };
+        return body.trim().to_string();
+    }
+    trimmed.to_string()
+}
+
 pub async fn ai_draft_assistant(
+    provider: &str,
     endpoint: &str,
     model: &str,
     api_key: &str,
@@ -674,15 +744,10 @@ pub async fn ai_draft_assistant(
     schema_context: &str,
     user_prompt: &str,
 ) -> Result<String, String> {
-    let base = normalize_ai_base_url("compatible", endpoint);
-    let key = api_key.trim();
-    if key.is_empty() && !is_local_or_private_ai_endpoint("compatible", &base) {
-        return Err("Please configure your AI API Key in Preferences first".into());
-    }
-    let url = if base.ends_with("/chat/completions") {
-        base
+    let prov = if provider.trim().is_empty() {
+        "compatible"
     } else {
-        format!("{base}/chat/completions")
+        provider.trim()
     };
     let system_msg = if engine == "shell" {
         "You are FastShell's command assistant. Output ONLY the exact shell command requested without markdown code fences or prose.".to_string()
@@ -691,49 +756,8 @@ pub async fn ai_draft_assistant(
             "You are FastShell's SQL assistant for {engine}. Given the database schema below, output ONLY valid {engine} SQL without markdown fences.\nSchema:\n{schema_context}"
         )
     };
-
-    let client = build_http_client("", false, 45)?;
-    let mut req = client.post(&url);
-    if !key.is_empty() {
-        req = req.bearer_auth(key);
-    }
-    let resp = req
-        .json(&serde_json::json!({
-            "model": if model.trim().is_empty() { "gpt-4o-mini" } else { model.trim() },
-            "temperature": 0.1,
-            "messages": [
-                { "role": "system", "content": system_msg },
-                { "role": "user", "content": user_prompt }
-            ]
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("AI request failed: {e}"))?;
-
-    if !resp.status().is_success() {
-        let txt = resp.text().await.unwrap_or_default();
-        return Err(format!("AI endpoint error: {txt}"));
-    }
-    let val: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    let content = val
-        .get("choices")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(|t| t.as_str())
-        .unwrap_or("")
-        .trim();
-
-    let cleaned = content
-        .strip_prefix("```sql")
-        .or_else(|| content.strip_prefix("```sh"))
-        .or_else(|| content.strip_prefix("```"))
-        .unwrap_or(content)
-        .trim()
-        .strip_suffix("```")
-        .unwrap_or(content)
-        .trim();
-    Ok(cleaned.to_string())
+    let content = ai_chat_complete(prov, endpoint, api_key, model, &system_msg, user_prompt).await?;
+    Ok(strip_markdown_code_fences(&content))
 }
 
 pub fn parse_curl_command(curl: &str) -> Result<ApiExecutionRequest, String> {
@@ -862,4 +886,42 @@ pub fn parse_curl_command(curl: &str) -> Result<ApiExecutionRequest, String> {
         k8s_tunnel_spec: None,
         cookie_session_id: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_f32_vector_unnamed_and_named() {
+        let unnamed = serde_json::json!([0.25, -0.5, 0.75]);
+        assert_eq!(
+            extract_f32_vector(&unnamed, None),
+            Some(vec![0.25_f32, -0.5, 0.75])
+        );
+
+        let named = serde_json::json!({
+            "title_vec": [0.1, 0.2],
+            "body_vec": [0.3, 0.4]
+        });
+        assert_eq!(
+            extract_f32_vector(&named, Some("body_vec")),
+            Some(vec![0.3_f32, 0.4])
+        );
+
+        assert_eq!(
+            parse_bracketed_f32_vector("[0.5, -1.25, 2.0]"),
+            Some(vec![0.5_f32, -1.25, 2.0])
+        );
+    }
+
+    #[test]
+    fn test_strip_markdown_code_fences() {
+        let fenced = "```sql\nSELECT u.id FROM users u JOIN orders o ON o.user_id = u.id;\n```";
+        assert_eq!(
+            strip_markdown_code_fences(fenced),
+            "SELECT u.id FROM users u JOIN orders o ON o.user_id = u.id;"
+        );
+        assert_eq!(strip_markdown_code_fences("ls -la"), "ls -la");
+    }
 }

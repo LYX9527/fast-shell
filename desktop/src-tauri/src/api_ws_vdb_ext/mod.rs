@@ -18,7 +18,8 @@ pub use ws_stream::{
 
 use crate::vault::ConnectionProfile;
 use crate::vectordb_api_host::{
-    apply_vectordb_auth, truncate_str, VdbHttpContext, VectorCollectionSummary, VectorPointItem,
+    apply_vectordb_auth, extract_f32_vector, truncate_str, VdbHttpContext, VectorCollectionSummary,
+    VectorPointItem,
 };
 
 // ============================================================================
@@ -279,6 +280,7 @@ pub(crate) async fn chroma_describe_collection(
     Ok(meta)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn chroma_query_points(
     ctx: &VdbHttpContext,
     profile: &ConnectionProfile,
@@ -287,6 +289,7 @@ pub(crate) async fn chroma_query_points(
     vector: &[f32],
     filter_json: &str,
     limit: u32,
+    want_vectors: bool,
 ) -> Result<Vec<VectorPointItem>, String> {
     let (surface, cid, _) = resolve_chroma_collection_id(ctx, profile, secret, collection).await?;
     let filter_val: Option<serde_json::Value> = if filter_json.trim().is_empty() {
@@ -335,9 +338,13 @@ pub(crate) async fn chroma_query_points(
             if let Some(d) = docs.and_then(|a| a.get(idx)).filter(|v| !v.is_null()) {
                 payload.insert("document".into(), d.clone());
             }
-            let vec_prev = embs
-                .and_then(|a| a.get(idx))
-                .filter(|v| !v.is_null())
+            let raw_emb = embs.and_then(|a| a.get(idx)).filter(|v| !v.is_null());
+            let parsed_vec = if want_vectors {
+                raw_emb.and_then(|v| extract_f32_vector(v, None))
+            } else {
+                None
+            };
+            let vec_prev = raw_emb
                 .map(|v| truncate_str(&v.to_string(), 96))
                 .unwrap_or_default();
             out.push(VectorPointItem {
@@ -346,6 +353,7 @@ pub(crate) async fn chroma_query_points(
                 payload_json: serde_json::to_string_pretty(&serde_json::Value::Object(payload))
                     .unwrap_or_default(),
                 vector_preview: vec_prev,
+                vector: parsed_vec,
             });
         }
         return Ok(out);
@@ -394,9 +402,13 @@ pub(crate) async fn chroma_query_points(
         if let Some(d) = docs.and_then(|a| a.get(idx)).filter(|v| !v.is_null()) {
             payload.insert("document".into(), d.clone());
         }
-        let vec_prev = embs
-            .and_then(|a| a.get(idx))
-            .filter(|v| !v.is_null())
+        let raw_emb = embs.and_then(|a| a.get(idx)).filter(|v| !v.is_null());
+        let parsed_vec = if want_vectors {
+            raw_emb.and_then(|v| extract_f32_vector(v, None))
+        } else {
+            None
+        };
+        let vec_prev = raw_emb
             .map(|v| truncate_str(&v.to_string(), 96))
             .unwrap_or_default();
         let score = dists.and_then(|a| a.get(idx)).and_then(|v| v.as_f64());
@@ -406,6 +418,7 @@ pub(crate) async fn chroma_query_points(
             payload_json: serde_json::to_string_pretty(&serde_json::Value::Object(payload))
                 .unwrap_or_default(),
             vector_preview: vec_prev,
+            vector: parsed_vec,
         });
     }
     Ok(out)

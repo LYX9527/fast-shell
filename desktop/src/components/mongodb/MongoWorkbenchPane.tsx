@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Database,
   Loader2,
+  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -11,6 +12,7 @@ import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile, PluginStatusItem } from "../../types";
 import { WorkbenchSegmented } from "../common/WorkbenchControls";
+import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
 import {
   MongoDocModals,
   MongoDocumentsResultView,
@@ -20,6 +22,105 @@ import {
   MongoAggregationPipelineView,
   MongoIndexManagerView,
 } from "./MongoPipelineAndIndexViews";
+
+interface MongoDbMeta {
+  sizeOnDisk?: number;
+  empty?: boolean;
+}
+
+interface MongoColMeta {
+  type?: string;
+  count?: number;
+  size?: number;
+}
+
+function formatCompactBytes(bytes?: number): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
+    return "";
+  }
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)}K`;
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)}M`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)}G`;
+}
+
+function unpackMongoDatabases(raw: unknown): {
+  names: string[];
+  meta: Record<string, MongoDbMeta>;
+} {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === "object" &&
+      raw !== null &&
+      Array.isArray((raw as { databases?: unknown[] }).databases)
+    ? (raw as { databases: unknown[] }).databases
+    : [];
+  const names: string[] = [];
+  const meta: Record<string, MongoDbMeta> = {};
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (typeof item === "string") {
+      const n = item.trim();
+      if (n && !seen.has(n)) {
+        seen.add(n);
+        names.push(n);
+      }
+    } else if (typeof item === "object" && item !== null) {
+      const rec = item as Record<string, unknown>;
+      const n = typeof rec.name === "string" ? rec.name.trim() : "";
+      if (n && !seen.has(n)) {
+        seen.add(n);
+        names.push(n);
+        meta[n] = {
+          sizeOnDisk:
+            typeof rec.sizeOnDisk === "number" ? rec.sizeOnDisk : undefined,
+          empty: typeof rec.empty === "boolean" ? rec.empty : undefined,
+        };
+      }
+    }
+  }
+  return { names, meta };
+}
+
+function unpackMongoCollections(raw: unknown): {
+  names: string[];
+  meta: Record<string, MongoColMeta>;
+} {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === "object" &&
+      raw !== null &&
+      Array.isArray((raw as { collections?: unknown[] }).collections)
+    ? (raw as { collections: unknown[] }).collections
+    : [];
+  const names: string[] = [];
+  const meta: Record<string, MongoColMeta> = {};
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (typeof item === "string") {
+      const n = item.trim();
+      if (n && !seen.has(n)) {
+        seen.add(n);
+        names.push(n);
+      }
+    } else if (typeof item === "object" && item !== null) {
+      const rec = item as Record<string, unknown>;
+      const n = typeof rec.name === "string" ? rec.name.trim() : "";
+      if (n && !seen.has(n)) {
+        seen.add(n);
+        names.push(n);
+        meta[n] = {
+          type: typeof rec.type === "string" ? rec.type : undefined,
+          count: typeof rec.count === "number" ? rec.count : undefined,
+          size: typeof rec.size === "number" ? rec.size : undefined,
+        };
+      }
+    }
+  }
+  return { names, meta };
+}
 
 export const MongoWorkbenchPane: React.FC<{
   profile: ConnectionProfile;
@@ -31,8 +132,14 @@ export const MongoWorkbenchPane: React.FC<{
   const [databases, setDatabases] = useState<string[]>(
     profile.database ? [profile.database] : ["admin", "test"]
   );
+  const [dbMetaByName, setDbMetaByName] = useState<
+    Record<string, MongoDbMeta>
+  >({});
   const [activeDb, setActiveDb] = useState<string>(profile.database || "test");
   const [collections, setCollections] = useState<string[]>([]);
+  const [colMetaByName, setColMetaByName] = useState<
+    Record<string, MongoColMeta>
+  >({});
   const [activeCol, setActiveCol] = useState<string>("");
 
   const [mainTab, setMainTab] = useState<"docs" | "agg" | "indexes">("docs");
@@ -41,6 +148,7 @@ export const MongoWorkbenchPane: React.FC<{
   const [sortJson, setSortJson] = useState('{"_id": -1}');
   const [projJson, setProjJson] = useState("{}");
   const [docs, setDocs] = useState<Array<Record<string, unknown>>>([]);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -58,24 +166,29 @@ export const MongoWorkbenchPane: React.FC<{
   const loadDatabasesAndCols = useCallback(async () => {
     setErr(null);
     try {
-      const dbRes = await Backend.mongoExecute<{ databases?: string[] } | string[]>({
+      const dbRes = await Backend.mongoExecute<unknown>({
         profileId: profile.id,
         op: "listDatabases",
       });
-      const dbList = Array.isArray(dbRes) ? dbRes : dbRes?.databases || [];
+      const { names: dbList, meta: dbMeta } = unpackMongoDatabases(dbRes);
       if (dbList.length > 0) {
         setDatabases(dbList);
+        setDbMetaByName(dbMeta);
         const chosenDb = dbList.includes(activeDb) ? activeDb : dbList[0];
         setActiveDb(chosenDb);
-        const colRes = await Backend.mongoExecute<{ collections?: string[] } | string[]>({
+        const colRes = await Backend.mongoExecute<unknown>({
           profileId: profile.id,
           op: "listCollections",
-          params: { database: chosenDb },
+          params: { db: chosenDb },
         });
-        const colList = Array.isArray(colRes) ? colRes : colRes?.collections || [];
+        const { names: colList, meta: colMeta } =
+          unpackMongoCollections(colRes);
         setCollections(colList);
+        setColMetaByName(colMeta);
         if (colList.length > 0 && !colList.includes(activeCol)) {
           setActiveCol(colList[0]);
+        } else if (colList.length === 0) {
+          setActiveCol("");
         }
       }
     } catch (e) {
@@ -92,12 +205,16 @@ export const MongoWorkbenchPane: React.FC<{
       const sort = sortJson.trim() ? JSON.parse(sortJson) : {};
       const projection = projJson.trim() ? JSON.parse(projJson) : {};
       const res = await Backend.mongoExecute<
-        { documents?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>
+        | {
+            documents?: Array<Record<string, unknown>>;
+            totalCount?: number;
+          }
+        | Array<Record<string, unknown>>
       >({
         profileId: profile.id,
         op: "find",
         params: {
-          database: activeDb,
+          db: activeDb,
           collection: activeCol,
           filter,
           sort,
@@ -105,7 +222,16 @@ export const MongoWorkbenchPane: React.FC<{
           limit: 100,
         },
       });
-      setDocs(Array.isArray(res) ? res : res?.documents || []);
+      if (Array.isArray(res)) {
+        setDocs(res);
+        setTotalCount(res.length);
+      } else {
+        const list = Array.isArray(res?.documents) ? res.documents : [];
+        setDocs(list);
+        setTotalCount(
+          typeof res?.totalCount === "number" ? res.totalCount : list.length
+        );
+      }
     } catch (e) {
       setErr(String(e));
     } finally {
@@ -200,52 +326,123 @@ export const MongoWorkbenchPane: React.FC<{
             </button>
           </div>
           <div style={{ flex: 1, overflowY: "auto", padding: 6 }}>
-            {databases.map((db) => (
-              <div key={db} style={{ marginBottom: 6 }}>
-                <button
-                  type="button"
-                  className="fs-btn compact"
-                  style={{
-                    width: "100%",
-                    justifyContent: "flex-start",
-                    fontWeight: db === activeDb ? 700 : 500,
-                  }}
-                  onClick={async () => {
-                    setActiveDb(db);
-                    const colRes = await Backend.mongoExecute<
-                      { collections?: string[] } | string[]
-                    >({
-                      profileId: profile.id,
-                      op: "listCollections",
-                      params: { database: db },
-                    }).catch(() => []);
-                    const list = Array.isArray(colRes)
-                      ? colRes
-                      : colRes?.collections || [];
-                    setCollections(list);
-                    if (list[0]) setActiveCol(list[0]);
-                  }}
-                >
-                  <Database size={11} />
-                  <span>{db}</span>
-                </button>
-                {db === activeDb && (
-                  <div style={{ paddingLeft: 12, marginTop: 3, display: "flex", flexDirection: "column", gap: 2 }}>
-                    {collections.map((col) => (
-                      <button
-                        key={col}
-                        type="button"
-                        className={`fs-pill ${col === activeCol ? "active" : ""}`}
-                        style={{ textAlign: "left", justifyContent: "flex-start" }}
-                        onClick={() => setActiveCol(col)}
+            {databases.map((db) => {
+              const szLabel = formatCompactBytes(dbMetaByName[db]?.sizeOnDisk);
+              return (
+                <div key={db} style={{ marginBottom: 6 }}>
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    style={{
+                      width: "100%",
+                      justifyContent: "flex-start",
+                      fontWeight: db === activeDb ? 700 : 500,
+                    }}
+                    onClick={async () => {
+                      setActiveDb(db);
+                      try {
+                        const colRes = await Backend.mongoExecute<unknown>({
+                          profileId: profile.id,
+                          op: "listCollections",
+                          params: { db },
+                        });
+                        const { names: list, meta } =
+                          unpackMongoCollections(colRes);
+                        setCollections(list);
+                        setColMetaByName(meta);
+                        setActiveCol(list[0] || "");
+                        if (list.length === 0) {
+                          setDocs([]);
+                          setTotalCount(null);
+                        }
+                      } catch (e) {
+                        setCollections([]);
+                        setColMetaByName({});
+                        setActiveCol("");
+                        setErr(String(e));
+                      }
+                    }}
+                  >
+                    <Database size={11} />
+                    <span
+                      style={{
+                        flex: 1,
+                        textAlign: "left",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {db}
+                    </span>
+                    {szLabel && (
+                      <span
+                        className="fs-mono"
+                        style={{ fontSize: 9.5, color: "var(--fs-muted)" }}
                       >
-                        {col}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
+                        {szLabel}
+                      </span>
+                    )}
+                  </button>
+                  {db === activeDb && (
+                    <div
+                      style={{
+                        paddingLeft: 12,
+                        marginTop: 3,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 2,
+                      }}
+                    >
+                      {collections.map((col) => {
+                        const cm = colMetaByName[col];
+                        const badgeText =
+                          cm?.type === "view"
+                            ? "view"
+                            : typeof cm?.count === "number"
+                            ? String(cm.count)
+                            : "";
+                        return (
+                          <button
+                            key={col}
+                            type="button"
+                            className={`fs-pill ${col === activeCol ? "active" : ""}`}
+                            style={{
+                              textAlign: "left",
+                              justifyContent: "space-between",
+                              gap: 4,
+                            }}
+                            onClick={() => setActiveCol(col)}
+                          >
+                            <span
+                              style={{
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {col}
+                            </span>
+                            {badgeText && (
+                              <span
+                                className="fs-mono"
+                                style={{
+                                  fontSize: 9.5,
+                                  color: "var(--fs-muted)",
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {badgeText}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
 
@@ -275,6 +472,41 @@ export const MongoWorkbenchPane: React.FC<{
               ]}
             />
             <div style={{ flex: 1 }} />
+            {typeof totalCount === "number" && mainTab === "docs" && activeCol && (
+              <span
+                className="fs-mono"
+                style={{ fontSize: 11, color: "var(--fs-muted)" }}
+              >
+                {docs.length}/{totalCount}
+              </span>
+            )}
+            <button
+              type="button"
+              className="fs-btn compact"
+              disabled={!activeCol}
+              title={t("inc.pinBtn")}
+              onClick={() => {
+                const title = `MongoDB ${activeDb}.${activeCol || "query"}`;
+                const sampleJson = JSON.stringify(
+                  docs.slice(0, 10),
+                  null,
+                  2
+                ).slice(0, 2400);
+                pinIncidentEvidence({
+                  kind: "sql",
+                  title,
+                  sourceLabel: `MongoDB / ${profile.name} (${activeDb}.${activeCol})`,
+                  content: `Filter: ${filterJson}\nSort: ${sortJson}\nProjection: ${projJson}\nLoaded: ${docs.length}${
+                    typeof totalCount === "number" ? ` / ${totalCount}` : ""
+                  }\n\nSample Documents:\n${sampleJson}`,
+                  tags: ["mongodb", activeDb, activeCol].filter(Boolean),
+                });
+                onToast(t("inc.pinnedToast", title));
+              }}
+            >
+              <Pin size={11} />
+              <span>{t("inc.pinBtn")}</span>
+            </button>
             {mainTab === "docs" && (
               <>
                 <WorkbenchSegmented

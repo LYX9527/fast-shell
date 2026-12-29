@@ -16,6 +16,7 @@ import { WorkbenchConfirmAlert } from "../WorkbenchChrome";
 import {
   buildExecutedRequestPreview,
   buildVectorTemplateJson,
+  extractSafePointVector,
   type ParsedDescribeMeta,
   parseDescribePayload,
   VDB_ENGINE_TITLES,
@@ -42,6 +43,7 @@ export type {
 
 interface VectorDocTabState {
   vectorInput: string;
+  vectorName: string;
   filterJson: string;
   topK: string;
   points: VectorPointRecord[];
@@ -52,9 +54,10 @@ interface VectorDocTabState {
   failure: string | null;
 }
 
-function createEmptyVectorDocState(): VectorDocTabState {
+function createEmptyVectorDocState(defaultVectorName = ""): VectorDocTabState {
   return {
     vectorInput: "",
+    vectorName: defaultVectorName,
     filterJson: "",
     topK: "20",
     points: [],
@@ -180,6 +183,8 @@ export const VectorDbWorkbenchPane: React.FC<{
       primaryField:
         meta?.primaryField ?? (engineKey === "elasticsearch" ? "_id" : "id"),
       vectorField: meta?.vectorField ?? defaultVf,
+      namedVectors: meta?.namedVectors,
+      namedVectorDims: meta?.namedVectorDims,
       fields: meta?.fields,
       indexes: meta?.indexes,
       rawDescribe: meta?.raw ?? null,
@@ -199,6 +204,27 @@ export const VectorDbWorkbenchPane: React.FC<{
       const parsed = parseDescribePayload(engineKey, raw, colName);
       const nextMetaMap = { ...describeByCol, [colName]: parsed };
       setDescribeByCol(nextMetaMap);
+      if (
+        engineKey === "qdrant" &&
+        parsed.namedVectors &&
+        parsed.namedVectors.length > 0
+      ) {
+        const firstNamed = parsed.namedVectors[0];
+        setDocStateById((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const doc of docs) {
+            if (doc.collection === colName) {
+              const cur = next[doc.id];
+              if (cur && !cur.vectorName) {
+                next[doc.id] = { ...cur, vectorName: firstNamed };
+                changed = true;
+              }
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
       const patchedCols = colList.map((c) =>
         c.name === colName
           ? {
@@ -261,6 +287,7 @@ export const VectorDbWorkbenchPane: React.FC<{
         void runSearch(colName, "", existing.id);
       }
     } else {
+      const defVn = describeByCol[colName]?.namedVectors?.[0] || "";
       setDocs((prev) => [
         ...prev,
         {
@@ -272,16 +299,17 @@ export const VectorDbWorkbenchPane: React.FC<{
       ]);
       setDocStateById((prev) => ({
         ...prev,
-        [targetDocId]: createEmptyVectorDocState(),
+        [targetDocId]: createEmptyVectorDocState(defVn),
       }));
       setActiveDocId(targetDocId);
       void fetchCollectionDescribe(colName, null, collections, []);
-      void runSearch(colName, "", targetDocId);
+      void runSearch(colName, "", targetDocId, defVn);
     }
   };
 
   const openNewSearchDoc = () => {
     const target = selectedCol || collections[0]?.name || "";
+    const defVn = describeByCol[target]?.namedVectors?.[0] || "";
     const id = `vdoc-search-${Date.now()}`;
     setDocs((prev) => [
       ...prev,
@@ -294,7 +322,7 @@ export const VectorDbWorkbenchPane: React.FC<{
     ]);
     setDocStateById((prev) => ({
       ...prev,
-      [id]: createEmptyVectorDocState(),
+      [id]: createEmptyVectorDocState(defVn),
     }));
     setActiveDocId(id);
     if (target) void fetchCollectionDescribe(target, null, collections, []);
@@ -303,7 +331,8 @@ export const VectorDbWorkbenchPane: React.FC<{
   const runSearch = async (
     targetCol?: string,
     customVec?: string,
-    explicitDocId?: string
+    explicitDocId?: string,
+    customVecName?: string
   ) => {
     const docId = explicitDocId ?? activeDoc?.id ?? "";
     const targetDoc = docs.find((d) => d.id === docId) ?? activeDoc;
@@ -323,6 +352,9 @@ export const VectorDbWorkbenchPane: React.FC<{
         customVec !== undefined ? customVec : curState.vectorInput;
       const vec = rawVec.trim() ? (JSON.parse(rawVec) as number[]) : [];
       const limit = Math.min(200, Math.max(1, Number(curState.topK) || 20));
+      const effectiveVecName = (
+        customVecName !== undefined ? customVecName : curState.vectorName
+      ).trim();
       const vf =
         describeByCol[colName]?.vectorField ||
         (engineKey === "elasticsearch" ? "embedding" : "vector");
@@ -332,7 +364,8 @@ export const VectorDbWorkbenchPane: React.FC<{
         vec,
         curState.filterJson,
         limit,
-        vf
+        vf,
+        effectiveVecName || undefined
       );
 
       const res = await callBackend<
@@ -344,6 +377,8 @@ export const VectorDbWorkbenchPane: React.FC<{
         vector: vec,
         filterJson: curState.filterJson,
         topK: limit,
+        includeVectors: true,
+        vectorName: effectiveVecName || null,
       });
 
       const list = Array.isArray(res) ? res : res.points || [];
@@ -418,10 +453,56 @@ export const VectorDbWorkbenchPane: React.FC<{
     });
   };
 
+  const handleFindSimilar = async (pt: VectorPointRecord) => {
+    const docId = activeDoc?.id ?? "";
+    const colName = activeDoc?.collection || selectedCol;
+    if (!colName) return;
+    let resolvedVec = extractSafePointVector(pt);
+    if (!resolvedVec) {
+      try {
+        const limit = Math.min(
+          200,
+          Math.max(activeDocState.points.length, Number(activeDocState.topK) || 20)
+        );
+        const res = await callBackend<
+          VectorPointRecord[] | { points?: VectorPointRecord[] }
+        >("vdb_query_points", {
+          profileId: profile.id,
+          collection: colName,
+          vector: [],
+          filterJson: activeDocState.filterJson,
+          topK: limit,
+          includeVectors: true,
+          vectorName: activeDocState.vectorName.trim() || null,
+        });
+        const list = Array.isArray(res) ? res : res.points || [];
+        const hit = list.find((item) => item.id === pt.id);
+        if (hit) {
+          resolvedVec = extractSafePointVector(hit);
+        }
+      } catch (err) {
+        onStatusMessage(String(err));
+        return;
+      }
+    }
+    if (!resolvedVec || resolvedVec.length === 0) {
+      onStatusMessage(t("未能获取该记录的完整向量数组"));
+      return;
+    }
+    const vecJson = `[${resolvedVec.join(", ")}]`;
+    if (docId) {
+      patchDocState(docId, { vectorInput: vecJson });
+    }
+    await runSearch(colName, vecJson, docId, activeDocState.vectorName);
+  };
+
   const activeColName = activeDoc?.collection || selectedCol;
   const activeColMeta = describeByCol[activeColName];
   const expectedSearchDim =
-    activeColMeta?.dimension ??
+    (engineKey === "qdrant" &&
+      activeDocState.vectorName &&
+      activeColMeta?.namedVectorDims?.[activeDocState.vectorName]) ||
+    activeColMeta?.dimension ||
     collections.find((c) => c.name === activeColName)?.dimension;
 
   return (
@@ -713,6 +794,7 @@ export const VectorDbWorkbenchPane: React.FC<{
                     )
                   );
                   patchDocState(activeDoc.id, {
+                    vectorName: describeByCol[col]?.namedVectors?.[0] || "",
                     points: [],
                     executedRaw: "",
                     selectedPointIdx: null,
@@ -725,6 +807,11 @@ export const VectorDbWorkbenchPane: React.FC<{
                 setVectorInput={(val) =>
                   patchDocState(activeDoc.id, { vectorInput: val })
                 }
+                vectorName={activeDocState.vectorName}
+                setVectorName={(val) =>
+                  patchDocState(activeDoc.id, { vectorName: val })
+                }
+                namedVectors={activeColMeta?.namedVectors}
                 expectedSearchDim={expectedSearchDim}
                 filterJson={activeDocState.filterJson}
                 setFilterJson={(val) =>
@@ -732,13 +819,15 @@ export const VectorDbWorkbenchPane: React.FC<{
                 }
                 topK={activeDocState.topK}
                 setTopK={(val) => patchDocState(activeDoc.id, { topK: val })}
-                onRunSearch={(customVecJson) =>
+                onRunSearch={(customVecJson, customVecName) =>
                   void runSearch(
                     activeDoc.collection,
                     customVecJson,
-                    activeDoc.id
+                    activeDoc.id,
+                    customVecName
                   )
                 }
+                onFindSimilar={(pt) => void handleFindSimilar(pt)}
                 onOpenInsertModal={() => {
                   const dim = expectedSearchDim || 4;
                   const vf = activeColMeta?.vectorField;

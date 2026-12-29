@@ -41,7 +41,7 @@ extension WorkbenchView {
         let recentItems = topRecentSavedConnections
         let fallbackItems = Array(savedConnections.prefix(5))
         let displayItems = !recentItems.isEmpty ? recentItems : fallbackItems
-        let displayHeader: LocalizedStringResource = !recentItems.isEmpty ? "🕘 最近连接 (全协议 Top 5)" : "已保存的连接"
+        let displayHeader: LocalizedStringResource = !recentItems.isEmpty ? "最近连接 (全协议 Top 5)" : "已保存的连接"
 
         return VStack(alignment: .leading, spacing: 13) {
             TerminalWelcomeMark()
@@ -57,8 +57,12 @@ extension WorkbenchView {
             }
             if showSaved && !pinnedItems.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("★ 置顶连接").font(.system(size: 10, weight: .semibold)).foregroundStyle(copper)
-                        .accessibilityAddTraits(.isHeader).padding(.bottom, 2)
+                    HStack(spacing: 4) {
+                        WorkbenchSVGIcon("star", size: 10.5)
+                        Text("置顶连接")
+                    }
+                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(copper)
+                    .accessibilityAddTraits(.isHeader).padding(.bottom, 2)
                     ForEach(Array(pinnedItems.prefix(4))) { item in
                         welcomeConnectionButton(item, in: pane)
                     }
@@ -66,8 +70,14 @@ extension WorkbenchView {
             }
             if showSaved && !displayItems.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(displayHeader).font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
-                        .accessibilityAddTraits(.isHeader).padding(.bottom, 2)
+                    HStack(spacing: 4) {
+                        if !recentItems.isEmpty {
+                            WorkbenchSVGIcon("clock", size: 10.5)
+                        }
+                        Text(displayHeader)
+                    }
+                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
+                    .accessibilityAddTraits(.isHeader).padding(.bottom, 2)
                     ForEach(Array(displayItems.prefix(5))) { item in
                         welcomeConnectionButton(item, in: pane)
                     }

@@ -69,7 +69,8 @@ extension WorkbenchView {
                         let pinnedList = pinnedSavedConnections
                         if !pinnedList.isEmpty {
                             HStack(spacing: 4) {
-                                Text("★ 置顶").font(.system(size: 10, weight: .semibold)).foregroundStyle(copper)
+                                WorkbenchSVGIcon("star", size: 10.5).foregroundStyle(copper)
+                                Text("置顶").font(.system(size: 10, weight: .semibold)).foregroundStyle(copper)
                                 Spacer()
                                 Text(verbatim: "\(pinnedList.count)").font(.system(size: 10, design: .monospaced)).foregroundStyle(dim)
                             }
@@ -81,7 +82,8 @@ extension WorkbenchView {
                         let recentList = topRecentSavedConnections
                         if !recentList.isEmpty {
                             HStack(spacing: 4) {
-                                Text("🕘 最近连接").font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
+                                WorkbenchSVGIcon("clock", size: 10.5).foregroundStyle(muted)
+                                Text("最近连接").font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
                                 Spacer()
                                 Text(verbatim: "Top \(recentList.count)").font(.system(size: 10, design: .monospaced)).foregroundStyle(dim)
                             }

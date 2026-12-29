@@ -55,9 +55,13 @@ private struct KafkaResetGroupOffsetsSheet: View {
                 .font(.system(size: 11.5, weight: .medium, design: .monospaced))
 
             if session.isProductionEnvironment {
-                Text("⚠️ 当前 Kafka 连接处于 PROD 生产环境，重置偏移量将改变消费组位点，请确认无活跃消费者正在运行！")
-                    .font(.system(size: 11))
-                    .foregroundStyle(PanelPalette.error)
+                HStack(alignment: .top, spacing: 6) {
+                    WorkbenchSVGIcon("triangle-alert", size: 13)
+                        .padding(.top, 1)
+                    Text("当前 Kafka 连接处于 PROD 生产环境，重置偏移量将改变消费组位点，请确认无活跃消费者正在运行！")
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(PanelPalette.error)
             } else {
                 KafkaWorkbenchChrome.hint(WorkbenchLocalization.string("提示：仅当消费组无活跃消费者成员（Empty 状态）时可安全提交重置。", locale: locale))
             }

@@ -20,6 +20,7 @@ import type {
   WorkspaceTab,
 } from "../../types";
 import { WorkbenchSegmented, WorkbenchSwitch } from "../WorkbenchChrome";
+import { AiProviderBrandIcon } from "../common/VendorBrandIcons";
 import { parseAiProfilesStore } from "../chrome/preferences/preferencesData";
 import { workbenchSplitContextStore } from "../workbench/envContextHelpers";
 import {
@@ -71,6 +72,15 @@ export const TerminalAiAssistantDock: React.FC<TerminalAiAssistantDockProps> = (
   }, [turns.length, busy]);
 
   if (!visible) return null;
+
+  const activeAiProfile = (() => {
+    const store = parseAiProfilesStore(settings);
+    return (
+      store.profiles.find((p) => p.id === store.preferredId) ??
+      store.profiles[0] ??
+      null
+    );
+  })();
 
   const isSsh = tab.kind === "ssh";
   const scopeLabel = isSsh
@@ -309,7 +319,11 @@ export const TerminalAiAssistantDock: React.FC<TerminalAiAssistantDockProps> = (
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <Sparkles size={13} color="var(--fs-accent)" />
+          <AiProviderBrandIcon
+            provider={activeAiProfile?.provider || settings.aiProvider}
+            endpoint={activeAiProfile?.endpoint || settings.aiEndpoint}
+            size={17}
+          />
           <strong style={{ fontSize: 12.5 }}>{t("终端助手")}</strong>
           <span
             className="fs-mono"

@@ -34,6 +34,18 @@ enum VectorDBEngine: String, Identifiable, CaseIterable, Codable, Sendable {
         }
     }
 
+    var brandIconKey: String {
+        switch self {
+        case .milvus: "milvus"
+        case .qdrant: "qdrant"
+        case .weaviate: "weaviate"
+        case .pgvector: "postgres"
+        case .elasticsearch: "elasticsearch"
+        case .chroma: "chroma"
+        case .pinecone: "pinecone"
+        }
+    }
+
     var symbol: String {
         switch self {
         case .milvus: "cube.transparent"

@@ -190,7 +190,7 @@ enum AIGenerationReadiness {
         guard enabled else { return .blocked(.disabled) }
         guard let profile = preferredID.flatMap(profile) else { return .blocked(.missingDefault) }
         guard profile.endpoint != nil else { return .blocked(.invalidEndpoint) }
-        guard profile.hasKey || profile.provider == .compatible else { return .blocked(.missingKey(profile.name)) }
+        guard profile.hasKey || profile.provider.allowsKeyless else { return .blocked(.missingKey(profile.name)) }
         guard !profile.model.isEmpty else { return .blocked(.missingModel(profile.name)) }
         return .ready(AIGenerationTarget(profile: profile, revision: configurationRevision))
     }

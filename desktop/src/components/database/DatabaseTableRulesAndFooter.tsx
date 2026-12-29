@@ -542,7 +542,7 @@ export const DatabaseTableFooter: React.FC<DatabaseTableFooterProps> = ({
         gap: 8,
       }}
     >
-      {/* Navicat Left Action Group: +  -  |  ✓  ✕  ↻ */}
+      {/* Navicat Left Action Group: add / delete | apply / discard / refresh */}
       <div
         style={{
           display: "flex",

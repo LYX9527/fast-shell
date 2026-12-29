@@ -9,6 +9,7 @@ import {
   WorkbenchCheckbox,
   WorkbenchDropdown,
 } from "../WorkbenchChrome";
+import { VendorBrandIcon } from "../common/VendorBrandIcons";
 import {
   K8sTunnelSelectorCard,
   parseK8sTunnelJson,
@@ -155,7 +156,13 @@ export const DatabaseFormSection: React.FC<ConnectionFormSharedProps> = (
             <WorkbenchDropdown
               value={draft.engine}
               disabled={Boolean(initial)}
-              leading={<Database size={13} color="var(--fs-accent)" />}
+              leading={
+                <VendorBrandIcon
+                  brand={draft.engine}
+                  size={15}
+                  fallback={<Database size={13} color="var(--fs-accent)" />}
+                />
+              }
               choices={SQL_ENGINES.map((eng) => ({
                 value: eng.id,
                 label: t(eng.label),

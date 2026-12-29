@@ -201,10 +201,16 @@ struct ObjectStorageProfileFieldsSection: View {
         GridRow {
             Text("服务厂商")
             WorkbenchDropdown(
-                localized("对象存储厂商"),
+                label: localized("对象存储厂商"),
                 selection: $options.provider,
                 choices: ObjectStorageProviderKind.allCases.map { ($0, localized($0.titleResource)) }
-            )
+            ) {
+                if let brand = options.provider.brandIconKey {
+                    VendorBrandIcon(brand, size: 15)
+                } else {
+                    Image(systemName: "externaldrive.fill.badge.icloud").foregroundStyle(PanelPalette.accent)
+                }
+            }
             .onChange(of: options.provider) { _, newProvider in
                 options.region = newProvider.defaultRegion
                 options.forcePathStyle = newProvider.defaultForcePathStyle

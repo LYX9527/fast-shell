@@ -268,18 +268,18 @@ export interface AiProviderPreset {
 
 export const AI_PROVIDERS: AiProviderPreset[] = [
   {
-    id: "compatible",
-    name: "OpenAI Compatible",
-    base: "https://api.openai.com/v1",
-    recommended: true,
-    defaultModel: "gpt-4o-mini",
-  },
-  {
     id: "deepseek",
     name: "DeepSeek",
     base: "https://api.deepseek.com/v1",
     recommended: true,
     defaultModel: "deepseek-chat",
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    base: "https://api.openai.com/v1",
+    recommended: true,
+    defaultModel: "gpt-4o-mini",
   },
   {
     id: "anthropic",
@@ -297,10 +297,17 @@ export const AI_PROVIDERS: AiProviderPreset[] = [
   },
   {
     id: "moonshot",
-    name: "Moonshot Kimi",
+    name: "Kimi (Moonshot)",
     base: "https://api.moonshot.cn/v1",
     recommended: false,
     defaultModel: "moonshot-v1-8k",
+  },
+  {
+    id: "glm",
+    name: "智谱 GLM",
+    base: "https://open.bigmodel.cn/api/paas/v4",
+    recommended: false,
+    defaultModel: "glm-4-flash",
   },
   {
     id: "ollama",
@@ -308,6 +315,13 @@ export const AI_PROVIDERS: AiProviderPreset[] = [
     base: "http://127.0.0.1:11434/v1",
     recommended: false,
     defaultModel: "qwen2.5-coder:7b",
+  },
+  {
+    id: "compatible",
+    name: "OpenAI Compatible",
+    base: "https://api.openai.com/v1",
+    recommended: false,
+    defaultModel: "gpt-4o-mini",
   },
 ];
 
@@ -343,13 +357,14 @@ export function parseAiProfilesStore(
     }
   }
   const ep = settings.aiEndpoint || "https://api.deepseek.com/v1";
+  const epLower = ep.toLowerCase();
   const matched =
-    AI_PROVIDERS.find((p) => ep.toLowerCase().includes(p.id)) ??
-    (ep.includes("deepseek")
-      ? AI_PROVIDERS[1]
-      : ep.includes("11434")
-      ? AI_PROVIDERS[5]
-      : AI_PROVIDERS[0]);
+    AI_PROVIDERS.find((p) => p.id !== "compatible" && epLower.includes(p.id)) ??
+    (epLower.includes("bigmodel.cn")
+      ? AI_PROVIDERS.find((p) => p.id === "glm")!
+      : epLower.includes("11434")
+      ? AI_PROVIDERS.find((p) => p.id === "ollama")!
+      : AI_PROVIDERS.find((p) => p.id === "compatible")!);
   const initialProfile: AiServiceProfile = {
     id: "ai-default",
     name: matched.name,

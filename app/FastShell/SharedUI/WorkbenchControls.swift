@@ -148,9 +148,49 @@ struct WorkbenchControlChrome: ViewModifier {
     }
 }
 
+/// Unified template SVG icon backed by `Assets.xcassets/UIIcon-<name>.imageset`.
+struct WorkbenchSVGIcon: View {
+    let name: String
+    var size: CGFloat = 12
+
+    init(_ name: String, size: CGFloat = 12) {
+        self.name = name
+        self.size = size
+    }
+
+    var body: some View {
+        Image("UIIcon-\(name)")
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Unified official vendor/product brand SVG icon backed by `Assets.xcassets/BrandIcon-<brand>.imageset`.
+struct VendorBrandIcon: View {
+    let brand: String
+    var size: CGFloat = 15
+
+    init(_ brand: String, size: CGFloat = 15) {
+        self.brand = brand
+        self.size = size
+    }
+
+    var body: some View {
+        Image("BrandIcon-\(brand)")
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
 struct WorkbenchAction: View {
     private let title: WorkbenchDisplayText
     let systemImage: String?
+    let svgIcon: String?
     let primary: Bool
     let destructive: Bool
     let compact: Bool
@@ -158,20 +198,21 @@ struct WorkbenchAction: View {
     let action: @MainActor () -> Void
     @FocusState private var focused: Bool
 
-    init(_ title: LocalizedStringResource, systemImage: String? = nil, primary: Bool = false, destructive: Bool = false, compact: Bool = false,
+    init(_ title: LocalizedStringResource, systemImage: String? = nil, svgIcon: String? = nil, primary: Bool = false, destructive: Bool = false, compact: Bool = false,
          shortcut: KeyboardShortcut? = nil, action: @escaping @MainActor () -> Void) {
-        self.init(.resource(title), systemImage: systemImage, primary: primary, destructive: destructive, compact: compact, shortcut: shortcut, action: action)
+        self.init(.resource(title), systemImage: systemImage, svgIcon: svgIcon, primary: primary, destructive: destructive, compact: compact, shortcut: shortcut, action: action)
     }
 
-    init(verbatim title: String, systemImage: String? = nil, primary: Bool = false, destructive: Bool = false, compact: Bool = false,
+    init(verbatim title: String, systemImage: String? = nil, svgIcon: String? = nil, primary: Bool = false, destructive: Bool = false, compact: Bool = false,
          shortcut: KeyboardShortcut? = nil, action: @escaping @MainActor () -> Void) {
-        self.init(.verbatim(title), systemImage: systemImage, primary: primary, destructive: destructive, compact: compact, shortcut: shortcut, action: action)
+        self.init(.verbatim(title), systemImage: systemImage, svgIcon: svgIcon, primary: primary, destructive: destructive, compact: compact, shortcut: shortcut, action: action)
     }
 
-    private init(_ title: WorkbenchDisplayText, systemImage: String?, primary: Bool, destructive: Bool, compact: Bool,
+    private init(_ title: WorkbenchDisplayText, systemImage: String?, svgIcon: String?, primary: Bool, destructive: Bool, compact: Bool,
                  shortcut: KeyboardShortcut?, action: @escaping @MainActor () -> Void) {
         self.title = title
         self.systemImage = systemImage
+        self.svgIcon = svgIcon
         self.primary = primary
         self.destructive = destructive
         self.compact = compact
@@ -182,7 +223,9 @@ struct WorkbenchAction: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                if let systemImage {
+                if let svgIcon {
+                    WorkbenchSVGIcon(svgIcon, size: compact ? 11 : 12.5)
+                } else if let systemImage {
                     Image(systemName: systemImage)
                         .font(.system(size: compact ? 10 : 11, weight: (primary || destructive) ? .semibold : .medium))
                         .accessibilityHidden(true)

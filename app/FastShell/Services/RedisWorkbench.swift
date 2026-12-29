@@ -141,7 +141,7 @@ private enum RedisInputMode: String, CaseIterable, Identifiable {
         .sheet(item: $pendingCommand) { request in
             WorkbenchConfirmSheet(
                 title: localized("执行 Redis 写入？"),
-                message: localized("目标：\(request.destination)\n命令：\(RedisDisplay.text(Data(request.command.source.utf8), limit: 500, multiline: true))\n\(request.prodHazard.map { "⚠️ " + $0 + "\n" } ?? "")此命令会更改数据，执行后不会自动撤销或重试。"),
+                message: localized("目标：\(request.destination)\n命令：\(RedisDisplay.text(Data(request.command.source.utf8), limit: 500, multiline: true))\n\(request.prodHazard.map { "[PROD] " + $0 + "\n" } ?? "")此命令会更改数据，执行后不会自动撤销或重试。"),
                 confirmTitle: localized("执行写入"),
                 destructive: true,
                 onConfirm: {

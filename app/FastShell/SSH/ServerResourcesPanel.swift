@@ -32,7 +32,7 @@ struct ServerResourcesPanel: View {
                 Text("主机运维与监控").font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if connected {
-                    WorkbenchAction("⤢ 展开运维中心", compact: true) { showingDeepOpsDrawer = true }
+                    WorkbenchAction("展开运维中心", svgIcon: "maximize-2", compact: true) { showingDeepOpsDrawer = true }
                         .help("打开 Systemd 服务、Journalctl、Crontab 与防火墙端口暴露面矩阵")
                 }
                 if connected && activeTab == .overview {

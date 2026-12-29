@@ -1,8 +1,9 @@
 import React, { useEffect } from "react";
-import { ExternalLink, Github, Mail } from "lucide-react";
+import { ExternalLink, Mail } from "lucide-react";
 import appIconUrl from "../../assets/app-icon.png";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
+import { VendorBrandIcon } from "../common/VendorBrandIcons";
 
 /* ============================================================================
    1:1 ABOUT FASTSHELL DIALOG (WorkbenchChrome.swift)
@@ -76,7 +77,7 @@ export const AboutFastShellModal: React.FC<{ onClose: () => void }> = ({
               void Backend.openSystemTarget("https://github.com/LYX9527")
             }
           >
-            <Github size={12} color="var(--fs-accent)" />
+            <VendorBrandIcon brand="github" size={13} />
             <span>GitHub</span>
             <ExternalLink size={10} color="var(--fs-muted)" />
           </button>

@@ -4,7 +4,6 @@ import {
   ExternalLink,
   FileText,
   RefreshCw,
-  Sparkles,
 } from "lucide-react";
 import { Backend, isTauriRuntime } from "../../../api";
 import { useI18n } from "../../../i18n";
@@ -12,6 +11,7 @@ import type {
   SystemEnvironmentInfo,
   WorkbenchSettings,
 } from "../../../types";
+import { AiProviderBrandIcon } from "../../common/VendorBrandIcons";
 import {
   AI_PROVIDERS,
   type AiProfilesStoreData,
@@ -77,7 +77,11 @@ export const SavedAiProfileCards: React.FC<{
               gap: 8,
             }}
           >
-            <Sparkles size={15} color="var(--fs-accent)" />
+            <AiProviderBrandIcon
+              provider={prof.provider}
+              endpoint={prof.endpoint}
+              size={26}
+            />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 12, fontWeight: 600 }}>{prof.name}</div>
               <div

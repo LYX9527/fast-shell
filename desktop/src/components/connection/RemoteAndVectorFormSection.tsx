@@ -3,6 +3,7 @@ import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { Cpu, Monitor, ShieldCheck } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
+import { VendorBrandIcon } from "../common/VendorBrandIcons";
 import type { ServerIconPreset } from "../../types";
 import {
   ServerIconPicker,
@@ -356,7 +357,13 @@ export const VectorDbFormSection: React.FC<ConnectionFormSharedProps> = (
             <WorkbenchDropdown
               value={vdbMeta.id}
               disabled={Boolean(initial)}
-              leading={<Cpu size={13} color="var(--fs-accent)" />}
+              leading={
+                <VendorBrandIcon
+                  brand={vdbMeta.id}
+                  size={15}
+                  fallback={<Cpu size={13} color="var(--fs-accent)" />}
+                />
+              }
               choices={VDB_ENGINES.map((e) => ({
                 value: e.id,
                 label: e.label,

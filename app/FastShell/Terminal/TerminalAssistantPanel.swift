@@ -320,10 +320,17 @@ private struct TerminalAssistantPanel: View {
             if captureUnavailable { PanelNote("当前接收不到可用的终端片段。", color: PanelPalette.warning) }
             if let target = store.generationTarget() {
                 CrossStackCopilotContextBar(surface: surface, assistant: assistant)
-                Text(verbatim: "\(target.profile.name) · \(target.profile.model)")
-                    .foregroundStyle(PanelPalette.muted).lineLimit(1)
-                    .help(Text(dataUseHelp))
-                    .accessibilityHint(Text(dataUseHelp))
+                HStack(spacing: 6) {
+                    Image(target.profile.provider.icon)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 15, height: 15)
+                        .accessibilityHidden(true)
+                    Text(verbatim: "\(target.profile.name) · \(target.profile.model)")
+                        .foregroundStyle(PanelPalette.muted).lineLimit(1)
+                }
+                .help(Text(dataUseHelp))
+                .accessibilityHint(Text(dataUseHelp))
                 WorkbenchPromptEditor(text: Binding(get: { assistant.question }, set: { assistant.question = $0 }),
                                       focusRequest: composerFocusRequest, label: localized("询问当前终端"),
                                       identifier: "terminal-assistant-question", shortcutHelp: localized("回车发送，Shift + 回车换行"),

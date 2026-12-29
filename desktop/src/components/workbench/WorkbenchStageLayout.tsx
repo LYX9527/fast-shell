@@ -1,5 +1,5 @@
 import React from "react";
-import { AlertTriangle, Columns2, Plus, Rows2, X } from "lucide-react";
+import { AlertTriangle, Columns2, Plus, Rows2, X, Zap } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import { resolveTabEnvTier } from "./envContextHelpers";
@@ -341,10 +341,19 @@ export const WorkbenchStageLayout: React.FC<WorkbenchStageLayoutProps> = ({
                 color: "var(--fs-ink)",
               }}
             >
-              <span>
-                {lang === "en"
-                  ? "⚡ Temporary Quick-Connect session (auto-cleaned when closed)"
-                  : "⚡ 临时直连会话（关闭标签页后自动清理，不污染侧边栏）"}
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+              >
+                <Zap size={12} color="var(--fs-warning)" />
+                <span>
+                  {lang === "en"
+                    ? "Temporary Quick-Connect session (auto-cleaned when closed)"
+                    : "临时直连会话（关闭标签页后自动清理，不污染侧边栏）"}
+                </span>
               </span>
               <button
                 type="button"

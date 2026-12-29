@@ -3,6 +3,7 @@ import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronsDownUp,
   Copy,
@@ -764,8 +765,20 @@ export const ApiResponsePanel: React.FC<{
                           <td className="fs-mono">{ck.value}</td>
                           <td className="fs-mono">{ck.domain}</td>
                           <td className="fs-mono">{ck.path}</td>
-                          <td>{ck.httpOnly ? "✓" : "—"}</td>
-                          <td>{ck.secure ? "✓" : "—"}</td>
+                          <td>
+                            {ck.httpOnly ? (
+                              <Check size={13} color="var(--fs-good)" />
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                          <td>
+                            {ck.secure ? (
+                              <Check size={13} color="var(--fs-good)" />
+                            ) : (
+                              "—"
+                            )}
+                          </td>
                           <td className="fs-mono">{ck.sameSite}</td>
                         </tr>
                       ))}

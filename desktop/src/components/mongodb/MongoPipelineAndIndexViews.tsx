@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Database, Loader2, Play, Plus, Trash2 } from "lucide-react";
+import { Check, Database, Loader2, Play, Plus, Trash2 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import { SyntaxCodeEditor } from "../chrome/SyntaxCodeEditor";
@@ -384,7 +384,13 @@ export const MongoIndexManagerView: React.FC<{
               <tr key={name}>
                 <td className="fs-mono">{name}</td>
                 <td className="fs-mono">{JSON.stringify(ix.key || {})}</td>
-                <td>{ix.unique ? "✓" : "—"}</td>
+                <td>
+                  {ix.unique ? (
+                    <Check size={13} color="var(--fs-good)" />
+                  ) : (
+                    "—"
+                  )}
+                </td>
                 <td style={{ textAlign: "right" }}>
                   {name !== "_id_" && (
                     <button

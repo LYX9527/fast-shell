@@ -153,7 +153,7 @@ struct VectorDBConnectionDialog: View {
         VStack(spacing: 9) {
             field("引擎类型") {
                 WorkbenchDropdown(label: WorkbenchLocalization.string("引擎类型", locale: locale), selection: $engine, choices: VectorDBEngine.allCases.map { ($0, $0.title) }) {
-                    Image(systemName: engine.symbol).foregroundStyle(PanelPalette.accent)
+                    VendorBrandIcon(engine.brandIconKey, size: 15)
                 }.disabled(initial != nil)
             }
             field("名称") {

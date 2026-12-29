@@ -155,7 +155,7 @@ struct DriverCenter: View {
 
     private var mongoPackRow: some View {
         let status = model.mongoPlugin
-        return driverRow(title: NativePluginID.mongo.title(locale: locale), detail: NativePluginID.mongo.summaryDetail, symbol: "leaf.circle") {
+        return driverRow(title: NativePluginID.mongo.title(locale: locale), detail: NativePluginID.mongo.summaryDetail, symbol: "leaf.circle", brandKey: "mongodb") {
             VStack(alignment: .trailing, spacing: 7) {
                 pluginStatusLabel(status)
                 if status == .missing || status == .invalid {
@@ -181,7 +181,7 @@ struct DriverCenter: View {
 
     private var duckdbPackRow: some View {
         let status = model.duckdbPlugin
-        return driverRow(title: NativePluginID.duckdb.title(locale: locale), detail: NativePluginID.duckdb.summaryDetail, symbol: "cylinder.split.1x2.fill") {
+        return driverRow(title: NativePluginID.duckdb.title(locale: locale), detail: NativePluginID.duckdb.summaryDetail, symbol: "cylinder.split.1x2.fill", brandKey: "duckdb") {
             VStack(alignment: .trailing, spacing: 7) {
                 pluginStatusLabel(status)
                 if status == .missing || status == .invalid {
@@ -207,7 +207,7 @@ struct DriverCenter: View {
 
     private var kafkaRow: some View {
         let status = model.kafkaDriver
-        return driverRow(title: NativePluginID.kafka.title(locale: locale), detail: NativePluginID.kafka.summaryDetail, symbol: ServiceKind.kafka.symbol) {
+        return driverRow(title: NativePluginID.kafka.title(locale: locale), detail: NativePluginID.kafka.summaryDetail, symbol: ServiceKind.kafka.symbol, brandKey: "kafka") {
             VStack(alignment: .trailing, spacing: 7) {
                 pluginStatusLabel(status)
                 if status == .missing || status == .invalid {
@@ -250,13 +250,13 @@ struct DriverCenter: View {
     }
 
     private func builtInEngineRow(_ engine: JDBCEngine, detail: LocalizedStringResource) -> some View {
-        driverRow(title: engine.title(locale: locale), detail: detail, symbol: engine.symbol) {
+        driverRow(title: engine.title(locale: locale), detail: detail, symbol: engine.symbol, brandKey: engine.brandIconKey) {
             statusLabel("内置", color: PanelPalette.good)
         }
     }
 
     private func builtInServiceRow(_ kind: ServiceKind, detail: LocalizedStringResource) -> some View {
-        driverRow(title: kind.title, detail: detail, symbol: kind.symbol) {
+        driverRow(title: kind.title, detail: detail, symbol: kind.symbol, brandKey: kind.brandIconKey) {
             statusLabel("内置", color: PanelPalette.good)
         }
     }
@@ -277,9 +277,13 @@ struct DriverCenter: View {
         Text(title).font(.system(size: 11)).foregroundStyle(color).fixedSize()
     }
 
-    private func driverRow<Controls: View>(title: String, detail: LocalizedStringResource, symbol: String, @ViewBuilder controls: () -> Controls) -> some View {
+    private func driverRow<Controls: View>(title: String, detail: LocalizedStringResource, symbol: String, brandKey: String? = nil, @ViewBuilder controls: () -> Controls) -> some View {
         let identity = HStack(alignment: .top, spacing: 9) {
-            Image(systemName: symbol).foregroundStyle(PanelPalette.accent).frame(width: 20).accessibilityHidden(true)
+            if let brandKey {
+                VendorBrandIcon(brandKey, size: 18).frame(width: 20, alignment: .center).padding(.top, 1)
+            } else {
+                Image(systemName: symbol).foregroundStyle(PanelPalette.accent).frame(width: 20).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: title).font(.system(size: 13, weight: .semibold))
                 Text(detail).font(.system(size: 11)).foregroundStyle(PanelPalette.muted).fixedSize(horizontal: false, vertical: true)

@@ -72,11 +72,11 @@ export const S3ObjectPreviewDrawer: React.FC<{
             <button
               type="button"
               className="fs-btn compact"
-              title="复制预签名 URL"
+              title={t("复制预签名 URL")}
               onClick={() => onCopyPresignUrl(preview.key)}
             >
               <Link2 size={11} />
-              <span>复制 URL</span>
+              <span>{t("复制 URL")}</span>
             </button>
           )}
           <button

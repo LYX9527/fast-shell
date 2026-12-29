@@ -461,7 +461,7 @@ export const FileSqlWorkbenchPane: React.FC<{
             {t("filesql.title")} · DuckDB
           </strong>
           <div style={{ fontSize: 10.5, color: "var(--fs-muted)" }}>
-            Parquet (ZSTD/LZ4) · Excel (.xlsx/.xls) · CSV/JSONL · S3/OSS · API · DB 跨源联邦 JOIN（零截断精确聚合）
+            {t("Parquet (ZSTD/LZ4) · Excel (.xlsx/.xls) · CSV/JSONL · S3/OSS · API · DB 跨源联邦 JOIN（零截断精确聚合）")}
           </div>
         </div>
         <div style={{ flex: 1 }} />
@@ -512,7 +512,7 @@ export const FileSqlWorkbenchPane: React.FC<{
           onClick={() => setS3ModalOpen(true)}
         >
           <Cloud size={12} />
-          <span>从 S3 / OSS 挂载…</span>
+          <span>{t("从 S3 / OSS 挂载…")}</span>
         </button>
         {tables.length >= 2 && (
           <button
@@ -554,7 +554,7 @@ export const FileSqlWorkbenchPane: React.FC<{
         </span>
         {tables.length === 0 ? (
           <span style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-            拖放 .parquet / .xlsx / .xls / .csv / .jsonl 到此，或从 S3/OSS、API 工作台、数据库工作台一键挂载跨源表
+            {t("拖放 .parquet / .xlsx / .xls / .csv / .jsonl 到此，或从 S3/OSS、API 工作台、数据库工作台一键挂载跨源表")}
           </span>
         ) : (
           tables.map((tb, idx) => {
@@ -715,7 +715,7 @@ export const FileSqlWorkbenchPane: React.FC<{
             <span>
               {result.rows.length} rows · {result.elapsedMs} ms
               {isTruncated
-                ? " · (UI 预览前 5,000 行，底层 COUNT/SUM/JOIN 聚合 100% 全量零截断)"
+                ? t(" · (UI 预览前 5,000 行，底层 COUNT/SUM/JOIN 聚合 100% 全量零截断)")
                 : ""}
             </span>
             <div style={{ flex: 1 }} />

@@ -147,7 +147,7 @@ export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
           <button
             type="button"
             className="fs-btn compact"
-            title="将当前数据表结果集一键送入 DuckDB 联邦分析会话 (db_*)"
+            title={t("将当前数据表结果集一键送入 DuckDB 联邦分析会话 (db_*)")}
             onClick={() =>
               void mountDbCellsToFederatedSql({
                 name: activeObject.name,
@@ -158,7 +158,7 @@ export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
             }
           >
             <Database size={11} />
-            <span>送入联邦 SQL (DuckDB)</span>
+            <span>{t("送入联邦 SQL (DuckDB)")}</span>
           </button>
         )}
 

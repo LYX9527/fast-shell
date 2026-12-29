@@ -546,7 +546,7 @@ export const MongoWorkbenchPane: React.FC<{
                     }
                   >
                     <Database size={11} />
-                    <span>送入联邦 SQL (DuckDB)</span>
+                    <span>{t("送入联邦 SQL (DuckDB)")}</span>
                   </button>
                 )}
               </>

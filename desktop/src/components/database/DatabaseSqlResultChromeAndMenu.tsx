@@ -204,7 +204,7 @@ export const DatabaseSqlResultHeaderBar: React.FC<{
             type="button"
             className="fs-btn compact"
             style={{ height: 21 }}
-            title="将当前查询结果集送入内嵌 DuckDB 联邦分析会话 (db_*)"
+            title={t("将当前查询结果集送入内嵌 DuckDB 联邦分析会话 (db_*)")}
             onClick={() =>
               void mountDbCellsToFederatedSql({
                 name: database ? `${database}_query` : "query_result",
@@ -218,7 +218,7 @@ export const DatabaseSqlResultHeaderBar: React.FC<{
             }
           >
             <Database size={10} />
-            <span>送入联邦 SQL (DuckDB)</span>
+            <span>{t("送入联邦 SQL (DuckDB)")}</span>
           </button>
         )}
         {res?.more && onLoadMore && (

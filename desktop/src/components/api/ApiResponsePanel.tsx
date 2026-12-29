@@ -310,7 +310,7 @@ export const ApiResponsePanel: React.FC<{
                   type="button"
                   className="fs-btn compact"
                   style={{ height: 22 }}
-                  title="将当前 API JSON 响应挂载至内嵌 DuckDB 联邦分析会话 (api_*)"
+                  title={t("将当前 API JSON 响应挂载至内嵌 DuckDB 联邦分析会话 (api_*)")}
                   onClick={() =>
                     void mountApiResponseToFederatedSql({
                       name: "response",
@@ -321,7 +321,7 @@ export const ApiResponsePanel: React.FC<{
                   }
                 >
                   <Database size={11} />
-                  <span>挂载至联邦 SQL (DuckDB)</span>
+                  <span>{t("挂载至联邦 SQL (DuckDB)")}</span>
                 </button>
               )}
               {onPinIncident && (

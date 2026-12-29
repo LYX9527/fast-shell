@@ -136,7 +136,7 @@ export const FileSqlS3PullModal: React.FC<{
           <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
             <Cloud size={15} color="var(--fs-accent)" />
             <strong style={{ fontSize: 13.5 }}>
-              从 S3 / OSS 对象存储挂载至联邦 SQL (DuckDB)
+              {t("从 S3 / OSS 对象存储挂载至联邦 SQL (DuckDB)")}
             </strong>
           </div>
           <button type="button" className="fs-btn-icon sm" onClick={onClose}>
@@ -146,7 +146,7 @@ export const FileSqlS3PullModal: React.FC<{
 
         {resolvedProfiles.length === 0 ? (
           <div style={{ fontSize: 12, color: "var(--fs-muted)", padding: "18px 0" }}>
-            尚未配置 S3 / 阿里云 OSS / 腾讯云 COS / MinIO 连接。请先在左侧连接栏添加对象存储连接。
+            {t("尚未配置 S3 / 阿里云 OSS / 腾讯云 COS / MinIO 连接。请先在左侧连接栏添加对象存储连接。")}
           </div>
         ) : (
           <>
@@ -182,7 +182,7 @@ export const FileSqlS3PullModal: React.FC<{
                   onClick={goParentPrefix}
                 >
                   <ChevronLeft size={12} />
-                  <span>上级</span>
+                  <span>{t("上级")}</span>
                 </button>
               )}
               <span
@@ -280,7 +280,7 @@ export const FileSqlS3PullModal: React.FC<{
                               }}
                             >
                               <Database size={11} />
-                              <span>挂载至 DuckDB</span>
+                              <span>{t("挂载至 DuckDB")}</span>
                             </button>
                           )}
                         </td>

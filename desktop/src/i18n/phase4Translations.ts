@@ -346,6 +346,7 @@ export const phase4Translations: Record<string, { "zh-Hans": string; en: string 
   "复制预签名 URL (1h)": { "zh-Hans": "复制预签名 URL (1h)", en: "Copy Presigned URL (1h)" },
   "将当前 API JSON 响应挂载至内嵌 DuckDB 联邦分析会话 (api_*)": { "zh-Hans": "将当前 API JSON 响应挂载至内嵌 DuckDB 联邦分析会话 (api_*)", en: "Mount current API JSON response into DuckDB federated session (api_*)" },
   "将当前数据表结果集一键送入 DuckDB 联邦分析会话 (db_*)": { "zh-Hans": "将当前数据表结果集一键送入 DuckDB 联邦分析会话 (db_*)", en: "Mount current table result set into DuckDB federated session (db_*)" },
+  "将当前查询结果集送入内嵌 DuckDB 联邦分析会话 (db_*)": { "zh-Hans": "将当前查询结果集送入内嵌 DuckDB 联邦分析会话 (db_*)", en: "Mount current query result set into DuckDB federated session (db_*)" },
   "尚未配置 S3 / 阿里云 OSS / 腾讯云 COS / MinIO 连接。请先在左侧连接栏添加对象存储连接。": { "zh-Hans": "尚未配置 S3 / 阿里云 OSS / 腾讯云 COS / MinIO 连接。请先在左侧连接栏添加对象存储连接。", en: "No S3 / OSS / COS / MinIO connection configured. Add an Object Storage profile in the left sidebar first." },
   "拖放 .parquet / .xlsx / .xls / .csv / .jsonl 到此，或从 S3/OSS、API 工作台、数据库工作台一键挂载跨源表": { "zh-Hans": "拖放 .parquet / .xlsx / .xls / .csv / .jsonl 到此，或从 S3/OSS、API 工作台、数据库工作台一键挂载跨源表", en: "Drop .parquet / .xlsx / .xls / .csv / .jsonl files here, or mount tables directly from S3/OSS, API, and Database tabs" },
   "撤销删除标记": { "zh-Hans": "撤销删除标记", en: "Unmark Deletion" },

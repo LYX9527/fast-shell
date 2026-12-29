@@ -115,7 +115,7 @@ export const S3ObjectTable: React.FC<{
                     <button
                       type="button"
                       className="fs-btn fs-btn-primary compact"
-                      title="用联邦 SQL (DuckDB) 查询此对象"
+                      title={t("用联邦 SQL (DuckDB) 查询此对象")}
                       onClick={() =>
                         void mountS3ObjectToFederatedSql({
                           profileId,
@@ -126,17 +126,17 @@ export const S3ObjectTable: React.FC<{
                       }
                     >
                       <Database size={11} />
-                      <span>用联邦 SQL (DuckDB) 查询</span>
+                      <span>{t("用联邦 SQL (DuckDB) 查询")}</span>
                     </button>
                   )}
                   <button
                     type="button"
                     className="fs-btn compact"
-                    title="复制预签名 URL (1h)"
+                    title={t("复制预签名 URL (1h)")}
                     onClick={() => onCopyPresignUrl(obj.key)}
                   >
                     <Link2 size={11} />
-                    <span>复制预签名 URL</span>
+                    <span>{t("复制预签名 URL")}</span>
                   </button>
                   <button
                     type="button"

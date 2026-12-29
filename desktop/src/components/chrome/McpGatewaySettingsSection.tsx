@@ -9,6 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { isTauriRuntime } from "../../api";
+import { useI18n } from "../../i18n";
 
 export interface McpCapabilityDomains {
   connections: boolean;
@@ -94,6 +95,7 @@ const DOMAIN_ITEMS: {
 ];
 
 export const McpGatewaySettingsSection: React.FC = () => {
+  const { t } = useI18n();
   const [status, setStatus] = useState<McpUiStatusPayload>({
     running: false,
     port: null,
@@ -249,7 +251,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
               }
             />
             <ShieldCheck size={14} style={{ color: "var(--fs-accent)" }} />
-            <span>启用本机 MCP &amp; CLI 零信任网关</span>
+            <span>{t("启用本机 MCP & CLI 零信任网关")}</span>
           </label>
 
           <span
@@ -265,14 +267,12 @@ export const McpGatewaySettingsSection: React.FC = () => {
           >
             {status.running && status.port
               ? `● 127.0.0.1:${status.port} · 256-bit Bearer ON`
-              : "○ 已停止（离线工具仍可用）"}
+              : t("○ 已停止（离线工具仍可用）")}
           </span>
         </div>
 
         <div style={{ fontSize: 11, color: "var(--fs-muted)", lineHeight: 1.45 }}>
-          让 Claude Code、Cursor、Antigravity 与终端 <code>fs</code> CLI 直接复用
-          FastShell 已打通的 SSH 跳板隧道、K8s Port-Forward 与保险库密钥，外部 AI
-          全程零接触任何明文密码或私钥。
+          {t("让 Claude Code、Cursor、Antigravity 与终端 fs CLI 直接复用 FastShell 已打通的 SSH 跳板隧道、K8s Port-Forward 与保险库密钥，外部 AI 全程零接触任何明文密码或私钥。")}
         </div>
 
         {errorMsg && (
@@ -285,7 +285,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
       {/* 2. Zero-Trust Guardrails */}
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-          零信任安全护栏 (Zero-Trust Guardrails)
+          {t("零信任安全护栏 (Zero-Trust Guardrails)")}
         </div>
 
         <label
@@ -303,11 +303,10 @@ export const McpGatewaySettingsSection: React.FC = () => {
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <span style={{ fontSize: 12, fontWeight: 600 }}>
-              PROD 生产环境强制只读锁 (Prod Read-Only Lock)
+              {t("PROD 生产环境强制只读锁 (Prod Read-Only Lock)")}
             </span>
             <span style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-              拦截可写 CTE SQL（WITH d AS (DELETE/UPDATE/INSERT/MERGE ...)）、Redis
-              写与阻塞命令、SSH 危险命令与注入，并拒绝 PROD 非只读 API 调用。
+              {t("拦截可写 CTE SQL（WITH d AS (DELETE/UPDATE/INSERT/MERGE ...)）、Redis 写与阻塞命令、SSH 危险命令与注入，并拒绝 PROD 非只读 API 调用。")}
             </span>
           </div>
           <input
@@ -334,11 +333,10 @@ export const McpGatewaySettingsSection: React.FC = () => {
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <span style={{ fontSize: 12, fontWeight: 600 }}>
-              零信任无回溯输出脱敏器 (Zero-Trust Output Redactor)
+              {t("零信任无回溯输出脱敏器 (Zero-Trust Output Redactor)")}
             </span>
             <span style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-              自动脱敏 PEM/OpenSSH 私钥块、URI 连接串密码、Bearer/JWT、sk-/ghp_/AKIA
-              令牌与内联 password/secret 字段。
+              {t("自动脱敏 PEM/OpenSSH 私钥块、URI 连接串密码、Bearer/JWT、sk-/ghp_/AKIA 令牌与内联 password/secret 字段。")}
             </span>
           </div>
           <input
@@ -354,7 +352,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
       {/* 3. Capability Domains */}
       <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
         <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-          允许暴露的能力域 (Capability Domains)
+          {t("允许暴露的能力域 (Capability Domains)")}
         </div>
         <div
           style={{
@@ -404,7 +402,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
                       textOverflow: "ellipsis",
                     }}
                   >
-                    {item.label}
+                    {t(item.label)}
                   </div>
                   <div
                     style={{
@@ -433,7 +431,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
           }}
         >
           <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-            一键复制 MCP 客户端配置
+            {t("一键复制 MCP 客户端配置")}
           </span>
           <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
             {(
@@ -472,7 +470,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
               ) : (
                 <Copy size={12} />
               )}
-              <span>{copiedFlag === "mcp-json" ? "已复制" : "复制 JSON"}</span>
+              <span>{copiedFlag === "mcp-json" ? t("已复制") : t("复制 JSON")}</span>
             </button>
           </div>
         </div>
@@ -504,7 +502,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
             <Terminal size={12} />
-            <code>fs</code> CLI 路径: <code>{status.fsBinaryPath}</code>
+            {t("fs CLI 路径:")} <code>{status.fsBinaryPath}</code>
           </span>
           <button
             type="button"
@@ -514,7 +512,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
               void handleCopy(status.fsBinaryPath, "fs-path")
             }
           >
-            {copiedFlag === "fs-path" ? "已复制路径" : "复制路径"}
+            {copiedFlag === "fs-path" ? t("已复制路径") : t("复制路径")}
           </button>
         </div>
       </div>
@@ -529,7 +527,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
           }}
         >
           <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-            MCP &amp; CLI 实时调用审计账本 ({auditEntries.length})
+            {t("MCP & CLI 实时调用审计账本 (%lld)", auditEntries.length)}
           </span>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <button
@@ -545,7 +543,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
               onClick={() => void loadStatusAndAudit()}
             >
               <RefreshCw size={11} />
-              <span>刷新</span>
+              <span>{t("刷新")}</span>
             </button>
             <button
               type="button"
@@ -561,7 +559,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
               onClick={() => void handleClearAudit()}
             >
               <Trash2 size={11} />
-              <span>清空</span>
+              <span>{t("清空")}</span>
             </button>
           </div>
         </div>
@@ -577,7 +575,7 @@ export const McpGatewaySettingsSection: React.FC = () => {
               color: "var(--fs-muted)",
             }}
           >
-            暂无 MCP 或 <code>fs</code> CLI 调用记录。
+            {t("暂无 MCP 或 fs CLI 调用记录。")}
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>

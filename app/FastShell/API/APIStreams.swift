@@ -1220,11 +1220,14 @@ struct APIStreamsPage: View {
                         WorkbenchPopupItem("Anthropic Messages Stream") { model.applyLLMPreset("anthropic") }
                     ]
                 }) {
-                    Text("LLM 模板 ▾")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .padding(.horizontal, 7)
-                        .frame(height: 22)
-                        .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 4))
+                    HStack(spacing: 4) {
+                        Text("LLM 模板")
+                        WorkbenchSVGIcon("chevron-down", size: 10)
+                    }
+                    .font(.system(size: 10.5, weight: .medium))
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                    .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
                 .disabled(model.phase.active)

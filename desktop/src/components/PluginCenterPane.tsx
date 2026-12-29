@@ -4,6 +4,7 @@ import { Database, FileSpreadsheet, Layers, Radio, Server } from "lucide-react";
 import { Backend } from "../api";
 import { useI18n } from "../i18n";
 import type { PluginStatusItem } from "../types";
+import { VendorBrandIcon } from "./common/VendorBrandIcons";
 import { WorkbenchConfirmAlert } from "./WorkbenchChrome";
 
 interface PluginCenterPaneProps {
@@ -378,7 +379,11 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
                 "mongo",
                 mongoTitle,
                 mongoDesc,
-                <Database size={15} />,
+                <VendorBrandIcon
+                  brand="mongodb"
+                  size={18}
+                  fallback={<Database size={15} />}
+                />,
                 mongoPlugin
               )}
               {rule}
@@ -386,26 +391,42 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
                 "duckdb",
                 t("wb.plugin.duckdbTitle"),
                 t("wb.plugin.duckdbDesc"),
-                <FileSpreadsheet size={15} />,
+                <VendorBrandIcon
+                  brand="duckdb"
+                  size={18}
+                  fallback={<FileSpreadsheet size={15} />}
+                />,
                 duckdbPlugin
               )}
               {rule}
               {renderBuiltInRow(
                 "SQLite",
                 t("wb.plugin.sqliteDesc"),
-                <Database size={15} />
+                <VendorBrandIcon
+                  brand="sqlite"
+                  size={18}
+                  fallback={<Database size={15} />}
+                />
               )}
               {rule}
               {renderBuiltInRow(
                 "ClickHouse",
                 t("wb.plugin.clickhouseDesc"),
-                <Database size={15} />
+                <VendorBrandIcon
+                  brand="clickhouse"
+                  size={18}
+                  fallback={<Database size={15} />}
+                />
               )}
               {rule}
               {renderBuiltInRow(
                 "Redis",
                 t("wb.plugin.redisDesc"),
-                <Server size={15} />
+                <VendorBrandIcon
+                  brand="redis"
+                  size={18}
+                  fallback={<Server size={15} />}
+                />
               )}
             </>
           ) : (
@@ -414,14 +435,22 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
                 "kafka",
                 t("wb.plugin.kafkaTitle"),
                 t("wb.plugin.kafkaDesc"),
-                <Layers size={15} />,
+                <VendorBrandIcon
+                  brand="kafka"
+                  size={18}
+                  fallback={<Layers size={15} />}
+                />,
                 kafkaPlugin
               )}
               {rule}
               {renderBuiltInRow(
                 "MQTT",
                 t("wb.plugin.mqttDesc"),
-                <Radio size={15} />
+                <VendorBrandIcon
+                  brand="mqtt"
+                  size={18}
+                  fallback={<Radio size={15} />}
+                />
               )}
             </>
           )}

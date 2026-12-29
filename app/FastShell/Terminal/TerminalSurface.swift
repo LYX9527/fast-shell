@@ -332,7 +332,12 @@ final class TerminalSurface: TerminalViewDelegate {
 
     private static func extractCommandAfterPrompt(from rowText: String) -> String? {
         guard !rowText.isEmpty else { return nil }
-        let delimiters = [" % ", " $ ", " # ", " ❯ ", " ➜ ", "% ", "$ ", "# ", "❯ ", "➜ ", "> "]
+        let chevron = String(UnicodeScalar(10095)!)
+        let heavyArrow = String(UnicodeScalar(10140)!)
+        let delimiters = [
+            " % ", " $ ", " # ", " \(chevron) ", " \(heavyArrow) ",
+            "% ", "$ ", "# ", "\(chevron) ", "\(heavyArrow) ", "> "
+        ]
         for delim in delimiters {
             if let range = rowText.range(of: delim) {
                 let cmd = rowText[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)

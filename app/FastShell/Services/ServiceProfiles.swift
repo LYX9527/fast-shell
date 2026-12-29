@@ -15,6 +15,16 @@ enum ServiceKind: String, CaseIterable, Codable, Sendable {
         case .objectStorage: WorkbenchLocalization.string("对象存储 (S3/OSS)")
         }
     }
+    var brandIconKey: String? {
+        switch self {
+        case .redis: "redis"
+        case .mqtt: "mqtt"
+        case .kafka: "kafka"
+        case .mongodb: "mongodb"
+        case .kubernetes: "kubernetes"
+        case .objectStorage: "aws"
+        }
+    }
     var symbol: String {
         switch self {
         case .redis: "memorychip"

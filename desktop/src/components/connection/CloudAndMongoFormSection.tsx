@@ -9,6 +9,7 @@ import {
   WorkbenchDropdown,
   WorkbenchSwitch,
 } from "../common/WorkbenchControls";
+import { VendorBrandIcon } from "../common/VendorBrandIcons";
 import {
   K8sTunnelSelectorCard,
   parseK8sTunnelJson,
@@ -68,11 +69,23 @@ export const CloudAndMongoFormSection: React.FC<ConnectionFormSharedProps> = (
 
   const kindIcon =
     draft.kind === "kubernetes" ? (
-      <Network size={15} color="var(--fs-accent)" />
+      <VendorBrandIcon
+        brand="kubernetes"
+        size={16}
+        fallback={<Network size={15} color="var(--fs-accent)" />}
+      />
     ) : draft.kind === "mongodb" ? (
-      <Database size={15} color="var(--fs-accent)" />
+      <VendorBrandIcon
+        brand="mongodb"
+        size={16}
+        fallback={<Database size={15} color="var(--fs-accent)" />}
+      />
     ) : (
-      <HardDrive size={15} color="var(--fs-accent)" />
+      <VendorBrandIcon
+        brand={draft.options.s3Provider || "aws"}
+        size={16}
+        fallback={<HardDrive size={15} color="var(--fs-accent)" />}
+      />
     );
 
   const fetchKubeContexts = async (overridePath?: string) => {
@@ -308,6 +321,13 @@ export const CloudAndMongoFormSection: React.FC<ConnectionFormSharedProps> = (
                 <span>{t("s3.providerPreset")}</span>
                 <WorkbenchDropdown
                   value={draft.options.s3Provider || "aws"}
+                  leading={
+                    <VendorBrandIcon
+                      brand={draft.options.s3Provider || "aws"}
+                      size={15}
+                      fallback={<Cloud size={13} color="var(--fs-accent)" />}
+                    />
+                  }
                   choices={S3_PROVIDERS.map((p) => ({
                     value: p.id,
                     label: p.label,

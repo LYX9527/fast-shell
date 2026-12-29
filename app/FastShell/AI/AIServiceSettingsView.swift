@@ -32,7 +32,7 @@ struct AIServiceSettingsView: View {
     private var sameTarget: Bool { saved?.credentialScope != nil && saved?.credentialScope == draft.credentialScope }
     private var savedKey: Bool { sameTarget && saved?.hasKey == true }
     private var canRequest: Bool {
-        sameTarget && key.isEmpty && (savedKey || draft.provider == .compatible) && !store.unreadable
+        sameTarget && key.isEmpty && (savedKey || draft.provider.allowsKeyless) && !store.unreadable
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
@@ -165,8 +165,9 @@ struct AIServiceSettingsView: View {
         VStack(alignment: .leading, spacing: 7) {
             WorkbenchField(label: local("服务名称"), text: $draft.name, placeholder: local("服务名称"))
             providerPicker
-            if draft.provider == .compatible {
-                WorkbenchField(label: local("API 基地址"), text: $draft.customBase, placeholder: "https://example.com/v1", icon: "link")
+            if draft.provider.fixedBase == nil {
+                WorkbenchField(label: local("API 基地址"), text: $draft.customBase,
+                               placeholder: draft.provider == .ollama ? "http://127.0.0.1:11434/v1" : "https://example.com/v1", icon: "link")
                     .accessibilityIdentifier("settings-ai-base-url")
                 PanelNote("公网地址须使用 HTTPS；本机回环、localhost、.local 与局域网私有 IP 可使用 HTTP。请填基地址，不要填模型列表路径。")
             } else if let endpoint = draft.endpoint {
@@ -204,6 +205,9 @@ struct AIServiceSettingsView: View {
                 Button {
                     guard !selected else { return }
                     draft.provider = provider
+                    if provider.fixedBase == nil, draft.customBase.isEmpty {
+                        draft.customBase = provider.defaultCustomBase
+                    }
                     draft.model = ""
                 } label: {
                     HStack(spacing: 5) {

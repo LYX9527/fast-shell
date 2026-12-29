@@ -23,6 +23,10 @@ import {
   WorkbenchCheckbox,
   WorkbenchSwitch,
 } from "../WorkbenchChrome";
+import {
+  AiProviderBrandIcon,
+  VendorBrandIcon,
+} from "../common/VendorBrandIcons";
 import { workbenchSplitContextStore } from "../workbench/envContextHelpers";
 import {
   containsWriteDmlOrDdl,
@@ -530,7 +534,11 @@ export const DatabaseAiSqlModal: React.FC<DatabaseAiSqlModalProps> = ({
               minWidth: 0,
             }}
           >
-            <Database size={12} color="var(--fs-good)" />
+            <VendorBrandIcon
+              brand={session.engine}
+              size={14}
+              fallback={<Database size={12} color="var(--fs-good)" />}
+            />
             <span
               className="fs-mono"
               style={{
@@ -544,8 +552,21 @@ export const DatabaseAiSqlModal: React.FC<DatabaseAiSqlModalProps> = ({
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             {aiSettings?.aiModel && (
-              <span className="fs-mono" style={{ fontSize: 11 }}>
-                {aiSettings.aiModel}
+              <span
+                className="fs-mono"
+                style={{
+                  fontSize: 11,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                }}
+              >
+                <AiProviderBrandIcon
+                  provider={aiSettings.aiProvider}
+                  endpoint={aiSettings.aiEndpoint}
+                  size={16}
+                />
+                <span>{aiSettings.aiModel}</span>
               </span>
             )}
             <span className="fs-badge fs-badge-selected">

@@ -3,15 +3,41 @@ import { Loader2, Search, Table as TableIcon } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type { DbColumnInfo, DbObjectEntry } from "../../types";
 import { WorkbenchCheckbox } from "../WorkbenchChrome";
+import {
+  AiProviderBrandIcon,
+  resolveAiProviderIconKey,
+} from "../common/VendorBrandIcons";
 import { isWriteOrDdlSqlBatch } from "./sqlStatementSplitter";
 
-export function inferProviderFromEndpoint(endpoint: string): string {
-  const lower = endpoint.toLowerCase();
-  if (lower.includes("anthropic.com")) return "anthropic";
-  if (lower.includes("googleapis.com") || lower.includes("generativelanguage"))
-    return "gemini";
-  if (lower.includes("11434") || lower.includes("ollama")) return "ollama";
-  return "compatible";
+export { AiProviderBrandIcon };
+
+export function inferProviderFromEndpoint(
+  endpoint: string,
+  providerHint?: string
+): string {
+  const key = resolveAiProviderIconKey(providerHint, endpoint);
+  switch (key) {
+    case "anthropic":
+      return "anthropic";
+    case "gemini":
+      return "gemini";
+    case "ollama":
+      return "ollama";
+    case "deepSeek":
+      return "deepseek";
+    case "moonshot":
+      return "moonshot";
+    case "glm":
+      return "glm";
+    case "openAI":
+      return "openai";
+    case "siliconFlow":
+      return "siliconflow";
+    case "dashScope":
+      return "dashscope";
+    default:
+      return "compatible";
+  }
 }
 
 export function extractSqlFromModelOutput(raw: string): string {

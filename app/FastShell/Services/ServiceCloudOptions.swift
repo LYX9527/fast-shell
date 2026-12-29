@@ -109,6 +109,17 @@ enum ObjectStorageProviderKind: String, CaseIterable, Codable, Sendable {
     case cloudflareR2 = "cloudflare_r2"
     case custom = "custom"
 
+    var brandIconKey: String? {
+        switch self {
+        case .awsS3: "aws"
+        case .aliyunOSS: "aliyun"
+        case .tencentCOS: "tencent"
+        case .minio: "minio"
+        case .cloudflareR2: "cloudflare"
+        case .custom: nil
+        }
+    }
+
     var titleResource: LocalizedStringResource {
         switch self {
         case .awsS3: "Amazon S3"

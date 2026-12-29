@@ -122,17 +122,17 @@ struct JDBCWorkspace: View {
 
     private func uncommittedTransactionBanner(_ txDoc: DatabaseDocument) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            WorkbenchSVGIcon("triangle-alert", size: 13.5)
                 .foregroundStyle(PanelPalette.warning)
             Text("手动事务未提交 · \(txDoc.displayTitle(locale: locale))（未提交前长持行锁，请及时处理）")
                 .font(.system(size: 11.5, weight: .semibold))
                 .lineLimit(1)
             Spacer(minLength: 6)
-            WorkbenchAction("提交 (Commit)", systemImage: "checkmark", primary: true, compact: true) {
+            WorkbenchAction("提交 (Commit)", svgIcon: "check", primary: true, compact: true) {
                 session.commitQueryTransaction(documentID: txDoc.id)
             }
             .disabled(session.operation != nil)
-            WorkbenchAction("回滚 (Rollback)", systemImage: "arrow.uturn.backward", compact: true) {
+            WorkbenchAction("回滚 (Rollback)", svgIcon: "rotate-ccw", compact: true) {
                 session.rollbackQueryTransaction(documentID: txDoc.id)
             }
             .disabled(session.operation != nil)
@@ -142,14 +142,14 @@ struct JDBCWorkspace: View {
         .background(PanelPalette.warning.opacity(0.16))
     }
 
-    /// 550px Decluttered Golden Toolbar: 4 core controls (`DB Selector [+新建库]`, `只读`, `手动事务`, `[工具]`).
+    /// 550px Decluttered Golden Toolbar: 4 core controls (DB Selector [+新建库], 只读, 手动事务, [工具]).
     private func header(_ profile: JDBCProfile) -> some View {
         let activeQueryDoc: (id: UUID, query: DatabaseQueryDocument)? = {
             if let doc = session.activeDocument, case let .query(q) = doc.content { return (doc.id, q) }
             return nil
         }()
         return HStack(spacing: 7) {
-            Image(systemName: profile.engine.symbol).font(.system(size: 13.5)).foregroundStyle(PanelPalette.accent)
+            VendorBrandIcon(profile.engine.brandIconKey, size: 15)
 
             // 1. DB Selector (+ New Database)
             if session.connected && !session.databases.isEmpty {
@@ -249,7 +249,7 @@ struct JDBCWorkspace: View {
                 .disabled(session.operation != nil || session.isClientReadOnlyLocked)
             }
 
-            // 4. Unified Tools Menu (`[工具 ▾]`)
+            // 4. Unified Tools Menu ([工具])
             if session.canCancelQuery || session.operation != nil {
                 WorkbenchAction("取消", compact: true, action: session.cancel)
             } else {

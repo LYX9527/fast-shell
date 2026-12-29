@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
+  ArrowUpToLine,
   ChevronDown,
   ChevronRight,
   Download,
@@ -912,6 +913,9 @@ export const WorkbenchConnectionSidebar: React.FC<
               cursor: "pointer",
               fontSize: 10,
               padding: "2px 4px",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 3,
             }}
             onClick={() => {
               onSetExpandedConnections({});
@@ -920,7 +924,8 @@ export const WorkbenchConnectionSidebar: React.FC<
               sidebarTreeRef.current?.scrollTo({ top: 0 });
             }}
           >
-            ↑ {t("wb.collapseTop")}
+            <ArrowUpToLine size={10} />
+            <span>{t("wb.collapseTop")}</span>
           </button>
         </div>
       </aside>

@@ -8,6 +8,16 @@ enum AIEmbeddingProvider: String, CaseIterable, Codable, Sendable {
     case dashScope
     case customCompatible
 
+    var iconAssetName: String {
+        switch self {
+        case .openAI: "AIProvider-openAI"
+        case .ollama: "AIProvider-ollama"
+        case .siliconFlow: "AIProvider-siliconFlow"
+        case .dashScope: "AIProvider-dashScope"
+        case .customCompatible: "AIProvider-compatible"
+        }
+    }
+
     var displayNameResource: LocalizedStringResource {
         switch self {
         case .openAI: "OpenAI"
@@ -233,7 +243,7 @@ struct AIEmbeddingSettingsSection: View {
                 HStack(spacing: 8) {
                     Text("供应商").font(.system(size: 11)).foregroundStyle(PanelPalette.muted).frame(width: 68, alignment: .leading)
                     WorkbenchDropdown(
-                        local("Embedding 供应商"),
+                        label: local("Embedding 供应商"),
                         selection: Binding(
                             get: { draft.provider },
                             set: { next in
@@ -247,7 +257,13 @@ struct AIEmbeddingSettingsSection: View {
                             }
                         ),
                         choices: AIEmbeddingProvider.allCases.map { ($0, local($0.displayNameResource)) }
-                    )
+                    ) {
+                        Image(draft.provider.iconAssetName)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 17, height: 17)
+                            .accessibilityHidden(true)
+                    }
                 }
 
                 HStack(spacing: 8) {

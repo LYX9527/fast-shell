@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
+import { VendorBrandIcon } from "../common/VendorBrandIcons";
 import type {
   ConnectionProfile,
   DbObjectEntry,
@@ -538,7 +539,7 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
 
   return (
     <>
-      {/* 550px GOLDEN DECLUTTERED TOOLBAR: ONLY [Engine + DB Selector], [ReadOnly], [Manual TX], [Tools ▾] */}
+      {/* 550px GOLDEN DECLUTTERED TOOLBAR: ONLY [Engine + DB Selector], [ReadOnly], [Manual TX], [Tools] */}
       <div
         className="fs-pane-bar"
         style={{ flexWrap: "nowrap", gap: 6, overflowX: "auto" }}
@@ -554,9 +555,15 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
         >
           <span
             className="fs-badge fs-badge-selected"
-            style={{ flexShrink: 0 }}
+            style={{
+              flexShrink: 0,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+            }}
           >
-            {engine.toUpperCase()}
+            <VendorBrandIcon brand={engine} size={13} />
+            <span>{engine.toUpperCase()}</span>
           </span>
 
           {session.engine !== "sqlite" && enhancedDbChoices.length > 0 ? (

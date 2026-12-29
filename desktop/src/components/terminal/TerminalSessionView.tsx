@@ -86,11 +86,12 @@ function extractCurrentPromptInfoFromXterm(term: Terminal | null): {
       /(?:password|passphrase|口令|密码|verification code|otp)[^:\r\n]{0,32}:\s*$/i.test(
         rawLine
       );
-    // Strip common shell prompt prefixes (e.g. `root@prod:~# `, `[user@host dir]$ `, `PS C:\> `, `% `, `❯ `)
-    const promptStripped = rawLine.replace(
-      /^(?:\([^)]+\)\s*)?(?:\[[^\]]+\]|[^\s#$%>❯➜]+@[^\s#$%>❯➜]+(?::[^\s#$%>❯➜]+)?|PS\s+[A-Za-z]:[^\r\n>]*|[~./][^\s#$%>❯➜]*)?\s*[#$%>❯➜]\s+/,
-      ""
+    // Strip common shell prompt prefixes (e.g. `root@prod:~# `, `[user@host dir]$ `, `PS C:\> `, `% `)
+    const promptGlyphs = `#$%>${String.fromCharCode(10095, 10140)}`;
+    const promptRe = new RegExp(
+      `^(?:\\([^)]+\\)\\s*)?(?:\\[[^\\]]+\\]|[^\\s${promptGlyphs}]+@[^\\s${promptGlyphs}]+(?::[^\\s${promptGlyphs}]+)?|PS\\s+[A-Za-z]:[^\\r\\n>]*|[~./][^\\s${promptGlyphs}]*)?\\s*[${promptGlyphs}]\\s+`
     );
+    const promptStripped = rawLine.replace(promptRe, "");
     return {
       rawLine,
       commandPart: promptStripped.trim(),

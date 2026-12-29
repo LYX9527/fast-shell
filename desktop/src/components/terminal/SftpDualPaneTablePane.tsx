@@ -3,6 +3,8 @@ import {
   ArrowDownToLine,
   ArrowUp,
   ArrowUpToLine,
+  ChevronDown,
+  ChevronUp,
   File as FileIcon,
   Folder,
   FolderOpen,
@@ -376,7 +378,7 @@ export const SftpSortablePane: React.FC<SftpSortablePaneProps> = ({
           >
             <span>{h.label}</span>
             {h.sortable && sort.col === h.col && (
-              <span>{sort.asc ? "▲" : "▼"}</span>
+              sort.asc ? <ChevronUp size={11} /> : <ChevronDown size={11} />
             )}
           </button>
         ))}

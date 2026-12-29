@@ -408,7 +408,7 @@ export const ServerMonitorSection: React.FC<ServerMonitorSectionProps> = ({
               }
             >
               <Maximize2 size={11} color="var(--fs-copper, #F39C75)" />
-              <span>⤢ {t("ops.expandBtn")}</span>
+              <span>{t("ops.expandBtn")}</span>
             </button>
           )}
         </div>

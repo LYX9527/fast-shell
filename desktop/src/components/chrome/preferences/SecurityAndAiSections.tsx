@@ -18,6 +18,7 @@ import {
   WorkbenchDropdown,
   WorkbenchSwitch,
 } from "../WorkbenchControls";
+import { AiProviderBrandIcon } from "../../common/VendorBrandIcons";
 import {
   ConfigurationSettingsSection,
   SavedAiProfileCards,
@@ -602,6 +603,8 @@ export const AiSettingsSection: React.FC<{
                       className="fs-btn compact"
                       style={{
                         justifyContent: "space-between",
+                        height: 30,
+                        padding: "0 7px",
                         background: active
                           ? "var(--fs-selected)"
                           : "var(--fs-surface)",
@@ -622,13 +625,25 @@ export const AiSettingsSection: React.FC<{
                     >
                       <span
                         style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          minWidth: 0,
                           overflow: "hidden",
-                          textOverflow: "ellipsis",
                         }}
                       >
-                        {p.name}
+                        <AiProviderBrandIcon provider={p.id} size={18} />
+                        <span
+                          style={{
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {p.name}
+                        </span>
                       </span>
-                      {active && <Check size={11} />}
+                      {active && <Check size={11} style={{ flexShrink: 0 }} />}
                     </button>
                   );
                 })}

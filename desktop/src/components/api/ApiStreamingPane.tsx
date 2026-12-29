@@ -24,6 +24,7 @@ import {
   WorkbenchDropdown,
   WorkbenchSegmented,
 } from "../WorkbenchChrome";
+import { AiProviderBrandIcon } from "../common/VendorBrandIcons";
 import {
   buildFinalApiUrl,
   dispatchOpenNetDiag,
@@ -920,28 +921,63 @@ export const ApiStreamingPane: React.FC<ApiStreamingPaneProps> = ({
               {t("格式化")}
             </button>
             {!request.body.trim() && (
-              <button
-                type="button"
-                className="fs-btn compact"
-                disabled={isActive}
-                onClick={() =>
-                  onUpdateRequest({
-                    ...request,
-                    bodyKind: "json",
-                    body: JSON.stringify(
-                      {
-                        model: "gpt-4o-mini",
-                        stream: true,
-                        messages: [{ role: "user", content: "Hello!" }],
-                      },
-                      null,
-                      2
-                    ),
-                  })
-                }
-              >
-                {lang === "en" ? "LLM Template" : "填入 LLM 模板"}
-              </button>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                {(
+                  [
+                    {
+                      id: "openai",
+                      label: "OpenAI",
+                      url: "https://api.openai.com/v1/chat/completions",
+                      model: "gpt-4o-mini",
+                    },
+                    {
+                      id: "deepseek",
+                      label: "DeepSeek",
+                      url: "https://api.deepseek.com/chat/completions",
+                      model: "deepseek-reasoner",
+                    },
+                    {
+                      id: "anthropic",
+                      label: "Anthropic",
+                      url: "https://api.anthropic.com/v1/messages",
+                      model: "claude-3-5-sonnet-latest",
+                    },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="fs-btn compact"
+                    disabled={isActive}
+                    onClick={() =>
+                      onUpdateRequest({
+                        ...request,
+                        url: request.url.trim() ? request.url : preset.url,
+                        bodyKind: "json",
+                        body: JSON.stringify(
+                          preset.id === "anthropic"
+                            ? {
+                                model: preset.model,
+                                max_tokens: 1024,
+                                stream: true,
+                                messages: [{ role: "user", content: "Hello!" }],
+                              }
+                            : {
+                                model: preset.model,
+                                stream: true,
+                                messages: [{ role: "user", content: "Hello!" }],
+                              },
+                          null,
+                          2
+                        ),
+                      })
+                    }
+                  >
+                    <AiProviderBrandIcon provider={preset.id} size={14} />
+                    <span>{preset.label}</span>
+                  </button>
+                ))}
+              </div>
             )}
             {sseBodyErr && (
               <span style={{ fontSize: 11, color: "var(--fs-warning)" }}>
@@ -982,7 +1018,11 @@ export const ApiStreamingPane: React.FC<ApiStreamingPaneProps> = ({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Sparkles size={13} color="var(--fs-accent)" />
+              <AiProviderBrandIcon
+                provider={llmProvider}
+                endpoint={request.url}
+                size={17}
+              />
               <strong style={{ fontSize: 12 }}>
                 {lang === "en"
                   ? `LLM Stream Aggregation (${llmProvider || "SSE"})`

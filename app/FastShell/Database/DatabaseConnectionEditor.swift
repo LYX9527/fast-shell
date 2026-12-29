@@ -2,6 +2,22 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WorkbenchConnectors
 
+extension JDBCEngine {
+    var brandIconKey: String {
+        switch self {
+        case .postgres: "postgres"
+        case .mysql: "mysql"
+        case .mariadb: "mariadb"
+        case .sqlite: "sqlite"
+        case .sqlServer: "sqlserver"
+        case .oracle: "oracle"
+        case .clickHouse: "clickhouse"
+        case .dm: "dameng"
+        case .kingbase: "kingbase"
+        }
+    }
+}
+
 enum WorkbenchConnectionKind: CaseIterable, Hashable {
     case database, ssh
     var title: String { self == .database ? WorkbenchLocalization.string("数据库") : WorkbenchLocalization.string("SSH 服务器") }
@@ -169,7 +185,7 @@ private struct JDBCConnectionEditor: View {
         VStack(spacing: 9) {
             field("数据库类型") {
                 WorkbenchDropdown(label: WorkbenchLocalization.string("数据库类型", locale: locale), selection: $engine, choices: JDBCEngine.allCases.map { ($0, $0.title(locale: locale)) }) {
-                    Image(systemName: engine.symbol).foregroundStyle(PanelPalette.accent)
+                    VendorBrandIcon(engine.brandIconKey, size: 15)
                 }.disabled(initial != nil)
             }
             field("名称") { WorkbenchField(label: WorkbenchLocalization.string("名称", locale: locale), text: $name, placeholder: WorkbenchLocalization.string("选填，默认使用地址或文件名", locale: locale), autofocus: true) }

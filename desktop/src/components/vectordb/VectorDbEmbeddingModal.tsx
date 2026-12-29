@@ -8,13 +8,14 @@ import { Check, KeyRound, X } from "lucide-react";
 import { Backend, callBackend, isTauriRuntime } from "../../api";
 import { useI18n } from "../../i18n";
 import { WorkbenchDropdown } from "../common/WorkbenchControls";
+import { AiProviderBrandIcon } from "../common/VendorBrandIcons";
 import {
   extractSafePointVector,
   type VectorPointRecord,
 } from "./vdbSchemaHelpers";
 
 export interface EmbeddingProviderConfig {
-  provider: "openai" | "ollama" | "custom";
+  provider: "openai" | "ollama" | "siliconflow" | "dashscope" | "custom";
   endpoint: string;
   model: string;
 }
@@ -94,10 +95,19 @@ export const VectorDbEmbeddingModal: React.FC<{
 
         <WorkbenchDropdown
           value={cfg.provider}
+          leading={
+            <AiProviderBrandIcon
+              provider={cfg.provider}
+              endpoint={cfg.endpoint}
+              size={17}
+            />
+          }
           choices={[
-            { value: "openai", label: "OpenAI / Compatible (/v1/embeddings)" },
+            { value: "openai", label: "OpenAI (/v1/embeddings)" },
             { value: "ollama", label: "Ollama Local (http://127.0.0.1:11434)" },
-            { value: "custom", label: "Custom Endpoint" },
+            { value: "siliconflow", label: "SiliconFlow (https://api.siliconflow.cn/v1)" },
+            { value: "dashscope", label: "Alibaba DashScope (Bailian)" },
+            { value: "custom", label: "Custom OpenAI-Compatible Endpoint" },
           ]}
           onChange={(provider) =>
             setCfg({
@@ -106,7 +116,23 @@ export const VectorDbEmbeddingModal: React.FC<{
               endpoint:
                 provider === "ollama"
                   ? "http://127.0.0.1:11434"
+                  : provider === "openai"
+                  ? "https://api.openai.com/v1"
+                  : provider === "siliconflow"
+                  ? "https://api.siliconflow.cn/v1"
+                  : provider === "dashscope"
+                  ? "https://dashscope.aliyuncs.com/compatible-mode/v1"
                   : cfg.endpoint,
+              model:
+                provider === "ollama"
+                  ? "nomic-embed-text"
+                  : provider === "siliconflow"
+                  ? "BAAI/bge-m3"
+                  : provider === "dashscope"
+                  ? "text-embedding-v3"
+                  : provider === "openai"
+                  ? "text-embedding-3-small"
+                  : cfg.model,
             })
           }
         />

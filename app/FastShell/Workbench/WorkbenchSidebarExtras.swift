@@ -127,8 +127,8 @@ extension WorkbenchView {
         let pinned = metadataStore.isPinned(id)
         var items: [WorkbenchPopupItem] = [
             WorkbenchPopupItem(
-                pinned ? localized("取消置顶") : localized("★ 置顶连接"),
-                icon: pinned ? "pin.slash" : "pin.fill",
+                pinned ? localized("取消置顶") : localized("置顶连接"),
+                icon: pinned ? "pin.slash" : "star.fill",
                 separator: true
             ) {
                 metadataStore.togglePinned(id)
@@ -149,10 +149,8 @@ extension WorkbenchView {
     @ViewBuilder
     func connectionMetadataBadges(for id: UUID, showTags: Bool = true) -> some View {
         if metadataStore.isPinned(id) {
-            Image(systemName: "star.fill")
-                .font(.system(size: 8.5))
+            WorkbenchSVGIcon("star", size: 9.5)
                 .foregroundStyle(PanelPalette.copper)
-                .accessibilityHidden(true)
         }
         if showTags, let firstTag = metadataStore.tags(for: id).first {
             let extra = metadataStore.tags(for: id).count - 1
@@ -195,7 +193,11 @@ extension WorkbenchView {
                             }
                         }
                     }) {
-                        Text("环境▾").font(.system(size: 10.5, weight: .medium)).padding(.horizontal, 6).frame(height: 22)
+                        HStack(spacing: 3) {
+                            Text("环境").font(.system(size: 10.5, weight: .medium))
+                            WorkbenchSVGIcon("chevron-down", size: 10)
+                        }
+                        .padding(.horizontal, 6).frame(height: 22)
                     }
                     .buttonStyle(WorkbenchButton(ink: ink, fill: PanelPalette.action))
 
@@ -208,7 +210,11 @@ extension WorkbenchView {
                             }
                         }
                     }) {
-                        Text("移组▾").font(.system(size: 10.5, weight: .medium)).padding(.horizontal, 6).frame(height: 22)
+                        HStack(spacing: 3) {
+                            Text("移组").font(.system(size: 10.5, weight: .medium))
+                            WorkbenchSVGIcon("chevron-down", size: 10)
+                        }
+                        .padding(.horizontal, 6).frame(height: 22)
                     }
                     .buttonStyle(WorkbenchButton(ink: ink, fill: PanelPalette.action))
 

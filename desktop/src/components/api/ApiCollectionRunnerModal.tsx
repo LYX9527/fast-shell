@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
-import { CheckCircle2, Play, Square, XCircle } from "lucide-react";
+import { Check, CheckCircle2, Play, Square, X, XCircle } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ApiLibraryState } from "../../types";
@@ -338,10 +338,14 @@ export const ApiCollectionRunnerModal: React.FC<
                   style={{
                     fontSize: 11,
                     paddingLeft: 18,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 5,
                     color: v.passed ? "var(--fs-good)" : "var(--fs-error)",
                   }}
                 >
-                  {v.passed ? "✓" : "✗"} {v.label}
+                  {v.passed ? <Check size={12} /> : <X size={12} />}
+                  <span>{v.label}</span>
                 </div>
               ))}
 

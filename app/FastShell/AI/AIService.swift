@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 enum AIProvider: String, CaseIterable, Codable, Sendable {
-    case anthropic, openAI, gemini, deepSeek, moonshot, glm, compatible
+    case anthropic, openAI, gemini, deepSeek, moonshot, glm, ollama, compatible
 
     static func recommended(for locale: Locale) -> [Self] {
         let language = locale.language.languageCode?.identifier
@@ -11,6 +11,15 @@ enum AIProvider: String, CaseIterable, Codable, Sendable {
     }
 
     var icon: String { "AIProvider-" + rawValue }
+
+    var allowsKeyless: Bool { self == .compatible || self == .ollama }
+
+    var defaultCustomBase: String {
+        switch self {
+        case .ollama: "http://127.0.0.1:11434/v1"
+        default: ""
+        }
+    }
 
     static let anthropicAPIVersion = "2023-06-01"
 
@@ -21,6 +30,7 @@ enum AIProvider: String, CaseIterable, Codable, Sendable {
         case .gemini: "Google Gemini"
         case .deepSeek: "DeepSeek"
         case .moonshot: "Kimi"
+        case .ollama: "Ollama"
         case .glm, .compatible: nil
         }
     }
@@ -33,7 +43,7 @@ enum AIProvider: String, CaseIterable, Codable, Sendable {
         case .deepSeek: "https://api.deepseek.com"
         case .moonshot: "https://api.moonshot.cn/v1"
         case .glm: "https://open.bigmodel.cn/api/paas/v4"
-        case .compatible: nil
+        case .ollama, .compatible: nil
         }
     }
 
@@ -41,7 +51,7 @@ enum AIProvider: String, CaseIterable, Codable, Sendable {
         switch self {
         case .anthropic: AnthropicModelAdapter()
         case .gemini: GeminiModelAdapter()
-        case .openAI, .glm, .compatible: BearerModelsAdapter(balanceKind: .none)
+        case .openAI, .glm, .ollama, .compatible: BearerModelsAdapter(balanceKind: .none)
         case .deepSeek: BearerModelsAdapter(balanceKind: .deepSeek)
         case .moonshot: BearerModelsAdapter(balanceKind: .moonshot)
         }
@@ -498,7 +508,7 @@ struct AITextDraftClient: Sendable {
         default:
             request = try service.adapter.get(service.base, "/chat/completions")
             if let key = service.key { request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
-            else if provider != .compatible { throw AIServiceError.noKey }
+            else if !provider.allowsKeyless { throw AIServiceError.noKey }
             let tokenField = provider == .openAI ? "max_completion_tokens" : "max_tokens"
             body = ["model": model, tokenField: tokens, "messages": [["role": "system", "content": instructions],
                                                                     ["role": "user", "content": text]]]

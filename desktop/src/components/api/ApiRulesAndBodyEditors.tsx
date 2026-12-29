@@ -116,7 +116,24 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
                   cursor: "pointer",
                 }}
               >
-                <span>{selected ? "◉" : "○"}</span>
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <circle
+                    cx="6"
+                    cy="6"
+                    r="4.75"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                  />
+                  {selected && (
+                    <circle cx="6" cy="6" r="2.6" fill="currentColor" />
+                  )}
+                </svg>
                 <span>{bk.label}</span>
               </button>
             );

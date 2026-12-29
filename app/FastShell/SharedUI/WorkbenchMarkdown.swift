@@ -17,8 +17,15 @@ struct WorkbenchMarkdown: View, Equatable {
                 case .prose(let text, let level, let depth, let marker, let quoted):
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         if let marker {
-                            Text(verbatim: marker).font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(PanelPalette.accent)
+                            switch marker {
+                            case .text(let str):
+                                Text(verbatim: str).font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(PanelPalette.accent)
+                            case .checkbox(let checked):
+                                WorkbenchSVGIcon(checked ? "square-check" : "square", size: 12)
+                                    .foregroundStyle(checked ? PanelPalette.good : PanelPalette.muted)
+                                    .offset(y: 1.5)
+                            }
                         } else if depth > 0 {
                             Color.clear.frame(width: 9, height: 1).accessibilityHidden(true)
                         }
@@ -122,8 +129,12 @@ struct WorkbenchMarkdownDocument {
     }
 
     struct Block: Identifiable {
+        enum ListMarker: Equatable {
+            case text(String)
+            case checkbox(Bool)
+        }
         enum Content {
-            case prose(AttributedString, level: Int, depth: Int, marker: String?, quoted: Bool)
+            case prose(AttributedString, level: Int, depth: Int, marker: ListMarker?, quoted: Bool)
             case code(String, language: String?)
             case rule
             case table([PresentationIntent.TableColumn], [Row])
@@ -171,20 +182,20 @@ struct WorkbenchMarkdownDocument {
                 let level = if case .header(let level) = path.first?.kind { level } else { 0 }
                 let quoted = path.contains { if case .blockQuote = $0.kind { true } else { false } }
                 let items = path.indices.filter { if case .listItem = path[$0].kind { true } else { false } }
-                var marker: String?
+                var marker: Block.ListMarker?
                 var text = segment.text
                 if let item = items.first, case .listItem(let number) = path[item].kind,
                    seenListItems.insert(path[item].identity).inserted {
                     let parent = path.index(after: item)
                     let prefix = String(text.characters.prefix(4)).lowercased()
                     if path.indices.contains(parent), case .orderedList = path[parent].kind {
-                        marker = "\(number)."
+                        marker = .text("\(number).")
                     } else if prefix == "[ ] " || prefix == "[x] " {
-                        marker = prefix == "[ ] " ? "☐" : "☑"
+                        marker = .checkbox(prefix == "[x] ")
                         let body = text.characters.index(text.startIndex, offsetBy: 4)
                         text = AttributedString(text[body...])
                     } else {
-                        marker = "•"
+                        marker = .text("•")
                     }
                 }
                 rendered.append(Block(id: id, content: .prose(text, level: level, depth: items.count, marker: marker, quoted: quoted)))

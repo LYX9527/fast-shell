@@ -593,12 +593,18 @@ struct ProfileEditor: View {
                                 if keyVault.entries.isEmpty {
                                     WorkbenchAction("密钥保险库…", compact: true) { showingKeyVault = true }
                                 }
-                                Text(verbatim: keyFile?.lastPathComponent
-                                     ?? savedVaultKeyLabel.map { "🔑 \($0)" }
-                                     ?? WorkbenchLocalization.string(draft.editing ? "已配置加密私钥（未选择替换文件）" : "未选择", locale: locale))
-                                    .foregroundStyle((keyFile == nil && savedVaultKeyLabel == nil) ? PanelPalette.muted : PanelPalette.ink)
-                                    .lineLimit(1).truncationMode(.middle)
-                                    .help(keyFile?.lastPathComponent ?? savedVaultKeyLabel ?? WorkbenchLocalization.string("OpenSSH / PEM / PuTTY .ppk 私钥文件", locale: locale))
+                                HStack(spacing: 5) {
+                                    if keyFile == nil, savedVaultKeyLabel != nil {
+                                        WorkbenchSVGIcon("key-round", size: 12)
+                                            .foregroundStyle(PanelPalette.accent)
+                                    }
+                                    Text(verbatim: keyFile?.lastPathComponent
+                                         ?? savedVaultKeyLabel
+                                         ?? WorkbenchLocalization.string(draft.editing ? "已配置加密私钥（未选择替换文件）" : "未选择", locale: locale))
+                                        .foregroundStyle((keyFile == nil && savedVaultKeyLabel == nil) ? PanelPalette.muted : PanelPalette.ink)
+                                        .lineLimit(1).truncationMode(.middle)
+                                }
+                                .help(keyFile?.lastPathComponent ?? savedVaultKeyLabel ?? WorkbenchLocalization.string("OpenSSH / PEM / PuTTY .ppk 私钥文件", locale: locale))
                                 Spacer(minLength: 0)
                             }.frame(minHeight: 28)
                         }

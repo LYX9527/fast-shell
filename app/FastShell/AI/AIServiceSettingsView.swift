@@ -107,46 +107,27 @@ struct AIServiceSettingsView: View {
                     .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
             } else {
                 ForEach(store.profiles) { profile in
-                    serviceCard(profile)
+                    AIServiceProfileCardView(
+                        profile: profile,
+                        providerName: name(profile.provider),
+                        active: store.preferredID == profile.id,
+                        managing: showingInspector && saved?.id == profile.id,
+                        onUseService: { useService(profile.id) },
+                        onToggleManage: {
+                            if showingInspector && saved?.id == profile.id {
+                                showingInspector = false
+                                clearResults()
+                            } else {
+                                select(profile.id)
+                            }
+                        }
+                    )
+                    .equatable()
                 }
                 if showingInspector, let saved { savedService(saved) }
             }
         }
         .disabled(store.unreadable)
-    }
-
-    private func serviceCard(_ profile: AIServiceProfile) -> some View {
-        let active = store.preferredID == profile.id
-        let managing = showingInspector && saved?.id == profile.id
-        return HStack(spacing: 8) {
-            Image(profile.provider.icon).resizable().scaledToFit().frame(width: 27, height: 27).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: profile.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                HStack(spacing: 5) {
-                    Text(verbatim: name(profile.provider)).lineLimit(1).fixedSize()
-                    Text(verbatim: "·").accessibilityHidden(true)
-                    if profile.model.isEmpty { Text("未选择模型").lineLimit(1) }
-                    else { Text(verbatim: profile.model).monospaced().lineLimit(1).truncationMode(.middle) }
-                }.font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-            }
-            Spacer(minLength: 4)
-            if active {
-                Label("默认服务", systemImage: "checkmark.circle").font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(PanelPalette.accent).fixedSize()
-            } else {
-                WorkbenchAction("启用此服务", compact: true) { useService(profile.id) }
-                    .help("设为默认服务；不更改 AI 功能开关。")
-                    .accessibilityIdentifier("settings-ai-set-default-\(profile.id.uuidString)")
-            }
-            WorkbenchAction(managing ? "收起" : "配置", compact: true) {
-                if managing { showingInspector = false; clearResults() }
-                else { select(profile.id) }
-            }.accessibilityIdentifier("settings-ai-configure-\(profile.id.uuidString)")
-        }
-        .padding(8)
-        .background(active ? PanelPalette.selected.opacity(0.65) : PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
-        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(active ? PanelPalette.accent.opacity(0.55) : PanelPalette.track).allowsHitTesting(false) }
-        .accessibilityElement(children: .contain).accessibilityIdentifier("settings-ai-service-\(profile.id.uuidString)")
     }
 
     private var creationForm: some View {
@@ -544,5 +525,51 @@ extension AIServiceError {
         case .tooLarge: "模型服务返回的响应超过大小限制。"
         case let .http(status): "模型服务返回 HTTP \(status)。"
         }
+    }
+}
+
+private struct AIServiceProfileCardView: View, Equatable {
+    let profile: AIServiceProfile
+    let providerName: String
+    let active: Bool
+    let managing: Bool
+    let onUseService: @MainActor () -> Void
+    let onToggleManage: @MainActor () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.profile == rhs.profile
+            && lhs.providerName == rhs.providerName
+            && lhs.active == rhs.active
+            && lhs.managing == rhs.managing
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(profile.provider.icon).resizable().scaledToFit().frame(width: 27, height: 27).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: profile.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(verbatim: providerName).lineLimit(1).fixedSize()
+                    Text(verbatim: "·").accessibilityHidden(true)
+                    if profile.model.isEmpty { Text("未选择模型").lineLimit(1) }
+                    else { Text(verbatim: profile.model).monospaced().lineLimit(1).truncationMode(.middle) }
+                }.font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
+            }
+            Spacer(minLength: 4)
+            if active {
+                Label("默认服务", systemImage: "checkmark.circle").font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(PanelPalette.accent).fixedSize()
+            } else {
+                WorkbenchAction("启用此服务", compact: true, action: onUseService)
+                    .help("设为默认服务；不更改 AI 功能开关。")
+                    .accessibilityIdentifier("settings-ai-set-default-\(profile.id.uuidString)")
+            }
+            WorkbenchAction(managing ? "收起" : "配置", compact: true, action: onToggleManage)
+                .accessibilityIdentifier("settings-ai-configure-\(profile.id.uuidString)")
+        }
+        .padding(8)
+        .background(active ? PanelPalette.selected.opacity(0.65) : PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
+        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(active ? PanelPalette.accent.opacity(0.55) : PanelPalette.track).allowsHitTesting(false) }
+        .accessibilityElement(children: .contain).accessibilityIdentifier("settings-ai-service-\(profile.id.uuidString)")
     }
 }

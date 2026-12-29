@@ -86,9 +86,6 @@ struct WorkbenchView: View {
     @State var cachedSavedWorkspaces: [SavedWorkspace] = []
     @ObservedObject var environmentStore = EnvironmentContextStore.shared
     @ObservedObject var metadataStore = ConnectionMetadataStore.shared
-    @ObservedObject var latencyProber = ConnectionLatencyProber.shared
-    @ObservedObject var cloudSync = CloudSyncCoordinator.shared
-    @ObservedObject var federatedSQL = FederatedFileSQLCoordinator.shared
     @State var transferSheetSize = CGSize(width: 930, height: 610)
     @State var previousOutput: SessionTab?
     @State var query = ""
@@ -105,9 +102,7 @@ struct WorkbenchView: View {
     @State var reconnectCandidate: UInt64?
     @State var tabCloseRequest: TabCloseRequest?
     @State var splitFraction: CGFloat = 0.5
-    @State var dividerHovered = false
     @State var rowSplitFraction: CGFloat = 0.5
-    @State var rowDividerHovered = false
     @State var terminalToolsOpen = false
     @State private var terminalToolSession: UInt64?
     @State var consoleBounds = CGRect.zero
@@ -204,13 +199,9 @@ struct WorkbenchView: View {
             .sheet(isPresented: $incidentTimelineOpen) {
                 IncidentTimelineExporterSheet()
             }
-            .sheet(isPresented: $federatedSQL.isPresented) {
-                DatabaseFileSQLSheet(workspace: model)
-            }
-            .onChange(of: federatedSQL.pluginCenterRequest) { _, request in
-                guard let request, request.workspace == nil || request.workspace == ObjectIdentifier(model) else { return }
+            .modifier(FederatedSQLSheetPresenter(workspace: model) {
                 showDrivers(.database)
-            }
+            })
     }
 
     private var shellLayout: some View {
@@ -600,25 +591,15 @@ struct WorkbenchView: View {
             case .terminal: terminalStatus
             case let .database(id):
                 if let session = connections.databases[id] {
-                    Circle().fill(session.connected ? good : dim).frame(width: 6, height: 6).accessibilityHidden(true)
-                    Text(session.operation ?? (session.connected ? "已连接" : "未连接")).lineLimit(1)
-                    if let profile = session.profile { Text(verbatim: profile.engine.title).lineLimit(1) }
-                    if let title = session.databaseTitle { Text(verbatim: title).lineLimit(1) }
+                    DatabaseStatusSummaryView(session: session, good: good, dim: dim)
                 }
             case let .vectorDB(id):
                 if let session = connections.vectors[id] {
-                    Circle().fill(session.connected ? good : dim).frame(width: 6, height: 6).accessibilityHidden(true)
-                    Text(session.operation ?? (session.connected ? "已连接" : "未连接")).lineLimit(1)
-                    if let profile = session.profile { Text(verbatim: profile.engine.title).lineLimit(1) }
-                    if let title = session.databaseTitle { Text(verbatim: title).lineLimit(1) }
+                    VectorDBStatusSummaryView(session: session, good: good, dim: dim)
                 }
             case let .rdp(id):
                 if let session = connections.rdp[id] {
-                    Image(systemName: ConnectionFilter.rdp.symbol).foregroundStyle(accent).accessibilityHidden(true)
-                    Text(session.phase.captionResource).lineLimit(1)
-                    if let profile = session.profile {
-                        Text(verbatim: profile.address).font(.system(size: 10, design: .monospaced)).lineLimit(1)
-                    }
+                    RDPStatusSummaryView(session: session, accent: accent)
                 }
             case let .vnc(id):
                 if let desktop = nativeDesktops[id] {
@@ -644,7 +625,7 @@ struct WorkbenchView: View {
                     Label("终端录制", systemImage: "record.circle").lineLimit(1)
                 }.buttonStyle(.plain).foregroundStyle(PanelPalette.warning)
             }
-            cloudSyncStatusCapsule
+            CloudSyncStatusCapsuleView(accent: accent, good: good, muted: muted)
             separator.frame(height: 12)
             Text("FastShell").font(.system(size: 10)).foregroundStyle(accent)
         }
@@ -652,7 +633,97 @@ struct WorkbenchView: View {
         .background(PanelPalette.toolbar).accessibilityLabel("会话状态")
     }
 
-    @ViewBuilder private var cloudSyncStatusCapsule: some View {
+    @ViewBuilder private var terminalStatus: some View {
+            phaseMark(selected?.phase)
+            let caption = selected.map { $0.profile != nil && $0.phase == .active ? localized("已连接") : $0.phase.caption }
+            Text(model.notice(in: windowID) ?? caption ?? localized("无活动会话")).lineLimit(1)
+            if let selected {
+                let endpoint = selected.profile?.address ?? (selected.externalProfile?.address ?? localized("此 Mac"))
+                Text("\(endpoint) / UTF-8").font(.system(size: 10, design: .monospaced)).lineLimit(1)
+            }
+    }
+    func iconButton(_ symbol: String, _ title: String, size: CGFloat = 27, active: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: size > 24 ? 14 : 11)).frame(width: size, height: size)
+        }
+        .buttonStyle(WorkbenchButton(ink: active ? accent : muted, fill: active ? PanelPalette.selected : .clear))
+        .accessibilityLabel(title).accessibilityAddTraits(active ? .isSelected : []).help(title)
+    }
+
+    func actionButton(_ title: String, primary: Bool = false, action: @escaping () -> Void) -> some View {
+        WorkbenchAction(verbatim: title, primary: primary, action: action)
+    }
+
+    func phaseMark(_ phase: LocalPhase?) -> some View {
+        Circle().fill(phase?.allowsInput == true ? good : dim).frame(width: 6, height: 6).accessibilityHidden(true)
+    }
+}
+
+private struct FederatedSQLSheetPresenter: ViewModifier {
+    let workspace: WorkspaceModel
+    let showDatabaseDrivers: @MainActor () -> Void
+    @ObservedObject private var federatedSQL = FederatedFileSQLCoordinator.shared
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $federatedSQL.isPresented) {
+                DatabaseFileSQLSheet(workspace: workspace)
+            }
+            .onChange(of: federatedSQL.pluginCenterRequest) { _, request in
+                guard let request, request.workspace == nil || request.workspace == ObjectIdentifier(workspace) else { return }
+                showDatabaseDrivers()
+            }
+    }
+}
+
+private struct DatabaseStatusSummaryView: View {
+    @ObservedObject var session: DatabaseSessionModel
+    let good: Color
+    let dim: Color
+
+    var body: some View {
+        Circle().fill(session.connected ? good : dim).frame(width: 6, height: 6).accessibilityHidden(true)
+        Text(session.operation ?? (session.connected ? "已连接" : "未连接")).lineLimit(1)
+        if let profile = session.profile { Text(verbatim: profile.engine.title).lineLimit(1) }
+        if let title = session.databaseTitle { Text(verbatim: title).lineLimit(1) }
+    }
+}
+
+private struct VectorDBStatusSummaryView: View {
+    @ObservedObject var session: VectorDBSessionModel
+    let good: Color
+    let dim: Color
+
+    var body: some View {
+        Circle().fill(session.connected ? good : dim).frame(width: 6, height: 6).accessibilityHidden(true)
+        Text(session.operation ?? (session.connected ? "已连接" : "未连接")).lineLimit(1)
+        if let profile = session.profile { Text(verbatim: profile.engine.title).lineLimit(1) }
+        if let title = session.databaseTitle { Text(verbatim: title).lineLimit(1) }
+    }
+}
+
+private struct RDPStatusSummaryView: View {
+    @ObservedObject var session: RDPSessionModel
+    let accent: Color
+
+    var body: some View {
+        Image(systemName: ConnectionFilter.rdp.symbol).foregroundStyle(accent).accessibilityHidden(true)
+        Text(session.phase.captionResource).lineLimit(1)
+        if let profile = session.profile {
+            Text(verbatim: profile.address).font(.system(size: 10, design: .monospaced)).lineLimit(1)
+        }
+    }
+}
+
+private struct CloudSyncStatusCapsuleView: View {
+    @Environment(\.locale) private var locale
+    @ObservedObject private var cloudSync = CloudSyncCoordinator.shared
+    let accent: Color
+    let good: Color
+    let muted: Color
+
+    var body: some View {
         let configured = cloudSync.isConfiguredForBackgroundSync || !cloudSync.lastSyncSummary.isEmpty
         if configured || cloudSync.phase != .idle {
             Button {
@@ -684,34 +755,10 @@ struct WorkbenchView: View {
                 .background(PanelPalette.action, in: Capsule())
             }
             .buttonStyle(.plain)
-            .help(cloudSync.lastSyncSummary.isEmpty ? localized("打开 E2EE 云同步设置") : cloudSync.lastSyncSummary)
+            .help(cloudSync.lastSyncSummary.isEmpty
+                  ? WorkbenchLocalization.string("打开 E2EE 云同步设置", locale: locale)
+                  : cloudSync.lastSyncSummary)
         }
-    }
-
-    @ViewBuilder private var terminalStatus: some View {
-            phaseMark(selected?.phase)
-            let caption = selected.map { $0.profile != nil && $0.phase == .active ? localized("已连接") : $0.phase.caption }
-            Text(model.notice(in: windowID) ?? caption ?? localized("无活动会话")).lineLimit(1)
-            if let selected {
-                let endpoint = selected.profile?.address ?? (selected.externalProfile?.address ?? localized("此 Mac"))
-                Text("\(endpoint) / UTF-8").font(.system(size: 10, design: .monospaced)).lineLimit(1)
-            }
-    }
-    func iconButton(_ symbol: String, _ title: String, size: CGFloat = 27, active: Bool = false,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: size > 24 ? 14 : 11)).frame(width: size, height: size)
-        }
-        .buttonStyle(WorkbenchButton(ink: active ? accent : muted, fill: active ? PanelPalette.selected : .clear))
-        .accessibilityLabel(title).accessibilityAddTraits(active ? .isSelected : []).help(title)
-    }
-
-    func actionButton(_ title: String, primary: Bool = false, action: @escaping () -> Void) -> some View {
-        WorkbenchAction(verbatim: title, primary: primary, action: action)
-    }
-
-    func phaseMark(_ phase: LocalPhase?) -> some View {
-        Circle().fill(phase?.allowsInput == true ? good : dim).frame(width: 6, height: 6).accessibilityHidden(true)
     }
 }
 

@@ -618,23 +618,6 @@ export const TerminalConnectionToolsPanel: React.FC<
                     ))}
                   </>
                 )}
-
-                {isConnectedSsh && (
-                  <>
-                    <div className="fs-rule" style={{ margin: "4px 0" }} />
-                    <ServerMonitorSection
-                      sshSessionId={sshSessionId}
-                      hostName={hostDisplayName}
-                      incomingMetrics={sshMetrics}
-                      incomingFacts={sshFacts}
-                      paused={metricsPaused}
-                      onTogglePaused={onToggleMetricsPaused}
-                      showFacts={false}
-                      compact
-                      onToast={onToast}
-                    />
-                  </>
-                )}
               </>
             )}
           </div>

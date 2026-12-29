@@ -93,6 +93,27 @@ struct TerminalSettingsView: View {
     private static let sidebarWidth: CGFloat = 170
     private static let contentInset: CGFloat = 20
 
+    @MainActor
+    private enum CachedSystemChoices {
+        static var shells: [String]?
+        static var fonts: [String]?
+
+        static func loadShells() -> [String] {
+            if let shells { return shells }
+            let resolved = LocalShellChoices.installed()
+            shells = resolved
+            return resolved
+        }
+
+        static func loadFonts() -> [String] {
+            if let fonts { return fonts }
+            let resolved = (NSFontManager.shared.availableFontNames(with: .fixedPitchFontMask) ?? [])
+                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            fonts = resolved
+            return resolved
+        }
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let contentWidth = geometry.size.width - Self.sidebarWidth - 1 - 2 * Self.contentInset
@@ -118,9 +139,8 @@ struct TerminalSettingsView: View {
         .background(PanelPalette.surface)
         .frame(minWidth: 630, idealWidth: 790, minHeight: 405, idealHeight: 485)
         .onAppear {
-            installedShells = LocalShellChoices.installed()
-            installedFonts = (NSFontManager.shared.availableFontNames(with: .fixedPitchFontMask) ?? [])
-                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            installedShells = CachedSystemChoices.loadShells()
+            installedFonts = CachedSystemChoices.loadFonts()
         }
         .onChange(of: section) { stopRecording() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "itermcolors") ?? .propertyList]) {

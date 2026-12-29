@@ -675,7 +675,7 @@ struct APIWorkbench: View {
 
     private func headers(_ values: [APITransport.Header]) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
+            LazyVStack(alignment: .leading, spacing: 4) {
                 if values.isEmpty { Text("没有可显示的条目。") .foregroundStyle(PanelPalette.muted) }
                 ForEach(Array(values.enumerated()), id: \.offset) { _, header in
                     Text(verbatim: "\(header.name): \(header.value)").textSelection(.enabled)

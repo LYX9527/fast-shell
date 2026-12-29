@@ -337,13 +337,13 @@ private struct WorkbenchPopupContents: View {
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(items.indices, id: \.self) { index in
-                            let item = items[index]
-                            if item.separator {
-                                Rectangle().fill(PanelPalette.track).frame(height: 1).padding(.vertical, 3).padding(.horizontal, 4)
-                            }
-                            row(item, index: index).id(index)
+                    if items.count > 24 {
+                        LazyVStack(spacing: 0) {
+                            menuRows
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            menuRows
                         }
                     }
                 }.scrollIndicators(.hidden)
@@ -357,7 +357,49 @@ private struct WorkbenchPopupContents: View {
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(PanelPalette.edge).allowsHitTesting(false) }
     }
 
-    private func row(_ item: WorkbenchPopupItem, index: Int) -> some View {
+    @ViewBuilder
+    private var menuRows: some View {
+        let activeIndex = cursor.index
+        ForEach(items.indices, id: \.self) { index in
+            let item = items[index]
+            if item.separator {
+                Rectangle().fill(PanelPalette.track).frame(height: 1).padding(.vertical, 3).padding(.horizontal, 4)
+            }
+            PopupMenuItemRow(
+                item: item,
+                index: index,
+                isHighlighted: activeIndex == index && item.enabled,
+                choose: choose,
+                onHoverChange: { inside in
+                    if inside && item.enabled { cursor.index = index }
+                    else if cursor.index == index { cursor.index = nil }
+                }
+            )
+            .equatable()
+            .id(index)
+        }
+    }
+}
+
+private struct PopupMenuItemRow: View, Equatable {
+    let item: WorkbenchPopupItem
+    let index: Int
+    let isHighlighted: Bool
+    let choose: (Int) -> Void
+    let onHoverChange: (Bool) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.index == rhs.index
+            && lhs.isHighlighted == rhs.isHighlighted
+            && lhs.item.title == rhs.item.title
+            && lhs.item.icon == rhs.item.icon
+            && lhs.item.enabled == rhs.item.enabled
+            && lhs.item.checked == rhs.item.checked
+            && lhs.item.destructive == rhs.item.destructive
+            && lhs.item.shortcutHint == rhs.item.shortcutHint
+    }
+
+    var body: some View {
         Button { choose(index) } label: {
             HStack(spacing: 8) {
                 if let icon = item.icon {
@@ -378,14 +420,11 @@ private struct WorkbenchPopupContents: View {
             .foregroundStyle(item.destructive ? PanelPalette.error : PanelPalette.ink)
             .opacity(item.enabled ? 1 : 0.43)
             .padding(.horizontal, 8).frame(height: 27).contentShape(Rectangle())
-            .background(cursor.index == index && item.enabled ? PanelPalette.selected : .clear,
+            .background(isHighlighted ? PanelPalette.selected : .clear,
                         in: RoundedRectangle(cornerRadius: 4))
         }
         .buttonStyle(.plain).disabled(!item.enabled)
         .accessibilityAddTraits(item.checked ? .isSelected : [])
-        .onHover { inside in
-            if inside && item.enabled { cursor.index = index }
-            else if cursor.index == index { cursor.index = nil }
-        }
+        .onHover(perform: onHoverChange)
     }
 }

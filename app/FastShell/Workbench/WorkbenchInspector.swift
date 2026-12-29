@@ -16,13 +16,38 @@ extension WorkbenchView {
         }
     }
 
+    private var currentDockerOwnerID: UInt64? {
+        let remote = selected.flatMap { $0.phase == .active ? $0.profile : nil }
+        let remoteID = remote == nil ? nil : selectedID
+        let localDockerOwnerID: UInt64? = (remote == nil && selected?.phase == .active && selected?.isExternalTerminal == false)
+            ? selectedID
+            : nil
+        return remoteID ?? localDockerOwnerID
+    }
+
+    private var isShowingDedicatedToolTab: Bool {
+        guard terminalToolsEnabled else { return false }
+        if forwarding { return true }
+        guard let owner = currentDockerOwnerID, dockerInspectorSession == owner else { return false }
+        return panels.docker(for: owner).socket != nil
+    }
+
     var terminalInspectorMenu: some View {
         WorkbenchMenuButton(label: localized("右栏布局"), items: {
-            [WorkbenchPopupItem(localized("连接工具"), icon: "info.circle", checked: terminalToolsEnabled) {
+            let dedicatedToolTab = isShowingDedicatedToolTab
+            return [WorkbenchPopupItem(localized("连接工具"), icon: "info.circle", checked: terminalToolsEnabled) {
                 setTerminalInspector(tools: !terminalToolsEnabled)
-            }, WorkbenchPopupItem(localized("SFTP 文件区"), icon: "folder", checked: terminalSFTPEnabled) {
-                setTerminalInspector(sftp: !terminalSFTPEnabled)
+            }, WorkbenchPopupItem(localized("SFTP 文件区"), icon: "folder", checked: terminalSFTPEnabled && !dedicatedToolTab) {
+                if dedicatedToolTab {
+                    forwarding = false
+                    dockerInspectorSession = nil
+                    setTerminalInspector(sftp: true)
+                } else {
+                    setTerminalInspector(sftp: !terminalSFTPEnabled)
+                }
             }, WorkbenchPopupItem(localized("恢复默认布局"), icon: "arrow.counterclockwise", separator: true) {
+                forwarding = false
+                dockerInspectorSession = nil
                 setTerminalInspector(tools: true, sftp: true)
             }]
         }) {
@@ -63,21 +88,26 @@ extension WorkbenchView {
                 : nil
             let dockerOwnerID = remoteID ?? localDockerOwnerID
             let docker = terminalToolsEnabled ? dockerOwnerID.map { panels.docker(for: $0) } : nil
+            let showsDocker = dockerOwnerID != nil && dockerInspectorSession == dockerOwnerID && docker?.socket != nil
+            let showsDetails = !forwarding && !showsDocker
+            let showsSFTPSplit = terminalSFTPEnabled && (!terminalToolsEnabled || showsDetails)
+            let activeSFTP = showsTerminalSFTP && (!terminalToolsEnabled || showsDetails)
             let fraction: CGFloat = remote == nil ? 0.50 : 0.64
-            let detailsLimit: CGFloat = remote == nil || forwarding ? 475 : 540
+            let detailsLimit: CGFloat = remote == nil ? 475 : 540
             let detailsHeight = min(proxy.size.height - 126, min(detailsLimit, proxy.size.height * fraction))
             VStack(spacing: 0) {
                 if terminalToolsEnabled {
                     terminalTools(remote: remote, remoteID: remoteID, dockerOwnerID: dockerOwnerID, docker: docker,
+                                  showsDocker: showsDocker,
                                   compactTabs: docker?.socket != nil && proxy.size.width < 284)
-                        .frame(height: terminalSFTPEnabled ? max(100, detailsHeight) : nil)
+                        .frame(height: showsSFTPSplit ? max(100, detailsHeight) : nil)
                 }
-                if terminalToolsEnabled && terminalSFTPEnabled { rule }
-                // Keep this view in the same slot so resizing or hiding the tools doesn't reset the browser UI.
-                terminalFiles(remote: remote, remoteID: remoteID)
+                if terminalToolsEnabled && showsSFTPSplit { rule }
+                // Keep this view in the same slot so resizing or switching tools tabs doesn't reset the browser UI.
+                terminalFiles(remote: remote, remoteID: remoteID, visible: activeSFTP)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .frame(height: terminalSFTPEnabled ? nil : 0, alignment: .top)
-                    .clipped().allowsHitTesting(showsTerminalSFTP).accessibilityHidden(!showsTerminalSFTP)
+                    .frame(height: showsSFTPSplit ? nil : 0, alignment: .top)
+                    .clipped().allowsHitTesting(activeSFTP).accessibilityHidden(!activeSFTP)
             }
             .task(id: showsTerminalTools ? dockerOwnerID : nil) {
                 if showsTerminalTools, let dockerOwnerID, let docker {
@@ -90,11 +120,11 @@ extension WorkbenchView {
     }
 
     private func terminalTools(remote: ConnectionProfile?, remoteID: UInt64?, dockerOwnerID: UInt64?,
-                               docker: DockerInspectorSession?, compactTabs: Bool) -> some View {
-        let showsDocker = dockerOwnerID != nil && dockerInspectorSession == dockerOwnerID && docker?.socket != nil
+                               docker: DockerInspectorSession?, showsDocker: Bool, compactTabs: Bool) -> some View {
+        let showsDetails = !forwarding && !showsDocker
         return VStack(spacing: 0) {
             HStack(spacing: 4) {
-                inspectorTab(localized("连接详情"), symbol: "info.circle", selected: !forwarding && !showsDocker, compact: compactTabs) {
+                inspectorTab(localized("连接详情"), symbol: "info.circle", selected: showsDetails, compact: compactTabs) {
                     forwarding = false; dockerInspectorSession = nil
                 }
                 inspectorTab(localized("端口转发"), symbol: "arrow.left.arrow.right", selected: forwarding, compact: compactTabs) {
@@ -134,6 +164,8 @@ extension WorkbenchView {
                                     }
                                 } else {
                                     guard model.selected(in: windowID)?.id == session, model.hasRemoteSession(session) else { return }
+                                    forwarding = false
+                                    dockerInspectorSession = nil
                                     setTerminalInspector(sftp: true)
                                     panels.files(for: session).locateComposeFile(file)
                                 }
@@ -141,14 +173,14 @@ extension WorkbenchView {
                         ).id(session)
                     } else if forwarding {
                         if let tab = selected, let profile = tab.profile {
-                            ForwardingPanel(model: model, session: tab.id, profile: profile, visible: showsTerminalTools)
+                            ForwardingPanel(model: model, session: tab.id, profile: profile, visible: showsTerminalTools && forwarding)
                                 .id(tab.id)
                         } else {
                             Text("端口转发只用于 SSH 会话。").foregroundStyle(muted)
                         }
                     } else if let profile = previewedProfile {
                         SavedProfileDetails(profile: profile, groupName: groupName(for: .ssh(profile)),
-                                            visible: showsTerminalTools, credentialVersion: model.passwordChange,
+                                            visible: showsTerminalTools && showsDetails, credentialVersion: model.passwordChange,
                                             canConnect: model.sshAvailable && model.controlsEnabled && !busy,
                                             plan: { try await store.connectionPlan(for: profile) },
                                             checkPassword: {
@@ -167,10 +199,10 @@ extension WorkbenchView {
                     } else {
                         Text("连接后在这里查看主机与会话。").foregroundStyle(muted)
                     }
-                    if !showsDocker, let remote, let session = remoteID {
+                    if showsDetails, let remote, let session = remoteID {
                         rule.padding(.vertical, 4)
                         ServerResourcesPanel(model: model, session: session, hostName: remote.name,
-                                             visible: showsTerminalTools, sampler: panels.sampler(for: session))
+                                             visible: showsTerminalTools && showsDetails, sampler: panels.sampler(for: session))
                             .id(session)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(11)
@@ -178,10 +210,10 @@ extension WorkbenchView {
         }
     }
 
-    @ViewBuilder private func terminalFiles(remote: ConnectionProfile?, remoteID: UInt64?) -> some View {
+    @ViewBuilder private func terminalFiles(remote: ConnectionProfile?, remoteID: UInt64?, visible: Bool) -> some View {
         if let remote, let session = remoteID {
             RemoteFilesPanel(model: model, session: session, hostName: remote.name, profileID: remote.id,
-                             visible: showsTerminalSFTP, browser: panels.files(for: session),
+                             visible: visible, browser: panels.files(for: session),
                              terminalReport: selected?.surface.directoryReport,
                              terminalDirectory: {
                                  guard let tab = model.selected(in: windowID), tab.id == session else { return nil }

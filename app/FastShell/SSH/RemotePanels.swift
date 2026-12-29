@@ -494,14 +494,12 @@ struct RemoteFilesPanel: View {
                 fileMetadata(shortPerm, width: 66)
             }
             if listWidth >= 305 {
-                fileMetadata(entry.modified?.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute()) ?? "—", width: 92)
+                fileMetadata(SFTPFastFormat.compactDate(entry.modified), width: 92)
             }
             if listWidth >= 396 {
                 fileMetadata(entry.ownerText ?? "—", width: 84)
             }
-            fileMetadata(entry.kind == .file ? entry.size.map {
-                ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .file)
-            } ?? "—" : "", width: 65, alignment: .trailing)
+            fileMetadata(entry.kind == .file ? (SFTPFastFormat.fileSize(entry.size) ?? "—") : "", width: 65, alignment: .trailing)
             if entry.kind == .folder {
                 Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(PanelPalette.muted)
                     .accessibilityHidden(true)

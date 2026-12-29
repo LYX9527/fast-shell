@@ -77,6 +77,38 @@ final class DatabaseSavedQueriesStore: ObservableObject {
 
     private let savedURL: URL?
     private let historyURL: URL?
+    private let diskWriter = QueriesDiskWriter()
+    private var savedGeneration: UInt64 = 0
+    private var historyGeneration: UInt64 = 0
+
+    private actor QueriesDiskWriter {
+        private var latestSavedGen: UInt64 = 0
+        private var latestHistoryGen: UInt64 = 0
+
+        func writeSaved(_ items: [DatabaseSavedQuery], to url: URL, generation: UInt64) {
+            guard generation >= latestSavedGen else { return }
+            latestSavedGen = generation
+            let dir = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            if let data = try? encoder.encode(items) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+
+        func writeHistory(_ items: [DatabaseQueryHistoryEntry], to url: URL, generation: UInt64) {
+            guard generation >= latestHistoryGen else { return }
+            latestHistoryGen = generation
+            let dir = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            if let data = try? encoder.encode(items) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
 
     init(directory: URL? = nil) {
         let base = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -210,26 +242,24 @@ final class DatabaseSavedQueriesStore: ObservableObject {
 
     private func persistSaved() {
         guard let savedURL else { return }
-        ensureDir(savedURL.deletingLastPathComponent())
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(savedQueries) {
-            try? data.write(to: savedURL, options: .atomic)
+        savedGeneration &+= 1
+        let generation = savedGeneration
+        let snapshot = savedQueries
+        let writer = diskWriter
+        Task(priority: .utility) {
+            await writer.writeSaved(snapshot, to: savedURL, generation: generation)
         }
     }
 
     private func persistHistory() {
         guard let historyURL else { return }
-        ensureDir(historyURL.deletingLastPathComponent())
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(history) {
-            try? data.write(to: historyURL, options: .atomic)
+        historyGeneration &+= 1
+        let generation = historyGeneration
+        let snapshot = history
+        let writer = diskWriter
+        Task(priority: .utility) {
+            await writer.writeHistory(snapshot, to: historyURL, generation: generation)
         }
-    }
-
-    private func ensureDir(_ dir: URL) {
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
 }
 

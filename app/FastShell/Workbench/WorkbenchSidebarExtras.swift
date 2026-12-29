@@ -80,7 +80,12 @@ extension WorkbenchView {
     }
 
     var pinnedSavedConnections: [SavedConnection] {
-        savedConnections.filter { item in
+        pinnedSavedConnections(from: savedConnections)
+    }
+
+    func pinnedSavedConnections(from list: [SavedConnection]) -> [SavedConnection] {
+        guard !metadataStore.pinnedIDs.isEmpty else { return [] }
+        return list.filter { item in
             metadataStore.isPinned(item.connectionUUID)
                 && matchesFilter(item)
                 && matchesActiveTag(item)
@@ -89,8 +94,13 @@ extension WorkbenchView {
     }
 
     var topRecentSavedConnections: [SavedConnection] {
+        topRecentSavedConnections(from: savedConnections)
+    }
+
+    func topRecentSavedConnections(from list: [SavedConnection]) -> [SavedConnection] {
+        guard !metadataStore.recentConnections.isEmpty else { return [] }
         let byKindAndUUID: [String: SavedConnection] = Dictionary(
-            uniqueKeysWithValues: savedConnections.map { ("\($0.recentKind.rawValue):\($0.connectionUUID.uuidString)", $0) }
+            uniqueKeysWithValues: list.map { ("\($0.recentKind.rawValue):\($0.connectionUUID.uuidString)", $0) }
         )
         var out: [SavedConnection] = []
         for rec in metadataStore.recentConnections {
@@ -129,8 +139,8 @@ extension WorkbenchView {
             }
         ]
         if let endpoint {
-            items.append(WorkbenchPopupItem(localized("测速 TCP 延迟 (RTT)"), icon: "bolt.Badge.clock".lowercased() == "bolt.badge.clock" ? "speedometer" : "speedometer") {
-                latencyProber.probe(id: id, host: endpoint.host, port: endpoint.port)
+            items.append(WorkbenchPopupItem(localized("测速 TCP 延迟 (RTT)"), icon: "speedometer") {
+                ConnectionLatencyProber.shared.probe(id: id, host: endpoint.host, port: endpoint.port)
             })
         }
         return items
@@ -154,9 +164,7 @@ extension WorkbenchView {
                 .background(PanelPalette.selected, in: RoundedRectangle(cornerRadius: 3))
                 .lineLimit(1)
         }
-        if let reading = latencyProber.readings[id] {
-            ConnectionLatencyBadge(reading: reading)
-        }
+        ConnectionLatencyBadgeHost(connectionID: id)
     }
 
     @ViewBuilder

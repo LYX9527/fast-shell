@@ -29,7 +29,7 @@ extension WorkbenchView {
                         guard let ep = item.tcpEndpointForLatencyProbe else { return nil }
                         return (item.connectionUUID, ep.host, ep.port)
                     }
-                    latencyProber.probeBatch(targets)
+                    ConnectionLatencyProber.shared.probeBatch(targets)
                 }.disabled(!profileReady)
                 iconButton("square.and.arrow.down", localized("配置导入与导出"), size: 24) { migrationOpen = true }.disabled(!profileReady || busy)
                 connectionFilterButton
@@ -65,8 +65,10 @@ extension WorkbenchView {
                 LazyVStack(spacing: 4) {
                     let sidebarSearch = ConnectionSearch(sidebarQuery)
                     let isSearching = !sidebarSearch.isEmpty
+                    let allSaved = savedConnections
+                    let tree = ConnectionGroupTree(groups)
                     if !isSearching {
-                        let pinnedList = pinnedSavedConnections
+                        let pinnedList = pinnedSavedConnections(from: allSaved)
                         if !pinnedList.isEmpty {
                             HStack(spacing: 4) {
                                 Text("★ 置顶").font(.system(size: 10, weight: .semibold)).foregroundStyle(copper)
@@ -78,7 +80,7 @@ extension WorkbenchView {
                                 connectionRow(item, depth: 0)
                             }
                         }
-                        let recentList = topRecentSavedConnections
+                        let recentList = topRecentSavedConnections(from: allSaved)
                         if !recentList.isEmpty {
                             HStack(spacing: 4) {
                                 Text("🕘 最近连接").font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
@@ -109,16 +111,16 @@ extension WorkbenchView {
                         }
                     }
                     let groupIDs = Set(groups.map(\.id))
-                    let filteredSaved = savedConnections.filter { item in
+                    let filteredSaved = allSaved.filter { item in
                         matchesFilter(item)
                             && matchesActiveTag(item)
                             && environmentStore.matchesActiveFilter(connectionID: item.connectionUUID, groupID: item.groupID, groups: groups)
-                            && matchesSidebarSearch(item, search: sidebarSearch)
+                            && matchesSidebarSearch(item, search: sidebarSearch, tree: tree)
                     }
                     let itemsByGroup = Dictionary(grouping: filteredSaved) { item in
                         item.groupID.flatMap { groupIDs.contains($0) ? $0 : nil }
                     }
-                    ForEach(connectionRows(itemsByGroup, searching: isSearching)) { row in
+                    ForEach(connectionRows(itemsByGroup, tree: tree, searching: isSearching)) { row in
                         switch row {
                         case let .group(group, count, depth, hasChildren):
                             profileGroup(group?.name ?? localized("未分组"), id: group?.id, count: count,
@@ -267,10 +269,11 @@ extension WorkbenchView {
         .padding(.vertical, 5)
     }
 
-    private func matchesSidebarSearch(_ item: SavedConnection, search: ConnectionSearch) -> Bool {
+    private func matchesSidebarSearch(_ item: SavedConnection, search: ConnectionSearch, tree: ConnectionGroupTree) -> Bool {
         guard !search.isEmpty else { return true }
         let tags = metadataStore.tags(for: item.connectionUUID).flatMap { [$0, "#\($0)"] }
-        var fields: [String] = [item.name, item.address, groupName(for: item), item.filter.title] + tags
+        let resolvedGroupName = item.groupID.flatMap { tree.path($0) } ?? localized("未分组")
+        var fields: [String] = [item.name, item.address, resolvedGroupName, item.filter.title] + tags
         switch item {
         case let .ssh(p):
             fields += [p.host, p.user]
@@ -342,8 +345,7 @@ extension WorkbenchView {
         }
     }
 
-    private func connectionRows(_ itemsByGroup: [UUID?: [SavedConnection]], searching: Bool = false) -> [SidebarConnectionRow] {
-        let tree = groupTree
+    private func connectionRows(_ itemsByGroup: [UUID?: [SavedConnection]], tree: ConnectionGroupTree, searching: Bool = false) -> [SidebarConnectionRow] {
         let expanded = model.expandedConnectionGroups
         var nonEmptyAncestors: Set<UUID> = []
         if searching {

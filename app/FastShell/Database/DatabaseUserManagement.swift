@@ -324,7 +324,7 @@ struct DatabaseUsersBrowser: View {
                         Spacer()
                     } else {
                         ScrollView {
-                            VStack(alignment: .leading, spacing: 6) {
+                            LazyVStack(alignment: .leading, spacing: 6) {
                                 ForEach(Array(grants.enumerated()), id: \.offset) { _, line in
                                     Text(verbatim: line)
                                         .font(.system(size: 11, design: .monospaced))

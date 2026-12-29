@@ -62,8 +62,8 @@ struct KafkaMessageDivider: View {
     let split: KafkaMessageSplit
     let leftWidth: CGFloat
     @Binding var fraction: CGFloat
-    @Binding var hovered: Bool
     @Binding var delta: CGFloat
+    @State private var hovered = false
 
     var body: some View {
         let active = hovered || delta != 0

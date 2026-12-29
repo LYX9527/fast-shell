@@ -217,10 +217,11 @@ import WorkbenchConnectors
     }
 
     func refreshManagedDrivers() async {
-        await refreshDrivers()
-        await refreshKafkaDriver()
-        await refreshMongoDriver()
-        await refreshDuckDBPlugin()
+        async let sqlCheck: Void = refreshDrivers()
+        async let kafkaCheck: Void = refreshKafkaDriver()
+        async let mongoCheck: Void = refreshMongoDriver()
+        async let duckdbCheck: Void = refreshDuckDBPlugin()
+        _ = await (sqlCheck, kafkaCheck, mongoCheck, duckdbCheck)
     }
 
     @discardableResult

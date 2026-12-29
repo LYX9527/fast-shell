@@ -170,7 +170,7 @@ struct DatabaseSchemaDiffWizard: View {
 
     private func diffSummaryView(_ res: JDBCDiffSchemasResponse) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            LazyVStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
                     statPill("仅在源库 (待新建表): \(res.onlyInSource.count)", color: PanelPalette.good)
                     statPill("仅在目标库 (多余表): \(res.onlyInTarget.count)", color: PanelPalette.error)

@@ -27,7 +27,6 @@ struct KafkaWorkbench: View {
     @State private var showingBackendSearchSheet = false
     @State private var replayTargetRecord: KafkaRecord?
     @State private var messageListFraction = KafkaMessageSplit.initialFraction
-    @State private var messageDividerHovered = false
     @State private var messageDividerDelta: CGFloat = 0
 
     private static let detailPadding: CGFloat = 12
@@ -479,7 +478,7 @@ struct KafkaWorkbench: View {
                     .padding(.trailing, 8).frame(width: leftWidth)
                     .frame(maxHeight: .infinity, alignment: .topLeading).clipped()
                 KafkaMessageDivider(split: split, leftWidth: leftWidth, fraction: $messageListFraction,
-                                    hovered: $messageDividerHovered, delta: $messageDividerDelta)
+                                    delta: $messageDividerDelta)
                 ScrollView {
                     messageInspector(results, valuePreviewHeight: max(244, geometry.size.height - 158))
                         .padding(.leading, 8).padding(.bottom, 4)

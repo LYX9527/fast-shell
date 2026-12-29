@@ -337,7 +337,7 @@ struct GRPCWorkbenchView: View {
                         .padding(6)
                 case .metadata:
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 4) {
+                        LazyVStack(alignment: .leading, spacing: 4) {
                             Text("Initial Metadata (Headers)").font(.system(size: 11, weight: .semibold)).foregroundStyle(PanelPalette.muted)
                             ForEach(Array(res.responseHeaders.enumerated()), id: \.offset) { _, kv in
                                 Text(verbatim: "\(kv.0): \(kv.1)").textSelection(.enabled)

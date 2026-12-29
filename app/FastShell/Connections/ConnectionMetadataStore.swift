@@ -92,6 +92,7 @@ final class ConnectionMetadataStore: ObservableObject {
 
     @Published private(set) var pinnedIDs: Set<UUID> = []
     @Published private(set) var tagsByConnection: [UUID: [String]] = [:]
+    @Published private(set) var allTags: [String] = []
     @Published private(set) var recentConnections: [RecentConnectionRecord] = []
     @Published private(set) var sshPreHopByConnection: [UUID: SSHPreHopOptions] = [:]
     @Published private(set) var entityUpdatedAt: [String: UInt64] = [:]
@@ -99,6 +100,22 @@ final class ConnectionMetadataStore: ObservableObject {
 
     var onMutationForAutoSync: (@MainActor () -> Void)?
     private let fileURL: URL?
+    private let diskWriter = MetadataDiskWriter()
+
+    private actor MetadataDiskWriter {
+        private var latestGeneration: UInt64 = 0
+
+        func scheduleWrite(_ payload: StoragePayload, to url: URL, generation: UInt64) {
+            guard generation >= latestGeneration else { return }
+            latestGeneration = generation
+            let dir = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            if let bytes = try? JSONEncoder().encode(payload) {
+                try? bytes.write(to: url, options: .atomic)
+            }
+        }
+    }
+    private var persistGeneration: UInt64 = 0
 
     init(fileURL: URL? = nil) {
         self.fileURL = fileURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -139,9 +156,12 @@ final class ConnectionMetadataStore: ObservableObject {
         tagsByConnection[id] ?? []
     }
 
-    var allTags: [String] {
-        Array(Set(tagsByConnection.values.flatMap { $0 })).sorted {
+    private func refreshAllTags() {
+        let sorted = Array(Set(tagsByConnection.values.flatMap { $0 })).sorted {
             $0.localizedStandardCompare($1) == .orderedAscending
+        }
+        if sorted != allTags {
+            allTags = sorted
         }
     }
 
@@ -174,6 +194,7 @@ final class ConnectionMetadataStore: ObservableObject {
         } else {
             tagsByConnection[id] = cleaned
         }
+        refreshAllTags()
         noteEntityUpdated(kind: "profile", id: id.uuidString, notifySync: false)
         persist(notifySync: notifySync)
     }
@@ -186,6 +207,7 @@ final class ConnectionMetadataStore: ObservableObject {
             tagsByConnection[id] = merged.isEmpty ? nil : merged
             noteEntityUpdated(kind: "profile", id: id.uuidString, notifySync: false)
         }
+        refreshAllTags()
         persist(notifySync: true)
     }
 
@@ -242,7 +264,9 @@ final class ConnectionMetadataStore: ObservableObject {
         tombstones.append(SyncTombstone(id: id, kind: kind, deletedAt: ts))
         if let uuid = UUID(uuidString: id) {
             pinnedIDs.remove(uuid)
-            tagsByConnection.removeValue(forKey: uuid)
+            if tagsByConnection.removeValue(forKey: uuid) != nil {
+                refreshAllTags()
+            }
             sshPreHopByConnection.removeValue(forKey: uuid)
             recentConnections.removeAll { $0.profileID == uuid }
         }
@@ -275,7 +299,10 @@ final class ConnectionMetadataStore: ObservableObject {
     func copyMetadata(from oldID: UUID, to newID: UUID, notifySync: Bool = false) {
         guard oldID != newID else { return }
         if pinnedIDs.contains(oldID) { pinnedIDs.insert(newID) }
-        if let tags = tagsByConnection[oldID] { tagsByConnection[newID] = tags }
+        if let tags = tagsByConnection[oldID] {
+            tagsByConnection[newID] = tags
+            refreshAllTags()
+        }
         if let preHop = sshPreHopByConnection[oldID] { sshPreHopByConnection[newID] = preHop }
         persist(notifySync: notifySync)
     }
@@ -306,6 +333,7 @@ final class ConnectionMetadataStore: ObservableObject {
         tagsByConnection = Dictionary(uniqueKeysWithValues: decoded.tagsByConnection.compactMap { k, v in
             UUID(uuidString: k).map { ($0, Self.normalizeTags(v)) }
         })
+        refreshAllTags()
         recentConnections = decoded.recentConnections
         sshPreHopByConnection = Dictionary(uniqueKeysWithValues: decoded.sshPreHopByConnection.compactMap { k, v in
             UUID(uuidString: k).map { ($0, v) }
@@ -317,10 +345,12 @@ final class ConnectionMetadataStore: ObservableObject {
 
     private func persist(notifySync: Bool) {
         if let fileURL {
-            let dir = fileURL.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            if let bytes = try? JSONEncoder().encode(makePayload()) {
-                try? bytes.write(to: fileURL, options: .atomic)
+            persistGeneration &+= 1
+            let generation = persistGeneration
+            let payload = makePayload()
+            let writer = diskWriter
+            Task(priority: .utility) {
+                await writer.scheduleWrite(payload, to: fileURL, generation: generation)
             }
         }
         if notifySync {
@@ -402,7 +432,18 @@ final class ConnectionLatencyProber: ObservableObject {
     }
 }
 
-struct ConnectionLatencyBadge: View {
+struct ConnectionLatencyBadgeHost: View {
+    let connectionID: UUID
+    @ObservedObject private var prober = ConnectionLatencyProber.shared
+
+    var body: some View {
+        if let reading = prober.readings[connectionID] {
+            ConnectionLatencyBadge(reading: reading)
+        }
+    }
+}
+
+struct ConnectionLatencyBadge: View, Equatable {
     let reading: ConnectionLatencyProber.Reading
 
     var body: some View {

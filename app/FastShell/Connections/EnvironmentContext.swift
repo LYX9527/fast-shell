@@ -42,7 +42,7 @@ enum EnvironmentTier: String, CaseIterable, Codable, Sendable, Identifiable {
 final class EnvironmentContextStore: ObservableObject {
     static let shared = EnvironmentContextStore()
 
-    private struct StoragePayload: Codable {
+    private struct StoragePayload: Codable, Sendable {
         var version: Int = 2
         var connectionTiers: [String: EnvironmentTier] = [:]
         var groupTiers: [String: EnvironmentTier] = [:]
@@ -51,6 +51,20 @@ final class EnvironmentContextStore: ObservableObject {
         var projectRoles: [String: String] = [:]
         var projectGroups: [String] = []
         var activeFilter: EnvironmentTier?
+    }
+
+    private actor EnvironmentDiskWriter {
+        private var latestGeneration: UInt64 = 0
+
+        func scheduleWrite(_ payload: StoragePayload, to url: URL, generation: UInt64) {
+            guard generation >= latestGeneration else { return }
+            latestGeneration = generation
+            let dir = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            if let bytes = try? JSONEncoder().encode(payload) {
+                try? bytes.write(to: url, options: .atomic)
+            }
+        }
     }
 
     struct EnvironmentSwitchSignal: Equatable, Sendable {
@@ -81,6 +95,18 @@ final class EnvironmentContextStore: ObservableObject {
     var onMutationForAutoSync: (@MainActor () -> Void)?
 
     private let fileURL: URL?
+    private let diskWriter = EnvironmentDiskWriter()
+    private var persistGeneration: UInt64 = 0
+    private var cachedGroupTree: (groups: [ConnectionGroup], tree: ConnectionGroupTree)?
+
+    private func resolvedGroupTree(for groups: [ConnectionGroup]) -> ConnectionGroupTree {
+        if let cached = cachedGroupTree, cached.groups == groups {
+            return cached.tree
+        }
+        let built = ConnectionGroupTree(groups)
+        cachedGroupTree = (groups, built)
+        return built
+    }
 
     init(fileURL: URL? = nil) {
         self.fileURL = fileURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -138,7 +164,7 @@ final class EnvironmentContextStore: ObservableObject {
 
     func enclosingProjectGroup(for groupID: UUID?, groups: [ConnectionGroup]) -> ConnectionGroup? {
         guard let groupID else { return nil }
-        let tree = ConnectionGroupTree(groups)
+        let tree = resolvedGroupTree(for: groups)
         guard let lineage = tree.lineage(groupID) else {
             return projectGroups.contains(groupID) ? groups.first(where: { $0.id == groupID }) : nil
         }
@@ -213,7 +239,7 @@ final class EnvironmentContextStore: ObservableObject {
 
     func inheritedTier(groupID: UUID?, groups: [ConnectionGroup]) -> EnvironmentTier? {
         guard let groupID else { return nil }
-        let tree = ConnectionGroupTree(groups)
+        let tree = resolvedGroupTree(for: groups)
         guard let lineage = tree.lineage(groupID) else { return groupTiers[groupID] }
         for group in lineage {
             if let tier = groupTiers[group.id] { return tier }
@@ -233,7 +259,7 @@ final class EnvironmentContextStore: ObservableObject {
             return explicit
         }
         guard let groupID else { return nil }
-        let tree = ConnectionGroupTree(groups)
+        let tree = resolvedGroupTree(for: groups)
         if let lineage = tree.lineage(groupID) {
             for group in lineage {
                 if let env = groupAPIEnvironments[group.id] { return env }
@@ -330,10 +356,12 @@ final class EnvironmentContextStore: ObservableObject {
 
     private func persist() {
         if let fileURL {
-            let dir = fileURL.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            if let bytes = try? JSONEncoder().encode(makePayload()) {
-                try? bytes.write(to: fileURL, options: .atomic)
+            persistGeneration &+= 1
+            let generation = persistGeneration
+            let payload = makePayload()
+            let writer = diskWriter
+            Task(priority: .utility) {
+                await writer.scheduleWrite(payload, to: fileURL, generation: generation)
             }
         }
         onMutationForAutoSync?()

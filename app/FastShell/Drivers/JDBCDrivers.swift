@@ -77,29 +77,119 @@ enum NativePluginVerifier {
     static let maxBinaryBytes = 160 * 1024 * 1024
     static let maxArchiveBytes = 128 * 1024 * 1024
 
+    private struct FileStatFingerprint: Equatable, Sendable {
+        let dev: dev_t
+        let ino: UInt64
+        let size: off_t
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let ctimeSec: Int
+        let ctimeNsec: Int
+        let mode: mode_t
+
+        init?(regularFileAt path: String) {
+            var info = stat()
+            guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+            self.dev = info.st_dev
+            self.ino = UInt64(info.st_ino)
+            self.size = info.st_size
+            self.mtimeSec = info.st_mtimespec.tv_sec
+            self.mtimeNsec = info.st_mtimespec.tv_nsec
+            self.ctimeSec = info.st_ctimespec.tv_sec
+            self.ctimeNsec = info.st_ctimespec.tv_nsec
+            self.mode = info.st_mode
+        }
+    }
+
+    private struct CacheKey: Hashable, Sendable {
+        let plugin: NativePluginID
+        let bundlePath: String
+    }
+
+    private struct CachedVerdict: Sendable {
+        let manifestStat: FileStatFingerprint
+        let binaryStat: FileStatFingerprint
+        let verifiedURL: URL?
+    }
+
+    private final class VerificationCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [CacheKey: CachedVerdict] = [:]
+
+        func lookup(key: CacheKey, manifestStat: FileStatFingerprint, binaryStat: FileStatFingerprint) -> URL?? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let cached = entries[key],
+                  cached.manifestStat == manifestStat,
+                  cached.binaryStat == binaryStat else {
+                return nil
+            }
+            return .some(cached.verifiedURL)
+        }
+
+        func store(key: CacheKey, manifestStat: FileStatFingerprint, binaryStat: FileStatFingerprint, verifiedURL: URL?) {
+            lock.lock()
+            entries[key] = CachedVerdict(manifestStat: manifestStat, binaryStat: binaryStat, verifiedURL: verifiedURL)
+            lock.unlock()
+        }
+
+        func invalidate(bundlePath: String?) {
+            lock.lock()
+            if let bundlePath {
+                entries = entries.filter { $0.key.bundlePath != bundlePath }
+            } else {
+                entries.removeAll()
+            }
+            lock.unlock()
+        }
+    }
+
+    private static let cache = VerificationCache()
+
+    static func invalidateCache(for bundleDirectory: URL? = nil) {
+        cache.invalidate(bundlePath: bundleDirectory?.standardizedFileURL.path)
+    }
+
     static func verifiedExecutable(in bundleDirectory: URL, plugin: NativePluginID) -> URL? {
         guard isRealDirectory(bundleDirectory) else { return nil }
         let manifestURL = bundleDirectory.appendingPathComponent("manifest.json", isDirectory: false)
-        guard let manifestBytes = readRegularFile(manifestURL, maxBytes: maxManifestBytes),
-              let manifest = try? JSONDecoder().decode(NativePluginManifest.self, from: manifestBytes),
-              manifest.version == 1,
-              manifest.id == plugin.rawValue,
-              manifest.protocolVersion == plugin.expectedProtocol,
-              manifest.executable == "bin/\(plugin.binaryName)",
-              (1...maxBinaryBytes).contains(manifest.size),
-              manifest.sha256.utf8.count == 64,
-              manifest.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-            return nil
-        }
-
         let binDir = bundleDirectory.appendingPathComponent("bin", isDirectory: true)
         guard isRealDirectory(binDir) else { return nil }
         let binaryURL = binDir.appendingPathComponent(plugin.binaryName, isDirectory: false)
-        guard matchesRegularExecutable(binaryURL, size: manifest.size, digest: manifest.sha256),
-              hasValidCodeSignature(binaryURL) else {
+
+        guard let manifestStat = FileStatFingerprint(regularFileAt: manifestURL.path),
+              let binaryStat = FileStatFingerprint(regularFileAt: binaryURL.path) else {
             return nil
         }
-        return binaryURL
+
+        let key = CacheKey(plugin: plugin, bundlePath: bundleDirectory.standardizedFileURL.path)
+        if let hit = cache.lookup(key: key, manifestStat: manifestStat, binaryStat: binaryStat) {
+            return hit
+        }
+
+        let verified: URL?
+        if let manifestBytes = readRegularFile(manifestURL, maxBytes: maxManifestBytes),
+           let manifest = try? JSONDecoder().decode(NativePluginManifest.self, from: manifestBytes),
+           manifest.version == 1,
+           manifest.id == plugin.rawValue,
+           manifest.protocolVersion == plugin.expectedProtocol,
+           manifest.executable == "bin/\(plugin.binaryName)",
+           (1...maxBinaryBytes).contains(manifest.size),
+           manifest.sha256.utf8.count == 64,
+           manifest.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+           matchesRegularExecutable(binaryURL, size: manifest.size, digest: manifest.sha256),
+           hasValidCodeSignature(binaryURL) {
+            verified = binaryURL
+        } else {
+            verified = nil
+        }
+
+        if let postManifest = FileStatFingerprint(regularFileAt: manifestURL.path),
+           let postBinary = FileStatFingerprint(regularFileAt: binaryURL.path),
+           postManifest == manifestStat, postBinary == binaryStat {
+            cache.store(key: key, manifestStat: manifestStat, binaryStat: binaryStat, verifiedURL: verified)
+        }
+        return verified
     }
 
     static func isRealDirectory(_ url: URL) -> Bool {
@@ -470,10 +560,12 @@ actor JDBCDriverStore {
 
         try Task.checkCancellation()
         if renameatx_np(AT_FDCWD, stagedBundle.path, AT_FDCWD, target.path, UInt32(RENAME_EXCL)) == 0 {
+            NativePluginVerifier.invalidateCache(for: target)
             return
         }
         if errno == EEXIST {
             if renameatx_np(AT_FDCWD, stagedBundle.path, AT_FDCWD, target.path, UInt32(RENAME_SWAP)) == 0 {
+                NativePluginVerifier.invalidateCache(for: target)
                 return
             }
         }
@@ -521,6 +613,7 @@ actor JDBCDriverStore {
             }
         }
         try FileManager.default.removeItem(at: target)
+        NativePluginVerifier.invalidateCache(for: target)
     }
 
     func executable(for engine: JDBCEngine) throws -> JDBCLaunch {

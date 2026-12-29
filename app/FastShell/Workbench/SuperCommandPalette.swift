@@ -50,15 +50,17 @@ struct SuperCommandPaletteView: View {
     @State private var query = ""
     @State private var category: SuperCommandCategory = .all
     @State private var selectionIndex = 0
+    @State private var cachedResults: [ScoredEntry] = []
+    @State private var hasComputedInitial = false
 
-    private struct ScoredEntry: Identifiable {
+    fileprivate struct ScoredEntry: Identifiable {
         let item: SuperCommandItem
         let score: Int
         let titleHits: Set<Int>
         var id: String { item.id }
     }
 
-    private var scoredEntries: [ScoredEntry] {
+    private func computeScoredEntries() -> [ScoredEntry] {
         var results: [ScoredEntry] = []
         if category == .all, let direct = DirectConnectCommandParser.parse(query, locale: locale), let onDirectCommand {
             let directItem = SuperCommandItem(
@@ -94,8 +96,13 @@ struct SuperCommandPaletteView: View {
         return results
     }
 
+    private func refreshScoredEntries() {
+        cachedResults = computeScoredEntries()
+        hasComputedInitial = true
+    }
+
     var body: some View {
-        let results = scoredEntries
+        let results = hasComputedInitial ? cachedResults : computeScoredEntries()
         let activeIndex = results.isEmpty ? 0 : min(max(0, selectionIndex), results.count - 1)
         let selectedItem = results.indices.contains(activeIndex) ? results[activeIndex].item : nil
 
@@ -136,7 +143,16 @@ struct SuperCommandPaletteView: View {
                 },
                 onCancel: onClose
             )
-            .onChange(of: query) { _, _ in selectionIndex = 0 }
+            .onChange(of: query) { _, _ in
+                selectionIndex = 0
+                refreshScoredEntries()
+            }
+            .onChange(of: category) { _, _ in
+                refreshScoredEntries()
+            }
+            .onAppear {
+                if !hasComputedInitial { refreshScoredEntries() }
+            }
 
             ScrollView(.horizontal) {
                 HStack(spacing: 5) {
@@ -163,67 +179,16 @@ struct SuperCommandPaletteView: View {
                 ScrollView {
                     LazyVStack(spacing: 3) {
                         ForEach(Array(results.enumerated()), id: \.element.id) { idx, entry in
-                            let item = entry.item
-                            let isSelected = idx == activeIndex
-                            Button {
-                                selectionIndex = idx
-                                onClose()
-                                item.execute()
-                            } label: {
-                                HStack(spacing: 9) {
-                                    if let preset = item.serverIcon {
-                                        ServerIconBadge(preset: preset)
-                                    } else if let sys = item.systemIcon {
-                                        Image(systemName: sys)
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundStyle(PanelPalette.accent)
-                                            .frame(width: 22, height: 22)
-                                            .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 5))
-                                    }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(WorkbenchFuzzyScorer.highlightedText(
-                                                item.title,
-                                                hitIndices: entry.titleHits,
-                                                baseColor: PanelPalette.ink,
-                                                hitColor: PanelPalette.copper
-                                            ))
-                                                .font(.system(size: 12.5, weight: .medium))
-                                                .lineLimit(1)
-                                            if let tier = item.environmentTier {
-                                                EnvironmentBadge(tier: tier, compact: true)
-                                            }
-                                        }
-                                        if !item.subtitle.isEmpty {
-                                            Text(verbatim: item.subtitle)
-                                                .font(.system(size: 10.5, design: .monospaced))
-                                                .foregroundStyle(PanelPalette.muted)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    Spacer(minLength: 4)
-                                    if let badge = item.badgeText, !badge.isEmpty {
-                                        Text(verbatim: badge)
-                                            .font(.system(size: 10, weight: .medium))
-                                            .foregroundStyle(PanelPalette.muted)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 4))
-                                    }
+                            SuperCommandEntryRow(
+                                entry: entry,
+                                isSelected: idx == activeIndex,
+                                onActivate: {
+                                    selectionIndex = idx
+                                    onClose()
+                                    entry.item.execute()
                                 }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(WorkbenchButton(
-                                ink: PanelPalette.ink,
-                                fill: isSelected ? PanelPalette.selected : .clear
-                            ))
-                            .overlay(alignment: .leading) {
-                                if isSelected {
-                                    Capsule().fill(PanelPalette.copper).frame(width: 2.5).padding(.vertical, 4)
-                                }
-                            }
+                            )
+                            .equatable()
                             .id(entry.id)
                         }
                         if results.isEmpty {
@@ -262,6 +227,81 @@ struct SuperCommandPaletteView: View {
         .frame(width: 580, height: 440)
         .background(PanelPalette.popup)
         .foregroundStyle(PanelPalette.ink)
+    }
+}
+
+private struct SuperCommandEntryRow: View, Equatable {
+    let entry: SuperCommandPaletteView.ScoredEntry
+    let isSelected: Bool
+    let onActivate: @MainActor () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.isSelected == rhs.isSelected
+            && lhs.entry.id == rhs.entry.id
+            && lhs.entry.titleHits == rhs.entry.titleHits
+            && lhs.entry.item.title == rhs.entry.item.title
+            && lhs.entry.item.subtitle == rhs.entry.item.subtitle
+            && lhs.entry.item.badgeText == rhs.entry.item.badgeText
+            && lhs.entry.item.environmentTier == rhs.entry.item.environmentTier
+    }
+
+    var body: some View {
+        let item = entry.item
+        Button(action: onActivate) {
+            HStack(spacing: 9) {
+                if let preset = item.serverIcon {
+                    ServerIconBadge(preset: preset)
+                } else if let sys = item.systemIcon {
+                    Image(systemName: sys)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(PanelPalette.accent)
+                        .frame(width: 22, height: 22)
+                        .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 5))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(WorkbenchFuzzyScorer.highlightedText(
+                            item.title,
+                            hitIndices: entry.titleHits,
+                            baseColor: PanelPalette.ink,
+                            hitColor: PanelPalette.copper
+                        ))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                        if let tier = item.environmentTier {
+                            EnvironmentBadge(tier: tier, compact: true)
+                        }
+                    }
+                    if !item.subtitle.isEmpty {
+                        Text(verbatim: item.subtitle)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(PanelPalette.muted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                if let badge = item.badgeText, !badge.isEmpty {
+                    Text(verbatim: badge)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(PanelPalette.muted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 4))
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkbenchButton(
+            ink: PanelPalette.ink,
+            fill: isSelected ? PanelPalette.selected : .clear
+        ))
+        .overlay(alignment: .leading) {
+            if isSelected {
+                Capsule().fill(PanelPalette.copper).frame(width: 2.5).padding(.vertical, 4)
+            }
+        }
     }
 }
 

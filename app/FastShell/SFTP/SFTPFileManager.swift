@@ -5,6 +5,41 @@ import Observation
 import SwiftUI
 import WorkbenchUI
 
+@MainActor
+enum SFTPFastFormat {
+    private static let byteFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter
+    }()
+
+    private static let compactDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+
+    private static let wideDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    static func fileSize(_ bytes: UInt64?) -> String? {
+        bytes.map { byteFormatter.string(fromByteCount: Int64(clamping: $0)) }
+    }
+
+    static func compactDate(_ date: Date?) -> String {
+        date.map { compactDateFormatter.string(from: $0) } ?? "—"
+    }
+
+    static func wideDate(_ date: Date?) -> String {
+        date.map { wideDateFormatter.string(from: $0) } ?? "—"
+    }
+}
+
 struct FilePathLabel: View {
     let path: String
     var editable = false
@@ -84,10 +119,10 @@ struct FileTableRow: View {
                     .foregroundStyle(PanelPalette.muted)
             }
             if wide {
-                Text(verbatim: modified?.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute()) ?? "—")
+                Text(verbatim: SFTPFastFormat.wideDate(modified))
                     .frame(width: FileColumns.date, alignment: .leading).monospacedDigit().foregroundStyle(PanelPalette.muted)
             }
-            Text(verbatim: size.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .file) } ?? "—")
+            Text(verbatim: SFTPFastFormat.fileSize(size) ?? "—")
                 .frame(width: FileColumns.size, alignment: .trailing).monospacedDigit().foregroundStyle(PanelPalette.muted)
             if wide {
                 Text(typeName).frame(width: FileColumns.kind, alignment: .leading).padding(.leading, 6)

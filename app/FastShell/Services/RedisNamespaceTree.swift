@@ -179,9 +179,16 @@ struct RedisNamespaceTreeView: View {
     var smartEntityActions: ((String) -> [WorkbenchPopupItem])? = nil
 
     @State private var collapsedPrefixes: Set<String> = []
+    @State private var cachedRows: [RedisNamespaceRow] = []
+    @State private var hasBuiltRows = false
 
     private func localized(_ resource: LocalizedStringResource) -> String {
         WorkbenchLocalization.string(resource, locale: locale)
+    }
+
+    private func rebuildCachedRows() {
+        cachedRows = RedisNamespaceTreeBuilder.buildVisibleRows(keys: keys, collapsedPrefixes: collapsedPrefixes)
+        hasBuiltRows = true
     }
 
     private func keysMatchingPrefix(_ prefix: String) -> [Data] {
@@ -233,7 +240,7 @@ struct RedisNamespaceTreeView: View {
     }
 
     var body: some View {
-        let rows = RedisNamespaceTreeBuilder.buildVisibleRows(keys: keys, collapsedPrefixes: collapsedPrefixes)
+        let rows = hasBuiltRows ? cachedRows : RedisNamespaceTreeBuilder.buildVisibleRows(keys: keys, collapsedPrefixes: collapsedPrefixes)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 1) {
                 ForEach(rows) { row in
@@ -276,43 +283,16 @@ struct RedisNamespaceTreeView: View {
                         }
 
                     case let .leaf(key, label):
-                        let isSelected = selectedKey == key
-                        let fullKeyString = String(data: key, encoding: .utf8) ?? key.base64EncodedString()
-                        Button {
-                            onSelectKey(key)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "key.horizontal")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(isSelected ? PanelPalette.accent : PanelPalette.muted)
-                                Text(verbatim: label)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 2)
-                            }
-                            .padding(.leading, CGFloat(18 + row.depth * 14))
-                            .padding(.trailing, 8)
-                            .frame(minHeight: 24)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(WorkbenchButton(
-                            ink: PanelPalette.ink,
-                            fill: isSelected ? PanelPalette.selected : .clear
-                        ))
-                        .help(fullKeyString)
-                        .workbenchContextMenu(fullKeyString) {
-                            var items: [WorkbenchPopupItem] = [
-                                WorkbenchPopupItem(WorkbenchLocalization.string("复制完整键名", locale: locale), icon: "doc.on.doc") {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(fullKeyString, forType: .string)
-                                }
-                            ]
-                            if let smartEntityActions {
-                                items.append(contentsOf: smartEntityActions(fullKeyString))
-                            }
-                            return items
-                        }
+                        RedisNamespaceLeafRowView(
+                            key: key,
+                            label: label,
+                            depth: row.depth,
+                            isSelected: selectedKey == key,
+                            locale: locale,
+                            onSelect: { onSelectKey(key) },
+                            smartEntityActions: smartEntityActions
+                        )
+                        .equatable()
                     }
                 }
             }
@@ -321,5 +301,62 @@ struct RedisNamespaceTreeView: View {
         .frame(height: min(300, max(120, CGFloat(rows.count) * 25 + 8)))
         .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 5))
         .disabled(disabled)
+        .onAppear { if !hasBuiltRows { rebuildCachedRows() } }
+        .onChange(of: keys) { _, _ in rebuildCachedRows() }
+        .onChange(of: collapsedPrefixes) { _, _ in rebuildCachedRows() }
+    }
+}
+
+private struct RedisNamespaceLeafRowView: View, Equatable {
+    let key: Data
+    let label: String
+    let depth: Int
+    let isSelected: Bool
+    let locale: Locale
+    let onSelect: () -> Void
+    let smartEntityActions: ((String) -> [WorkbenchPopupItem])?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.isSelected == rhs.isSelected
+            && lhs.depth == rhs.depth
+            && lhs.key == rhs.key
+            && lhs.label == rhs.label
+    }
+
+    var body: some View {
+        let fullKeyString = String(data: key, encoding: .utf8) ?? key.base64EncodedString()
+        Button(action: onSelect) {
+            HStack(spacing: 5) {
+                Image(systemName: "key.horizontal")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(isSelected ? PanelPalette.accent : PanelPalette.muted)
+                Text(verbatim: label)
+                    .font(.system(size: 11, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 2)
+            }
+            .padding(.leading, CGFloat(18 + depth * 14))
+            .padding(.trailing, 8)
+            .frame(minHeight: 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(WorkbenchButton(
+            ink: PanelPalette.ink,
+            fill: isSelected ? PanelPalette.selected : .clear
+        ))
+        .help(fullKeyString)
+        .workbenchContextMenu(fullKeyString) {
+            var items: [WorkbenchPopupItem] = [
+                WorkbenchPopupItem(WorkbenchLocalization.string("复制完整键名", locale: locale), icon: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(fullKeyString, forType: .string)
+                }
+            ]
+            if let smartEntityActions {
+                items.append(contentsOf: smartEntityActions(fullKeyString))
+            }
+            return items
+        }
     }
 }

@@ -88,7 +88,7 @@ import Foundation
             guard let self, let session, self.databases[id] === session else { return }
             self.didSelectCatalog?(realProfileID, name)
         }
-        observe(session, on: .database(id))
+        observeDatabase(session, on: .database(id))
         databases[id] = session
         return session
     }
@@ -171,7 +171,7 @@ import Foundation
     func vectorTab(_ id: UUID) -> VectorDBSessionModel {
         if let existing = vectors[id] { return existing }
         let session = VectorDBSessionModel(slots: databaseSlots)
-        observe(session, on: .vectorDB(id))
+        observeVectorDB(session, on: .vectorDB(id))
         vectors[id] = session
         return session
     }
@@ -180,7 +180,7 @@ import Foundation
         if let existing = rdp[id] { return existing }
         let session = RDPSessionModel(store: store, slots: rdpSlots)
         if let window { session.attachWindow(window) }
-        observe(session, on: .rdp(id))
+        observeRDP(session, on: .rdp(id))
         rdp[id] = session
         return session
     }
@@ -214,16 +214,16 @@ import Foundation
             tabProfileIDs[id] = realID
             if realID != id { EnvironmentContextStore.shared.registerTabProfileAlias(tabID: id, profileID: realID) }
             assignNextOrdinal(forTab: id, realProfileID: realID, hasPrimaryOpen: databases[realID] != nil)
-            observe(session, on: .database(id))
+            observeDatabase(session, on: .database(id))
             databases[id] = session
         case let .vectorDB(id):
             guard let session = object as? VectorDBSessionModel else { return }
-            observe(session, on: .vectorDB(id))
+            observeVectorDB(session, on: .vectorDB(id))
             vectors[id] = session
         case let .rdp(id):
             guard let session = object as? RDPSessionModel else { return }
             if let window { session.attachWindow(window) }
-            observe(session, on: .rdp(id))
+            observeRDP(session, on: .rdp(id))
             rdp[id] = session
         case let .service(id):
             guard let tab = object as? ServiceWorkbenchTab else { return }
@@ -277,9 +277,31 @@ import Foundation
         closeAllSecondaryServices()
     }
 
-    private func observe<Session: ObservableObject>(_ session: Session, on page: WorkbenchContent)
-    where Session.ObjectWillChangePublisher == ObservableObjectPublisher {
-        observations[page] = session.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    private func observeDatabase(_ session: DatabaseSessionModel, on page: WorkbenchContent) {
+        observations[page] = Publishers.CombineLatest3(session.$connected, session.$profile, session.$databases)
+            .removeDuplicates { lhs, rhs in
+                lhs.0 == rhs.0 && lhs.1 == rhs.1 && lhs.2 == rhs.2
+            }
+            .dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+
+    private func observeVectorDB(_ session: VectorDBSessionModel, on page: WorkbenchContent) {
+        observations[page] = Publishers.CombineLatest3(session.$connected, session.$profile, session.$databases)
+            .removeDuplicates { lhs, rhs in
+                lhs.0 == rhs.0 && lhs.1 == rhs.1 && lhs.2 == rhs.2
+            }
+            .dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+
+    private func observeRDP(_ session: RDPSessionModel, on page: WorkbenchContent) {
+        observations[page] = Publishers.CombineLatest(session.$phase, session.$profile)
+            .removeDuplicates { lhs, rhs in
+                lhs.0 == rhs.0 && lhs.1 == rhs.1
+            }
+            .dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
     }
 }
 

@@ -156,6 +156,8 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
       : !activeTab || activeTab.kind === "ssh"
   );
   const effectiveShowSftp = showSftp && isSshScope;
+  const sftpVisibleInSplit =
+    effectiveShowSftp && (!showTools || topTab === "details");
 
   useEffect(() => {
     setRevealedSecret(null);
@@ -491,7 +493,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
           activeProfile={activeProfile}
           previewedProfile={previewedProfile}
           groups={groups}
-          showSftp={effectiveShowSftp}
+          showSftp={sftpVisibleInSplit}
           toolsRatio={toolsRatio}
           topTab={topTab}
           onChangeTopTab={setTopTab}
@@ -530,6 +532,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
             setShowForwardModal(true);
           }}
           onLocateInSftp={(directory, fileName) => {
+            setTopTab("details");
             void loadRemotePath(directory, null, fileName);
           }}
           onCloseTools={onCloseTools}
@@ -541,7 +544,7 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
         />
       )}
 
-      {showTools && effectiveShowSftp && (
+      {showTools && sftpVisibleInSplit && (
         <div
           className="fs-row-divider"
           onDoubleClick={() => setToolsRatio(isConnectedSsh ? 0.64 : 0.5)}
@@ -566,39 +569,48 @@ export const TerminalInspectorView: React.FC<TerminalInspectorPaneProps> = ({
       )}
 
       {effectiveShowSftp && (
-        <TerminalSftpBrowserPanel
-          isConnectedSsh={isConnectedSsh}
-          sshSessionId={sshSessionId}
-          activeProfile={activeProfile}
-          remoteDir={remoteDir}
-          sftpLoading={sftpLoading}
-          selectedEntry={selectedEntry}
-          sftpCtxMenu={sftpCtxMenu}
-          onSelectEntry={setSelectedEntry}
-          onSetSftpCtxMenu={setSftpCtxMenu}
-          onLoadRemotePath={(p, cur) => loadRemotePath(p, cur)}
-          onCancelRemoteLoading={handleCancelRemoteLoading}
-          onOpenGoToPath={setGoToPathModal}
-          onOpenMkdir={() => setNameEditModal({ mode: "mkdir", value: "" })}
-          onOpenRename={(entry) =>
-            setNameEditModal({ mode: "rename", entry, value: entry.name })
-          }
-          onConfirmDelete={setConfirmDeleteEntries}
-          onUpload={handleUploadPicker}
-          onDropUploadEntries={enqueueUploadEntries}
-          onDownload={handleDownloadSingleFile}
-          onBatchDownload={handleBatchDownloadPicker}
-          onPasteRemoteClipboard={handlePasteRemoteClipboard}
-          onOpenRemoteText={handleOpenRemoteText}
-          onRequestOpenRemoteFile={handleRequestOpenRemoteFile}
-          onOpenExpandedSftp={() => {
-            setExpandedSftp(true);
-            void Backend.listLocalDir()
-              .then(setLocalDir)
-              .catch(() => {});
+        <div
+          style={{
+            display: sftpVisibleInSplit ? "flex" : "none",
+            flexDirection: "column",
+            flex: 1,
+            minHeight: 0,
           }}
-          onToast={onToast}
-        />
+        >
+          <TerminalSftpBrowserPanel
+            isConnectedSsh={isConnectedSsh}
+            sshSessionId={sshSessionId}
+            activeProfile={activeProfile}
+            remoteDir={remoteDir}
+            sftpLoading={sftpLoading}
+            selectedEntry={selectedEntry}
+            sftpCtxMenu={sftpCtxMenu}
+            onSelectEntry={setSelectedEntry}
+            onSetSftpCtxMenu={setSftpCtxMenu}
+            onLoadRemotePath={(p, cur) => loadRemotePath(p, cur)}
+            onCancelRemoteLoading={handleCancelRemoteLoading}
+            onOpenGoToPath={setGoToPathModal}
+            onOpenMkdir={() => setNameEditModal({ mode: "mkdir", value: "" })}
+            onOpenRename={(entry) =>
+              setNameEditModal({ mode: "rename", entry, value: entry.name })
+            }
+            onConfirmDelete={setConfirmDeleteEntries}
+            onUpload={handleUploadPicker}
+            onDropUploadEntries={enqueueUploadEntries}
+            onDownload={handleDownloadSingleFile}
+            onBatchDownload={handleBatchDownloadPicker}
+            onPasteRemoteClipboard={handlePasteRemoteClipboard}
+            onOpenRemoteText={handleOpenRemoteText}
+            onRequestOpenRemoteFile={handleRequestOpenRemoteFile}
+            onOpenExpandedSftp={() => {
+              setExpandedSftp(true);
+              void Backend.listLocalDir()
+                .then(setLocalDir)
+                .catch(() => {});
+            }}
+            onToast={onToast}
+          />
+        </div>
       )}
 
       <SftpDualPaneManagerModal

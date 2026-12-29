@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { ChevronDown, ChevronRight, Copy } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Pin } from "lucide-react";
 import { base64ToUint8Array } from "../../api";
 import { useI18n } from "../../i18n";
 import {
@@ -9,6 +9,7 @@ import {
   WorkbenchDropdown,
   WorkbenchSegmented,
 } from "../WorkbenchChrome";
+import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
 import { bytesToBase64, bytesToHex } from "./ServicePageHeader";
 
 export type MqttPayloadEncoding = "UTF-8" | "JSON" | "Hex" | "Base64";
@@ -263,6 +264,22 @@ export const MqttHistoryPanel: React.FC<{
                             />
                           </div>
                           <div style={{ flex: 1 }} />
+                          <button
+                            type="button"
+                            className="fs-btn compact"
+                            title={t("inc.pinToIncidentBtn")}
+                            onClick={() => {
+                              pinIncidentEvidence({
+                                kind: "mqtt",
+                                title: `MQTT · ${item.topic}`,
+                                sourceLabel: `QoS ${item.qos}`,
+                                content: displayedPayload,
+                              });
+                              onStatusMessage(t("inc.pinnedToast"));
+                            }}
+                          >
+                            <Pin size={11} />
+                          </button>
                           <button
                             type="button"
                             className="fs-btn compact"

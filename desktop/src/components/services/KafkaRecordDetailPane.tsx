@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { CheckCircle2, Copy, Forward } from "lucide-react";
+import { CheckCircle2, Copy, Forward, Pin } from "lucide-react";
 import { Backend, base64ToUint8Array } from "../../api";
 import { useI18n } from "../../i18n";
 import type { PluginStatusItem } from "../../types";
@@ -11,6 +11,7 @@ import {
   WorkbenchFloatingContextMenu,
   WorkbenchSegmented,
 } from "../WorkbenchChrome";
+import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
 import {
   inferJsonFieldHintFromText,
   SmartEntityLensFloatingItems,
@@ -304,6 +305,29 @@ export const KafkaRecordDetailPane: React.FC<{
             <span className="fs-badge fs-badge-good">
               {gzipUnpacked.format}
             </span>
+          )}
+          {inspectedRecord && (
+            <button
+              type="button"
+              className="fs-btn compact"
+              title={t("inc.pinToIncidentBtn")}
+              onClick={() => {
+                pinIncidentEvidence({
+                  kind: "kafka",
+                  title: `Kafka [P${inspectedRecord.partition} @ ${inspectedRecord.offset}]`,
+                  sourceLabel: inspectedRecord.key
+                    ? `key=${inspectedRecord.key}`
+                    : "Kafka Record",
+                  content:
+                    effectiveDecodedRaw ||
+                    inspectedRecord.value ||
+                    "(null tombstone)",
+                });
+                onStatusMessage(t("inc.pinnedToast"));
+              }}
+            >
+              <Pin size={11} />
+            </button>
           )}
           {inspectedRecord && onRequestReplay && (
             <button

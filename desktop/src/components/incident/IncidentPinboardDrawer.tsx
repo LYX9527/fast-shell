@@ -192,6 +192,14 @@ export const IncidentPinboardDrawer: React.FC<{
           />
         </div>
 
+        <textarea
+          className="fs-input"
+          style={{ height: 52, resize: "vertical", padding: 6 }}
+          placeholder="Action Items / Follow-up Tasks (1. ...)"
+          value={doc.actionItems}
+          onChange={(e) => updateMeta({ actionItems: e.target.value })}
+        />
+
         {/* Quick Engineer Note Adder */}
         <div style={{ display: "flex", gap: 6 }}>
           <input

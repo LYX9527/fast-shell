@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { Server } from "lucide-react";
-import { callBackend } from "../../api";
+import { Backend, callBackend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile, EnvTierKind } from "../../types";
 import { WorkbenchSegmented } from "../WorkbenchChrome";
+import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
 import { resolveProfileEnvTier } from "../workbench/envContextHelpers";
 import { RedisKeyBrowserAndInspector } from "./RedisKeyBrowserAndInspector";
 import {
@@ -253,7 +254,10 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
           : ""),
       value:
         prefill?.value ??
-        (action === "put" && curType === "string"
+        (action === "put" &&
+        (curType === "string" ||
+          (selectedKey?.keyType || "").toLowerCase() === "rejson-rl" ||
+          (selectedKey?.keyType || "").toLowerCase() === "json")
           ? selectedKey?.stringValue || ""
           : ""),
       ttlSeconds:
@@ -397,24 +401,28 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
         setEditSheet(null);
         await scanKeys(sessionId, pattern);
       } else if (editSheet.action === "rename") {
-        await callBackend("redis_raw_command", {
+        await Backend.redisRenameKey({
           sessionId,
-          commandLine: `RENAMENX "${editSheet.targetKey}" "${keyNameDecoded}"`,
+          key: editSheet.targetKey,
+          newKey: keyNameDecoded,
+          overwrite: false,
         });
         setEditSheet(null);
         await scanKeys(sessionId, pattern);
         await inspectKey(sessionId, keyNameDecoded);
       } else if (editSheet.action === "expire") {
-        await callBackend("redis_raw_command", {
+        await callBackend("redis_expire_key", {
           sessionId,
-          commandLine: `EXPIRE "${editSheet.targetKey}" ${editSheet.ttlSeconds.trim()}`,
+          key: editSheet.targetKey,
+          ttlSeconds: Number(editSheet.ttlSeconds.trim()) || 0,
         });
         setEditSheet(null);
         await inspectKey(sessionId, editSheet.targetKey);
       } else if (editSheet.action === "persist") {
-        await callBackend("redis_raw_command", {
+        await callBackend("redis_expire_key", {
           sessionId,
-          commandLine: `PERSIST "${editSheet.targetKey}"`,
+          key: editSheet.targetKey,
+          ttlSeconds: -1,
         });
         setEditSheet(null);
         await inspectKey(sessionId, editSheet.targetKey);
@@ -464,6 +472,37 @@ export const RedisWorkbenchPane: React.FC<RedisWorkbenchPaneProps> = ({
         connecting={connecting}
         onConnect={() => void connectRedis()}
         onDisconnect={() => void disconnectRedis()}
+        onPinIncident={() => {
+          const content = selectedKey
+            ? [
+                `Key: ${selectedKey.key} (${selectedKey.keyType}, TTL=${selectedKey.ttl}s)`,
+                selectedKey.stringValue ??
+                  JSON.stringify(selectedKey.entries.slice(0, 30), null, 2),
+              ].join("\n")
+            : [
+                `Redis: ${profile.host}:${profile.port} (DB ${dbIndex})`,
+                infoMetrics.redis_version
+                  ? `version=${infoMetrics.redis_version}`
+                  : "",
+                infoMetrics.used_memory_human
+                  ? `used_memory=${infoMetrics.used_memory_human}`
+                  : "",
+                infoMetrics.connected_clients
+                  ? `connected_clients=${infoMetrics.connected_clients}`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join("\n");
+          pinIncidentEvidence({
+            kind: "redis",
+            title: selectedKey
+              ? `Redis · ${selectedKey.key}`
+              : `Redis · ${profile.name}`,
+            sourceLabel: `${profile.host}:${profile.port}`,
+            content,
+          });
+          onStatusMessage(t("inc.pinnedToast"));
+        }}
       />
 
       {error && (

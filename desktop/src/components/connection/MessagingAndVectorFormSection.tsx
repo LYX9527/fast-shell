@@ -87,6 +87,41 @@ export const MessagingFormSection: React.FC<ConnectionFormSharedProps> = (
     plugins.find((p) => p.id === "kafka")?.installed
   );
 
+  const [srSecret, setSrSecret] = React.useState<string>(
+    () => draft.options.kafkaSchemaRegistrySecret || ""
+  );
+
+  React.useEffect(() => {
+    if (draft.kind !== "kafka" || !draft.id) return;
+    let cancelled = false;
+    const vaultId = `kafka_sr:${draft.id}`;
+    void Backend.getApiSecret(vaultId)
+      .then((saved) => {
+        if (cancelled) return;
+        if (saved && saved.length > 0) {
+          setSrSecret(saved);
+          if (draft.options.kafkaSchemaRegistrySecret) {
+            setOpt("kafkaSchemaRegistrySecret", "");
+          }
+        } else if (draft.options.kafkaSchemaRegistrySecret) {
+          const legacy = draft.options.kafkaSchemaRegistrySecret;
+          setSrSecret(legacy);
+          void Backend.setApiSecret(vaultId, legacy).catch(() => {});
+          setOpt("kafkaSchemaRegistrySecret", "");
+        } else {
+          setSrSecret("");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSrSecret(draft.options.kafkaSchemaRegistrySecret || "");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [draft.id, draft.kind]);
+
   return (
     <div className="fs-modal-backdrop">
       <div
@@ -409,10 +444,24 @@ export const MessagingFormSection: React.FC<ConnectionFormSharedProps> = (
                         <input
                           type="password"
                           className="fs-input"
-                          value={draft.options.kafkaSchemaRegistrySecret || ""}
-                          onChange={(e) =>
-                            setOpt("kafkaSchemaRegistrySecret", e.target.value)
-                          }
+                          placeholder={t("加密保存")}
+                          value={srSecret}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSrSecret(val);
+                            if (draft.id) {
+                              void Backend.setApiSecret(
+                                `kafka_sr:${draft.id}`,
+                                val
+                              ).catch(() => {
+                                // non-Tauri browser fallback
+                                setOpt("kafkaSchemaRegistrySecret", val);
+                              });
+                            }
+                            if (draft.options.kafkaSchemaRegistrySecret) {
+                              setOpt("kafkaSchemaRegistrySecret", "");
+                            }
+                          }}
                         />
                       </>
                     )}

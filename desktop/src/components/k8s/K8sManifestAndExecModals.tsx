@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, Loader2, Play, Terminal, X } from "lucide-react";
+import { Check, Loader2, Play, ShieldCheck, Terminal, X } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { K8sResourceItem } from "../../types";
 import { SyntaxCodeEditor } from "../chrome/SyntaxCodeEditor";
-import { WorkbenchDropdown } from "../common/WorkbenchControls";
+import {
+  WorkbenchCheckbox,
+  WorkbenchDropdown,
+} from "../common/WorkbenchControls";
 import { buildCompactLineDiff } from "../terminal/terminalOutputEnhancer";
 
 export const K8sManifestDiffModal: React.FC<{
@@ -20,6 +23,9 @@ export const K8sManifestDiffModal: React.FC<{
   const [draftText, setDraftText] = useState("");
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [dryRunning, setDryRunning] = useState(false);
+  const [dryRunOkMsg, setDryRunOkMsg] = useState<string | null>(null);
+  const [forceApply, setForceApply] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -27,6 +33,8 @@ export const K8sManifestDiffModal: React.FC<{
     if (!resource) return;
     setLoading(true);
     setErr(null);
+    setDryRunOkMsg(null);
+    setForceApply(false);
     setShowDiff(false);
     void Backend.k8sGetManifest({
       profileId,
@@ -75,6 +83,11 @@ export const K8sManifestDiffModal: React.FC<{
         {err && (
           <div style={{ color: "var(--fs-error)", fontSize: 11.5 }}>{err}</div>
         )}
+        {dryRunOkMsg && (
+          <div style={{ color: "var(--fs-good)", fontSize: 11.5 }}>
+            {dryRunOkMsg}
+          </div>
+        )}
 
         {loading ? (
           <div style={{ padding: 24, display: "flex", alignItems: "center", gap: 8 }}>
@@ -115,46 +128,101 @@ export const K8sManifestDiffModal: React.FC<{
             minHeight={290}
             maxHeight={390}
             value={draftText}
-            onChange={setDraftText}
+            onChange={(v) => {
+              setDraftText(v);
+              setDryRunOkMsg(null);
+            }}
           />
         )}
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-          <button
-            type="button"
-            className="fs-btn"
-            onClick={() => setShowDiff((v) => !v)}
-          >
-            {t("k8s.diffPreviewBtn")}
-          </button>
-          <button
-            type="button"
-            className="fs-btn fs-btn-primary"
-            disabled={applying || loading || draftText === originalText}
-            onClick={async () => {
-              setApplying(true);
-              setErr(null);
-              try {
-                await Backend.k8sApplyManifest({
-                  profileId,
-                  kind: resource.kind,
-                  namespace: resource.namespace || "default",
-                  name: resource.name,
-                  manifestJson: draftText,
-                });
-                onToast(`${resource.kind}/${resource.name} applied`);
-                onApplied();
-                onClose();
-              } catch (e) {
-                setErr(String(e));
-              } finally {
-                setApplying(false);
-              }
-            }}
-          >
-            {applying ? <Loader2 size={12} className="fs-spin" /> : <Check size={12} />}
-            <span>{t("k8s.applyManifestBtn")}</span>
-          </button>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+          }}
+        >
+          <WorkbenchCheckbox
+            checked={forceApply}
+            onChange={setForceApply}
+            label="Force Conflict Override (force=true)"
+          />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              className="fs-btn"
+              onClick={() => setShowDiff((v) => !v)}
+            >
+              {t("k8s.diffPreviewBtn")}
+            </button>
+            <button
+              type="button"
+              className="fs-btn"
+              disabled={dryRunning || applying || loading}
+              onClick={async () => {
+                setDryRunning(true);
+                setErr(null);
+                setDryRunOkMsg(null);
+                try {
+                  await Backend.k8sApplyManifest({
+                    profileId,
+                    kind: resource.kind,
+                    namespace: resource.namespace || "default",
+                    name: resource.name,
+                    manifestJson: draftText,
+                    dryRun: true,
+                    force: forceApply,
+                  });
+                  setDryRunOkMsg(
+                    `Server-Side Dry-Run (dryRun=All) passed for ${resource.kind}/${resource.name}`
+                  );
+                } catch (e) {
+                  setErr(String(e));
+                } finally {
+                  setDryRunning(false);
+                }
+              }}
+            >
+              {dryRunning ? (
+                <Loader2 size={12} className="fs-spin" />
+              ) : (
+                <ShieldCheck size={12} />
+              )}
+              <span>Dry-Run</span>
+            </button>
+            <button
+              type="button"
+              className="fs-btn fs-btn-primary"
+              disabled={applying || dryRunning || loading || draftText === originalText}
+              onClick={async () => {
+                setApplying(true);
+                setErr(null);
+                setDryRunOkMsg(null);
+                try {
+                  await Backend.k8sApplyManifest({
+                    profileId,
+                    kind: resource.kind,
+                    namespace: resource.namespace || "default",
+                    name: resource.name,
+                    manifestJson: draftText,
+                    dryRun: false,
+                    force: forceApply,
+                  });
+                  onToast(`${resource.kind}/${resource.name} applied`);
+                  onApplied();
+                  onClose();
+                } catch (e) {
+                  setErr(String(e));
+                } finally {
+                  setApplying(false);
+                }
+              }}
+            >
+              {applying ? <Loader2 size={12} className="fs-spin" /> : <Check size={12} />}
+              <span>{t("k8s.applyManifestBtn")}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>,

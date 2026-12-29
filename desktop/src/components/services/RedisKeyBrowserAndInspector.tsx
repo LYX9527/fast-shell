@@ -96,17 +96,19 @@ export const RedisKeyBrowserAndInspector: React.FC<
   }, [selectedKey?.key, selectedKey?.keyType]);
 
   const kType = (selectedKey?.keyType || "").toLowerCase();
+  const isScalarOrJsonKey =
+    kType === "string" || kType === "rejson-rl" || kType === "json";
 
   const inspectedRawValue = useMemo(() => {
     if (!selectedKey) return "";
-    if (kType === "string") return selectedKey.stringValue || "";
+    if (isScalarOrJsonKey) return selectedKey.stringValue || "";
     const entry = selectedKey.entries[selectedEntryIdx];
     if (!entry) return "";
     if (kType === "zset" || kType === "set") {
       return kType === "zset" ? entry[0] : entry[1];
     }
     return entry[1];
-  }, [selectedKey, kType, selectedEntryIdx]);
+  }, [selectedKey, kType, isScalarOrJsonKey, selectedEntryIdx]);
 
   const pttlLabel = useMemo(() => {
     if (!selectedKey) return "";
@@ -281,12 +283,22 @@ export const RedisKeyBrowserAndInspector: React.FC<
           >
             <strong style={{ fontSize: 13 }}>{t("键检查")}</strong>
             {selectedKey && (
-              <button
-                className="fs-btn compact"
-                onClick={() => void inspectKey(sessionId, selectedKey.key)}
-              >
-                {t("重新读取")}
-              </button>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  className="fs-btn compact"
+                  onClick={() => openEditSheet("rename")}
+                >
+                  <Pencil size={11} />
+                  <span>{t("重命名…")}</span>
+                </button>
+                <button
+                  className="fs-btn compact"
+                  onClick={() => void inspectKey(sessionId, selectedKey.key)}
+                >
+                  {t("重新读取")}
+                </button>
+              </div>
             )}
           </div>
 
@@ -325,7 +337,7 @@ export const RedisKeyBrowserAndInspector: React.FC<
                 </span>
                 <span className="fs-mono">{pttlLabel}</span>
                 <span>
-                  {kType === "string"
+                  {isScalarOrJsonKey
                     ? `${
                         selectedKey.rawBase64
                           ? (() => {
@@ -445,7 +457,7 @@ export const RedisKeyBrowserAndInspector: React.FC<
                 </WorkbenchMenuButton>
               </div>
 
-              {kType !== "string" && (
+              {!isScalarOrJsonKey && (
                 <div
                   style={{
                     maxHeight: 205,
@@ -597,10 +609,10 @@ export const RedisKeyBrowserAndInspector: React.FC<
                 </div>
               )}
 
-              {(kType === "string" || selectedKey.entries.length > 0) && (
+              {(isScalarOrJsonKey || selectedKey.entries.length > 0) && (
                 <RedisValueDetailViewer
                   title={
-                    kType === "string"
+                    isScalarOrJsonKey
                       ? t("键值内容")
                       : `${t("所选条目值")} (${
                           selectedKey.entries[selectedEntryIdx]?.[0] || ""
@@ -608,19 +620,21 @@ export const RedisKeyBrowserAndInspector: React.FC<
                   }
                   rawValue={inspectedRawValue}
                   rawBase64={
-                    kType === "string" ? selectedKey.rawBase64 : undefined
+                    isScalarOrJsonKey ? selectedKey.rawBase64 : undefined
                   }
                   decompressedText={
-                    kType === "string"
+                    isScalarOrJsonKey
                       ? selectedKey.decompressedText
                       : undefined
                   }
                   compressionFormat={
-                    kType === "string"
+                    isScalarOrJsonKey
                       ? selectedKey.compressionFormat
                       : undefined
                   }
-                  keyType={kType}
+                  keyType={
+                    kType === "rejson-rl" || kType === "json" ? "stream" : kType
+                  }
                   fieldHint={
                     kType === "hash"
                       ? selectedKey.entries[selectedEntryIdx]?.[0] ||

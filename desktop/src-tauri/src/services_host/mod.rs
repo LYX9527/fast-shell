@@ -160,7 +160,8 @@ fn extract_redis_cmd_slot(args: &[&[u8]]) -> Option<usize> {
         b"UNLINK", b"DUMP", b"EXISTS", b"STRLEN", b"INCR", b"DECR", b"HGET", b"HSET", b"HDEL",
         b"HGETALL", b"HLEN", b"HSCAN", b"LPUSH", b"RPUSH", b"LPOP", b"RPOP", b"LLEN", b"LRANGE",
         b"LSET", b"SADD", b"SREM", b"SCARD", b"SMEMBERS", b"SSCAN", b"ZADD", b"ZREM", b"ZCARD",
-        b"ZRANGE", b"XADD", b"XLEN", b"XRANGE", b"XDEL",
+        b"ZRANGE", b"XADD", b"XLEN", b"XRANGE", b"XDEL", b"JSON.GET", b"JSON.SET", b"JSON.DEL",
+        b"JSON.TYPE",
     ];
     if SINGLE_KEY_CMDS.iter().any(|c| cmd.eq_ignore_ascii_case(c)) {
         return args.get(1).map(|k| redis_crc16_slot(k));
@@ -740,10 +741,14 @@ impl ServicesHost {
                 sess.exec_cmd(&["GET", key]).await?.as_str()
             } else {
                 let detail = self.redis_get_key(sid, key.to_string(), None).await?;
-                Some(
-                    serde_json::to_string(&detail.entries)
-                        .unwrap_or_else(|_| format!("<{ktype}>")),
-                )
+                if let Some(sv) = detail.string_value {
+                    Some(sv)
+                } else {
+                    Some(
+                        serde_json::to_string(&detail.entries)
+                            .unwrap_or_else(|_| format!("<{ktype}>")),
+                    )
+                }
             };
             Ok(serde_json::json!({
                 "exists": true,

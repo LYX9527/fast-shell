@@ -25,6 +25,7 @@ import {
   ServicePageHeader,
   textToEncodedBytes,
 } from "./ServicePageHeader";
+import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
 
 export interface MqttWorkbenchPaneProps {
   profile: ConnectionProfile;
@@ -123,28 +124,8 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
     }).then((u) => {
       unlistenDisc = u;
     });
-    useEffect(() => {
-    if (!periodicEnabled || !sessionId || !pubTopic.trim()) return;
-    const ms = Math.max(1000, (Number(periodicSec) || 5) * 1000);
-    const id = window.setInterval(() => {
-      void handlePublish();
-    }, ms);
-    return () => window.clearInterval(id);
-  }, [periodicEnabled, periodicSec, sessionId, pubTopic, pubPayload]);
 
-  const visibleMessages = useMemo(
-    () =>
-      selectedTreePrefix
-        ? messages.filter(
-            (m) =>
-              m.topic === selectedTreePrefix ||
-              m.topic.startsWith(`${selectedTreePrefix}/`)
-          )
-        : messages,
-    [messages, selectedTreePrefix]
-  );
-
-  return () => {
+    return () => {
       unlistenDisc?.();
     };
   }, [sessionId, onStatusMessage, t]);
@@ -186,28 +167,8 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
     }).then((u) => {
       unlisten = u;
     });
-    useEffect(() => {
-    if (!periodicEnabled || !sessionId || !pubTopic.trim()) return;
-    const ms = Math.max(1000, (Number(periodicSec) || 5) * 1000);
-    const id = window.setInterval(() => {
-      void handlePublish();
-    }, ms);
-    return () => window.clearInterval(id);
-  }, [periodicEnabled, periodicSec, sessionId, pubTopic, pubPayload]);
 
-  const visibleMessages = useMemo(
-    () =>
-      selectedTreePrefix
-        ? messages.filter(
-            (m) =>
-              m.topic === selectedTreePrefix ||
-              m.topic.startsWith(`${selectedTreePrefix}/`)
-          )
-        : messages,
-    [messages, selectedTreePrefix]
-  );
-
-  return () => {
+    return () => {
       if (unlisten) unlisten();
     };
   }, [sessionId]);
@@ -356,6 +317,31 @@ export const MqttWorkbenchPane: React.FC<MqttWorkbenchPaneProps> = ({
         connecting={connecting}
         onConnect={() => void connectBroker()}
         onDisconnect={() => void disconnectBroker()}
+        onPinIncident={() => {
+          const latest = visibleMessages.slice(0, 10);
+          const body =
+            latest.length > 0
+              ? latest
+                  .map(
+                    (m) =>
+                      `[${new Date(m.timestampMs).toISOString()}] ${
+                        m.incoming ? "IN" : "OUT"
+                      } ${m.topic} (QoS ${m.qos}): ${m.payload}`
+                  )
+                  .join("\n")
+              : `Broker: ${profile.host}:${profile.port} (${
+                  sessionId !== null ? "connected" : "disconnected"
+                })\nSubscriptions: ${
+                  subscriptions.map((s) => s.filter).join(", ") || "(none)"
+                }`;
+          pinIncidentEvidence({
+            kind: "mqtt",
+            title: `MQTT · ${profile.name}`,
+            sourceLabel: `${profile.host}:${profile.port}`,
+            content: body,
+          });
+          onStatusMessage(t("inc.pinnedToast"));
+        }}
       />
 
       <div

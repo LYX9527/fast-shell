@@ -57,7 +57,18 @@ export function createTier3CloudCommands(callBackend: CallBackendFn) {
     namespace: string;
     name: string;
     manifestJson: string;
-  }) => callBackend<string>("k8s_apply_manifest", params);
+    dryRun?: boolean;
+    force?: boolean;
+  }) =>
+    callBackend<string>("k8s_apply_manifest", {
+      profileId: params.profileId,
+      kind: params.kind,
+      namespace: params.namespace,
+      name: params.name,
+      manifestJson: params.manifestJson,
+      dryRun: params.dryRun ?? false,
+      force: params.force ?? false,
+    });
   const k8s_restart_deployment = (params: {
     profileId: string;
     namespace: string;
@@ -194,6 +205,36 @@ export function createTier3CloudCommands(callBackend: CallBackendFn) {
     key: string;
   }) => callBackend<number>("s3_transfer_from_sftp", params);
 
+  // Redis Prefix Batch & Key Rename
+  const redis_prefix_stats_and_batch = <T = Record<string, unknown>>(params: {
+    sessionId: number;
+    prefix: string;
+    action: "stats" | "batchttl" | "batchunlink" | "export" | string;
+    ttlSeconds?: number | null;
+    sampleLimit?: number | null;
+    outputPath?: string | null;
+  }) =>
+    callBackend<T>("redis_prefix_stats_and_batch", {
+      sessionId: params.sessionId,
+      prefix: params.prefix,
+      action: params.action,
+      ttlSeconds: params.ttlSeconds ?? null,
+      sampleLimit: params.sampleLimit ?? null,
+      outputPath: params.outputPath ?? null,
+    });
+  const redis_rename_key = (params: {
+    sessionId: number;
+    key: string;
+    newKey: string;
+    overwrite?: boolean;
+  }) =>
+    callBackend<void>("redis_rename_key", {
+      sessionId: params.sessionId,
+      key: params.key,
+      newKey: params.newKey,
+      overwrite: params.overwrite ?? false,
+    });
+
   // Incident Postmortem Report
   const export_incident_report = (params: {
     outputPath: string;
@@ -245,6 +286,10 @@ export function createTier3CloudCommands(callBackend: CallBackendFn) {
     s3PresignUrl: s3_presign_url,
     s3_transfer_from_sftp,
     s3TransferFromSftp: s3_transfer_from_sftp,
+    redis_prefix_stats_and_batch,
+    redisPrefixStatsAndBatch: redis_prefix_stats_and_batch,
+    redis_rename_key,
+    redisRenameKey: redis_rename_key,
     export_incident_report,
     exportIncidentReport: export_incident_report,
   };

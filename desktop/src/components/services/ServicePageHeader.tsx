@@ -1,5 +1,5 @@
 import React from "react";
-import { CheckCircle2, Circle } from "lucide-react";
+import { CheckCircle2, Circle, Pin } from "lucide-react";
 import { base64ToUint8Array, utf8ToBase64 } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile } from "../../types";
@@ -12,6 +12,7 @@ export interface ServicePageHeaderProps {
   canConnect?: boolean;
   onConnect: () => void;
   onDisconnect: () => void;
+  onPinIncident?: () => void;
 }
 
 /** Shared 1:1 ServiceWorkbenchPage header (`ServiceWorkbenchTab.swift:162-182`) */
@@ -23,6 +24,7 @@ export const ServicePageHeader: React.FC<ServicePageHeaderProps> = ({
   canConnect = true,
   onConnect,
   onDisconnect,
+  onPinIncident,
 }) => {
   const { t } = useI18n();
   return (
@@ -72,6 +74,17 @@ export const ServicePageHeader: React.FC<ServicePageHeaderProps> = ({
           ? t("正在连接")
           : t("common.disconnected")}
       </span>
+      {onPinIncident && (
+        <button
+          type="button"
+          className="fs-btn compact"
+          title={t("inc.pinToIncidentBtn")}
+          onClick={onPinIncident}
+        >
+          <Pin size={11} />
+          <span>{t("inc.pinShort")}</span>
+        </button>
+      )}
       {connected || connecting ? (
         <button className="fs-btn compact" onClick={onDisconnect}>
           {connected ? t("db.disconnect") : t("取消连接")}

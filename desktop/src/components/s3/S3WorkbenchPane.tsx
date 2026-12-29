@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   FilePlus2,
   HardDrive,
   Loader2,
+  Pin,
   RefreshCw,
   Server,
   Trash2,
@@ -21,6 +23,7 @@ import type {
 } from "../../types";
 import { createEmptyApiRequest } from "../api/apiModels";
 import { WorkbenchConfirmAlert } from "../common/WorkbenchControls";
+import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
 import { S3ObjectTable } from "./S3ObjectTable";
 import {
   S3NewTextObjectModal,
@@ -43,6 +46,10 @@ export const S3WorkbenchPane: React.FC<{
   );
   const [prefix, setPrefix] = useState<string>("");
   const [objects, setObjects] = useState<S3ObjectItem[]>([]);
+  const [nextContinuationToken, setNextContinuationToken] = useState<
+    string | null
+  >(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<S3ObjectPreviewResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -78,6 +85,7 @@ export const S3WorkbenchPane: React.FC<{
         prefix,
       });
       setObjects(res.items || []);
+      setNextContinuationToken(res.nextContinuationToken ?? null);
       setSelectedKeys(new Set());
     } catch (e) {
       setErr(String(e));
@@ -85,6 +93,30 @@ export const S3WorkbenchPane: React.FC<{
       setLoading(false);
     }
   }, [profile.id, activeBucket, prefix]);
+
+  const loadMoreObjects = useCallback(async () => {
+    if (!activeBucket || !nextContinuationToken || loadingMore) return;
+    setLoadingMore(true);
+    setErr(null);
+    try {
+      const res = await Backend.s3ListObjects({
+        profileId: profile.id,
+        bucket: activeBucket,
+        prefix,
+        continuationToken: nextContinuationToken,
+      });
+      setObjects((prev) => {
+        const seen = new Set(prev.map((o) => o.key));
+        const nextItems = (res.items || []).filter((o) => !seen.has(o.key));
+        return [...prev, ...nextItems];
+      });
+      setNextContinuationToken(res.nextContinuationToken ?? null);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [profile.id, activeBucket, prefix, nextContinuationToken, loadingMore]);
 
   useEffect(() => {
     void loadBuckets();
@@ -104,6 +136,22 @@ export const S3WorkbenchPane: React.FC<{
     }
     return crumbs;
   }, [prefix]);
+
+  const handleCopyPresignUrl = async (key: string) => {
+    try {
+      const url = await Backend.s3PresignUrl({
+        profileId: profile.id,
+        bucket: activeBucket,
+        key,
+        method: "GET",
+        expiresSeconds: 3600,
+      });
+      await writeText(url);
+      onToast(t("common.copied"));
+    } catch (e) {
+      setErr(String(e));
+    }
+  };
 
   const handlePresignToApi = async (key: string) => {
     try {
@@ -306,6 +354,36 @@ export const S3WorkbenchPane: React.FC<{
           <button
             type="button"
             className="fs-btn compact"
+            title={t("inc.pinToIncidentBtn")}
+            onClick={() => {
+              const summary = objects
+                .slice(0, 15)
+                .map((o) =>
+                  o.isPrefix
+                    ? `[DIR] ${o.key}`
+                    : `${o.key} (${o.sizeBytes} B${
+                        o.lastModified ? ` · ${o.lastModified}` : ""
+                      })`
+                )
+                .join("\n");
+              pinIncidentEvidence({
+                kind: "s3",
+                title: `S3 · s3://${activeBucket}/${prefix}`,
+                sourceLabel: profile.name,
+                content: preview
+                  ? `Key: s3://${activeBucket}/${preview.key}\nContentType: ${preview.contentType} (${preview.sizeBytes} B)\n\n${
+                      preview.text || summary
+                    }`
+                  : summary || `Bucket: s3://${activeBucket}/${prefix}`,
+              });
+              onToast(t("inc.pinnedToast"));
+            }}
+          >
+            <Pin size={11} />
+          </button>
+          <button
+            type="button"
+            className="fs-btn compact"
             onClick={() => void loadObjects()}
           >
             {loading ? <Loader2 size={11} className="fs-spin" /> : <RefreshCw size={11} />}
@@ -334,14 +412,38 @@ export const S3WorkbenchPane: React.FC<{
             }
             onEnterPrefix={setPrefix}
             onPreview={setPreview}
+            onCopyPresignUrl={(key) => void handleCopyPresignUrl(key)}
             onPresignToApi={(key) => void handlePresignToApi(key)}
             onToast={onToast}
           />
+          {nextContinuationToken && (
+            <div
+              style={{
+                padding: "10px 12px",
+                display: "flex",
+                justifyContent: "center",
+                borderTop: "1px solid var(--fs-track)",
+              }}
+            >
+              <button
+                type="button"
+                className="fs-btn compact"
+                disabled={loadingMore}
+                onClick={() => void loadMoreObjects()}
+              >
+                {loadingMore && <Loader2 size={11} className="fs-spin" />}
+                <span>
+                  {t("redis.loadMoreAppend")} ({objects.length}+)
+                </span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
       <S3ObjectPreviewDrawer
         preview={preview}
+        onCopyPresignUrl={(key) => void handleCopyPresignUrl(key)}
         onPresignToApi={(key) => void handlePresignToApi(key)}
         onClose={() => setPreview(null)}
       />

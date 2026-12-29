@@ -26,6 +26,7 @@ import WorkbenchConnectors
     @Published private(set) var statuses: [JDBCEngine: JDBCDriverStore.Status] = [:]
     @Published private(set) var kafkaDriver: JDBCDriverStore.Status?
     @Published private(set) var mongoPlugin: JDBCDriverStore.Status?
+    @Published private(set) var duckdbPlugin: JDBCDriverStore.Status?
     @Published private(set) var loadingFailure: String?
     @Published private(set) var installing: String?
     @Published private(set) var driverFailure: String?
@@ -84,6 +85,63 @@ import WorkbenchConnectors
     }
 
     func endMongoUse(_ id: UUID) { mongoInUse.remove(id) }
+
+    var duckdbReady: Bool { duckdbPlugin?.isAvailable == true }
+    var duckdbInUseNow: Bool { FederatedFileSQLCoordinator.shared.activeEngineIfMounted != nil }
+    var canUninstallDuckDB: Bool { (duckdbPlugin == .ready || duckdbPlugin == .invalid) && installing == nil && !duckdbInUseNow }
+
+    func refreshDuckDBPlugin() async {
+        duckdbPlugin = (try? await drivers.pluginStatus(.duckdb)) ?? .invalid
+    }
+
+    @discardableResult
+    func installDuckDBPlugin() async -> Bool {
+        guard installing == nil else { return false }
+        installing = NativePluginID.duckdb.title
+        driverFailure = nil
+        defer { installing = nil }
+        do {
+            try await drivers.installPlugin(.duckdb)
+        } catch let error as JDBCError {
+            driverFailure = error.workbenchDescription()
+        } catch {
+            driverFailure = WorkbenchLocalization.string("未能安装 DuckDB 插件。请检查网络、本机权限或空间，或使用离线包导入。")
+        }
+        await refreshDuckDBPlugin()
+        FederatedFileSQLCoordinator.shared.refreshPluginStatus()
+        return duckdbReady
+    }
+
+    @discardableResult
+    func importDuckDBPluginArchive(from url: URL) async -> Bool {
+        guard installing == nil else { return false }
+        installing = NativePluginID.duckdb.title
+        driverFailure = nil
+        defer { installing = nil }
+        do {
+            try await drivers.importPluginArchive(.duckdb, from: url)
+        } catch let error as JDBCError {
+            driverFailure = error.workbenchDescription()
+        } catch {
+            driverFailure = WorkbenchLocalization.string("未能导入 DuckDB 插件包。")
+        }
+        await refreshDuckDBPlugin()
+        FederatedFileSQLCoordinator.shared.refreshPluginStatus()
+        return duckdbReady
+    }
+
+    func uninstallDuckDBPlugin() async {
+        guard installing == nil else { driverFailure = WorkbenchLocalization.string("请等待正在处理的插件操作完成。"); return }
+        guard !duckdbInUseNow else { driverFailure = WorkbenchLocalization.string("请先在联邦 SQL 分析台结束并释放 DuckDB 会话，再卸载插件。"); return }
+        installing = NativePluginID.duckdb.title
+        driverFailure = nil
+        defer { installing = nil }
+        do { try await drivers.removePlugin(.duckdb) }
+        catch let error as JDBCError { driverFailure = error.workbenchDescription() }
+        catch { driverFailure = WorkbenchLocalization.string("未能卸载 DuckDB 插件。请检查本机插件目录和权限后重试。") }
+        await refreshDuckDBPlugin()
+        FederatedFileSQLCoordinator.shared.refreshPluginStatus()
+    }
 
     func uninstallMongoPlugin() async {
         guard installing == nil else { driverFailure = WorkbenchLocalization.string("请等待正在处理的插件操作完成。"); return }
@@ -162,6 +220,7 @@ import WorkbenchConnectors
         await refreshDrivers()
         await refreshKafkaDriver()
         await refreshMongoDriver()
+        await refreshDuckDBPlugin()
     }
 
     @discardableResult

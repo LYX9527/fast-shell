@@ -115,6 +115,18 @@ private struct WireEnvelope<T: Decodable & Sendable>: Decodable, Sendable {
     let ok: Bool
     let data: T?
     let error: String?
+    let code: String?
+}
+
+/// Machine-readable error codes surfaced by the Rust FileSQL bridge when the on-demand
+/// `duckdb.fsplugin` daemon cannot be used.
+enum FileSQLPluginErrorCode: String, Sendable {
+    case notInstalled = "DUCKDB_PLUGIN_NOT_INSTALLED"
+    case invalid = "DUCKDB_PLUGIN_INVALID"
+    case crashed = "DUCKDB_PLUGIN_CRASHED"
+
+    /// Codes that mean the plugin must be (re)installed before any call can succeed.
+    var requiresInstall: Bool { self == .notInstalled || self == .invalid }
 }
 
 struct FederatedQueryOutcome: Sendable {
@@ -130,7 +142,9 @@ struct FederatedQueryOutcome: Sendable {
 final class DatabaseFileSQLEngine: @unchecked Sendable {
     struct EngineError: LocalizedError, Sendable {
         let message: String
+        var code: String? = nil
         var errorDescription: String? { message }
+        var pluginCode: FileSQLPluginErrorCode? { code.flatMap(FileSQLPluginErrorCode.init(rawValue:)) }
     }
 
     private let lock = NSLock()
@@ -190,7 +204,7 @@ final class DatabaseFileSQLEngine: @unchecked Sendable {
         let responseData = Data(bytes: outPtr, count: outLen)
         let envelope = try JSONDecoder().decode(WireEnvelope<T>.self, from: responseData)
         if !envelope.ok {
-            throw EngineError(message: envelope.error ?? WorkbenchLocalization.string("DuckDB 执行错误。"))
+            throw EngineError(message: envelope.error ?? WorkbenchLocalization.string("DuckDB 执行错误。"), code: envelope.code)
         }
         guard let payload = envelope.data else {
             throw EngineError(message: WorkbenchLocalization.string("DuckDB 未返回有效数据载荷。"))
@@ -392,7 +406,10 @@ final class DatabaseFileSQLEngine: @unchecked Sendable {
             throw EngineError(message: WorkbenchLocalization.string("DuckDB 返回无效 JSON。"))
         }
         if (envelope["ok"] as? Bool) != true {
-            throw EngineError(message: (envelope["error"] as? String) ?? WorkbenchLocalization.string("DuckDB 执行错误。"))
+            throw EngineError(
+                message: (envelope["error"] as? String) ?? WorkbenchLocalization.string("DuckDB 执行错误。"),
+                code: envelope["code"] as? String
+            )
         }
         guard var payload = envelope["data"] as? [String: Any] else {
             throw EngineError(message: WorkbenchLocalization.string("DuckDB 未返回有效数据载荷。"))
@@ -419,10 +436,31 @@ final class FederatedFileSQLCoordinator: ObservableObject {
     @Published private(set) var columnTypes: [FileSQLColumnMeta] = []
     @Published private(set) var lastElapsedMs: UInt64?
     @Published private(set) var running = false
-    @Published var errorMessage: String?
+    @Published var errorMessage: String? {
+        didSet { if errorMessage == nil { lastErrorCode = nil } }
+    }
     @Published var statusBanner: String?
+    /// Machine-readable code of the last failure (e.g. `DUCKDB_PLUGIN_NOT_INSTALLED`).
+    @Published private(set) var lastErrorCode: FileSQLPluginErrorCode?
+    /// Proactively resolved status of the on-demand `duckdb.fsplugin`; `nil` while checking.
+    @Published private(set) var pluginStatus: JDBCDriverStore.Status?
+    /// Bumped when the user asks to open the plugin/driver center from the FileSQL sheet.
+    @Published private(set) var pluginCenterRequest: PluginCenterRequest?
+
+    struct PluginCenterRequest: Equatable {
+        let id = UUID()
+        let workspace: ObjectIdentifier?
+    }
+
+    /// True when the DuckDB plugin is known to be unavailable (proactive check or NOT_INSTALLED / INVALID code).
+    var pluginNeedsInstall: Bool {
+        if lastErrorCode?.requiresInstall == true { return true }
+        if let pluginStatus { return !pluginStatus.isAvailable }
+        return false
+    }
 
     private var engine: DatabaseFileSQLEngine?
+    private var statusCheckGeneration = 0
 
     var activeEngineIfMounted: DatabaseFileSQLEngine? {
         guard !mountedTables.isEmpty, let engine, engine.isOpen else { return nil }
@@ -445,10 +483,59 @@ final class FederatedFileSQLCoordinator: ObservableObject {
             do {
                 _ = try ensureEngine()
             } catch {
-                errorMessage = error.localizedDescription
+                handleError(error)
             }
         }
+        refreshPluginStatus()
         isPresented = true
+    }
+
+    /// Re-resolves the DuckDB plugin status in the same order the Rust core does:
+    /// `FASTSHELL_DUCKDB_PLUGIN_BIN`, bundled `Contents/Resources/Plugins`, then Application Support.
+    func refreshPluginStatus() {
+        statusCheckGeneration += 1
+        let generation = statusCheckGeneration
+        Task {
+            let status = await Self.resolvePluginStatus()
+            guard generation == statusCheckGeneration else { return }
+            pluginStatus = status
+            if status.isAvailable, lastErrorCode?.requiresInstall == true {
+                errorMessage = nil
+            }
+        }
+    }
+
+    nonisolated static func resolvePluginStatus() async -> JDBCDriverStore.Status {
+        if let override = ProcessInfo.processInfo.environment["FASTSHELL_DUCKDB_PLUGIN_BIN"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty,
+           FileManager.default.isExecutableFile(atPath: override) {
+            return .bundled
+        }
+        return (try? await JDBCDriverStore().pluginStatus(.duckdb)) ?? .invalid
+    }
+
+    /// Asks the hosting workbench window to reveal the plugin/driver center (database category).
+    func requestPluginCenter(from workspace: AnyObject?) {
+        pluginCenterRequest = PluginCenterRequest(workspace: workspace.map { ObjectIdentifier($0) })
+        isPresented = false
+    }
+
+    private func handleError(_ error: Error) {
+        guard let engineError = error as? DatabaseFileSQLEngine.EngineError, let code = engineError.pluginCode else {
+            errorMessage = error.localizedDescription
+            return
+        }
+        switch code {
+        case .notInstalled, .invalid:
+            errorMessage = engineError.message
+            pluginStatus = code == .invalid ? .invalid : .missing
+        case .crashed:
+            mountedTables = []
+            result = nil
+            columnTypes = []
+            errorMessage = engineError.message + " " + WorkbenchLocalization.string("DuckDB 插件进程已自动重启，会话中的表已重置，请重新挂载数据源后再查询。")
+        }
+        lastErrorCode = code
     }
 
     /// Destroys the active DuckDB session and releases all in-memory tables & staged files.
@@ -494,7 +581,7 @@ final class FederatedFileSQLCoordinator: ObservableObject {
                 }
             } catch {
                 running = false
-                errorMessage = error.localizedDescription
+                handleError(error)
             }
         }
     }
@@ -526,7 +613,7 @@ final class FederatedFileSQLCoordinator: ObservableObject {
                 executeSQL()
             } catch {
                 running = false
-                errorMessage = error.localizedDescription
+                handleError(error)
             }
         }
     }
@@ -560,7 +647,7 @@ final class FederatedFileSQLCoordinator: ObservableObject {
                 executeSQL()
             } catch {
                 running = false
-                errorMessage = error.localizedDescription
+                handleError(error)
             }
         }
     }
@@ -595,7 +682,7 @@ final class FederatedFileSQLCoordinator: ObservableObject {
                 executeSQL()
             } catch {
                 running = false
-                errorMessage = error.localizedDescription
+                handleError(error)
             }
         }
     }
@@ -670,7 +757,7 @@ final class FederatedFileSQLCoordinator: ObservableObject {
                 executeSQL()
             } catch {
                 running = false
-                errorMessage = error.localizedDescription
+                handleError(error)
             }
         }
     }
@@ -699,7 +786,7 @@ final class FederatedFileSQLCoordinator: ObservableObject {
                 displaySource: displaySource
             )
         } catch {
-            errorMessage = error.localizedDescription
+            handleError(error)
         }
     }
 
@@ -721,7 +808,7 @@ final class FederatedFileSQLCoordinator: ObservableObject {
                 }
             } catch {
                 running = false
-                errorMessage = error.localizedDescription
+                handleError(error)
             }
         }
     }
@@ -774,7 +861,7 @@ final class FederatedFileSQLCoordinator: ObservableObject {
                 statusBanner = "返回 \(outcome.tabular.rows.count) 行 · \(outcome.elapsedMs) ms\(truncNote)"
             } catch {
                 running = false
-                errorMessage = error.localizedDescription
+                handleError(error)
             }
         }
     }

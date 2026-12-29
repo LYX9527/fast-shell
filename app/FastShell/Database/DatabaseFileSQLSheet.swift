@@ -25,11 +25,14 @@ struct DatabaseFileSQLSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             headerToolbar
+            if coordinator.pluginNeedsInstall {
+                pluginGuideCard
+            }
             mountedTablesStrip
             sqlToolbar
             sqlEditor
 
-            if let errorMessage = coordinator.errorMessage {
+            if let errorMessage = coordinator.errorMessage, !coordinator.pluginNeedsInstall {
                 Text(verbatim: errorMessage)
                     .font(.system(size: 11))
                     .foregroundStyle(PanelPalette.error)
@@ -46,6 +49,7 @@ struct DatabaseFileSQLSheet: View {
         .frame(width: 980, height: 650)
         .background(PanelPalette.surface)
         .foregroundStyle(PanelPalette.ink)
+        .task { coordinator.refreshPluginStatus() }
         .sheet(isPresented: $showingS3Picker) {
             FileSQLS3ObjectPickerSheet(store: workspace?.store)
         }
@@ -80,6 +84,47 @@ struct DatabaseFileSQLSheet: View {
             WorkbenchAction("从 S3 / OSS 挂载…", systemImage: "externaldrive.fill.badge.icloud", compact: true) {
                 showingS3Picker = true
             }
+        }
+    }
+
+    private var pluginGuideCard: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: coordinator.pluginStatus == .invalid ? "exclamationmark.shield" : "shippingbox")
+                .font(.system(size: 22))
+                .foregroundStyle(coordinator.pluginStatus == .invalid ? PanelPalette.error : PanelPalette.accent)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(coordinator.pluginStatus == .invalid ? "DuckDB 插件校验未通过" : "需要先安装 DuckDB 跨源联邦 SQL 插件")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("联邦 SQL 分析台由按需加载的 duckdb.fsplugin 驱动。可在线下载，也可导入离线 .tar.gz / .fsplugin 包；安装后无需重启即可直接查询。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(PanelPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail = coordinator.errorMessage {
+                    Text(verbatim: detail)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(PanelPalette.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    WorkbenchAction("打开插件/驱动中心安装或导入 DuckDB 插件", systemImage: "shippingbox", primary: true, compact: true) {
+                        coordinator.requestPluginCenter(from: workspace)
+                        dismiss()
+                    }
+                    WorkbenchAction("重新检查", compact: true) {
+                        coordinator.refreshPluginStatus()
+                    }
+                }
+                .padding(.top, 2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(coordinator.pluginStatus == .invalid ? PanelPalette.error.opacity(0.5) : PanelPalette.accent.opacity(0.45))
         }
     }
 
@@ -213,7 +258,7 @@ struct DatabaseFileSQLSheet: View {
                 coordinator.executeSQL()
             }
             .keyboardShortcut(.return, modifiers: [.command])
-            .disabled(coordinator.running || coordinator.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(coordinator.running || coordinator.pluginNeedsInstall || coordinator.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 

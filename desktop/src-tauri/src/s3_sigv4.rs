@@ -34,9 +34,19 @@ pub(crate) fn resolve_s3_ctx(
         .into_iter()
         .find(|x| x.id == profile_id)
         .ok_or_else(|| format!("S3 profile '{profile_id}' not found"))?;
-    let secret_key = SecretVault::get(&format!("profile:{}:password", p.id))
+    let secret_override = SecretVault::get(&format!("profile:{}:password", p.id))
         .ok()
         .flatten()
+        .filter(|s| !s.is_empty());
+    let ctx = resolve_s3_ctx_from_profile(&p, secret_override)?;
+    Ok((p, ctx))
+}
+
+pub(crate) fn resolve_s3_ctx_from_profile(
+    p: &ConnectionProfile,
+    vault_secret: Option<String>,
+) -> Result<S3ResolvedCtx, String> {
+    let secret_key = vault_secret
         .filter(|s| !s.is_empty())
         .or_else(|| p.options.get("secretKey").cloned())
         .unwrap_or_default();
@@ -52,9 +62,10 @@ pub(crate) fn resolve_s3_ctx(
     }
     let region = p
         .options
-        .get("region")
-        .cloned()
+        .get("s3Region")
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| p.options.get("region").filter(|s| !s.trim().is_empty()))
+        .map(|s| s.trim().to_string())
         .unwrap_or_else(|| {
             if p.host.contains("r2.cloudflarestorage.com") {
                 "auto".into()
@@ -90,33 +101,32 @@ pub(crate) fn resolve_s3_ctx(
         || orig_host.ends_with("r2.cloudflarestorage.com");
     let path_style = p
         .options
-        .get("pathStyle")
-        .or_else(|| p.options.get("forcePathStyle"))
+        .get("s3PathStyle")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| p.options.get("pathStyle").filter(|s| !s.trim().is_empty()))
+        .or_else(|| p.options.get("forcePathStyle").filter(|s| !s.trim().is_empty()))
         .map(|v| v == "true" || v == "1")
         .unwrap_or(!is_cloud_vhost);
 
-    Ok((
-        p.clone(),
-        S3ResolvedCtx {
-            scheme,
-            orig_host,
-            orig_port,
-            region,
-            access_key,
-            secret_key,
-            session_token: p.options.get("sessionToken").cloned().unwrap_or_default(),
-            path_style,
-            default_bucket: p
-                .options
-                .get("bucket")
-                .cloned()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| p.database.trim().to_string()),
-            ca_pem: p.ca_pem.clone(),
-            skip_verify: p.tls_mode == "encryptOnly"
-                || p.options.get("insecureSkipVerify").is_some_and(|v| v == "true"),
-        },
-    ))
+    Ok(S3ResolvedCtx {
+        scheme,
+        orig_host,
+        orig_port,
+        region,
+        access_key,
+        secret_key,
+        session_token: p.options.get("sessionToken").cloned().unwrap_or_default(),
+        path_style,
+        default_bucket: p
+            .options
+            .get("bucket")
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| p.database.trim().to_string()),
+        ca_pem: p.ca_pem.clone(),
+        skip_verify: p.tls_mode == "encryptOnly"
+            || p.options.get("insecureSkipVerify").is_some_and(|v| v == "true"),
+    })
 }
 
 pub(crate) fn format_s3_host_authority(ctx: &S3ResolvedCtx, bucket: Option<&str>) -> (String, String) {
@@ -220,7 +230,8 @@ pub(crate) async fn execute_s3_signed(
         ctx.access_key
     );
 
-    let mut b = reqwest::Client::builder().timeout(Duration::from_secs(60));
+    let timeout_secs = if body.len() > 4 * 1024 * 1024 { 300 } else { 60 };
+    let mut b = reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs));
     if ctx.skip_verify {
         b = b.danger_accept_invalid_certs(true);
     } else if !ctx.ca_pem.trim().is_empty() {
@@ -287,4 +298,31 @@ pub(crate) async fn execute_s3_signed(
         return Err(format!("S3 HTTP {code}: {}", &txt[..txt.len().min(360)]));
     }
     Ok(resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_s3_region_and_path_style_from_frontend_keys() {
+        let mut p: ConnectionProfile = serde_json::from_value(serde_json::json!({
+            "id": "oss-1",
+            "name": "Aliyun OSS",
+            "kind": "s3",
+            "host": "https://oss-cn-hangzhou.aliyuncs.com",
+            "user": "LTAI5tTestKey123456"
+        }))
+        .unwrap();
+        p.options.insert("s3Region".into(), "cn-hangzhou".into());
+        p.options.insert("s3PathStyle".into(), "false".into());
+
+        let ctx = resolve_s3_ctx_from_profile(&p, Some("test-secret".into())).unwrap();
+        assert_eq!(ctx.region, "cn-hangzhou");
+        assert!(!ctx.path_style);
+
+        p.options.insert("s3PathStyle".into(), "true".into());
+        let ctx_ps = resolve_s3_ctx_from_profile(&p, Some("test-secret".into())).unwrap();
+        assert!(ctx_ps.path_style);
+    }
 }

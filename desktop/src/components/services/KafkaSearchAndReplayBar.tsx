@@ -1,17 +1,33 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { FileCode2, Forward, Search, X } from "lucide-react";
-import { Backend } from "../../api";
+import { Backend, utf8ToBase64 } from "../../api";
 import { useI18n } from "../../i18n";
 import { WorkbenchDropdown } from "../common/WorkbenchControls";
 import type { KafkaRecordItem } from "./ServicePageHeader";
+
+function extractProtoMessageNames(protoText: string): string[] {
+  const names: string[] = [];
+  const re = /\bmessage\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(protoText)) !== null) {
+    if (m[1] && !names.includes(m[1])) {
+      names.push(m[1]);
+    }
+  }
+  return names;
+}
 
 export const KafkaStreamingSearchBar: React.FC<{
   profileId: string;
   topic: string;
   onSearchResults: (records: KafkaRecordItem[]) => void;
-  onAttachSchemaText: (schemaKind: "proto" | "avsc", schemaText: string) => void;
+  onAttachSchemaText: (
+    schemaKind: "proto" | "avro" | "avsc",
+    schemaText: string,
+    protobufMessageType?: string
+  ) => void;
   onStatusMessage: (msg: string) => void;
 }> = ({
   profileId,
@@ -25,6 +41,13 @@ export const KafkaStreamingSearchBar: React.FC<{
   const [fromIso, setFromIso] = useState("");
   const [toIso, setToIso] = useState("");
   const [busy, setBusy] = useState(false);
+  const [attachedSchema, setAttachedSchema] = useState<{
+    kind: "proto" | "avro";
+    text: string;
+    fileName: string;
+    protoMessages: string[];
+  } | null>(null);
+  const [selectedProtoMsg, setSelectedProtoMsg] = useState("");
 
   const runBackendSearch = async () => {
     if (!topic || busy) return;
@@ -32,17 +55,37 @@ export const KafkaStreamingSearchBar: React.FC<{
     try {
       const startMs = fromIso ? new Date(fromIso).getTime() : null;
       const endMs = toIso ? new Date(toIso).getTime() : null;
-      const rows = await Backend.kafkaSearchRecords<KafkaRecordItem[]>({
+      const resp = await Backend.kafkaSearchRecords<
+        | KafkaRecordItem[]
+        | { matches?: KafkaRecordItem[]; records?: KafkaRecordItem[] }
+      >({
         profileId,
         params: {
           topic,
-          keyword: keyword.trim() || null,
-          startTimestampMs: Number.isFinite(startMs) ? startMs : null,
-          endTimestampMs: Number.isFinite(endMs) ? endMs : null,
-          limit: 300,
+          query: keyword.trim(),
+          startTimestampMs:
+            startMs !== null && Number.isFinite(startMs) ? startMs : null,
+          endTimestampMs:
+            endMs !== null && Number.isFinite(endMs) ? endMs : null,
+          maxMatches: 300,
+          ...(attachedSchema
+            ? {
+                localSchemaKind: attachedSchema.kind,
+                localSchemaText: attachedSchema.text,
+                ...(attachedSchema.kind === "proto" && selectedProtoMsg
+                  ? { protobufMessageType: selectedProtoMsg }
+                  : {}),
+              }
+            : {}),
         },
       });
-      onSearchResults(Array.isArray(rows) ? rows : []);
+      const list = Array.isArray(resp)
+        ? resp
+        : resp?.matches ?? resp?.records ?? [];
+      onSearchResults(list);
+      onStatusMessage(
+        `${t("kafka.timeSearchBtn")}: ${list.length} ${t("消息")}`
+      );
     } catch (e) {
       onStatusMessage(String(e));
     } finally {
@@ -58,9 +101,20 @@ export const KafkaStreamingSearchBar: React.FC<{
     if (typeof picked !== "string" || !picked) return;
     try {
       const content = await Backend.readLocalTextFile(picked);
-      const kind = picked.toLowerCase().endsWith(".proto") ? "proto" : "avsc";
-      onAttachSchemaText(kind, content);
-      onStatusMessage(`${t("kafka.attachSchemaBtn")}: ${picked.split(/[\\/]/).pop()}`);
+      const isProto = picked.toLowerCase().endsWith(".proto");
+      const kind: "proto" | "avro" = isProto ? "proto" : "avro";
+      const protoMessages = isProto ? extractProtoMessageNames(content) : [];
+      const defaultMsg = protoMessages[0] || "";
+      const fileName = picked.split(/[\\/]/).pop() || "schema";
+      setAttachedSchema({
+        kind,
+        text: content,
+        fileName,
+        protoMessages,
+      });
+      setSelectedProtoMsg(defaultMsg);
+      onAttachSchemaText(kind, content, defaultMsg || undefined);
+      onStatusMessage(`${t("kafka.attachSchemaBtn")}: ${fileName}`);
     } catch (e) {
       onStatusMessage(String(e));
     }
@@ -119,8 +173,42 @@ export const KafkaStreamingSearchBar: React.FC<{
         onClick={() => void pickSchemaFile()}
       >
         <FileCode2 size={11} />
-        <span>{t("kafka.attachSchemaBtn")}</span>
+        <span>
+          {attachedSchema
+            ? `${attachedSchema.fileName}`
+            : t("kafka.attachSchemaBtn")}
+        </span>
       </button>
+      {attachedSchema &&
+        attachedSchema.kind === "proto" &&
+        attachedSchema.protoMessages.length > 0 && (
+          <WorkbenchDropdown
+            compact
+            width={150}
+            value={selectedProtoMsg}
+            choices={attachedSchema.protoMessages.map((m) => ({
+              value: m,
+              label: m,
+            }))}
+            onChange={(nextMsg) => {
+              setSelectedProtoMsg(nextMsg);
+              onAttachSchemaText("proto", attachedSchema.text, nextMsg);
+            }}
+          />
+        )}
+      {attachedSchema && (
+        <button
+          type="button"
+          className="fs-btn-icon sm"
+          title={t("common.close")}
+          onClick={() => {
+            setAttachedSchema(null);
+            setSelectedProtoMsg("");
+          }}
+        >
+          <X size={11} />
+        </button>
+      )}
     </div>
   );
 };
@@ -147,6 +235,14 @@ export const KafkaDlqReplayModal: React.FC<{
   const [overrideValue, setOverrideValue] = useState(record?.value || "");
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    setTargetTopic(sourceTopic);
+  }, [sourceTopic]);
+
+  useEffect(() => {
+    setOverrideValue(record?.value ?? "");
+  }, [record?.partition, record?.offset, record?.value]);
+
   if (!open || !record) return null;
 
   const topicChoices = Array.from(new Set([sourceTopic, ...allTopics]))
@@ -157,6 +253,16 @@ export const KafkaDlqReplayModal: React.FC<{
     if (!targetTopic || busy) return;
     setBusy(true);
     try {
+      const origValue = record.value ?? "";
+      const isUnchanged = overrideValue === origValue;
+      const wasNullTombstone =
+        record.value == null && !record.valueBase64 && isUnchanged;
+      const nextValueBase64 = wasNullTombstone
+        ? null
+        : isUnchanged && record.valueBase64
+        ? record.valueBase64
+        : utf8ToBase64(overrideValue);
+
       await Backend.kafkaReplayRecord({
         profileId,
         params: {
@@ -166,11 +272,9 @@ export const KafkaDlqReplayModal: React.FC<{
           offset: record.offset,
           key: record.key ?? null,
           keyBase64: record.keyBase64 ?? null,
-          value: overrideValue,
-          valueBase64:
-            overrideValue === (record.value || "")
-              ? record.valueBase64 ?? null
-              : null,
+          value: wasNullTombstone ? null : overrideValue,
+          valueNull: wasNullTombstone,
+          valueBase64: nextValueBase64,
           headers: record.headers ?? [],
         },
       });

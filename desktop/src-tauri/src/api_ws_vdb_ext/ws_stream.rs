@@ -590,37 +590,228 @@ pub fn stop_api_ws_stream(stream_id: &str) -> Result<(), String> {
 // 5. CROSS-PROTOCOL E2E SQL ASSERTION (`api_e2e_assert_sql`)
 // ============================================================================
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SqlCheckToken {
+    Word(String),
+    LParen,
+    RParen,
+    Semicolon,
+    Other,
+}
+
+fn match_dollar_quote_tag(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'$') {
+        return None;
+    }
+    let mut j = start + 1;
+    if j < bytes.len() && bytes[j] == b'$' {
+        return Some(2);
+    }
+    if j < bytes.len() && (bytes[j].is_ascii_alphabetic() || bytes[j] == b'_') {
+        j += 1;
+        while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'$' {
+            return Some(j + 1 - start);
+        }
+    }
+    None
+}
+
+fn tokenize_sql_stripping_comments_and_literals(raw: &str) -> Result<Vec<SqlCheckToken>, String> {
+    let b = raw.as_bytes();
+    let mut i = 0usize;
+    let mut tokens = Vec::new();
+
+    while i < b.len() {
+        let ch = b[i];
+        if ch.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        // Line comment: `-- ...` or `# ...`
+        if (ch == b'-' && b.get(i + 1) == Some(&b'-')) || ch == b'#' {
+            i += 1;
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment: `/* ... */` (supports Postgres nested block comments)
+        if ch == b'/' && b.get(i + 1) == Some(&b'*') {
+            i += 2;
+            let mut depth = 1usize;
+            while i < b.len() && depth > 0 {
+                if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                return Err("Unterminated SQL block comment".into());
+            }
+            continue;
+        }
+        // Quoted strings / identifiers: `'...'`, `"..."`, `` `...` ``
+        if matches!(ch, b'\'' | b'"' | b'`') {
+            let q = ch;
+            i += 1;
+            let mut closed = false;
+            while i < b.len() {
+                if b[i] == b'\\' && q != b'"' {
+                    i = (i + 2).min(b.len());
+                    continue;
+                }
+                if b[i] == q {
+                    if b.get(i + 1) == Some(&q) {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("Unterminated quoted string or identifier in assertion SQL".into());
+            }
+            tokens.push(SqlCheckToken::Other);
+            continue;
+        }
+        // Bracket-quoted identifier: `[...]`
+        if ch == b'[' {
+            i += 1;
+            while i < b.len() && b[i] != b']' {
+                i += 1;
+            }
+            if i < b.len() {
+                i += 1;
+            }
+            tokens.push(SqlCheckToken::Other);
+            continue;
+        }
+        // Postgres dollar-quoted string: `$$...$$` or `$tag$...$tag$`
+        if ch == b'$' {
+            if let Some(tag_len) = match_dollar_quote_tag(b, i) {
+                let tag = &b[i..i + tag_len];
+                i += tag_len;
+                let mut closed = false;
+                while i + tag_len <= b.len() {
+                    if &b[i..i + tag_len] == tag {
+                        i += tag_len;
+                        closed = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return Err("Unterminated dollar-quoted string in assertion SQL".into());
+                }
+                tokens.push(SqlCheckToken::Other);
+                continue;
+            }
+        }
+        if ch == b'(' {
+            tokens.push(SqlCheckToken::LParen);
+            i += 1;
+            continue;
+        }
+        if ch == b')' {
+            tokens.push(SqlCheckToken::RParen);
+            i += 1;
+            continue;
+        }
+        if ch == b';' {
+            tokens.push(SqlCheckToken::Semicolon);
+            i += 1;
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == b'_' {
+            let start = i;
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b'$')) {
+                i += 1;
+            }
+            tokens.push(SqlCheckToken::Word(
+                String::from_utf8_lossy(&b[start..i]).to_ascii_uppercase(),
+            ));
+            continue;
+        }
+        i += 1;
+        tokens.push(SqlCheckToken::Other);
+    }
+
+    Ok(tokens)
+}
+
 fn validate_readonly_single_select(raw_sql: &str) -> Result<String, String> {
     let trimmed = raw_sql.trim().trim_end_matches(';').trim();
     if trimmed.is_empty() {
         return Err("Assertion SQL query cannot be empty".into());
     }
-    // Reject unquoted internal semicolons (multi-statement injection guard)
-    let mut quote: Option<char> = None;
-    for ch in trimmed.chars() {
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            }
-        } else if matches!(ch, '\'' | '"' | '`') {
-            quote = Some(ch);
-        } else if ch == ';' {
-            return Err("E2E SQL assertion only permits a single read-only SELECT statement".into());
-        }
+
+    let mut tokens = tokenize_sql_stripping_comments_and_literals(trimmed)?;
+    while matches!(tokens.last(), Some(SqlCheckToken::Semicolon)) {
+        tokens.pop();
     }
-    let upper = trimmed.to_ascii_uppercase();
-    let allowed = ["SELECT", "WITH", "SHOW", "PRAGMA", "VALUES"]
-        .iter()
-        .any(|kw| {
-            upper.starts_with(kw)
-                && upper
-                    .as_bytes()
-                    .get(kw.len())
-                    .is_none_or(|b| b.is_ascii_whitespace() || *b == b'(')
-        });
-    if !allowed {
+    if tokens.is_empty() {
+        return Err("Assertion SQL query cannot be empty".into());
+    }
+
+    // Reject any internal semicolon (multi-statement guard)
+    if tokens.contains(&SqlCheckToken::Semicolon) {
+        return Err("E2E SQL assertion only permits a single read-only SELECT statement".into());
+    }
+
+    let first_word = match tokens.first() {
+        Some(SqlCheckToken::Word(w)) => w.as_str(),
+        _ => {
+            return Err("E2E SQL assertion must be a read-only SELECT / WITH query".into());
+        }
+    };
+    if !matches!(first_word, "SELECT" | "WITH" | "SHOW" | "PRAGMA" | "VALUES") {
         return Err("E2E SQL assertion must be a read-only SELECT / WITH query".into());
     }
+
+    // Reject writable CTEs and mutating / locking / DDL keywords anywhere outside strings & comments
+    for (idx, tok) in tokens.iter().enumerate() {
+        let SqlCheckToken::Word(w) = tok else {
+            continue;
+        };
+        match w.as_str() {
+            "DELETE" | "UPDATE" | "INSERT" | "MERGE" | "DROP" | "ALTER" | "CREATE" | "GRANT"
+            | "REVOKE" | "EXEC" | "EXECUTE" | "CALL" | "COPY" => {
+                return Err(format!(
+                    "E2E SQL assertion rejected mutating or locking keyword '{w}' (writable CTEs are forbidden)"
+                ));
+            }
+            // Distinguish `REPLACE(str, a, b)` / `TRUNCATE(num, 2)` scalar calls from DML/DDL `REPLACE INTO ...` / `TRUNCATE TABLE ...`
+            "REPLACE" | "TRUNCATE" => {
+                let prev_is_lparen = idx > 0 && tokens[idx - 1] == SqlCheckToken::LParen;
+                let next_is_lparen = tokens.get(idx + 1) == Some(&SqlCheckToken::LParen);
+                if prev_is_lparen || !next_is_lparen {
+                    return Err(format!(
+                        "E2E SQL assertion rejected mutating keyword '{w}' (writable CTEs are forbidden)"
+                    ));
+                }
+            }
+            // Reject `SELECT ... INTO` table creation
+            "INTO" => {
+                return Err(
+                    "E2E SQL assertion rejected 'INTO' clause in read-only query".into(),
+                );
+            }
+            _ => {}
+        }
+    }
+
     Ok(trimmed.to_string())
 }
 
@@ -628,13 +819,17 @@ pub async fn run_e2e_assert_sql(
     db: &DatabaseHost,
     profile: &ConnectionProfile,
     term_mgr: &Arc<TerminalManager>,
+    k8s: &Arc<crate::k8s_host::K8sHost>,
+    store: &crate::vault::WorkbenchStore,
     sql: String,
 ) -> Result<String, String> {
     let clean_sql = validate_readonly_single_select(&sql)?;
     let (sid, owns_session) = match db.find_session_by_profile(&profile.id).await {
         Some(existing) => (existing, false),
         None => {
-            let summary = db.connect(profile, None, term_mgr).await?;
+            let summary = db
+                .connect_with_k8s(profile, None, term_mgr, Some(k8s), Some(store))
+                .await?;
             (summary.session_id, true)
         }
     };
@@ -653,5 +848,44 @@ pub async fn run_e2e_assert_sql(
         Ok("NULL".to_string())
     } else {
         Ok(first_cell.value.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_clean_readonly_select_and_with_queries() {
+        assert!(validate_readonly_single_select("SELECT status FROM orders WHERE id = 42;").is_ok());
+        assert!(validate_readonly_single_select(
+            "/* comment */ -- line\nWITH recent AS (SELECT id, updated_at FROM orders WHERE note = 'WITH d AS (DELETE FROM orders)') SELECT id FROM recent"
+        ).is_ok());
+        assert!(validate_readonly_single_select(
+            "SELECT REPLACE(phone, '-', ''), TRUNCATE(amount, 2) FROM orders WHERE name = 'O''Reilly'"
+        ).is_ok());
+    }
+
+    #[test]
+    fn rejects_writable_ctes_and_multi_statements() {
+        for bad in [
+            "WITH d AS (DELETE FROM orders WHERE id = 1 RETURNING id) SELECT * FROM d",
+            "WITH u AS (UPDATE orders SET status = 'paid' RETURNING id) SELECT * FROM u",
+            "WITH i AS (INSERT INTO audit_log(msg) VALUES ('x') RETURNING id) SELECT * FROM i",
+            "WITH m AS (MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE) SELECT 1",
+            "WITH r AS (REPLACE INTO orders VALUES (1, 'paid')) SELECT 1",
+            "WITH t AS (TRUNCATE TABLE orders) SELECT 1",
+            "WITH dr AS (DROP TABLE orders) SELECT 1",
+            "WITH al AS (ALTER TABLE orders ADD COLUMN x INT) SELECT 1",
+            "WITH cr AS (CREATE TABLE evil(x INT)) SELECT 1",
+            "WITH a AS (SELECT 1), /* nested /* comment */ */ b AS (/* sneaky */ DELETE FROM orders) SELECT * FROM a",
+            "SELECT * FROM orders; DELETE FROM orders",
+            "SELECT * FROM orders FOR UPDATE",
+        ] {
+            assert!(
+                validate_readonly_single_select(bad).is_err(),
+                "Expected writable/unsafe SQL to be rejected: {bad}"
+            );
+        }
     }
 }

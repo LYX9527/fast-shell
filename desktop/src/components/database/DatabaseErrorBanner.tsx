@@ -1,5 +1,5 @@
 import React from "react";
-import { AlertTriangle, Copy, X } from "lucide-react";
+import { AlertTriangle, Copy, X, Zap } from "lucide-react";
 import { useI18n } from "../../i18n";
 
 export const DB_DISCONNECTED_PREFIX = "[DB_DISCONNECTED] ";
@@ -36,11 +36,14 @@ export function parseDatabaseError(raw: unknown): {
 
 export const DatabaseErrorBanner: React.FC<{
   message: string | null;
+  host?: string;
+  port?: number;
   onDismiss: () => void;
   onStatusMessage?: (msg: string) => void;
-}> = ({ message, onDismiss, onStatusMessage }) => {
+}> = ({ message, host, port, onDismiss, onStatusMessage }) => {
   const { t } = useI18n();
   if (!message) return null;
+  const trimmedHost = (host || "").trim();
 
   return (
     <div
@@ -73,6 +76,27 @@ export const DatabaseErrorBanner: React.FC<{
       >
         {message}
       </div>
+      {trimmedHost && (
+        <button
+          type="button"
+          className="fs-btn compact"
+          style={{ height: 22, flexShrink: 0 }}
+          onClick={() => {
+            window.dispatchEvent(
+              new CustomEvent("fastshell:open-netdiag", {
+                detail: {
+                  host: trimmedHost,
+                  port: port && port > 0 ? port : undefined,
+                  mode: "tcpMatrix",
+                },
+              })
+            );
+          }}
+        >
+          <Zap size={11} color="var(--fs-warning)" />
+          <span>{t("网络诊断")}</span>
+        </button>
+      )}
       <button
         type="button"
         className="fs-btn compact"

@@ -172,101 +172,89 @@ export async function tryUnpackBinaryValue(
 export async function sampleRedisPrefixMemory(
   sessionId: number,
   prefix: string,
-  keys: RedisKeySummary[]
+  _keys?: RedisKeySummary[]
 ): Promise<string> {
-  const matched = keys.filter(
-    (k) => k.key.startsWith(`${prefix}:`) || k.key.startsWith(`${prefix}/`)
-  );
-  const sample = matched.slice(0, 25);
-  let sampledBytes = 0;
-  for (const item of sample) {
-    try {
-      const out = await callBackend<string>("redis_raw_command", {
-        sessionId,
-        commandLine: `MEMORY USAGE "${item.key.replace(/"/g, '\\"')}"`,
-      });
-      const n = parseInt(String(out).replace(/[^0-9]/g, ""), 10);
-      if (Number.isFinite(n)) sampledBytes += n;
-    } catch {
-      // ignore if Redis < 4.0
-    }
-  }
+  const cleanPrefix = prefix.replace(/[:/]+$/, "");
+  const res = await Backend.redisPrefixStatsAndBatch<{
+    matchedCount?: number;
+    sampledCount?: number;
+    sampledBytes?: number;
+  }>({
+    sessionId,
+    prefix: `${cleanPrefix}:*`,
+    action: "stats",
+    sampleLimit: 5000,
+  });
+  const matchedCount = Number(res?.matchedCount ?? 0);
+  const sampledCount = Math.max(1, Number(res?.sampledCount ?? 1));
+  const sampledBytes = Number(res?.sampledBytes ?? 0);
   const estTotal =
-    sample.length > 0
-      ? Math.round((sampledBytes / sample.length) * matched.length)
-      : 0;
-  return `${prefix}:* (${matched.length} keys) ≈ ${(estTotal / 1024).toFixed(1)} KiB`;
+    matchedCount > sampledCount
+      ? Math.round((sampledBytes / sampledCount) * matchedCount)
+      : sampledBytes;
+  return `${cleanPrefix}:* (${matchedCount} keys) ≈ ${(estTotal / 1024).toFixed(
+    1
+  )} KiB`;
 }
 
 export async function batchSetRedisPrefixTtl(
   sessionId: number,
   prefix: string,
-  keys: RedisKeySummary[],
+  _keys: RedisKeySummary[],
   ttlSec: number
 ): Promise<number> {
-  const matched = keys.filter(
-    (k) => k.key.startsWith(`${prefix}:`) || k.key.startsWith(`${prefix}/`)
-  );
-  for (const item of matched) {
-    await callBackend("redis_expire_key", {
-      sessionId,
-      key: item.key,
-      ttlSeconds: ttlSec,
-    });
-  }
-  return matched.length;
+  const cleanPrefix = prefix.replace(/[:/]+$/, "");
+  const res = await Backend.redisPrefixStatsAndBatch<{
+    affected?: number;
+    matchedCount?: number;
+  }>({
+    sessionId,
+    prefix: `${cleanPrefix}:*`,
+    action: "batchttl",
+    ttlSeconds: ttlSec,
+    sampleLimit: 5000,
+  });
+  return Number(res?.affected ?? res?.matchedCount ?? 0);
 }
 
 export async function batchUnlinkRedisPrefix(
   sessionId: number,
   prefix: string,
-  keys: RedisKeySummary[]
+  _keys?: RedisKeySummary[]
 ): Promise<number> {
-  const matched = keys.filter(
-    (k) => k.key.startsWith(`${prefix}:`) || k.key.startsWith(`${prefix}/`)
-  );
-  for (const item of matched) {
-    await callBackend("redis_raw_command", {
-      sessionId,
-      commandLine: `UNLINK "${item.key.replace(/"/g, '\\"')}"`,
-    }).catch(() =>
-      callBackend("redis_delete_key", { sessionId, key: item.key })
-    );
-  }
-  return matched.length;
+  const cleanPrefix = prefix.replace(/[:/]+$/, "");
+  const res = await Backend.redisPrefixStatsAndBatch<{
+    deleted?: number;
+    matchedCount?: number;
+  }>({
+    sessionId,
+    prefix: `${cleanPrefix}:*`,
+    action: "batchunlink",
+    sampleLimit: 5000,
+  });
+  return Number(res?.deleted ?? res?.matchedCount ?? 0);
 }
 
 export async function exportRedisPrefixJson(
   sessionId: number,
   prefix: string,
-  keys: RedisKeySummary[]
+  _keys?: RedisKeySummary[]
 ): Promise<number> {
-  const matched = keys
-    .filter(
-      (k) => k.key.startsWith(`${prefix}:`) || k.key.startsWith(`${prefix}/`)
-    )
-    .slice(0, 500);
+  const cleanPrefix = prefix.replace(/[:/]+$/, "");
   const outPath = await saveFileDialog({
-    defaultPath: `redis-${prefix.replace(/[^A-Za-z0-9_-]/g, "_")}.json`,
+    defaultPath: `redis-${cleanPrefix.replace(/[^A-Za-z0-9_-]/g, "_")}.json`,
     filters: [{ name: "JSON", extensions: ["json"] }],
   });
   if (!outPath) return 0;
 
-  const dump: Record<string, unknown> = {};
-  for (const item of matched) {
-    const detail = await callBackend<RedisKeyDetail>("redis_get_key", {
-      sessionId,
-      key: item.key,
-      cursor: null,
-    }).catch(() => null);
-    if (detail) {
-      dump[item.key] = {
-        type: detail.keyType,
-        ttl: detail.ttl,
-        value: detail.stringValue ?? detail.entries,
-      };
-    }
-  }
-  await Backend.writeLocalTextFile(outPath, JSON.stringify(dump, null, 2));
-  return Object.keys(dump).length;
+  const res = await Backend.redisPrefixStatsAndBatch<{
+    exportedCount?: number;
+  }>({
+    sessionId,
+    prefix: `${cleanPrefix}:*`,
+    action: "export",
+    sampleLimit: 5000,
+    outputPath: outPath,
+  });
+  return Number(res?.exportedCount ?? 0);
 }

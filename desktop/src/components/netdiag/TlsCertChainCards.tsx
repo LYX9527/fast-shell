@@ -2,8 +2,24 @@ import React, { useMemo, useState } from "react";
 import { Lock, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
-import type { ConnectionProfile, NetworkDiagnosticResult } from "../../types";
+import type {
+  ConnectionProfile,
+  NetworkDiagnosticResult,
+  TlsCertificateHop,
+} from "../../types";
 import { WorkbenchDropdown } from "../common/WorkbenchControls";
+
+function isCertSelfSigned(hop: TlsCertificateHop): boolean {
+  if (typeof hop.isSelfSigned === "boolean") return hop.isSelfSigned;
+  return Boolean(hop.subject && hop.subject === hop.issuer);
+}
+
+function resolveAccurateCertRole(
+  hop: TlsCertificateHop
+): "leaf" | "intermediate" | "root" {
+  if (hop.depth === 0) return "leaf";
+  return isCertSelfSigned(hop) ? "root" : "intermediate";
+}
 
 export const TlsCertChainCards: React.FC<{
   result: NetworkDiagnosticResult;
@@ -11,37 +27,103 @@ export const TlsCertChainCards: React.FC<{
   onProfileCaUpdated?: (updated: ConnectionProfile) => void;
   onToast: (msg: string) => void;
 }> = ({ result, profiles, onProfileCaUpdated, onToast }) => {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [bindProfileId, setBindProfileId] = useState<string>(
     profiles[0]?.id || ""
   );
 
-  const rootOrTopCaPem = useMemo(() => {
+  const { caPemToBind, isTrueRootCa } = useMemo(() => {
     const chain = result.certChain;
-    if (!chain || chain.length === 0) return "";
-    const rootHop =
-      chain.find((c) => c.role === "root" || c.isSelfSigned) ||
-      chain[chain.length - 1];
-    return rootHop?.pem || "";
+    if (!chain || chain.length === 0) {
+      return { caPemToBind: "", isTrueRootCa: false };
+    }
+    const trueRoot = chain.find((c) => isCertSelfSigned(c));
+    if (trueRoot) {
+      return { caPemToBind: trueRoot.pem || "", isTrueRootCa: true };
+    }
+    const topHop = chain[chain.length - 1];
+    return { caPemToBind: topHop?.pem || "", isTrueRootCa: false };
   }, [result.certChain]);
 
   if (!result.certChain || result.certChain.length === 0) return null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      {result.tlsProtocol && (
-        <div className="fs-mono" style={{ fontSize: 11.5 }}>
-          Protocol: <strong>{result.tlsProtocol}</strong> · Cipher:{" "}
-          <strong>{result.tlsCipher || "—"}</strong>
-        </div>
-      )}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+        }}
+      >
+        {result.tlsProtocol && (
+          <div className="fs-mono" style={{ fontSize: 11.5 }}>
+            Protocol: <strong>{result.tlsProtocol}</strong> · Cipher:{" "}
+            <strong>{result.tlsCipher || "—"}</strong>
+          </div>
+        )}
+        {result.tlsVerified === true && (
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              padding: "2px 8px",
+              borderRadius: 4,
+              fontSize: 11,
+              fontWeight: 600,
+              color: "var(--fs-good)",
+              border: "1px solid var(--fs-good)",
+              background: "var(--fs-surface)",
+            }}
+          >
+            <ShieldCheck size={13} />
+            <span>
+              {lang === "en"
+                ? "TLS Verified (Trusted Chain & Hostname)"
+                : "证书校验通过（系统信任链与主机名匹配）"}
+            </span>
+          </span>
+        )}
+        {result.tlsVerified === false && (
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              padding: "2px 8px",
+              borderRadius: 4,
+              fontSize: 11,
+              fontWeight: 600,
+              color: "var(--fs-error)",
+              border: "1px solid var(--fs-error)",
+              background: "var(--fs-surface)",
+            }}
+          >
+            <ShieldAlert size={13} />
+            <span>
+              {lang === "en"
+                ? "Untrusted TLS: Self-signed, hostname mismatch, or incomplete chain!"
+                : "不受信任证书：自签名、主机名不匹配或证书链不完整！"}
+            </span>
+          </span>
+        )}
+      </div>
+
       {[...result.certChain].reverse().map((hop, idx) => {
+        const selfSigned = isCertSelfSigned(hop);
+        const role = resolveAccurateCertRole(hop);
+        const untrustedLeaf =
+          hop.depth === 0 && (result.tlsVerified === false || selfSigned);
         const expiryColor =
           hop.daysRemaining < 14
             ? "var(--fs-error)"
             : hop.daysRemaining < 30
             ? "var(--fs-warning)"
             : "var(--fs-good)";
+        const shieldColor = untrustedLeaf ? "var(--fs-warning)" : expiryColor;
+
         return (
           <div
             key={idx}
@@ -49,21 +131,37 @@ export const TlsCertChainCards: React.FC<{
               padding: 10,
               borderRadius: 6,
               background: "var(--fs-surface)",
-              border: "1px solid var(--fs-edge)",
+              border: `1px solid ${
+                untrustedLeaf ? "var(--fs-warning)" : "var(--fs-edge)"
+              }`,
               display: "flex",
               flexDirection: "column",
               gap: 4,
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              {hop.daysRemaining < 14 ? (
-                <ShieldAlert size={14} color={expiryColor} />
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              {hop.daysRemaining < 14 || untrustedLeaf ? (
+                <ShieldAlert size={14} color={shieldColor} />
               ) : (
-                <ShieldCheck size={14} color={expiryColor} />
+                <ShieldCheck size={14} color={shieldColor} />
               )}
               <strong style={{ fontSize: 12, textTransform: "uppercase" }}>
-                {hop.role} Certificate
+                {role} Certificate
               </strong>
+              {hop.depth === 0 && selfSigned && (
+                <span
+                  className="fs-mono"
+                  style={{
+                    padding: "1px 6px",
+                    borderRadius: 4,
+                    fontSize: 10.5,
+                    color: "var(--fs-warning)",
+                    border: "1px solid var(--fs-warning)",
+                  }}
+                >
+                  {lang === "en" ? "Self-Signed" : "自签名"}
+                </span>
+              )}
               <span
                 className="fs-mono"
                 style={{
@@ -98,7 +196,7 @@ export const TlsCertChainCards: React.FC<{
         );
       })}
 
-      {rootOrTopCaPem && profiles.length > 0 && (
+      {caPemToBind && profiles.length > 0 && (
         <div
           style={{
             display: "flex",
@@ -125,7 +223,7 @@ export const TlsCertChainCards: React.FC<{
               if (!target) return;
               const updated: ConnectionProfile = {
                 ...target,
-                caPem: rootOrTopCaPem,
+                caPem: caPemToBind,
               };
               await Backend.saveProfile(updated);
               onProfileCaUpdated?.(updated);
@@ -133,7 +231,13 @@ export const TlsCertChainCards: React.FC<{
             }}
           >
             <Lock size={11} />
-            <span>{t("netdiag.bindRootCaBtn")}</span>
+            <span>
+              {isTrueRootCa
+                ? t("netdiag.bindRootCaBtn")
+                : lang === "en"
+                ? "Bind Top Intermediate CA"
+                : "绑定链顶中间 CA"}
+            </span>
           </button>
         </div>
       )}

@@ -23,8 +23,9 @@ pub use models::{
 pub use models::{ApiMultipartFilePart, ApiTimingBreakdown};
 #[allow(unused_imports)]
 pub(crate) use models::{
-    apply_vectordb_auth, build_http_client, default_vdb_port, is_local_or_private_ai_endpoint,
-    normalize_ai_base_url, truncate_str, VdbHttpContext,
+    apply_vectordb_auth, build_http_client, default_vdb_port, extract_f32_vector,
+    is_local_or_private_ai_endpoint, normalize_ai_base_url, parse_bracketed_f32_vector,
+    truncate_str, VdbHttpContext,
 };
 pub use qdrant_milvus::{
     vectordb_delete_entities, vectordb_insert_entities, vectordb_query_points,

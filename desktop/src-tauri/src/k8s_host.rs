@@ -136,6 +136,7 @@ fn k8s_resource_api_path(kind: &str, namespace: Option<&str>, name: Option<&str>
         "service" | "services" | "svc" => ("/api/v1", "services", true, "Service"),
         "configmap" | "configmaps" | "cm" => ("/api/v1", "configmaps", true, "ConfigMap"),
         "secret" | "secrets" => ("/api/v1", "secrets", true, "Secret"),
+        "event" | "events" | "ev" => ("/api/v1", "events", true, "Event"),
         "namespace" | "namespaces" | "ns" => ("/api/v1", "namespaces", false, "Namespace"),
         "node" | "nodes" | "no" => ("/api/v1", "nodes", false, "Node"),
         "deployment" | "deployments" | "deploy" => ("/apis/apps/v1", "deployments", true, "Deployment"),
@@ -244,6 +245,8 @@ impl K8sHost {
         namespace: &str,
         name: &str,
         manifest_json: &str,
+        dry_run: bool,
+        force: bool,
     ) -> Result<String, String> {
         let ep = resolve_k8s_profile(store, profile_id)?;
         let doc = parse_yaml_or_json(manifest_json)?;
@@ -259,8 +262,17 @@ impl K8sHost {
         let (cl, base, _tun) = build_k8s_http_client(&ep, term_mgr).await?;
         let body_str = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
 
+        let mut patch_qp = vec!["fieldManager=fastshell"];
+        if force {
+            patch_qp.push("force=true");
+        }
+        if dry_run {
+            patch_qp.push("dryRun=All");
+        }
+        let patch_url = format!("{base}{api_path}?{}", patch_qp.join("&"));
+
         let resp = apply_k8s_auth(
-            cl.patch(format!("{base}{api_path}?fieldManager=fastshell&force=true"))
+            cl.patch(&patch_url)
                 .header("Content-Type", "application/apply-patch+json")
                 .body(body_str.clone()),
             &ep,
@@ -269,11 +281,27 @@ impl K8sHost {
         .await
         .map_err(|e| e.to_string())?;
         if resp.status().is_success() {
-            let v: serde_json::Value = resp.json().await.unwrap_or(doc);
+            let mut v: serde_json::Value = resp.json().await.unwrap_or(doc);
+            if let Some(meta) = v.get_mut("metadata").and_then(|m| m.as_object_mut()) {
+                meta.remove("managedFields");
+            }
             return serde_json::to_string_pretty(&v).map_err(|e| e.to_string());
         }
+        let patch_status = resp.status();
+        let patch_err_txt = resp.text().await.unwrap_or_default();
+        // Only fall back to PUT when server does not support Server-Side Apply (HTTP 415);
+        // never silently overwrite field ownership conflicts (409) or validation errors (400/422)!
+        if patch_status.as_u16() != 415 {
+            return Err(format!("K8s apply failed (HTTP {patch_status}): {patch_err_txt}"));
+        }
+
+        let put_url = if dry_run {
+            format!("{base}{api_path}?dryRun=All")
+        } else {
+            format!("{base}{api_path}")
+        };
         let put_resp = apply_k8s_auth(
-            cl.put(format!("{base}{api_path}")).header("Content-Type", "application/json").body(body_str),
+            cl.put(&put_url).header("Content-Type", "application/json").body(body_str),
             &ep,
         )
         .send()
@@ -455,9 +483,88 @@ fn summarize_k8s_item(kind: &str, it: &serde_json::Value) -> K8sResourceItem {
                 arr.iter().any(|c| c.get("type").and_then(|t| t.as_str()) == Some("Ready") && c.get("status").and_then(|s| s.as_str()) == Some("True"))
             });
             status = if is_rdy { "Ready".into() } else { "NotReady".into() };
+            ports = st
+                .get("nodeInfo")
+                .and_then(|ni| ni.get("kubeletVersion"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+        }
+        "Job" => {
+            let completions = spec.get("completions").and_then(|n| n.as_u64()).unwrap_or(1);
+            let succeeded = st.get("succeeded").and_then(|n| n.as_u64()).unwrap_or(0);
+            let failed = st.get("failed").and_then(|n| n.as_u64()).unwrap_or(0);
+            ready = Some(format!("{succeeded}/{completions}"));
+            status = if succeeded >= completions {
+                "Complete".into()
+            } else if failed > 0 {
+                "Failed".into()
+            } else {
+                "Running".into()
+            };
+        }
+        "Ingress" => {
+            let hosts = spec
+                .get("rules")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|r| r.get("host").and_then(|h| h.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .filter(|s| !s.is_empty());
+            let lb_ip = st
+                .get("loadBalancer")
+                .and_then(|lb| lb.get("ingress"))
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|i| i.get("ip").or_else(|| i.get("hostname")))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            ip = lb_ip;
+            ports = hosts;
+            status = spec
+                .get("ingressClassName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Active")
+                .to_string();
+        }
+        "Event" => {
+            let ev_type = it.get("type").and_then(|v| v.as_str()).unwrap_or("Normal");
+            let reason = it.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+            status = if reason.is_empty() {
+                ev_type.to_string()
+            } else {
+                format!("{ev_type}: {reason}")
+            };
+            let inv = it.get("involvedObject").unwrap_or(&serde_json::Value::Null);
+            let inv_kind = inv.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let inv_name = inv.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if !inv_kind.is_empty() || !inv_name.is_empty() {
+                ip = Some(format!("{inv_kind}/{inv_name}"));
+            }
+            if let Some(cnt) = it.get("count").and_then(|v| v.as_u64()) {
+                ready = Some(format!("×{cnt}"));
+                restarts = Some(cnt as u32);
+            }
+            ports = it
+                .get("message")
+                .or_else(|| it.get("note"))
+                .and_then(|v| v.as_str())
+                .map(|m| m.trim().to_string());
         }
         _ => {}
     }
 
-    K8sResourceItem { kind: kind.to_string(), name, namespace: ns, status, ready, restarts, age, ip_or_cluster_ip: ip, ports, containers, labels }
+    let eff_age = if kind == "Event" {
+        it.get("lastTimestamp")
+            .or_else(|| it.get("eventTime"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+            .or(age)
+    } else {
+        age
+    };
+
+    K8sResourceItem { kind: kind.to_string(), name, namespace: ns, status, ready, restarts, age: eff_age, ip_or_cluster_ip: ip, ports, containers, labels }
 }

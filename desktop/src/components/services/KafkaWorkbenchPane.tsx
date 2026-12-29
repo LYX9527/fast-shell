@@ -8,6 +8,7 @@ import type {
   PluginStatusItem,
 } from "../../types";
 import { formatJsonLossless, WorkbenchSegmented } from "../WorkbenchChrome";
+import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
 import { resolveProfileEnvTier } from "../workbench/envContextHelpers";
 import {
   KafkaAlterConfigsModal,
@@ -644,6 +645,35 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
           setTopics([]);
           setRecords([]);
         }}
+        onPinIncident={() => {
+          const content = inspectedRecord
+            ? [
+                `Topic: ${selectedTopic} [P${inspectedRecord.partition} @ ${inspectedRecord.offset}]`,
+                inspectedRecord.key != null ? `Key: ${inspectedRecord.key}` : "",
+                inspectedRecord.decodedJson || inspectedRecord.value || "(null)",
+              ]
+                .filter(Boolean)
+                .join("\n")
+            : [
+                `Cluster: ${health?.clusterId || profile.name}`,
+                `Brokers: ${
+                  health?.brokers.map((b) => `${b.host}:${b.port}`).join(", ") ||
+                  `${profile.host}:${profile.port}`
+                }`,
+                selectedTopic ? `Active Topic: ${selectedTopic} (${records.length} msgs)` : "",
+              ]
+                .filter(Boolean)
+                .join("\n");
+          pinIncidentEvidence({
+            kind: "kafka",
+            title: selectedTopic
+              ? `Kafka · ${selectedTopic}`
+              : `Kafka · ${profile.name}`,
+            sourceLabel: profile.name,
+            content,
+          });
+          onStatusMessage(t("inc.pinnedToast"));
+        }}
       />
 
       {(issue || notice) && (
@@ -773,7 +803,15 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
                         profileId={profile.id}
                         topic={selectedTopic}
                         onSearchResults={(found) => setRecords(found)}
-                        onAttachSchemaText={async (schemaKind, schemaText) => {
+                        onAttachSchemaText={async (
+                          schemaKind,
+                          schemaText,
+                          protobufMessageType
+                        ) => {
+                          const normKind =
+                            schemaKind === "avsc" ? "avro" : schemaKind;
+                          let firstErr: string | null = null;
+                          let decodedCount = 0;
                           const next = await Promise.all(
                             records.map(async (rec) => {
                               try {
@@ -781,19 +819,27 @@ export const KafkaWorkbenchPane: React.FC<KafkaWorkbenchPaneProps> = ({
                                   await Backend.kafkaDecodePayload({
                                     profileId: profile.id,
                                     params: {
-                                      schemaKind,
-                                      schemaText,
+                                      localSchemaKind: normKind,
+                                      localSchemaText: schemaText,
+                                      ...(protobufMessageType
+                                        ? { protobufMessageType }
+                                        : {}),
                                       valueBase64: rec.valueBase64 || null,
                                       value: rec.value || "",
                                     },
                                   });
+                                decodedCount += 1;
                                 return { ...rec, decodedJson: decoded };
-                              } catch {
+                              } catch (err) {
+                                if (!firstErr) firstErr = String(err);
                                 return rec;
                               }
                             })
                           );
                           setRecords(next);
+                          if (records.length > 0 && decodedCount === 0 && firstErr) {
+                            onStatusMessage(firstErr);
+                          }
                         }}
                         onStatusMessage={onStatusMessage}
                       />

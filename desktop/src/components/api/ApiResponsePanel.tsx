@@ -11,6 +11,7 @@ import {
   Pin,
   Sparkles,
   XCircle,
+  Zap,
 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
@@ -81,6 +82,7 @@ export const ApiResponsePanel: React.FC<{
   onCrossPaneLocateRedis?: (key: string) => void;
   onOpenDiff?: () => void;
   onOpenAiDiag?: () => void;
+  onOpenNetDiag?: () => void;
   onPinIncident?: () => void;
   onToast: (msg: string) => void;
 }> = ({
@@ -93,10 +95,11 @@ export const ApiResponsePanel: React.FC<{
   onCrossPaneLocateRedis,
   onOpenDiff,
   onOpenAiDiag,
+  onOpenNetDiag,
   onPinIncident,
   onToast,
 }) => {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [responseTab, setResponseTab] = useState<ApiResponseTab>("body");
   const [previewStyle, setPreviewStyle] = useState<
     "formatted" | "raw" | "tree"
@@ -205,6 +208,22 @@ export const ApiResponsePanel: React.FC<{
           <div style={{ flex: 1 }} />
           {response && (
             <>
+              {onOpenNetDiag &&
+                !notice &&
+                response.status >= 502 &&
+                response.status <= 504 && (
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    style={{ height: 22 }}
+                    onClick={onOpenNetDiag}
+                  >
+                    <Zap size={11} />
+                    <span>
+                      {lang === "en" ? "Network Diagnose" : "网络诊断"}
+                    </span>
+                  </button>
+                )}
               {(response.status >= 400 ||
                 response.verdicts.some((v) => !v.passed)) &&
                 onOpenAiDiag && (
@@ -396,9 +415,23 @@ export const ApiResponsePanel: React.FC<{
               padding: "4px 9px",
               color: "var(--fs-warning)",
               fontSize: 11.5,
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
             }}
           >
-            {notice}
+            <span style={{ flex: 1, wordBreak: "break-word" }}>{notice}</span>
+            {onOpenNetDiag && (
+              <button
+                type="button"
+                className="fs-btn compact"
+                style={{ flexShrink: 0, height: 22 }}
+                onClick={onOpenNetDiag}
+              >
+                <Zap size={11} />
+                <span>{lang === "en" ? "Network Diagnose" : "网络诊断"}</span>
+              </button>
+            )}
           </div>
         )}
 

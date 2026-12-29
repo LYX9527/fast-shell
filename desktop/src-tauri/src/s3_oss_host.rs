@@ -216,6 +216,183 @@ pub async fn get_object_preview(
     })
 }
 
+const S3_MULTIPART_THRESHOLD_BYTES: u64 = 16 * 1024 * 1024;
+const S3_MIN_PART_SIZE_BYTES: usize = 8 * 1024 * 1024;
+
+fn xml_escape_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn put_object_multipart_streaming(
+    store: &WorkbenchStore,
+    term_mgr: &Arc<TerminalManager>,
+    k8s: &Arc<K8sHost>,
+    profile: &crate::vault::ConnectionProfile,
+    ctx: &crate::s3_sigv4::S3ResolvedCtx,
+    bucket: &str,
+    key: &str,
+    file_path: &str,
+    file_len: u64,
+    content_type: &str,
+) -> Result<u64, String> {
+    use tokio::io::AsyncReadExt as _;
+
+    // 1. Initiate Multipart Upload: POST /{key}?uploads=
+    let init_resp = execute_s3_signed(
+        store,
+        term_mgr,
+        k8s,
+        profile,
+        ctx,
+        "POST",
+        Some(bucket),
+        Some(key),
+        vec![("uploads".into(), String::new())],
+        &[("Content-Type", content_type)],
+        Vec::new(),
+    )
+    .await?;
+    let init_xml = init_resp.text().await.map_err(|e| e.to_string())?;
+    let init_doc = roxmltree::Document::parse(&init_xml)
+        .map_err(|e| format!("Invalid S3 CreateMultipartUpload XML: {e}"))?;
+    let upload_id = init_doc
+        .descendants()
+        .find(|n| n.has_tag_name("UploadId"))
+        .and_then(|n| n.text())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "S3 CreateMultipartUpload response missing UploadId".to_string())?
+        .to_string();
+
+    // Scale part size so total parts always stay well below S3's 10,000-part limit
+    let scaled_part = ((file_len / 9000) as usize).max(S3_MIN_PART_SIZE_BYTES);
+    let part_size = scaled_part.div_ceil(1024 * 1024) * (1024 * 1024);
+
+    let upload_res: Result<u64, String> = async {
+        let mut file = tokio::fs::File::open(file_path)
+            .await
+            .map_err(|e| format!("Failed to open local file for multipart upload: {e}"))?;
+        let mut part_num = 1u32;
+        let mut uploaded_total = 0u64;
+        let mut completed_parts: Vec<(u32, String)> = Vec::new();
+
+        loop {
+            let mut chunk = Vec::with_capacity(part_size);
+            while chunk.len() < part_size {
+                let mut tmp = [0u8; 64 * 1024];
+                let max_read = (part_size - chunk.len()).min(tmp.len());
+                let n = file
+                    .read(&mut tmp[..max_read])
+                    .await
+                    .map_err(|e| format!("Failed while reading file chunk: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                chunk.extend_from_slice(&tmp[..n]);
+            }
+            if chunk.is_empty() {
+                break;
+            }
+            let chunk_len = chunk.len() as u64;
+            let part_resp = execute_s3_signed(
+                store,
+                term_mgr,
+                k8s,
+                profile,
+                ctx,
+                "PUT",
+                Some(bucket),
+                Some(key),
+                vec![
+                    ("partNumber".into(), part_num.to_string()),
+                    ("uploadId".into(), upload_id.clone()),
+                ],
+                &[],
+                chunk,
+            )
+            .await?;
+            let etag = part_resp
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("S3 UploadPart #{part_num} response missing ETag header"))?;
+            let quoted_etag = if etag.starts_with('"') {
+                etag
+            } else {
+                format!("\"{etag}\"")
+            };
+            completed_parts.push((part_num, quoted_etag));
+            uploaded_total += chunk_len;
+            part_num += 1;
+        }
+
+        if completed_parts.is_empty() {
+            return Err("Multipart upload aborted: local file produced 0 parts".into());
+        }
+
+        let mut complete_xml = String::from("<CompleteMultipartUpload>");
+        for (pn, etag) in &completed_parts {
+            complete_xml.push_str(&format!(
+                "<Part><PartNumber>{pn}</PartNumber><ETag>{}</ETag></Part>",
+                xml_escape_text(etag)
+            ));
+        }
+        complete_xml.push_str("</CompleteMultipartUpload>");
+
+        let done_resp = execute_s3_signed(
+            store,
+            term_mgr,
+            k8s,
+            profile,
+            ctx,
+            "POST",
+            Some(bucket),
+            Some(key),
+            vec![("uploadId".into(), upload_id.clone())],
+            &[("Content-Type", "application/xml")],
+            complete_xml.into_bytes(),
+        )
+        .await?;
+        let done_txt = done_resp.text().await.unwrap_or_default();
+        if let Ok(done_doc) = roxmltree::Document::parse(&done_txt) {
+            if done_doc.root_element().has_tag_name("Error") {
+                let msg = done_doc
+                    .descendants()
+                    .find(|n| n.has_tag_name("Message"))
+                    .and_then(|n| n.text())
+                    .unwrap_or("CompleteMultipartUpload error");
+                return Err(format!("S3 CompleteMultipartUpload failed: {msg}"));
+            }
+        }
+        Ok(uploaded_total)
+    }
+    .await;
+
+    if upload_res.is_err() {
+        let _ = execute_s3_signed(
+            store,
+            term_mgr,
+            k8s,
+            profile,
+            ctx,
+            "DELETE",
+            Some(bucket),
+            Some(key),
+            vec![("uploadId".into(), upload_id)],
+            &[],
+            Vec::new(),
+        )
+        .await;
+    }
+    upload_res
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn put_object(
     store: &WorkbenchStore,
@@ -229,13 +406,39 @@ pub async fn put_object(
     content_type: Option<String>,
 ) -> Result<u64, String> {
     let (profile, ctx) = resolve_s3_ctx(store, profile_id)?;
-    let body = if let Some(lp) = local_path.filter(|s| !s.trim().is_empty()) {
-        fs::read(lp.trim()).map_err(|e| format!("Failed to read local file for S3 upload: {e}"))?
-    } else {
-        inline_text.unwrap_or_default().into_bytes()
-    };
-    let len = body.len() as u64;
     let ct = content_type.unwrap_or_else(|| "application/octet-stream".into());
+    if let Some(lp) = local_path.filter(|s| !s.trim().is_empty()) {
+        let lp_trimmed = lp.trim();
+        let meta = tokio::fs::metadata(lp_trimmed)
+            .await
+            .map_err(|e| format!("Failed to stat local file for S3 upload: {e}"))?;
+        if meta.len() > S3_MULTIPART_THRESHOLD_BYTES {
+            return put_object_multipart_streaming(
+                store,
+                term_mgr,
+                k8s,
+                &profile,
+                &ctx,
+                bucket.trim(),
+                key,
+                lp_trimmed,
+                meta.len(),
+                &ct,
+            )
+            .await;
+        }
+        let body = tokio::fs::read(lp_trimmed)
+            .await
+            .map_err(|e| format!("Failed to read local file for S3 upload: {e}"))?;
+        let len = body.len() as u64;
+        let _ = execute_s3_signed(
+            store, term_mgr, k8s, &profile, &ctx, "PUT", Some(bucket.trim()), Some(key),
+            Vec::new(), &[("Content-Type", ct.as_str())], body,
+        ).await?;
+        return Ok(len);
+    }
+    let body = inline_text.unwrap_or_default().into_bytes();
+    let len = body.len() as u64;
     let _ = execute_s3_signed(
         store, term_mgr, k8s, &profile, &ctx, "PUT", Some(bucket.trim()), Some(key),
         Vec::new(), &[("Content-Type", ct.as_str())], body,

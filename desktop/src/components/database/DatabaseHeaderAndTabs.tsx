@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -205,17 +205,41 @@ export const DatabaseDisconnectedView: React.FC<DatabaseDisconnectedViewProps> =
                   }}
                 />
               )}
-              <button
-                className="fs-btn fs-btn-primary"
-                disabled={connecting}
-                onClick={() => void connectSession(enteredPassword)}
-              >
-                {connecting
-                  ? t("正在连接…")
-                  : connError
-                  ? t("db.reconnect")
-                  : t("打开连接")}
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <button
+                  className="fs-btn fs-btn-primary"
+                  disabled={connecting}
+                  onClick={() => void connectSession(enteredPassword)}
+                >
+                  {connecting
+                    ? t("正在连接…")
+                    : connError
+                    ? t("db.reconnect")
+                    : t("打开连接")}
+                </button>
+                {connError &&
+                  profile.engine !== "sqlite" &&
+                  profile.host.trim() && (
+                    <button
+                      type="button"
+                      className="fs-btn"
+                      onClick={() => {
+                        window.dispatchEvent(
+                          new CustomEvent("fastshell:open-netdiag", {
+                            detail: {
+                              host: profile.host.trim(),
+                              port: profile.port > 0 ? profile.port : undefined,
+                              mode: "tcpMatrix",
+                            },
+                          })
+                        );
+                      }}
+                    >
+                      <Zap size={12} color="var(--fs-warning)" />
+                      <span>{t("网络诊断")}</span>
+                    </button>
+                  )}
+              </div>
             </>
           )}
         </div>
@@ -242,6 +266,10 @@ export interface DatabaseHeaderAndTabsProps {
   sqlBusy?: boolean;
   clientReadOnly?: boolean;
   onToggleClientReadOnly?: () => void;
+  inTransaction: boolean;
+  setInTransaction: React.Dispatch<React.SetStateAction<boolean>>;
+  manualTxMode: boolean;
+  setManualTxMode: React.Dispatch<React.SetStateAction<boolean>>;
   onOpenSavedQueries?: () => void;
   onOpenQueryHistory?: () => void;
   onOpenProcessMonitor?: () => void;
@@ -268,6 +296,7 @@ export interface DatabaseHeaderAndTabsProps {
 const CREATE_DB_SENTINEL = "__fs_create_new_database__";
 
 export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
+  profile,
   session,
   engine,
   dbChoices,
@@ -283,6 +312,10 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
   sqlBusy = false,
   clientReadOnly = false,
   onToggleClientReadOnly,
+  inTransaction,
+  setInTransaction,
+  manualTxMode,
+  setManualTxMode,
   onOpenQueryHistory,
   onOpenProcessMonitor,
   onOpenRunSqlFile,
@@ -300,22 +333,28 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
   onStatusMessage,
 }) => {
   const { t } = useI18n();
-  const [inTransaction, setInTransaction] = useState(false);
   const [txBusy, setTxBusy] = useState(false);
   const [pendingSwitchDb, setPendingSwitchDb] = useState<string | null>(null);
+  const [pendingDisconnectTx, setPendingDisconnectTx] = useState(false);
 
-  useEffect(() => {
-    if (engine === "clickhouse") return;
-    void Backend.dbTxControl(session.sessionId, "status")
-      .then((st) => setInTransaction(st.inTransaction))
-      .catch(() => {});
-  }, [session.sessionId, session.database, engine]);
+  const performDisconnect = async (rollbackFirst: boolean) => {
+    if (rollbackFirst) {
+      await Backend.dbTxControl(session.sessionId, "rollback").catch(() => {});
+    }
+    setInTransaction(false);
+    setManualTxMode(false);
+    await Backend.dbDisconnect(session.sessionId);
+    setSession(null);
+    setObjects([]);
+    onSessionChanged(null, [], []);
+  };
 
   const performSwitchDb = async (targetDb: string) => {
     try {
       if (inTransaction) {
         await Backend.dbTxControl(session.sessionId, "rollback").catch(() => {});
         setInTransaction(false);
+        setManualTxMode(false);
       }
       const updated = await Backend.dbSwitchDatabase(
         session.sessionId,
@@ -330,7 +369,7 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
 
   const toggleManualTx = async () => {
     if (txBusy) return;
-    if (!inTransaction) {
+    if (!inTransaction && !manualTxMode) {
       if (clientReadOnly) {
         onStatusMessage(t("db.readOnlyInterceptMsg"));
         return;
@@ -339,6 +378,7 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
       try {
         const res = await Backend.dbTxControl(session.sessionId, "begin");
         setInTransaction(res.inTransaction);
+        setManualTxMode(res.inTransaction);
         onStatusMessage(t("db.txStartedToast"));
       } catch (err) {
         onDbError(err);
@@ -346,16 +386,26 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
         setTxBusy(false);
       }
     } else {
-      await runTxAction("rollback");
+      if (inTransaction) {
+        await runTxAction("rollback", false);
+      } else {
+        setManualTxMode(false);
+      }
     }
   };
 
-  const runTxAction = async (action: "commit" | "rollback") => {
+  const runTxAction = async (
+    action: "commit" | "rollback",
+    keepManualMode = false
+  ) => {
     if (txBusy) return;
     setTxBusy(true);
     try {
       const res = await Backend.dbTxControl(session.sessionId, action);
       setInTransaction(res.inTransaction);
+      if (!keepManualMode && !res.inTransaction) {
+        setManualTxMode(false);
+      }
       onStatusMessage(
         action === "commit"
           ? t("db.txCommittedToast")
@@ -469,10 +519,19 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
       danger: true,
       separatorBefore: true,
       onClick: async () => {
-        await Backend.dbDisconnect(session.sessionId);
-        setSession(null);
-        setObjects([]);
-        onSessionChanged(null, [], []);
+        const hasTx =
+          inTransaction ||
+          (engine !== "clickhouse" &&
+            (await Backend.dbHasActiveTransaction({
+              sessionId: session.sessionId,
+              profileId: profile.id,
+            }).catch(() => false)));
+        if (hasTx) {
+          setInTransaction(true);
+          setPendingDisconnectTx(true);
+          return;
+        }
+        await performDisconnect(false);
       },
     },
   ];
@@ -525,11 +584,21 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
                   });
                   return;
                 }
-                if (inTransaction) {
-                  setPendingSwitchDb(targetDb);
-                  return;
-                }
-                void performSwitchDb(targetDb);
+                void (async () => {
+                  const hasTx =
+                    inTransaction ||
+                    (engine !== "clickhouse" &&
+                      (await Backend.dbHasActiveTransaction({
+                        sessionId: session.sessionId,
+                        profileId: profile.id,
+                      }).catch(() => false)));
+                  if (hasTx) {
+                    setInTransaction(true);
+                    setPendingSwitchDb(targetDb);
+                    return;
+                  }
+                  await performSwitchDb(targetDb);
+                })();
               }}
             />
           ) : (
@@ -591,7 +660,7 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
             <button
               type="button"
               className={`fs-btn compact ${
-                inTransaction ? "fs-btn-primary" : ""
+                inTransaction || manualTxMode ? "fs-btn-primary" : ""
               }`}
               disabled={txBusy}
               onClick={() => void toggleManualTx()}
@@ -795,6 +864,20 @@ export const DatabaseHeaderAndTabs: React.FC<DatabaseHeaderAndTabsProps> = ({
             const db = pendingSwitchDb;
             setPendingSwitchDb(null);
             void performSwitchDb(db);
+          }}
+        />
+      )}
+
+      {pendingDisconnectTx && (
+        <WorkbenchConfirmAlert
+          title={t("db.txSwitchDbConfirmTitle")}
+          message={t("db.txActiveBanner")}
+          confirmLabel={t("db.disconnect")}
+          danger
+          onCancel={() => setPendingDisconnectTx(false)}
+          onConfirm={() => {
+            setPendingDisconnectTx(false);
+            void performDisconnect(true);
           }}
         />
       )}

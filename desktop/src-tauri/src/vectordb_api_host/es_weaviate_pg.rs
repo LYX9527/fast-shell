@@ -1,7 +1,8 @@
 //! PGVector Engine Implementation (`SqlPluginBrokerPool` + `postgres` lane).
 
 use super::models::{
-    resolve_vdb_secret, truncate_str, VectorCollectionSummary, VectorPointItem,
+    parse_bracketed_f32_vector, resolve_vdb_secret, truncate_str, VectorCollectionSummary,
+    VectorPointItem,
 };
 use crate::db_host::{quote_ident, quote_sql_literal};
 use crate::sql_wire::{
@@ -46,12 +47,7 @@ where
         (remote_host, remote_port, String::new())
     };
 
-    let tls_mode = match profile.tls_mode.as_str() {
-        "verify" => TLS_VERIFY,
-        "plain" => TLS_LOOPBACK_PLAIN,
-        "encryptOnly" => TLS_MYSQL_ENCRYPT_ONLY,
-        _ => TLS_AUTOMATIC,
-    };
+    let tls_mode = resolve_pgvector_tls_mode(profile);
     let custom_ca_der = parse_first_pem_cert_der(&profile.ca_pem)?;
     let effective_tls = if custom_ca_der.is_some() {
         TLS_VERIFY
@@ -91,6 +87,35 @@ where
     let res = op(Arc::clone(&proc), lane).await;
     proc.send_close_lane(lane).await;
     res
+}
+
+fn resolve_pgvector_tls_mode(profile: &ConnectionProfile) -> u8 {
+    if let Some(vdb_scheme) = profile.options.get("vdbScheme").map(|s| s.trim()) {
+        match vdb_scheme {
+            "https" => {
+                return if profile.tls_mode == "encryptOnly" {
+                    TLS_MYSQL_ENCRYPT_ONLY
+                } else {
+                    TLS_VERIFY
+                };
+            }
+            "httpsInsecure" => return TLS_MYSQL_ENCRYPT_ONLY,
+            "http" => {
+                return match profile.tls_mode.as_str() {
+                    "verify" => TLS_VERIFY,
+                    "encryptOnly" => TLS_MYSQL_ENCRYPT_ONLY,
+                    _ => TLS_LOOPBACK_PLAIN,
+                };
+            }
+            _ => {}
+        }
+    }
+    match profile.tls_mode.as_str() {
+        "verify" => TLS_VERIFY,
+        "plain" => TLS_LOOPBACK_PLAIN,
+        "encryptOnly" => TLS_MYSQL_ENCRYPT_ONLY,
+        _ => TLS_AUTOMATIC,
+    }
 }
 
 pub(super) fn parse_pg_qualified_table(name: &str) -> (String, String) {
@@ -387,6 +412,7 @@ pub(super) async fn pgvector_create_collection_on_lane(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn pgvector_query_points_on_lane(
     proc: &SqlEngineProcess,
     lane: u32,
@@ -394,112 +420,213 @@ pub(super) async fn pgvector_query_points_on_lane(
     vector: &[f32],
     filter_json: &str,
     limit: u32,
+    want_vectors: bool,
+    vector_name: Option<&str>,
 ) -> Result<Vec<VectorPointItem>, String> {
-    let meta = pgvector_inspect_table(proc, lane, collection).await?;
-    let (vec_name, vec_typname, _) = meta
-        .vec_col
-        .clone()
-        .ok_or_else(|| format!("Table '{collection}' has no vector/halfvec column"))?;
-    let (pk_name, _) = meta
-        .pk_col
-        .clone()
-        .unwrap_or_else(|| (meta.all_cols[0].0.clone(), meta.all_cols[0].1.clone()));
+    proc.execute_sql(lane, "BEGIN READ ONLY").await?;
+    let run_res = async {
+        let meta = pgvector_inspect_table(proc, lane, collection).await?;
+        let chosen_vec = vector_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|vn| {
+                meta.all_cols
+                    .iter()
+                    .find(|(cname, typname, _)| {
+                        cname == vn && matches!(typname.as_str(), "vector" | "halfvec" | "sparsevec")
+                    })
+                    .map(|(cname, typname, fmt_type)| {
+                        (cname.clone(), typname.clone(), parse_pgvector_dim(fmt_type))
+                    })
+            })
+            .or_else(|| meta.vec_col.clone());
+        let (vec_name, vec_typname, _) = chosen_vec
+            .ok_or_else(|| format!("Table '{collection}' has no vector/halfvec column"))?;
+        let (pk_name, _) = meta
+            .pk_col
+            .clone()
+            .unwrap_or_else(|| (meta.all_cols[0].0.clone(), meta.all_cols[0].1.clone()));
 
-    let qualified = format!(
-        "{}.{}",
-        quote_ident("postgres", &meta.schema),
-        quote_ident("postgres", &meta.table)
-    );
-    let q_pk = quote_ident("postgres", &pk_name);
-    let q_vec = quote_ident("postgres", &vec_name);
-
-    let payload_cols: Vec<String> = meta
-        .all_cols
-        .iter()
-        .filter(|(_, typname, _)| !matches!(typname.as_str(), "vector" | "halfvec" | "sparsevec"))
-        .map(|(cname, _, _)| format!("t.{}", quote_ident("postgres", cname)))
-        .collect();
-    let payload_expr = if payload_cols.is_empty() {
-        "'{}'::text".to_string()
-    } else {
-        format!(
-            "row_to_json((SELECT r FROM (SELECT {}) r))::text",
-            payload_cols.join(", ")
-        )
-    };
-
-    let has_metadata_jsonb = meta
-        .all_cols
-        .iter()
-        .any(|(cname, typname, _)| cname == "metadata" && typname == "jsonb");
-    let where_clause = build_pgvector_where(filter_json, &meta.all_cols, has_metadata_jsonb)?;
-
-    let idx_joined = meta.index_defs.join(" ").to_ascii_lowercase();
-    let dist_op = if idx_joined.contains("_l2_ops") {
-        "<->"
-    } else if idx_joined.contains("_ip_ops") {
-        "<#>"
-    } else {
-        "<=>"
-    };
-
-    let sql = if vector.is_empty() {
-        format!(
-            "SELECT t.{q_pk}::text, ''::text, t.{q_vec}::text, {payload_expr} FROM {qualified} t{where_clause} LIMIT {limit}"
-        )
-    } else {
-        for v in vector {
-            if !v.is_finite() {
-                return Err("Query vector contains non-finite float values".into());
-            }
-        }
-        let vec_str = format!(
-            "[{}]",
-            vector
-                .iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
+        let qualified = format!(
+            "{}.{}",
+            quote_ident("postgres", &meta.schema),
+            quote_ident("postgres", &meta.table)
         );
-        let vec_lit = format!("{}::{vec_typname}", quote_sql_literal(&vec_str));
-        format!(
-            "SELECT t.{q_pk}::text, (t.{q_vec} {dist_op} {vec_lit})::float8::text, t.{q_vec}::text, {payload_expr} FROM {qualified} t{where_clause} ORDER BY t.{q_vec} {dist_op} {vec_lit} ASC LIMIT {limit}"
-        )
-    };
+        let q_pk = quote_ident("postgres", &pk_name);
+        let q_vec = quote_ident("postgres", &vec_name);
 
-    let res = proc.execute_sql(lane, &sql).await?;
-    let mut out = Vec::with_capacity(res.rows.len());
-    for (i, r) in res.rows.into_iter().enumerate() {
-        if r.len() < 4 {
+        let payload_cols: Vec<String> = meta
+            .all_cols
+            .iter()
+            .filter(|(_, typname, _)| !matches!(typname.as_str(), "vector" | "halfvec" | "sparsevec"))
+            .map(|(cname, _, _)| format!("t.{}", quote_ident("postgres", cname)))
+            .collect();
+        let payload_expr = if payload_cols.is_empty() {
+            "'{}'::text".to_string()
+        } else {
+            format!(
+                "row_to_json((SELECT r FROM (SELECT {}) r))::text",
+                payload_cols.join(", ")
+            )
+        };
+
+        let has_metadata_jsonb = meta
+            .all_cols
+            .iter()
+            .any(|(cname, typname, _)| cname == "metadata" && typname == "jsonb");
+        let where_clause = build_pgvector_where(filter_json, &meta.all_cols, has_metadata_jsonb)?;
+
+        let idx_joined = meta.index_defs.join(" ").to_ascii_lowercase();
+        let dist_op = if idx_joined.contains("_l2_ops") {
+            "<->"
+        } else if idx_joined.contains("_ip_ops") {
+            "<#>"
+        } else {
+            "<=>"
+        };
+
+        let sql = if vector.is_empty() {
+            format!(
+                "SELECT t.{q_pk}::text, ''::text, t.{q_vec}::text, {payload_expr} FROM {qualified} t{where_clause} LIMIT {limit}"
+            )
+        } else {
+            for v in vector {
+                if !v.is_finite() {
+                    return Err("Query vector contains non-finite float values".into());
+                }
+            }
+            let vec_str = format!(
+                "[{}]",
+                vector
+                    .iter()
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            let vec_lit = format!("{}::{vec_typname}", quote_sql_literal(&vec_str));
+            format!(
+                "SELECT t.{q_pk}::text, (t.{q_vec} {dist_op} {vec_lit})::float8::text, t.{q_vec}::text, {payload_expr} FROM {qualified} t{where_clause} ORDER BY t.{q_vec} {dist_op} {vec_lit} ASC LIMIT {limit}"
+            )
+        };
+
+        let res = proc.execute_sql(lane, &sql).await?;
+        let mut out = Vec::with_capacity(res.rows.len());
+        for (i, r) in res.rows.into_iter().enumerate() {
+            if r.len() < 4 {
+                continue;
+            }
+            let id = if r[0].kind == 2 || r[0].value.is_empty() {
+                i.to_string()
+            } else {
+                r[0].value.clone()
+            };
+            let score = if r[1].kind == 2 || r[1].value.is_empty() {
+                None
+            } else {
+                r[1].value.parse::<f64>().ok()
+            };
+            let full_vec = if want_vectors && r[2].kind != 2 {
+                parse_bracketed_f32_vector(&r[2].value)
+            } else {
+                None
+            };
+            let vec_preview = if r[2].kind == 2 {
+                String::new()
+            } else {
+                truncate_str(&r[2].value, 96)
+            };
+            let pretty_payload = serde_json::from_str::<serde_json::Value>(&r[3].value)
+                .ok()
+                .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                .unwrap_or_else(|| r[3].value.clone());
+            out.push(VectorPointItem {
+                id,
+                score,
+                payload_json: pretty_payload,
+                vector_preview: vec_preview,
+                vector: full_vec,
+            });
+        }
+        Ok(out)
+    }
+    .await;
+    let _ = proc.execute_sql(lane, "ROLLBACK").await;
+    run_res
+}
+
+fn validate_pgvector_raw_where_expr(expr: &str) -> Result<(), String> {
+    let bytes = expr.as_bytes();
+    let n = bytes.len();
+    let mut i = 0;
+    let mut paren_depth: i32 = 0;
+    while i < n {
+        let b = bytes[i];
+        let next = if i + 1 < n { bytes[i + 1] } else { 0 };
+        if b == b'\'' {
+            i += 1;
+            let mut closed = false;
+            while i < n {
+                if bytes[i] == b'\'' {
+                    if i + 1 < n && bytes[i + 1] == b'\'' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                return Err("Invalid pgvector filter: unclosed single-quoted literal".into());
+            }
             continue;
         }
-        let id = if r[0].kind == 2 || r[0].value.is_empty() {
-            i.to_string()
-        } else {
-            r[0].value.clone()
-        };
-        let score = if r[1].kind == 2 || r[1].value.is_empty() {
-            None
-        } else {
-            r[1].value.parse::<f64>().ok()
-        };
-        let vec_preview = if r[2].kind == 2 {
-            String::new()
-        } else {
-            truncate_str(&r[2].value, 96)
-        };
-        let pretty_payload = serde_json::from_str::<serde_json::Value>(&r[3].value)
-            .ok()
-            .and_then(|v| serde_json::to_string_pretty(&v).ok())
-            .unwrap_or_else(|| r[3].value.clone());
-        out.push(VectorPointItem {
-            id,
-            score,
-            payload_json: pretty_payload,
-            vector_preview: vec_preview,
-        });
+        if b == b'"' {
+            i += 1;
+            let mut closed = false;
+            while i < n {
+                if bytes[i] == b'"' {
+                    if i + 1 < n && bytes[i + 1] == b'"' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                return Err("Invalid pgvector filter: unclosed quoted identifier".into());
+            }
+            continue;
+        }
+        if b == b';' {
+            return Err("Invalid pgvector filter: multi-statement semicolons are not permitted".into());
+        }
+        if (b == b'-' && next == b'-') || (b == b'/' && next == b'*') {
+            return Err("Invalid pgvector filter: SQL comments are not permitted in filter expression".into());
+        }
+        if b == b'$' && (next == b'$' || next.is_ascii_alphabetic() || next == b'_') {
+            return Err("Invalid pgvector filter: dollar-quoted literals are not permitted".into());
+        }
+        if b == b'(' {
+            paren_depth += 1;
+        } else if b == b')' {
+            paren_depth -= 1;
+            if paren_depth < 0 {
+                return Err("Invalid pgvector filter: unbalanced parentheses".into());
+            }
+        }
+        i += 1;
     }
-    Ok(out)
+    if paren_depth != 0 {
+        return Err("Invalid pgvector filter: unbalanced parentheses".into());
+    }
+    Ok(())
 }
 
 fn build_pgvector_where(
@@ -526,6 +653,7 @@ fn build_pgvector_where(
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
         {
+            validate_pgvector_raw_where_expr(raw_sql.trim())?;
             return Ok(format!(" WHERE ({})", raw_sql.trim()));
         }
         let mut conds = Vec::new();
@@ -564,6 +692,7 @@ fn build_pgvector_where(
             Ok(format!(" WHERE ({})", conds.join(" AND ")))
         }
     } else {
+        validate_pgvector_raw_where_expr(trimmed)?;
         Ok(format!(" WHERE ({trimmed})"))
     }
 }
@@ -748,4 +877,55 @@ pub(super) async fn pgvector_delete_entities_on_lane(
         ids.len() as u32
     };
     Ok(deleted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pgvector_where_blocks_semicolon_and_comment_injection() {
+        let cols = vec![
+            ("id".to_string(), "int8".to_string(), "bigint".to_string()),
+            ("category".to_string(), "text".to_string(), "text".to_string()),
+            ("metadata".to_string(), "jsonb".to_string(), "jsonb".to_string()),
+        ];
+
+        // Multi-statement semicolon injection blocked in raw expression
+        assert!(build_pgvector_where("1=1); DELETE FROM docs; --", &cols, true).is_err());
+        assert!(build_pgvector_where("id = 1; DROP TABLE docs", &cols, true).is_err());
+        // Multi-statement semicolon blocked inside JSON {"where": "..."}
+        assert!(build_pgvector_where(r#"{"where":"id = 1; UPDATE docs SET id = 2"}"#, &cols, true).is_err());
+        // Unbalanced closing paren breakout blocked
+        assert!(build_pgvector_where("1=1) UNION SELECT 1,2,3,4", &cols, true).is_err());
+
+        // Safe semicolon inside single-quoted string literal is allowed
+        let ok_raw = build_pgvector_where("category = 'a;b' AND (id > 0)", &cols, true).unwrap();
+        assert_eq!(ok_raw, " WHERE (category = 'a;b' AND (id > 0))");
+
+        // Safe structured JSON key-value filter escapes literals properly
+        let ok_json = build_pgvector_where(r#"{"category":"news;tech","tag":"rag"}"#, &cols, true).unwrap();
+        assert!(ok_json.contains("t.\"category\"::text = 'news;tech'"));
+        assert!(ok_json.contains("t.\"metadata\" @>"));
+    }
+
+    #[test]
+    fn test_resolve_pgvector_tls_mode_respects_vdb_scheme() {
+        let mut prof: ConnectionProfile = serde_json::from_value(serde_json::json!({
+            "id": "p1",
+            "name": "pgv",
+            "kind": "vectordb",
+            "engine": "pgvector"
+        }))
+        .unwrap();
+
+        prof.options.insert("vdbScheme".into(), "https".into());
+        assert_eq!(resolve_pgvector_tls_mode(&prof), TLS_VERIFY);
+
+        prof.options.insert("vdbScheme".into(), "httpsInsecure".into());
+        assert_eq!(resolve_pgvector_tls_mode(&prof), TLS_MYSQL_ENCRYPT_ONLY);
+
+        prof.options.insert("vdbScheme".into(), "http".into());
+        assert_eq!(resolve_pgvector_tls_mode(&prof), TLS_LOOPBACK_PLAIN);
+    }
 }

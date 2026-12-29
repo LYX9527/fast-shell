@@ -19,6 +19,7 @@ use crate::services_host::{
 };
 use crate::terminal_ssh::TerminalManager;
 use crate::vault::{ConnectionProfile, SecretVault, WorkbenchStore};
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -369,12 +370,44 @@ impl KafkaDaemonManager {
             .or_else(|| profile.options.get("schemaRegistryUrl"))
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
-        let schema_registry_username = profile
+        let sr_auth_mode = profile
             .options
-            .get("schemaRegistryUsername")
+            .get("kafkaSchemaRegistryAuth")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let sr_user = profile
+            .options
+            .get("kafkaSchemaRegistryUser")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                profile
+                    .options
+                    .get("schemaRegistryUsername")
+                    .filter(|s| !s.trim().is_empty())
+            })
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
-        let schema_registry_password = profile
+        let sr_secret = SecretVault::get(&format!("api_secret:kafka_sr:{}", profile.id))
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                SecretVault::get(&format!(
+                    "profile:{}:kafkaSchemaRegistrySecret",
+                    profile.id
+                ))
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                profile
+                    .options
+                    .get("kafkaSchemaRegistrySecret")
+                    .cloned()
+                    .filter(|s| !s.is_empty())
+            });
+        let legacy_sr_pw = profile
             .options
             .get("schemaRegistryPassword")
             .cloned()
@@ -383,9 +416,9 @@ impl KafkaDaemonManager {
                 SecretVault::get(&format!("profile:{}:schemaRegistryPassword", profile.id))
                     .ok()
                     .flatten()
-            })
-            .unwrap_or_default();
-        let schema_registry_bearer_token = profile
+                    .filter(|s| !s.is_empty())
+            });
+        let legacy_sr_bearer = profile
             .options
             .get("schemaRegistryBearerToken")
             .cloned()
@@ -397,8 +430,31 @@ impl KafkaDaemonManager {
                 ))
                 .ok()
                 .flatten()
-            })
-            .unwrap_or_default();
+                .filter(|s| !s.is_empty())
+            });
+
+        let (schema_registry_username, schema_registry_password, schema_registry_bearer_token) =
+            if sr_auth_mode == "none" {
+                (String::new(), String::new(), String::new())
+            } else if sr_auth_mode == "bearer" {
+                (
+                    String::new(),
+                    String::new(),
+                    sr_secret.or(legacy_sr_bearer).unwrap_or_default(),
+                )
+            } else if sr_auth_mode == "basic" || !sr_user.is_empty() {
+                (
+                    sr_user,
+                    sr_secret.or(legacy_sr_pw).unwrap_or_default(),
+                    String::new(),
+                )
+            } else {
+                (
+                    String::new(),
+                    legacy_sr_pw.unwrap_or_default(),
+                    sr_secret.or(legacy_sr_bearer).unwrap_or_default(),
+                )
+            };
 
         let tls_server_name = if use_ssl {
             profile
@@ -467,8 +523,13 @@ impl KafkaDaemonManager {
         &self,
         profile: &ConnectionProfile,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<KafkaHealthSummary, String> {
-        match self.request(profile, "health", None, true, term_mgr).await {
+        match self
+            .request_with_k8s(profile, "health", None, true, term_mgr, k8s, store)
+            .await
+        {
             Ok(val) => {
                 let cluster_id = val
                     .get("clusterId")
@@ -549,8 +610,12 @@ impl KafkaDaemonManager {
         &self,
         profile: &ConnectionProfile,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<Vec<KafkaTopicSummary>, String> {
-        let val = self.request(profile, "topics", None, true, term_mgr).await?;
+        let val = self
+            .request_with_k8s(profile, "topics", None, true, term_mgr, k8s, store)
+            .await?;
         let arr = val
             .get("topics")
             .or(Some(&val))
@@ -572,11 +637,13 @@ impl KafkaDaemonManager {
         profile: &ConnectionProfile,
         topic: &str,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<(Vec<KafkaPartitionInfo>, Vec<KafkaConfigEntry>), String> {
         let p_param = Some(serde_json::json!({ "topic": topic }));
         let (p_val, c_val) = tokio::try_join!(
-            self.request(profile, "topic", p_param.clone(), true, term_mgr),
-            self.request(profile, "configs", p_param, true, term_mgr),
+            self.request_with_k8s(profile, "topic", p_param.clone(), true, term_mgr, k8s, store),
+            self.request_with_k8s(profile, "configs", p_param, true, term_mgr, k8s, store),
         )?;
         let parts = p_val
             .get("partitions")
@@ -645,8 +712,10 @@ impl KafkaDaemonManager {
         partitions: u32,
         replication_factor: u16,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<(), String> {
-        self.request(
+        self.request_with_k8s(
             profile,
             "createTopic",
             Some(serde_json::json!({
@@ -656,6 +725,8 @@ impl KafkaDaemonManager {
             })),
             false,
             term_mgr,
+            k8s,
+            store,
         )
         .await
         .map(|_| ())
@@ -666,13 +737,17 @@ impl KafkaDaemonManager {
         profile: &ConnectionProfile,
         topic: &str,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<(), String> {
-        self.request(
+        self.request_with_k8s(
             profile,
             "deleteTopic",
             Some(serde_json::json!({ "topic": topic })),
             false,
             term_mgr,
+            k8s,
+            store,
         )
         .await
         .map(|_| ())
@@ -682,8 +757,12 @@ impl KafkaDaemonManager {
         &self,
         profile: &ConnectionProfile,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<Vec<KafkaGroupSummary>, String> {
-        let val = self.request(profile, "groups", None, true, term_mgr).await?;
+        let val = self
+            .request_with_k8s(profile, "groups", None, true, term_mgr, k8s, store)
+            .await?;
         let arr = val
             .get("groups")
             .or(Some(&val))
@@ -709,14 +788,18 @@ impl KafkaDaemonManager {
         profile: &ConnectionProfile,
         group_id: &str,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<KafkaGroupDetail, String> {
         let val = self
-            .request(
+            .request_with_k8s(
                 profile,
                 "group",
                 Some(serde_json::json!({ "group": group_id })),
                 true,
                 term_mgr,
+                k8s,
+                store,
             )
             .await?;
         let members = val
@@ -784,13 +867,17 @@ impl KafkaDaemonManager {
         profile: &ConnectionProfile,
         group_id: &str,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<(), String> {
-        self.request(
+        self.request_with_k8s(
             profile,
             "deleteGroup",
             Some(serde_json::json!({ "group": group_id })),
             false,
             term_mgr,
+            k8s,
+            store,
         )
         .await
         .map(|_| ())
@@ -807,6 +894,8 @@ impl KafkaDaemonManager {
         limit: u32,
         cursors_csv: &str,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<KafkaReceiveResult, String> {
         let point = if matches!(mode, "offset" | "time") {
             position.trim().parse::<i64>().unwrap_or(0)
@@ -831,7 +920,7 @@ impl KafkaDaemonManager {
         }
         inject_local_schema_options(profile, &mut params);
         match self
-            .request(profile, "receive", Some(params), true, term_mgr)
+            .request_with_k8s(profile, "receive", Some(params), true, term_mgr, k8s, store)
             .await
         {
             Ok(val) => parse_daemon_consumer_result(&val),
@@ -885,6 +974,7 @@ impl KafkaDaemonManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn fetch(
         &self,
         profile: &ConnectionProfile,
@@ -894,6 +984,8 @@ impl KafkaDaemonManager {
         position: &str,
         limit: u32,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<Vec<KafkaRecordItem>, String> {
         let point = if matches!(mode, "offset" | "time") {
             position.trim().parse::<i64>().unwrap_or(0)
@@ -917,7 +1009,7 @@ impl KafkaDaemonManager {
         }
         inject_local_schema_options(profile, &mut params);
         let val = self
-            .request(profile, "fetch", Some(params), true, term_mgr)
+            .request_with_k8s(profile, "fetch", Some(params), true, term_mgr, k8s, store)
             .await?;
         Ok(parse_daemon_consumer_result(&val)?.records)
     }
@@ -934,6 +1026,8 @@ impl KafkaDaemonManager {
         value_encoding: Option<String>,
         headers: Option<Vec<serde_json::Value>>,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<(i32, i64), String> {
         // Validate encoding locally first for crisp errors
         let _ = decode_kafka_payload_bytes(key.clone(), key_encoding.as_deref())?;
@@ -954,7 +1048,7 @@ impl KafkaDaemonManager {
         }
 
         let val = self
-            .request(profile, "produce", Some(params), false, term_mgr)
+            .request_with_k8s(profile, "produce", Some(params), false, term_mgr, k8s, store)
             .await?;
         let part = val.get("partition").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
         let off = val.get("offset").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -971,6 +1065,8 @@ impl KafkaDaemonManager {
         mode: &str,
         value: Option<i64>,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<serde_json::Value, String> {
         let norm_mode = match mode.trim().to_ascii_lowercase().as_str() {
             "timestamp" => "time".to_string(),
@@ -985,7 +1081,7 @@ impl KafkaDaemonManager {
         if let Some(parts) = partitions.filter(|p| !p.is_empty()) {
             params["partitions"] = serde_json::json!(parts);
         }
-        self.request(profile, "resetGroupOffsets", Some(params), false, term_mgr)
+        self.request_with_k8s(profile, "resetGroupOffsets", Some(params), false, term_mgr, k8s, store)
             .await
     }
 
@@ -995,8 +1091,10 @@ impl KafkaDaemonManager {
         topic: &str,
         configs: serde_json::Value,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<(), String> {
-        self.request(
+        self.request_with_k8s(
             profile,
             "alterTopicConfigs",
             Some(serde_json::json!({
@@ -1005,6 +1103,8 @@ impl KafkaDaemonManager {
             })),
             false,
             term_mgr,
+            k8s,
+            store,
         )
         .await
         .map(|_| ())
@@ -1016,8 +1116,10 @@ impl KafkaDaemonManager {
         topic: &str,
         total_partitions: i32,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
     ) -> Result<(), String> {
-        self.request(
+        self.request_with_k8s(
             profile,
             "createPartitions",
             Some(serde_json::json!({
@@ -1026,6 +1128,8 @@ impl KafkaDaemonManager {
             })),
             false,
             term_mgr,
+            k8s,
+            store,
         )
         .await
         .map(|_| ())
@@ -1039,6 +1143,7 @@ impl KafkaDaemonManager {
         k8s: Option<&Arc<K8sHost>>,
         store: Option<&WorkbenchStore>,
     ) -> Result<serde_json::Value, String> {
+        normalize_search_params(&mut params);
         inject_local_schema_options(profile, &mut params);
         let val = self
             .request_with_k8s(profile, "searchRecords", Some(params), true, term_mgr, k8s, store)
@@ -1047,7 +1152,8 @@ impl KafkaDaemonManager {
         let mut out = val;
         if let Some(obj) = out.as_object_mut() {
             if let Ok(recs) = serde_json::to_value(&parsed.records) {
-                obj.insert("records".into(), recs);
+                obj.insert("records".into(), recs.clone());
+                obj.insert("matches".into(), recs);
             }
         }
         Ok(out)
@@ -1056,11 +1162,12 @@ impl KafkaDaemonManager {
     pub async fn replay_record(
         &self,
         profile: &ConnectionProfile,
-        params: serde_json::Value,
+        mut params: serde_json::Value,
         term_mgr: &Arc<TerminalManager>,
         k8s: Option<&Arc<K8sHost>>,
         store: Option<&WorkbenchStore>,
     ) -> Result<serde_json::Value, String> {
+        normalize_replay_params(&mut params);
         self.request_with_k8s(profile, "replayRecord", Some(params), false, term_mgr, k8s, store)
             .await
     }
@@ -1091,8 +1198,36 @@ impl KafkaDaemonManager {
     }
 }
 
+fn normalize_local_schema_kind(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "avsc" | "avro" => "avro".to_string(),
+        "proto" | "protobuf" => "proto".to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn inject_local_schema_options(profile: &ConnectionProfile, params: &mut serde_json::Value) {
     let Some(obj) = params.as_object_mut() else { return };
+    if !obj.contains_key("localSchemaKind") {
+        if let Some(k) = obj.get("schemaKind").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+            obj.insert("localSchemaKind".into(), serde_json::Value::String(k.to_string()));
+        }
+    }
+    if !obj.contains_key("localSchemaText") {
+        if let Some(t) = obj.get("schemaText").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+            obj.insert("localSchemaText".into(), serde_json::Value::String(t.to_string()));
+        }
+    }
+    if !obj.contains_key("protobufMessageType") {
+        if let Some(m) = obj
+            .get("protoMessage")
+            .or_else(|| obj.get("messageName"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            obj.insert("protobufMessageType".into(), serde_json::Value::String(m.to_string()));
+        }
+    }
     for key in ["localSchemaKind", "localSchemaText", "protobufMessageType"] {
         if !obj.contains_key(key) {
             if let Some(v) = profile.options.get(key).filter(|s| !s.trim().is_empty()) {
@@ -1100,11 +1235,61 @@ fn inject_local_schema_options(profile: &ConnectionProfile, params: &mut serde_j
             }
         }
     }
+    if let Some(k_str) = obj
+        .get("localSchemaKind")
+        .and_then(|v| v.as_str())
+        .map(normalize_local_schema_kind)
+    {
+        obj.insert("localSchemaKind".into(), serde_json::Value::String(k_str));
+    }
+}
+
+fn normalize_search_params(params: &mut serde_json::Value) {
+    let Some(obj) = params.as_object_mut() else { return };
+    let has_query = obj
+        .get("query")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty());
+    if !has_query {
+        if let Some(kw) = obj.get("keyword").and_then(|v| v.as_str()).map(str::to_owned) {
+            obj.insert("query".into(), serde_json::Value::String(kw));
+        }
+    }
+    if !obj.contains_key("maxMatches") || obj.get("maxMatches").is_some_and(|v| v.is_null()) {
+        if let Some(lim) = obj.get("limit").cloned().filter(|v| !v.is_null()) {
+            obj.insert("maxMatches".into(), lim);
+        }
+    }
+}
+
+fn normalize_replay_params(params: &mut serde_json::Value) {
+    let Some(obj) = params.as_object_mut() else { return };
+    let explicit_null = obj
+        .get("valueNull")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if explicit_null {
+        return;
+    }
+    let has_b64 = obj
+        .get("valueBase64")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty());
+    if !has_b64 {
+        if let Some(val_str) = obj.get("value").and_then(|v| v.as_str()) {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(val_str.as_bytes());
+            obj.insert("valueBase64".into(), serde_json::Value::String(encoded));
+        }
+    }
 }
 
 fn parse_daemon_consumer_result(val: &serde_json::Value) -> Result<KafkaReceiveResult, String> {
     let mut records = Vec::new();
-    if let Some(arr) = val.get("records").and_then(|r| r.as_array()) {
+    let arr_opt = val
+        .get("records")
+        .and_then(|r| r.as_array())
+        .or_else(|| val.get("matches").and_then(|r| r.as_array()));
+    if let Some(arr) = arr_opt {
         for r in arr {
             let key_null = r.get("keyNull").and_then(|b| b.as_bool()).unwrap_or(false);
             let val_null = r.get("valueNull").and_then(|b| b.as_bool()).unwrap_or(false);
@@ -1188,4 +1373,60 @@ fn parse_daemon_consumer_result(val: &serde_json::Value) -> Result<KafkaReceiveR
         cursors,
         cursor_csv,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_local_schema_search_and_replay_contracts() {
+        let prof: ConnectionProfile = serde_json::from_value(serde_json::json!({
+            "id": "kafka-1",
+            "name": "kafka-1",
+            "kind": "kafka"
+        }))
+        .expect("valid ConnectionProfile");
+        let mut decode_params = serde_json::json!({
+            "schemaKind": "avsc",
+            "schemaText": "{\"type\":\"record\",\"name\":\"Order\",\"fields\":[]}"
+        });
+        inject_local_schema_options(&prof, &mut decode_params);
+        assert_eq!(decode_params["localSchemaKind"], "avro");
+        assert!(decode_params["localSchemaText"].as_str().unwrap().contains("Order"));
+
+        let mut search_params = serde_json::json!({
+            "topic": "orders",
+            "keyword": "trace-123",
+            "limit": 250
+        });
+        normalize_search_params(&mut search_params);
+        assert_eq!(search_params["query"], "trace-123");
+        assert_eq!(search_params["maxMatches"], 250);
+
+        let daemon_search_resp = serde_json::json!({
+            "matches": [
+                {
+                    "partition": 1,
+                    "offset": 42,
+                    "timestampMs": 1700000000000i64,
+                    "key": "k1",
+                    "value": "{\"id\":\"trace-123\"}"
+                }
+            ]
+        });
+        let parsed = parse_daemon_consumer_result(&daemon_search_resp).expect("parse matches");
+        assert_eq!(parsed.records.len(), 1);
+        assert_eq!(parsed.records[0].offset, 42);
+
+        let mut replay_params = serde_json::json!({
+            "targetTopic": "orders-retry",
+            "value": "{\"patched\":true}",
+            "valueBase64": null
+        });
+        normalize_replay_params(&mut replay_params);
+        let b64 = replay_params["valueBase64"].as_str().expect("must encode valueBase64");
+        let decoded = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        assert_eq!(String::from_utf8(decoded).unwrap(), "{\"patched\":true}");
+    }
 }

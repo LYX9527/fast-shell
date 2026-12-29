@@ -168,6 +168,7 @@ pub(crate) async fn vectordb_drop_collection(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn vdb_query_points(
     state: State<'_, AppState>,
     profile: Option<ConnectionProfile>,
@@ -176,6 +177,8 @@ pub(crate) async fn vdb_query_points(
     vector: Vec<f32>,
     filter_json: Option<String>,
     top_k: u32,
+    include_vectors: Option<bool>,
+    vector_name: Option<String>,
 ) -> Result<Vec<VectorPointItem>, String> {
     let prof = resolve_profile_arg(&state, profile, profile_id)?;
     vectordb_api_host::vectordb_query_points(
@@ -184,6 +187,8 @@ pub(crate) async fn vdb_query_points(
         vector,
         filter_json.unwrap_or_default(),
         top_k,
+        include_vectors,
+        vector_name,
         state.db.broker_pool(),
         &state.terminal,
     )
@@ -191,6 +196,7 @@ pub(crate) async fn vdb_query_points(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn vectordb_query_points(
     state: State<'_, AppState>,
     profile: Option<ConnectionProfile>,
@@ -199,8 +205,21 @@ pub(crate) async fn vectordb_query_points(
     vector: Vec<f32>,
     filter_json: Option<String>,
     top_k: u32,
+    include_vectors: Option<bool>,
+    vector_name: Option<String>,
 ) -> Result<Vec<VectorPointItem>, String> {
-    vdb_query_points(state, profile, profile_id, collection, vector, filter_json, top_k).await
+    vdb_query_points(
+        state,
+        profile,
+        profile_id,
+        collection,
+        vector,
+        filter_json,
+        top_k,
+        include_vectors,
+        vector_name,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -352,20 +371,26 @@ pub(crate) fn api_sse_connect(
     stream_id: String,
     url: String,
     headers: Vec<(String, String)>,
+    method: Option<String>,
+    body: Option<String>,
     insecure_skip_verify: Option<bool>,
     ca_pem: Option<String>,
     ssh_tunnel_profile_id: Option<String>,
     k8s_tunnel_profile_id: Option<String>,
+    k8s_tunnel_spec: Option<String>,
 ) -> Result<(), String> {
     start_api_sse_stream(
         app,
         stream_id,
         url,
         headers,
+        method,
+        body,
         insecure_skip_verify.unwrap_or(false),
         ca_pem,
         ssh_tunnel_profile_id,
         k8s_tunnel_profile_id,
+        k8s_tunnel_spec,
         Some(Arc::clone(&state.terminal)),
         Some(Arc::clone(&state.k8s)),
         Some(Arc::clone(&state.store)),
@@ -439,7 +464,15 @@ pub(crate) async fn api_e2e_assert_sql(
     sql: String,
 ) -> Result<String, String> {
     let profile = find_profile(&state, &profile_id)?;
-    run_e2e_assert_sql(&state.db, &profile, &state.terminal, sql).await
+    run_e2e_assert_sql(
+        &state.db,
+        &profile,
+        &state.terminal,
+        &state.k8s,
+        &state.store,
+        sql,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -550,7 +583,15 @@ pub(crate) async fn ai_assistant_chat(
     user_prompt: String,
 ) -> Result<String, String> {
     let settings = state.store.load_settings();
-    let prov = provider.unwrap_or_else(|| "compatible".into());
+    let prov = provider
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if settings.ai_provider.trim().is_empty() {
+                "compatible".into()
+            } else {
+                settings.ai_provider.clone()
+            }
+        });
     let ep = endpoint
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(settings.ai_endpoint);
@@ -579,7 +620,13 @@ pub(crate) async fn ai_draft_query(
         .ok()
         .flatten()
         .unwrap_or_default();
+    let provider = if settings.ai_provider.trim().is_empty() {
+        "compatible"
+    } else {
+        settings.ai_provider.trim()
+    };
     ai_draft_assistant(
+        provider,
         &settings.ai_endpoint,
         &settings.ai_model,
         &api_key,

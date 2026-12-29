@@ -79,8 +79,31 @@ pub async fn k8s_get_manifest(state: State<'_, AppState>, profile_id: String, ki
 }
 
 #[tauri::command]
-pub async fn k8s_apply_manifest(state: State<'_, AppState>, profile_id: String, kind: String, namespace: String, name: String, manifest_json: String) -> Result<String, String> {
-    state.k8s.apply_manifest(&state.store, &state.terminal, &profile_id, &kind, &namespace, &name, &manifest_json).await
+#[allow(clippy::too_many_arguments)]
+pub async fn k8s_apply_manifest(
+    state: State<'_, AppState>,
+    profile_id: String,
+    kind: String,
+    namespace: String,
+    name: String,
+    manifest_json: String,
+    dry_run: Option<bool>,
+    force: Option<bool>,
+) -> Result<String, String> {
+    state
+        .k8s
+        .apply_manifest(
+            &state.store,
+            &state.terminal,
+            &profile_id,
+            &kind,
+            &namespace,
+            &name,
+            &manifest_json,
+            dry_run.unwrap_or(false),
+            force.unwrap_or(false),
+        )
+        .await
 }
 
 #[tauri::command]

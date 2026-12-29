@@ -4,8 +4,12 @@ use crate::k8s_host::K8sContextInfo;
 use crate::proc_util::configure_background_std_command;
 use crate::vault::{ConnectionProfile, SecretVault, WorkbenchStore};
 use base64::Engine as _;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone)]
 pub(crate) struct K8sResolvedEndpoint {
@@ -226,33 +230,229 @@ fn read_b64_or_file(obj: &serde_json::Value, data_key: &str, path_key: &str, bas
     String::new()
 }
 
-fn run_exec_credential(exec_obj: &serde_json::Value) -> Option<(String, String, String)> {
-    let cmd_name = exec_obj.get("command")?.as_str()?.trim();
-    if cmd_name.is_empty() {
+#[derive(Clone)]
+struct CachedExecCred {
+    token: String,
+    cert: String,
+    key: String,
+    expires_at: Instant,
+}
+
+fn exec_cred_cache() -> &'static Mutex<HashMap<String, CachedExecCred>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedExecCred>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn parse_rfc3339_epoch_secs(ts: &str) -> Option<i64> {
+    let s = ts.trim();
+    if s.len() < 20 {
         return None;
     }
-    let mut cmd = std::process::Command::new(cmd_name);
-    configure_background_std_command(&mut cmd);
+    let t_pos = s.find(['T', 't', ' '])?;
+    let date_part = &s[..t_pos];
+    let rest = &s[t_pos + 1..];
+    let mut d_it = date_part.split('-');
+    let year: i64 = d_it.next()?.parse().ok()?;
+    let month: i64 = d_it.next()?.parse().ok()?;
+    let day: i64 = d_it.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let (time_part, tz_offset_secs) = if let Some(stripped) = rest.strip_suffix(['Z', 'z']) {
+        (stripped, 0i64)
+    } else if let Some(pos) = rest.rfind(['+', '-']) {
+        let sign = if rest.as_bytes()[pos] == b'-' { -1i64 } else { 1i64 };
+        let tz_str = &rest[pos + 1..];
+        let (tz_h, tz_m) = if let Some((h, m)) = tz_str.split_once(':') {
+            (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?)
+        } else if tz_str.len() == 4 {
+            (tz_str[..2].parse::<i64>().ok()?, tz_str[2..].parse::<i64>().ok()?)
+        } else {
+            return None;
+        };
+        (&rest[..pos], sign * (tz_h * 3600 + tz_m * 60))
+    } else {
+        return None;
+    };
+
+    let main_time = time_part.split('.').next().unwrap_or(time_part);
+    let mut t_it = main_time.split(':');
+    let hour: i64 = t_it.next()?.parse().ok()?;
+    let min: i64 = t_it.next()?.parse().ok()?;
+    let sec: i64 = t_it.next()?.parse().ok()?;
+    if hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+
+    // Howard Hinnant civil-from-days formula
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m_adj = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * m_adj + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+
+    Some(days * 86_400 + hour * 3600 + min * 60 + sec - tz_offset_secs)
+}
+
+fn compute_exec_cred_ttl(expiration_timestamp: Option<&str>) -> Duration {
+    const DEFAULT_TTL: Duration = Duration::from_secs(60);
+    const MIN_TTL: Duration = Duration::from_secs(5);
+    const MAX_TTL: Duration = Duration::from_secs(3600);
+    const SKEW_MARGIN_SECS: i64 = 30;
+
+    let Some(exp_str) = expiration_timestamp.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DEFAULT_TTL;
+    };
+    let Some(exp_epoch) = parse_rfc3339_epoch_secs(exp_str) else {
+        return DEFAULT_TTL;
+    };
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let remaining = exp_epoch - now_epoch - SKEW_MARGIN_SECS;
+    if remaining <= 0 {
+        MIN_TTL
+    } else {
+        Duration::from_secs((remaining as u64).min(MAX_TTL.as_secs()))
+    }
+}
+
+fn run_exec_credential(cache_scope: &str, exec_obj: &serde_json::Value) -> Result<(String, String, String), String> {
+    let cmd_name = exec_obj
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "kubeconfig user.exec is missing 'command'".to_string())?;
+
+    let mut args_vec = Vec::new();
     if let Some(args) = exec_obj.get("args").and_then(|v| v.as_array()) {
         for a in args.iter().filter_map(|x| x.as_str()) {
-            cmd.arg(a);
+            args_vec.push(a.to_string());
         }
     }
+    let mut env_vec = Vec::new();
     if let Some(envs) = exec_obj.get("env").and_then(|v| v.as_array()) {
         for e in envs {
-            if let (Some(n), Some(v)) = (e.get("name").and_then(|x| x.as_str()), e.get("value").and_then(|x| x.as_str())) {
-                cmd.env(n, v);
+            if let (Some(n), Some(v)) = (
+                e.get("name").and_then(|x| x.as_str()),
+                e.get("value").and_then(|x| x.as_str()),
+            ) {
+                env_vec.push((n.to_string(), v.to_string()));
             }
         }
     }
-    let out = cmd.output().ok().filter(|o| o.status.success())?;
-    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let st = val.get("status")?;
-    Some((
-        st.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        st.get("clientCertificateData").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        st.get("clientKeyData").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-    ))
+
+    let cache_key = format!(
+        "{cache_scope}|{cmd_name}|{}|{}",
+        args_vec.join("\x1f"),
+        env_vec
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("\x1f")
+    );
+
+    if let Some(hit) = exec_cred_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&cache_key)
+        .filter(|c| Instant::now() < c.expires_at)
+        .cloned()
+    {
+        return Ok((hit.token, hit.cert, hit.key));
+    }
+
+    let mut cmd = std::process::Command::new(cmd_name);
+    configure_background_std_command(&mut cmd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for a in &args_vec {
+        cmd.arg(a);
+    }
+    for (n, v) in &env_vec {
+        cmd.env(n, v);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn kubeconfig exec plugin '{cmd_name}': {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "kubeconfig exec credential plugin '{cmd_name}' timed out after 15s"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("kubeconfig exec plugin '{cmd_name}' wait error: {e}"));
+            }
+        }
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed to read kubeconfig exec plugin output: {e}"))?;
+    if !out.status.success() {
+        let stderr_txt = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "kubeconfig exec plugin '{cmd_name}' exited with {}: {}",
+            out.status,
+            stderr_txt.trim()
+        ));
+    }
+
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("Invalid ExecCredential JSON from '{cmd_name}': {e}"))?;
+    let st = val
+        .get("status")
+        .ok_or_else(|| format!("ExecCredential from '{cmd_name}' missing 'status' field"))?;
+    let token = st
+        .get("token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let cert = st
+        .get("clientCertificateData")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let key = st
+        .get("clientKeyData")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let ttl = compute_exec_cred_ttl(st.get("expirationTimestamp").and_then(|v| v.as_str()));
+
+    if !token.is_empty() || (!cert.is_empty() && !key.is_empty()) {
+        exec_cred_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                cache_key,
+                CachedExecCred {
+                    token: token.clone(),
+                    cert: cert.clone(),
+                    key: key.clone(),
+                    expires_at: Instant::now() + ttl,
+                },
+            );
+    }
+
+    Ok((token, cert, key))
 }
 
 pub fn list_kubeconfig_contexts(kubeconfig_path: Option<String>) -> Result<Vec<K8sContextInfo>, String> {
@@ -290,12 +490,15 @@ pub(crate) fn resolve_k8s_from_profile(profile: &ConnectionProfile) -> Result<K8
     let inline_kc = profile.options.get("kubeconfigContent").or_else(|| profile.options.get("kubeconfig")).cloned().unwrap_or_default();
     let kc_path_str = profile.options.get("kubeconfigPath").cloned().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| profile.file_path.trim().to_string());
 
-    let mut server_url = String::new();
-    let mut default_ns = profile
+    let explicit_ns = profile
         .options
-        .get("namespace")
-        .cloned()
-        .filter(|s| !s.trim().is_empty())
+        .get("k8sNamespace")
+        .or_else(|| profile.options.get("namespace"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut server_url = String::new();
+    let mut default_ns = explicit_ns
+        .clone()
         .or_else(|| (!profile.database.trim().is_empty()).then(|| profile.database.trim().to_string()))
         .unwrap_or_else(|| "default".into());
     let mut ca_pem = profile.ca_pem.clone();
@@ -319,49 +522,112 @@ pub(crate) fn resolve_k8s_from_profile(profile: &ConnectionProfile) -> Result<K8
     };
 
     if let Some((doc, base_dir)) = kc_doc_and_dir {
-        let wanted_ctx = profile
+        let explicit_ctx = profile
             .options
-            .get("context")
+            .get("k8sContext")
+            .or_else(|| profile.options.get("context"))
             .or_else(|| profile.options.get("kubeContext"))
             .map(String::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| doc.get("current-context").and_then(|v| v.as_str()))
-            .unwrap_or("");
-        let ctx_entry = doc
+            .filter(|s| !s.is_empty());
+        let current_ctx = doc
+            .get("current-context")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let contexts_arr = doc
             .get("contexts")
             .and_then(|v| v.as_array())
-            .and_then(|arr| arr.iter().find(|c| c.get("name").and_then(|n| n.as_str()) == Some(wanted_ctx)).or_else(|| arr.first()))
-            .and_then(|c| c.get("context"));
-        let cluster_name = ctx_entry.and_then(|c| c.get("cluster")).and_then(|v| v.as_str()).unwrap_or("");
-        let user_name = ctx_entry.and_then(|c| c.get("user")).and_then(|v| v.as_str()).unwrap_or("");
-        if let Some(ns) = ctx_entry.and_then(|c| c.get("namespace")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-            if profile.options.get("namespace").is_none() && profile.database.trim().is_empty() {
+            .ok_or_else(|| "Invalid kubeconfig: missing 'contexts' array".to_string())?;
+        if contexts_arr.is_empty() {
+            return Err("Invalid kubeconfig: 'contexts' list is empty".into());
+        }
+
+        let wanted_ctx = match explicit_ctx.or(current_ctx) {
+            Some(name) => name,
+            None if contexts_arr.len() == 1 => contexts_arr[0]
+                .get("name")
+                .and_then(|n| n.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Invalid kubeconfig: single context entry has no name".to_string())?,
+            None => {
+                return Err(
+                    "No Kubernetes context specified and kubeconfig has no current-context; refusing to guess among multiple contexts".into(),
+                );
+            }
+        };
+
+        let ctx_entry = contexts_arr
+            .iter()
+            .find(|c| c.get("name").and_then(|n| n.as_str()).map(str::trim) == Some(wanted_ctx))
+            .ok_or_else(|| {
+                format!(
+                    "Kubernetes context '{wanted_ctx}' not found in kubeconfig (refusing unsafe fallback to first cluster)"
+                )
+            })?
+            .get("context")
+            .ok_or_else(|| format!("Kubernetes context '{wanted_ctx}' is missing its 'context' body"))?;
+
+        let cluster_name = ctx_entry
+            .get("cluster")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("Kubernetes context '{wanted_ctx}' does not specify a cluster"))?;
+        let user_name = ctx_entry
+            .get("user")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+
+        if let Some(ns) = ctx_entry.get("namespace").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            if explicit_ns.is_none() && profile.database.trim().is_empty() {
                 default_ns = ns.to_string();
             }
         }
-        if let Some(cl) = doc
+
+        let clusters_arr = doc
             .get("clusters")
             .and_then(|v| v.as_array())
-            .and_then(|arr| arr.iter().find(|c| c.get("name").and_then(|n| n.as_str()) == Some(cluster_name)).or_else(|| arr.first()))
-            .and_then(|c| c.get("cluster"))
-        {
-            if let Some(srv) = cl.get("server").and_then(|v| v.as_str()) {
-                server_url = srv.trim().trim_end_matches('/').to_string();
-            }
-            if ca_pem.trim().is_empty() {
-                ca_pem = read_b64_or_file(cl, "certificate-authority-data", "certificate-authority", base_dir.as_deref());
-            }
-            if cl.get("insecure-skip-tls-verify").and_then(|v| v.as_bool()) == Some(true) {
-                skip_verify = true;
-            }
+            .ok_or_else(|| "Invalid kubeconfig: missing 'clusters' array".to_string())?;
+        let cl = clusters_arr
+            .iter()
+            .find(|c| c.get("name").and_then(|n| n.as_str()).map(str::trim) == Some(cluster_name))
+            .ok_or_else(|| {
+                format!(
+                    "Kubernetes cluster '{cluster_name}' (from context '{wanted_ctx}') not found in kubeconfig"
+                )
+            })?
+            .get("cluster")
+            .ok_or_else(|| format!("Kubernetes cluster '{cluster_name}' is missing its 'cluster' body"))?;
+
+        if let Some(srv) = cl.get("server").and_then(|v| v.as_str()) {
+            server_url = srv.trim().trim_end_matches('/').to_string();
         }
-        if let Some(usr) = doc
-            .get("users")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| arr.iter().find(|u| u.get("name").and_then(|n| n.as_str()) == Some(user_name)).or_else(|| arr.first()))
-            .and_then(|u| u.get("user"))
-        {
+        if ca_pem.trim().is_empty() {
+            ca_pem = read_b64_or_file(cl, "certificate-authority-data", "certificate-authority", base_dir.as_deref());
+        }
+        if cl.get("insecure-skip-tls-verify").and_then(|v| v.as_bool()) == Some(true) {
+            skip_verify = true;
+        }
+
+        if !user_name.is_empty() {
+            let users_arr = doc
+                .get("users")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| "Invalid kubeconfig: missing 'users' array".to_string())?;
+            let usr = users_arr
+                .iter()
+                .find(|u| u.get("name").and_then(|n| n.as_str()).map(str::trim) == Some(user_name))
+                .ok_or_else(|| {
+                    format!(
+                        "Kubernetes user '{user_name}' (from context '{wanted_ctx}') not found in kubeconfig"
+                    )
+                })?
+                .get("user")
+                .ok_or_else(|| format!("Kubernetes user '{user_name}' is missing its 'user' body"))?;
+
             if bearer.is_empty() {
                 if let Some(t) = usr.get("token").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
                     bearer = t.trim().to_string();
@@ -382,7 +648,9 @@ pub(crate) fn resolve_k8s_from_profile(profile: &ConnectionProfile) -> Result<K8
                 basic_auth = Some((u.to_string(), pw.to_string()));
             }
             if bearer.is_empty() && client_cert.is_empty() {
-                if let Some((etok, ecert, ekey)) = usr.get("exec").and_then(run_exec_credential) {
+                if let Some(exec_obj) = usr.get("exec") {
+                    let cache_scope = format!("{}:{wanted_ctx}:{user_name}", profile.id);
+                    let (etok, ecert, ekey) = run_exec_credential(&cache_scope, exec_obj)?;
                     if !etok.is_empty() {
                         bearer = etok;
                     }
@@ -427,4 +695,105 @@ pub(crate) fn resolve_k8s_from_profile(profile: &ConnectionProfile) -> Result<K8
         client_key_pem: client_key,
         ssh_tunnel_profile_id: profile.ssh_tunnel_profile_id.trim().to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_multi_cluster_kubeconfig() -> &'static str {
+        r#"
+apiVersion: v1
+kind: Config
+current-context: prod-ctx
+clusters:
+  - name: prod-cluster
+    cluster:
+      server: https://prod.k8s.example.com:6443
+  - name: dev-cluster
+    cluster:
+      server: https://dev.k8s.example.com:6443
+users:
+  - name: prod-user
+    user:
+      token: prod-secret-token
+  - name: dev-user
+    user:
+      token: dev-secret-token
+contexts:
+  - name: prod-ctx
+    context:
+      cluster: prod-cluster
+      user: prod-user
+      namespace: prod-ns
+  - name: dev-ctx
+    context:
+      cluster: dev-cluster
+      user: dev-user
+      namespace: dev-ns
+"#
+    }
+
+    fn test_profile(id: &str) -> ConnectionProfile {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": id,
+            "kind": "kubernetes"
+        }))
+        .expect("valid ConnectionProfile")
+    }
+
+    #[test]
+    fn k8s_context_and_namespace_options_are_honored() {
+        let mut p = test_profile("k8s-test-1");
+        p.options.insert("kubeconfigContent".into(), sample_multi_cluster_kubeconfig().into());
+        p.options.insert("k8sContext".into(), "dev-ctx".into());
+        p.options.insert("k8sNamespace".into(), "custom-dev-ns".into());
+
+        let ep = resolve_k8s_from_profile(&p).expect("should resolve dev-ctx");
+        assert_eq!(ep.server_url, "https://dev.k8s.example.com:6443");
+        assert_eq!(ep.bearer_token, "dev-secret-token");
+        assert_eq!(ep.default_namespace, "custom-dev-ns");
+    }
+
+    #[test]
+    fn missing_context_cluster_or_user_never_falls_back_to_first_cluster() {
+        let mut p = test_profile("k8s-test-missing");
+        p.options.insert("kubeconfigContent".into(), sample_multi_cluster_kubeconfig().into());
+        p.options.insert("k8sContext".into(), "staging-nonexistent".into());
+
+        let err = resolve_k8s_from_profile(&p).err().expect("missing context must fail");
+        assert!(err.contains("staging-nonexistent"));
+
+        // Missing cluster must also fail rather than connecting to prod-cluster
+        let broken_cluster_kc = r#"
+apiVersion: v1
+kind: Config
+current-context: broken-ctx
+clusters:
+  - name: prod-cluster
+    cluster:
+      server: https://prod.k8s.example.com:6443
+users:
+  - name: dev-user
+    user:
+      token: dev-tok
+contexts:
+  - name: broken-ctx
+    context:
+      cluster: typo-cluster
+      user: dev-user
+"#;
+        p.options.insert("kubeconfigContent".into(), broken_cluster_kc.into());
+        p.options.remove("k8sContext");
+        let err2 = resolve_k8s_from_profile(&p).err().expect("missing cluster must fail");
+        assert!(err2.contains("typo-cluster"));
+    }
+
+    #[test]
+    fn rfc3339_timestamp_parsing_works() {
+        assert_eq!(parse_rfc3339_epoch_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339_epoch_secs("2025-01-01T00:00:00Z"), Some(1_735_689_600));
+        assert_eq!(parse_rfc3339_epoch_secs("2025-01-01T08:00:00+08:00"), Some(1_735_689_600));
+    }
 }

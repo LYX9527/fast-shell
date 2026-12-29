@@ -53,6 +53,7 @@ export const LiveLogStreamWorkbenchPane: React.FC<{
   const pendingRingRef = useRef<StructuredLogEntry[]>([]);
   const nextIdRef = useRef(1);
   const sftpOffsetRef = useRef<number | null>(null);
+  const sftpCarryLineRef = useRef<string>("");
   const seenTailHashRef = useRef<string>("");
   const viewportRef = useRef<HTMLDivElement | null>(null);
 
@@ -100,7 +101,36 @@ export const LiveLogStreamWorkbenchPane: React.FC<{
   useEffect(() => {
     let cancelled = false;
     sftpOffsetRef.current = null;
+    sftpCarryLineRef.current = "";
     seenTailHashRef.current = "";
+
+    const ingestSftpIncrementalText = (
+      rawText: string,
+      isInitialMidFileSlice: boolean
+    ) => {
+      if (!rawText) return;
+      const combined = sftpCarryLineRef.current + rawText;
+      const endsWithNewline = combined.endsWith("\n");
+      const rawLines = combined.split(/\r?\n/);
+
+      // If initial tail slice started mid-file (>0 offset), drop leading partial fragment
+      if (isInitialMidFileSlice && rawLines.length > 1) {
+        rawLines.shift();
+      }
+
+      if (!endsWithNewline) {
+        sftpCarryLineRef.current = rawLines.pop() ?? "";
+      } else {
+        sftpCarryLineRef.current = "";
+      }
+
+      const completeChunk = rawLines
+        .filter((l) => l.trim().length > 0)
+        .join("\n");
+      if (completeChunk) {
+        ingestLines(completeChunk);
+      }
+    };
 
     const pollOnce = async () => {
       if (cancelled) return;
@@ -110,16 +140,33 @@ export const LiveLogStreamWorkbenchPane: React.FC<{
           source.sshSessionId &&
           source.remotePath
         ) {
-          const chunk = await Backend.sftpStatAndSlice({
+          const prevOffset = sftpOffsetRef.current;
+          let chunk = await Backend.sftpStatAndSlice({
             sessionId: source.sshSessionId,
             remotePath: source.remotePath,
-            mode: sftpOffsetRef.current == null ? "tail" : "range",
-            offset: sftpOffsetRef.current ?? undefined,
+            mode: prevOffset == null ? "tail" : "range",
+            offset: prevOffset ?? undefined,
             maxBytes: 65536,
           });
+          // Detect log rotation / file truncation (file shrunk below previous read cursor)
+          if (prevOffset != null && chunk.totalSize < prevOffset) {
+            sftpOffsetRef.current = 0;
+            sftpCarryLineRef.current = "";
+            chunk = await Backend.sftpStatAndSlice({
+              sessionId: source.sshSessionId,
+              remotePath: source.remotePath,
+              mode: "range",
+              offset: 0,
+              maxBytes: 65536,
+            });
+          }
           if (chunk.nextOffset !== sftpOffsetRef.current) {
+            const isInitialMidFile =
+              prevOffset == null && (chunk.offset ?? 0) > 0;
             sftpOffsetRef.current = chunk.nextOffset;
-            if (chunk.text) ingestLines(chunk.text);
+            if (chunk.text) {
+              ingestSftpIncrementalText(chunk.text, isInitialMidFile);
+            }
           }
         } else if (
           source.sourceKind === "k8s" &&
@@ -159,22 +206,39 @@ export const LiveLogStreamWorkbenchPane: React.FC<{
           source.kafkaProfileId &&
           source.kafkaTopic
         ) {
-          const records = await Backend.kafkaSearchRecords<
-            Array<{ key?: string; value?: string; timestamp?: number }>
+          type KafkaLogRow = {
+            partition?: number;
+            offset?: number;
+            key?: string | null;
+            value?: string | null;
+            decodedJson?: string | null;
+            timestampMs?: number;
+          };
+          const resp = await Backend.kafkaSearchRecords<
+            KafkaLogRow[] | { matches?: KafkaLogRow[]; records?: KafkaLogRow[] }
           >({
             profileId: source.kafkaProfileId,
-            params: { topic: source.kafkaTopic, limit: 100 },
+            params: {
+              topic: source.kafkaTopic,
+              query: "",
+              maxMatches: 150,
+            },
           });
-          const text = (records || [])
-            .map((r) => r.value || JSON.stringify(r))
+          const records: KafkaLogRow[] = Array.isArray(resp)
+            ? resp
+            : resp?.matches ?? resp?.records ?? [];
+          const text = records
+            .map((r) => r.decodedJson || r.value || JSON.stringify(r))
             .join("\n");
           if (text && text !== seenTailHashRef.current) {
             seenTailHashRef.current = text;
             ingestLines(text, true);
           }
         }
-      } catch {
-        // ignore transient network poll gap
+      } catch (e) {
+        if (source.sourceKind === "kafka") {
+          onStatusMessage(String(e));
+        }
       }
     };
 

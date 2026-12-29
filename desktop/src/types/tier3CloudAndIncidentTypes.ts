@@ -147,6 +147,13 @@ export type IncidentEvidenceKind =
   | "log"
   | "rdpScreenshot"
   | "netdiag"
+  | "redis"
+  | "kafka"
+  | "mqtt"
+  | "k8s"
+  | "s3"
+  | "mongodb"
+  | "vectordb"
   | "note";
 
 export interface IncidentEvidenceItem {

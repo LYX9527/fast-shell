@@ -5,10 +5,13 @@ import {
   save as saveFileDialog,
 } from "@tauri-apps/plugin-dialog";
 import { Check, KeyRound, X } from "lucide-react";
-import { Backend, isTauriRuntime } from "../../api";
+import { Backend, callBackend, isTauriRuntime } from "../../api";
 import { useI18n } from "../../i18n";
 import { WorkbenchDropdown } from "../common/WorkbenchControls";
-import type { VectorPointRecord } from "./vdbSchemaHelpers";
+import {
+  extractSafePointVector,
+  type VectorPointRecord,
+} from "./vdbSchemaHelpers";
 
 export interface EmbeddingProviderConfig {
   provider: "openai" | "ollama" | "custom";
@@ -168,28 +171,62 @@ export const VectorDbEmbeddingModal: React.FC<{
 
 export async function exportVectorPointsJsonl(
   collection: string,
-  points: VectorPointRecord[]
+  points: VectorPointRecord[],
+  options?: {
+    profileId?: string;
+    filterJson?: string;
+    topK?: number;
+    vectorName?: string;
+  }
 ): Promise<number> {
   const out = await saveFileDialog({
     defaultPath: `${collection}.jsonl`,
     filters: [{ name: "JSONL", extensions: ["jsonl"] }],
   });
   if (!out) return 0;
-  const lines = points.map((p) => {
+
+  let resolvedPoints = points;
+  const hasMissingVectors = points.some((p) => !extractSafePointVector(p));
+  if (hasMissingVectors && options?.profileId) {
+    try {
+      const res = await callBackend<
+        VectorPointRecord[] | { points?: VectorPointRecord[] }
+      >("vdb_query_points", {
+        profileId: options.profileId,
+        collection,
+        vector: [],
+        filterJson: options.filterJson || "",
+        topK: Math.min(200, Math.max(points.length, options.topK || 100)),
+        includeVectors: true,
+        vectorName: options.vectorName?.trim() || null,
+      });
+      const fetched = Array.isArray(res) ? res : res?.points || [];
+      if (fetched.length > 0) {
+        const byId = new Map<string, number[]>();
+        for (const fp of fetched) {
+          const fv = extractSafePointVector(fp);
+          if (fp.id && fv) byId.set(fp.id, fv);
+        }
+        resolvedPoints = points.map((p) => {
+          const existing = extractSafePointVector(p);
+          if (existing) return { ...p, vector: existing };
+          const hydrated = byId.get(p.id);
+          return hydrated ? { ...p, vector: hydrated } : p;
+        });
+      }
+    } catch {
+      // Keep best-effort local points if re-fetch fails
+    }
+  }
+
+  const lines = resolvedPoints.map((p) => {
     let payload: unknown = {};
     try {
       payload = JSON.parse(p.payloadJson);
     } catch {
       payload = p.payloadJson;
     }
-    let vector: unknown = undefined;
-    if (p.vectorPreview && p.vectorPreview.startsWith("[")) {
-      try {
-        vector = JSON.parse(p.vectorPreview);
-      } catch {
-        vector = undefined;
-      }
-    }
+    const vector = extractSafePointVector(p) ?? undefined;
     return JSON.stringify({ id: p.id, vector, payload });
   });
   await Backend.writeLocalTextFile(out, lines.join("\n"));

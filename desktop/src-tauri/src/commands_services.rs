@@ -46,7 +46,7 @@ pub(crate) async fn kafka_health(
     state
         .services
         .kafka_daemon()
-        .health(&profile, &state.terminal)
+        .health(&profile, &state.terminal, Some(&state.k8s), Some(&state.store))
         .await
 }
 
@@ -59,7 +59,7 @@ pub(crate) async fn kafka_list_topics(
     state
         .services
         .kafka_daemon()
-        .list_topics(&profile, &state.terminal)
+        .list_topics(&profile, &state.terminal, Some(&state.k8s), Some(&state.store))
         .await
 }
 
@@ -73,7 +73,7 @@ pub(crate) async fn kafka_describe_topic(
     state
         .services
         .kafka_daemon()
-        .describe_topic(&profile, &topic, &state.terminal)
+        .describe_topic(&profile, &topic, &state.terminal, Some(&state.k8s), Some(&state.store))
         .await
 }
 
@@ -89,7 +89,15 @@ pub(crate) async fn kafka_create_topic(
     state
         .services
         .kafka_daemon()
-        .create_topic(&profile, &topic, partitions, replication_factor, &state.terminal)
+        .create_topic(
+            &profile,
+            &topic,
+            partitions,
+            replication_factor,
+            &state.terminal,
+            Some(&state.k8s),
+            Some(&state.store),
+        )
         .await
 }
 
@@ -103,7 +111,7 @@ pub(crate) async fn kafka_delete_topic(
     state
         .services
         .kafka_daemon()
-        .delete_topic(&profile, &topic, &state.terminal)
+        .delete_topic(&profile, &topic, &state.terminal, Some(&state.k8s), Some(&state.store))
         .await
 }
 
@@ -116,7 +124,7 @@ pub(crate) async fn kafka_list_groups(
     state
         .services
         .kafka_daemon()
-        .list_groups(&profile, &state.terminal)
+        .list_groups(&profile, &state.terminal, Some(&state.k8s), Some(&state.store))
         .await
 }
 
@@ -130,7 +138,7 @@ pub(crate) async fn kafka_describe_group(
     state
         .services
         .kafka_daemon()
-        .describe_group(&profile, &group_id, &state.terminal)
+        .describe_group(&profile, &group_id, &state.terminal, Some(&state.k8s), Some(&state.store))
         .await
 }
 
@@ -145,7 +153,7 @@ pub(crate) async fn kafka_delete_group(
     state
         .services
         .kafka_daemon()
-        .delete_group(&prof, &group_id, &state.terminal)
+        .delete_group(&prof, &group_id, &state.terminal, Some(&state.k8s), Some(&state.store))
         .await
 }
 
@@ -223,6 +231,8 @@ pub(crate) async fn kafka_receive(
             lim,
             &cursors_csv,
             &state.terminal,
+            Some(&state.k8s),
+            Some(&state.store),
         )
         .await
 }
@@ -250,6 +260,8 @@ pub(crate) async fn kafka_fetch_messages(
             &position,
             limit.clamp(1, 500),
             &state.terminal,
+            Some(&state.k8s),
+            Some(&state.store),
         )
         .await
 }
@@ -282,6 +294,8 @@ pub(crate) async fn kafka_produce_message(
             value_encoding,
             headers,
             &state.terminal,
+            Some(&state.k8s),
+            Some(&state.store),
         )
         .await
 }
@@ -368,6 +382,8 @@ pub(crate) async fn kafka_reset_group_offsets(
             &mode,
             parsed_val,
             &state.terminal,
+            Some(&state.k8s),
+            Some(&state.store),
         )
         .await
 }
@@ -384,7 +400,7 @@ pub(crate) async fn kafka_alter_topic_configs(
     state
         .services
         .kafka_daemon()
-        .alter_topic_configs(&prof, &topic, configs, &state.terminal)
+        .alter_topic_configs(&prof, &topic, configs, &state.terminal, Some(&state.k8s), Some(&state.store))
         .await
 }
 
@@ -400,7 +416,7 @@ pub(crate) async fn kafka_create_partitions(
     state
         .services
         .kafka_daemon()
-        .create_partitions(&prof, &topic, total_partitions, &state.terminal)
+        .create_partitions(&prof, &topic, total_partitions, &state.terminal, Some(&state.k8s), Some(&state.store))
         .await
 }
 
@@ -550,7 +566,15 @@ pub(crate) async fn redis_pubsub_start(
     let profile = find_profile(&state, &profile_id)?;
     state
         .services
-        .redis_pubsub_start(app, sub_id, &profile, &state.terminal, pattern)
+        .redis_pubsub_start(
+            app,
+            sub_id,
+            &profile,
+            &state.terminal,
+            Some(&state.k8s),
+            Some(&state.store),
+            pattern,
+        )
         .await
 }
 

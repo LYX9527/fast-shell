@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { createPortal } from "react-dom";
-import { ExternalLink, Loader2, Server, X } from "lucide-react";
+import { ExternalLink, Link2, Loader2, Server, X } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { S3ObjectPreviewResult, WorkspaceTab } from "../../types";
@@ -9,9 +9,10 @@ import { WorkbenchDropdown } from "../common/WorkbenchControls";
 
 export const S3ObjectPreviewDrawer: React.FC<{
   preview: S3ObjectPreviewResult | null;
+  onCopyPresignUrl?: (key: string) => void;
   onPresignToApi: (key: string) => void;
   onClose: () => void;
-}> = ({ preview, onPresignToApi, onClose }) => {
+}> = ({ preview, onCopyPresignUrl, onPresignToApi, onClose }) => {
   const { t } = useI18n();
   if (!preview) return null;
 
@@ -66,14 +67,27 @@ export const S3ObjectPreviewDrawer: React.FC<{
         <span>
           {preview.contentType} · {preview.sizeBytes} B
         </span>
-        <button
-          type="button"
-          className="fs-btn compact"
-          onClick={() => onPresignToApi(preview.key)}
-        >
-          <ExternalLink size={11} />
-          <span>{t("s3.presignToApi")}</span>
-        </button>
+        <div style={{ display: "flex", gap: 4 }}>
+          {onCopyPresignUrl && (
+            <button
+              type="button"
+              className="fs-btn compact"
+              title="复制预签名 URL"
+              onClick={() => onCopyPresignUrl(preview.key)}
+            >
+              <Link2 size={11} />
+              <span>复制 URL</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="fs-btn compact"
+            onClick={() => onPresignToApi(preview.key)}
+          >
+            <ExternalLink size={11} />
+            <span>{t("s3.presignToApi")}</span>
+          </button>
+        </div>
       </div>
 
       <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 10 }}>

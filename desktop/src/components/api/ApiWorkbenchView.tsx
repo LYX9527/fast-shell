@@ -46,11 +46,15 @@ import {
   type CollectionModalState,
   type ConfirmRemovalState,
   type CredentialModalState,
+  dispatchOpenNetDiag,
   executeApiRequest,
   isSensitiveHeaderName,
   parseApiPasteText,
+  parseDiagTargetFromUrl,
   type PastePreviewModel,
   type PasteSheetState,
+  resolveInheritedAuth,
+  resolveSyncEnvVars,
   type SaveModalState,
 } from "./apiModels";
 import { ApiOAuthPkceModal } from "./ApiOAuthPkceModal";
@@ -245,6 +249,8 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
         responseBodyExcerpt: nextRes.body || "",
         updatedAt: Date.now(),
       });
+      const MAX_HISTORY_RESP_CHARS = 256 * 1024;
+      const rawRespBody = nextRes.isBinary ? "" : nextRes.body || "";
       const nextHistory = [
         {
           id: `hist-${Date.now()}`,
@@ -252,8 +258,14 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
           url: finalUrl,
           name: request.name || finalUrl,
           status: nextRes.status,
+          responseStatus: nextRes.status,
+          responseStatusText: nextRes.statusText || "",
           elapsedMs: nextRes.elapsedMs,
           timestamp: Date.now(),
+          responseBody: rawRespBody.slice(0, MAX_HISTORY_RESP_CHARS),
+          responseTruncated:
+            rawRespBody.length > MAX_HISTORY_RESP_CHARS ||
+            Boolean(nextRes.truncatedPreview),
           snapshot: { ...request },
         },
         ...library.history,
@@ -579,7 +591,14 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                 label: t("复制脱敏 cURL"),
                 icon: <Copy size={12} />,
                 onClick: async () => {
-                  await writeText(buildApiCurlString(request, false));
+                  const envVars = resolveSyncEnvVars(activeEnv, sessionVars);
+                  const resolvedAuth =
+                    request.auth.kind === "inherit"
+                      ? resolveInheritedAuth(request.id, library.collections).auth
+                      : request.auth;
+                  await writeText(
+                    buildApiCurlString(request, false, { envVars, resolvedAuth })
+                  );
                   onToast(t("common.copied"));
                 },
               },
@@ -587,7 +606,14 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                 label: t("复制含原始请求头的 cURL…"),
                 icon: <Copy size={12} />,
                 onClick: async () => {
-                  await writeText(buildApiCurlString(request, true));
+                  const envVars = resolveSyncEnvVars(activeEnv, sessionVars);
+                  const resolvedAuth =
+                    request.auth.kind === "inherit"
+                      ? resolveInheritedAuth(request.id, library.collections).auth
+                      : request.auth;
+                  await writeText(
+                    buildApiCurlString(request, true, { envVars, resolvedAuth })
+                  );
                   onToast(t("common.copied"));
                 },
               },
@@ -813,6 +839,28 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                 onCrossPaneLocateRedis={onCrossPaneLocateRedis}
                 onOpenDiff={() => setDiffOrAiMode("diff")}
                 onOpenAiDiag={() => setDiffOrAiMode("ai")}
+                onOpenNetDiag={
+                  (notice && notice !== t("已取消请求")) ||
+                  Boolean(response && response.status >= 502 && response.status <= 504)
+                    ? () => {
+                        const target = parseDiagTargetFromUrl(
+                          request.url,
+                          resolveSyncEnvVars(activeEnv, sessionVars),
+                          request.url.trim().toLowerCase().startsWith("http://")
+                            ? 80
+                            : 443,
+                          !request.url.trim().toLowerCase().startsWith("http://")
+                        );
+                        if (target) {
+                          dispatchOpenNetDiag({
+                            host: target.host,
+                            port: target.port,
+                            mode: "tcpMatrix",
+                          });
+                        }
+                      }
+                    : undefined
+                }
                 onPinIncident={() => {
                   if (!response) return;
                   const title = `${request.method} ${request.url}`;
@@ -856,15 +904,20 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
       <ApiCodeSnippetModal
         open={codeSnippetOpen}
         request={request}
+        activeEnv={activeEnv}
+        collections={library.collections}
+        sessionVars={sessionVars}
         onClose={() => setCodeSnippetOpen(false)}
         onToast={onToast}
       />
 
       <ApiPreRequestOAuthModal
         open={preOauthOpen}
+        requestId={request.id}
         config={request.preRequestAuth}
         onSave={(cfg) => onUpdateRequest({ ...request, preRequestAuth: cfg })}
         onClose={() => setPreOauthOpen(false)}
+        onToast={onToast}
       />
 
       <ApiResponseDiffAndAiModal

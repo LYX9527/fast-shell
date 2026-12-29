@@ -1,7 +1,7 @@
 import React from "react";
 import { createPortal } from "react-dom";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { CheckCircle2, FileCode2, Pin, Plus, Trash2, X, XCircle } from "lucide-react";
+import { CheckCircle2, FileCode2, Pin, Plus, Trash2, X, XCircle, Zap } from "lucide-react";
 import { Backend } from "../../../api";
 import { useI18n } from "../../../i18n";
 import type {
@@ -26,14 +26,34 @@ export const GrpcResponsePanel: React.FC<{
     verdicts: { label: string; passed: boolean }[];
     extractedVars: Record<string, string>;
   } | null;
+  onOpenNetDiag?: () => void;
   onToast: (msg: string) => void;
-}> = ({ cfg, errText, result, onToast }) => {
-  const { t } = useI18n();
+}> = ({ cfg, errText, result, onOpenNetDiag, onToast }) => {
+  const { lang, t } = useI18n();
   return (
     <div style={{ display: "flex", flexDirection: "column", minHeight: 0, padding: 8, gap: 6 }}>
       {errText && (
-        <div style={{ color: "var(--fs-error)", fontSize: 11.5 }}>
-          {errText}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            color: "var(--fs-error)",
+            fontSize: 11.5,
+          }}
+        >
+          <span style={{ flex: 1, wordBreak: "break-word" }}>{errText}</span>
+          {onOpenNetDiag && (
+            <button
+              type="button"
+              className="fs-btn compact"
+              style={{ flexShrink: 0, height: 22 }}
+              onClick={onOpenNetDiag}
+            >
+              <Zap size={11} />
+              <span>{lang === "en" ? "Network Diagnose" : "网络诊断"}</span>
+            </button>
+          )}
         </div>
       )}
       {result ? (
@@ -51,6 +71,16 @@ export const GrpcResponsePanel: React.FC<{
               {result.res.elapsedMs} ms
             </span>
             <div style={{ flex: 1 }} />
+            {!result.res.ok && !errText && onOpenNetDiag && (
+              <button
+                type="button"
+                className="fs-btn compact"
+                onClick={onOpenNetDiag}
+              >
+                <Zap size={11} />
+                <span>{lang === "en" ? "Network Diagnose" : "网络诊断"}</span>
+              </button>
+            )}
             <button
               type="button"
               className="fs-btn compact"

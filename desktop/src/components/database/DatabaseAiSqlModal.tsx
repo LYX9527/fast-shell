@@ -222,10 +222,15 @@ export const DatabaseAiSqlModal: React.FC<DatabaseAiSqlModalProps> = ({
           () => null
         );
         if (univ) {
-          const chosenNames = new Set(
-            chosenObjects.map((o) => o.name.toLowerCase())
-          );
+          const chosenNames = new Set<string>();
+          for (const o of chosenObjects) {
+            chosenNames.add(o.name.toLowerCase());
+            if (o.schema) {
+              chosenNames.add(`${o.schema}.${o.name}`.toLowerCase());
+            }
+          }
           const fkSummaries: string[] = [];
+          const seenFkSummaries = new Set<string>();
           const parsedObj =
             typeof univ === "string"
               ? (() => {
@@ -236,31 +241,122 @@ export const DatabaseAiSqlModal: React.FC<DatabaseAiSqlModalProps> = ({
                   }
                 })()
               : univ;
-          const rawFks = Array.isArray(parsedObj)
-            ? parsedObj
-            : Array.isArray((parsedObj as Record<string, unknown> | null)?.foreignKeys)
-            ? ((parsedObj as Record<string, unknown>).foreignKeys as unknown[])
-            : null;
-          if (rawFks) {
-            for (const item of rawFks) {
-              const r = item as Record<string, unknown>;
-              const tbl = String(r.table || r.sourceTable || "");
-              const refTbl = String(r.refTable || r.referencedTable || "");
-              if (
-                chosenNames.size === 0 ||
-                chosenNames.has(tbl.toLowerCase()) ||
-                chosenNames.has(refTbl.toLowerCase())
-              ) {
-                const col = Array.isArray(r.columns)
-                  ? r.columns.join(",")
-                  : String(r.column || "");
-                const refCol = Array.isArray(r.refColumns)
-                  ? r.refColumns.join(",")
-                  : String(r.refColumn || "");
-                fkSummaries.push(`${tbl}(${col}) -> ${refTbl}(${refCol})`);
+
+          const collectedFks: Array<{
+            schema?: string;
+            table: string;
+            columns: string[];
+            refSchema?: string;
+            refTable: string;
+            refColumns: string[];
+          }> = [];
+
+          const pushFkRecord = (
+            r: Record<string, unknown>,
+            fallbackTable = "",
+            fallbackSchema?: string
+          ) => {
+            const table = String(
+              r.table || r.sourceTable || fallbackTable || ""
+            ).trim();
+            const refTable = String(
+              r.refTable || r.referencedTable || ""
+            ).trim();
+            if (!table || !refTable) return;
+            const columns = Array.isArray(r.columns)
+              ? r.columns.map(String).filter(Boolean)
+              : r.column
+              ? [String(r.column)]
+              : [];
+            const refColumns = Array.isArray(r.refColumns)
+              ? r.refColumns.map(String).filter(Boolean)
+              : Array.isArray(r.referencedColumns)
+              ? r.referencedColumns.map(String).filter(Boolean)
+              : r.refColumn
+              ? [String(r.refColumn)]
+              : [];
+            collectedFks.push({
+              schema:
+                typeof r.schema === "string" && r.schema
+                  ? r.schema
+                  : fallbackSchema,
+              table,
+              columns,
+              refSchema:
+                typeof r.refSchema === "string" && r.refSchema
+                  ? r.refSchema
+                  : typeof r.referencedSchema === "string" &&
+                    r.referencedSchema
+                  ? r.referencedSchema
+                  : undefined,
+              refTable,
+              refColumns,
+            });
+          };
+
+          if (Array.isArray(parsedObj)) {
+            for (const item of parsedObj) {
+              if (typeof item === "object" && item !== null) {
+                pushFkRecord(item as Record<string, unknown>);
               }
-              if (fkSummaries.length >= 60) break;
             }
+          } else if (typeof parsedObj === "object" && parsedObj !== null) {
+            const root = parsedObj as Record<string, unknown>;
+            if (Array.isArray(root.foreignKeys)) {
+              for (const item of root.foreignKeys) {
+                if (typeof item === "object" && item !== null) {
+                  pushFkRecord(item as Record<string, unknown>);
+                }
+              }
+            }
+            if (Array.isArray(root.tables)) {
+              for (const tblEntry of root.tables) {
+                if (typeof tblEntry !== "object" || tblEntry === null) continue;
+                const to = tblEntry as Record<string, unknown>;
+                const tblName = String(to.name || to.table || "").trim();
+                const tblSchema =
+                  typeof to.schema === "string" && to.schema
+                    ? to.schema
+                    : undefined;
+                if (Array.isArray(to.foreignKeys)) {
+                  for (const fkItem of to.foreignKeys) {
+                    if (typeof fkItem === "object" && fkItem !== null) {
+                      pushFkRecord(
+                        fkItem as Record<string, unknown>,
+                        tblName,
+                        tblSchema
+                      );
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          const fmtQualTable = (sch: string | undefined, tbl: string) =>
+            sch && !["public", "dbo", "main"].includes(sch.toLowerCase())
+              ? `${sch}.${tbl}`
+              : tbl;
+
+          for (const fk of collectedFks) {
+            const srcQual = fk.schema ? `${fk.schema}.${fk.table}` : fk.table;
+            const refQual = fk.refSchema
+              ? `${fk.refSchema}.${fk.refTable}`
+              : fk.refTable;
+            if (
+              chosenNames.size === 0 ||
+              chosenNames.has(fk.table.toLowerCase()) ||
+              chosenNames.has(srcQual.toLowerCase()) ||
+              chosenNames.has(fk.refTable.toLowerCase()) ||
+              chosenNames.has(refQual.toLowerCase())
+            ) {
+              const line = `${fmtQualTable(fk.schema, fk.table)}(${fk.columns.join(",")}) -> ${fmtQualTable(fk.refSchema, fk.refTable)}(${fk.refColumns.join(",")})`;
+              if (!seenFkSummaries.has(line)) {
+                seenFkSummaries.add(line);
+                fkSummaries.push(line);
+              }
+            }
+            if (fkSummaries.length >= 80) break;
           }
           if (fkSummaries.length > 0) {
             schemaLines.push(
@@ -327,7 +423,8 @@ export const DatabaseAiSqlModal: React.FC<DatabaseAiSqlModalProps> = ({
 
       const endpoint = aiSettings?.aiEndpoint || "";
       const model = aiSettings?.aiModel || "";
-      const provider = inferProviderFromEndpoint(endpoint);
+      const provider =
+        aiSettings?.aiProvider?.trim() || inferProviderFromEndpoint(endpoint);
 
       const rawReply = await Backend.aiAssistantChat({
         provider,

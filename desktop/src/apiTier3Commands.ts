@@ -196,6 +196,14 @@ export function createTier3BackendCommands(callBackend: CallBackendFn) {
       targetDatabase: params.targetDatabase,
       targetSchema: params.targetSchema ?? null,
     });
+  const db_has_active_transaction = (params: {
+    profileId?: string | null;
+    sessionId?: number | string | null;
+  }) =>
+    callBackend<boolean>("db_has_active_transaction", {
+      profileId: params.profileId ?? null,
+      sessionId: params.sessionId ?? null,
+    });
   const filesql_query = (params: {
     filePaths: string[];
     sql: string;
@@ -276,6 +284,8 @@ export function createTier3BackendCommands(callBackend: CallBackendFn) {
     dbDumpDatabase: db_dump_database,
     db_diff_schemas,
     dbDiffSchemas: db_diff_schemas,
+    db_has_active_transaction,
+    dbHasActiveTransaction: db_has_active_transaction,
     filesql_query,
     filesqlQuery: filesql_query,
     filesql_export_sftp_and_open,

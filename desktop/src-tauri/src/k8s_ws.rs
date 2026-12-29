@@ -305,7 +305,13 @@ impl K8sHost {
     }
 
     pub async fn resolve_k8s_tunnel_for_profile(&self, store: &WorkbenchStore, term_mgr: &Arc<TerminalManager>, profile: &ConnectionProfile, default_port: u16) -> Result<Option<(String, u16)>, String> {
-        if let Some(raw_spec) = profile.options.get("k8sTunnelSpec").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if let Some(raw_spec) = profile
+            .options
+            .get("k8sTunnelSpec")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| profile.options.get("k8sTunnelJson").filter(|s| !s.trim().is_empty()))
+            .map(|s| s.trim())
+        {
             return self.resolve_k8s_tunnel_spec(store, term_mgr, &parse_k8s_tunnel_spec_str(raw_spec, default_port)?).await.map(Some);
         }
         if profile.host.trim().starts_with("k8s://") {
@@ -398,4 +404,28 @@ async fn bridge_single_k8s_pf_conn(local_tcp: TcpStream, ep: &K8sResolvedEndpoin
     };
     tokio::select! { _ = c2s => {} _ = s2c => {} }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_k8s_tunnel_json_and_uri() {
+        let json_raw = r#"{"k8sProfileId":"k8s-1","namespace":"app-ns","targetKind":"service","targetName":"redis-master","remotePort":6379}"#;
+        let spec = parse_k8s_tunnel_spec_str(json_raw, 6379).expect("valid JSON spec");
+        assert_eq!(spec.k8s_profile_id, "k8s-1");
+        assert_eq!(spec.namespace, "app-ns");
+        assert_eq!(spec.target_kind, "service");
+        assert_eq!(spec.target_name, "redis-master");
+        assert_eq!(spec.remote_port, 6379);
+
+        let uri_raw = "k8s://k8s-2/prod/pod/pg-0:5432";
+        let spec2 = parse_k8s_tunnel_spec_str(uri_raw, 5432).expect("valid URI spec");
+        assert_eq!(spec2.k8s_profile_id, "k8s-2");
+        assert_eq!(spec2.namespace, "prod");
+        assert_eq!(spec2.target_kind, "pod");
+        assert_eq!(spec2.target_name, "pg-0");
+        assert_eq!(spec2.remote_port, 5432);
+    }
 }

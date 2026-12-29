@@ -3,7 +3,7 @@
 use crate::terminal_ssh::{EphemeralTunnel, TerminalManager};
 use crate::vault::ConnectionProfile;
 use crate::vectordb_api_host::{
-    apply_vectordb_auth, build_http_client, is_local_or_private_ai_endpoint,
+    apply_vectordb_auth, build_http_client, extract_f32_vector, is_local_or_private_ai_endpoint,
     normalize_ai_base_url, truncate_str, VdbHttpContext, VectorCollectionSummary, VectorPointItem,
 };
 use std::net::SocketAddr;
@@ -328,6 +328,7 @@ pub(crate) async fn pinecone_query_points(
     vector: &[f32],
     filter_json: &str,
     limit: u32,
+    want_vectors: bool,
     term_mgr: Option<&Arc<TerminalManager>>,
 ) -> Result<Vec<VectorPointItem>, String> {
     let (cl, data_base, ns, _tun) =
@@ -379,6 +380,12 @@ pub(crate) async fn pinecone_query_points(
                         if let Some(vmap) = fval.get("vectors").and_then(|v| v.as_object()) {
                             for id in &ids {
                                 if let Some(item) = vmap.get(id) {
+                                    let raw_vals = item.get("values");
+                                    let parsed_vec = if want_vectors {
+                                        raw_vals.and_then(|v| extract_f32_vector(v, None))
+                                    } else {
+                                        None
+                                    };
                                     out.push(VectorPointItem {
                                         id: id.clone(),
                                         score: None,
@@ -387,10 +394,10 @@ pub(crate) async fn pinecone_query_points(
                                                 .unwrap_or(&serde_json::Value::Null),
                                         )
                                         .unwrap_or_default(),
-                                        vector_preview: item
-                                            .get("values")
+                                        vector_preview: raw_vals
                                             .map(|v| truncate_str(&v.to_string(), 96))
                                             .unwrap_or_default(),
+                                        vector: parsed_vec,
                                     });
                                 }
                             }
@@ -424,7 +431,7 @@ pub(crate) async fn pinecone_query_points(
     let mut body = serde_json::json!({
         "vector": effective_vec,
         "topK": limit,
-        "includeValues": true,
+        "includeValues": want_vectors,
         "includeMetadata": true,
         "namespace": ns,
     });
@@ -453,21 +460,29 @@ pub(crate) async fn pinecone_query_points(
         .unwrap_or_default();
     Ok(matches
         .into_iter()
-        .map(|m| VectorPointItem {
-            id: m
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            score: m.get("score").and_then(|s| s.as_f64()),
-            payload_json: serde_json::to_string_pretty(
-                m.get("metadata").unwrap_or(&serde_json::Value::Null),
-            )
-            .unwrap_or_default(),
-            vector_preview: m
-                .get("values")
-                .map(|v| truncate_str(&v.to_string(), 96))
+        .map(|m| {
+            let raw_vals = m.get("values");
+            let parsed_vec = if want_vectors {
+                raw_vals.and_then(|v| extract_f32_vector(v, None))
+            } else {
+                None
+            };
+            VectorPointItem {
+                id: m
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                score: m.get("score").and_then(|s| s.as_f64()),
+                payload_json: serde_json::to_string_pretty(
+                    m.get("metadata").unwrap_or(&serde_json::Value::Null),
+                )
                 .unwrap_or_default(),
+                vector_preview: raw_vals
+                    .map(|v| truncate_str(&v.to_string(), 96))
+                    .unwrap_or_default(),
+                vector: parsed_vec,
+            }
         })
         .collect())
 }

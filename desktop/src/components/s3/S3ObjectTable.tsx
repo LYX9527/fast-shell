@@ -1,6 +1,6 @@
 import React from "react";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { Download, ExternalLink, Eye, Folder } from "lucide-react";
+import { Download, ExternalLink, Eye, Folder, Link2 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { S3ObjectItem, S3ObjectPreviewResult } from "../../types";
@@ -14,6 +14,7 @@ export const S3ObjectTable: React.FC<{
   onToggleKey: (key: string, checked: boolean) => void;
   onEnterPrefix: (nextPrefix: string) => void;
   onPreview: (pv: S3ObjectPreviewResult) => void;
+  onCopyPresignUrl: (key: string) => void;
   onPresignToApi: (key: string) => void;
   onToast: (msg: string) => void;
 }> = ({
@@ -24,6 +25,7 @@ export const S3ObjectTable: React.FC<{
   onToggleKey,
   onEnterPrefix,
   onPreview,
+  onCopyPresignUrl,
   onPresignToApi,
   onToast,
 }) => {
@@ -104,6 +106,15 @@ export const S3ObjectTable: React.FC<{
                     }}
                   >
                     <Download size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    title="复制预签名 URL (1h)"
+                    onClick={() => onCopyPresignUrl(obj.key)}
+                  >
+                    <Link2 size={11} />
+                    <span>复制预签名 URL</span>
                   </button>
                   <button
                     type="button"

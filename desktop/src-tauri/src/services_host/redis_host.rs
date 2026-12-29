@@ -560,6 +560,28 @@ impl ServicesHost {
                     }
                 }
             }
+            t if t.eq_ignore_ascii_case("ReJSON-RL") || t.eq_ignore_ascii_case("json") => {
+                let reply = match sess.exec_cmd(&["JSON.GET", &key, "$"]).await? {
+                    RespValue::Error(_) | RespValue::Bulk(None) => {
+                        sess.exec_cmd(&["JSON.GET", &key]).await?
+                    }
+                    ok_reply => ok_reply,
+                };
+                if let Some(raw_bytes) = reply.into_bytes() {
+                    let raw_txt = String::from_utf8_lossy(&raw_bytes).into_owned();
+                    let normalized = match serde_json::from_str::<serde_json::Value>(&raw_txt) {
+                        Ok(serde_json::Value::Array(mut arr)) if arr.len() == 1 => {
+                            serde_json::to_string_pretty(&arr.remove(0)).unwrap_or(raw_txt)
+                        }
+                        Ok(v) => serde_json::to_string_pretty(&v).unwrap_or(raw_txt),
+                        Err(_) => raw_txt,
+                    };
+                    raw_base64 = Some(base64::engine::general_purpose::STANDARD.encode(
+                        normalized.as_bytes(),
+                    ));
+                    string_value = Some(normalized);
+                }
+            }
             _ => {}
         }
 
@@ -737,6 +759,21 @@ impl ServicesHost {
                 sess.exec_bytes(&[b"XADD", kb, b"*", f.as_bytes(), &val_bytes])
                     .await?
             }
+            t if t.eq_ignore_ascii_case("ReJSON-RL") || t.eq_ignore_ascii_case("json") => {
+                let path = if field_or_score.trim().is_empty() {
+                    "$"
+                } else {
+                    field_or_score.trim()
+                };
+                let r = sess
+                    .exec_bytes(&[b"JSON.SET", kb, path.as_bytes(), &val_bytes])
+                    .await?;
+                if matches!(&r, RespValue::Error(_)) && path == "$" {
+                    sess.exec_bytes(&[b"JSON.SET", kb, b".", &val_bytes]).await?
+                } else {
+                    r
+                }
+            }
             _ => return Err(format!("Unsupported Redis key type: {key_type}")),
         };
         if let RespValue::Error(e) = res {
@@ -779,6 +816,7 @@ impl ServicesHost {
             return Err("Command is empty".into());
         }
         let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
+        validate_redis_console_command(&refs)?;
         let sess = self.get_redis(session_id).await?;
         let reply = sess.exec_cmd(&refs).await?;
         Ok(reply.to_pretty_text(0))
@@ -869,12 +907,15 @@ impl ServicesHost {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn redis_pubsub_start(
         &self,
         app: AppHandle,
         sub_id: String,
         profile: &ConnectionProfile,
         term_mgr: &Arc<TerminalManager>,
+        k8s: Option<&Arc<K8sHost>>,
+        store: Option<&WorkbenchStore>,
         pattern: String,
     ) -> Result<(), String> {
         let sid_trimmed = sub_id.trim().to_string();
@@ -884,8 +925,20 @@ impl ServicesHost {
         }
         self.redis_pubsub_stop(&sid_trimmed).await?;
 
+        let mut effective_profile = profile.clone();
+        if let (Some(kh), Some(st)) = (k8s, store) {
+            if let Some((kh_host, kh_port)) = kh
+                .resolve_k8s_tunnel_for_profile(st, term_mgr, profile, 6379)
+                .await?
+            {
+                effective_profile.host = kh_host;
+                effective_profile.port = kh_port;
+                effective_profile.ssh_tunnel_profile_id.clear();
+            }
+        }
+
         let (_spec, mut reader, tunnel) = self
-            .resolve_redis_endpoint_and_stream(profile, term_mgr)
+            .resolve_redis_endpoint_and_stream(&effective_profile, term_mgr)
             .await?;
 
         let is_pattern = pat_trimmed.contains(['*', '?', '[']);
@@ -965,5 +1018,56 @@ impl ServicesHost {
             handle.abort();
         }
         Ok(())
+    }
+}
+
+fn validate_redis_console_command(tokens: &[&str]) -> Result<(), String> {
+    let Some(first) = tokens.first() else {
+        return Err("Command is empty".into());
+    };
+    let upper = first.trim().to_ascii_uppercase();
+    match upper.as_str() {
+        "SUBSCRIBE" | "PSUBSCRIBE" | "SSUBSCRIBE" | "UNSUBSCRIBE" | "PUNSUBSCRIBE"
+        | "SUNSUBSCRIBE" => Err(format!(
+            "'{upper}' switches the shared session into push mode and is blocked in the inline console. Please use the dedicated Pub/Sub tab instead."
+        )),
+        "MONITOR" | "SYNC" | "PSYNC" => Err(format!(
+            "'{upper}' hijacks the shared Redis connection stream and is blocked in the inline console."
+        )),
+        "QUIT" | "RESET" => Err(format!(
+            "'{upper}' would tear down or reset the shared workbench connection; use the Disconnect button instead."
+        )),
+        "BLPOP" | "BRPOP" | "BRPOPLPUSH" | "BLMOVE" | "BLMPOP" | "BZPOPMIN" | "BZPOPMAX"
+        | "BZMPOP" | "WAIT" | "WAITAOF" => Err(format!(
+            "Blocking command '{upper}' would stall the shared Redis session mutex. Use non-blocking equivalents (LPOP, RPOP, ZPOPMIN, etc.)."
+        )),
+        "XREAD" | "XREADGROUP"
+            if tokens.iter().skip(1).any(|t| t.eq_ignore_ascii_case("BLOCK")) =>
+        {
+            Err(format!(
+                "'{upper} ... BLOCK' would block the shared Redis session mutex. Omit BLOCK when running '{upper}' in the inline console."
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_stateful_and_blocking_redis_cli_commands() {
+        assert!(validate_redis_console_command(&["GET", "foo"]).is_ok());
+        assert!(validate_redis_console_command(&["JSON.GET", "doc:1", "$"]).is_ok());
+        assert!(validate_redis_console_command(&["XREAD", "COUNT", "10", "STREAMS", "s", "0"]).is_ok());
+
+        assert!(validate_redis_console_command(&["SUBSCRIBE", "ch"]).is_err());
+        assert!(validate_redis_console_command(&["psubscribe", "ch:*"]).is_err());
+        assert!(validate_redis_console_command(&["MONITOR"]).is_err());
+        assert!(validate_redis_console_command(&["BLPOP", "queue", "0"]).is_err());
+        assert!(validate_redis_console_command(&["BZPOPMIN", "z", "5"]).is_err());
+        assert!(validate_redis_console_command(&["XREAD", "BLOCK", "5000", "STREAMS", "s", "$"]).is_err());
+        assert!(validate_redis_console_command(&["xreadgroup", "GROUP", "g", "c", "block", "0", "STREAMS", "s", ">"]).is_err());
     }
 }

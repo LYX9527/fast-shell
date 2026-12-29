@@ -178,32 +178,36 @@ export const MongoDocModals: React.FC<{
                   type="button"
                   className="fs-btn fs-btn-primary"
                   onClick={async () => {
-                    const parsed = JSON.parse(editorModal.jsonText);
-                    if (editorModal.isNew) {
-                      await Backend.mongoExecute({
-                        profileId,
-                        op: "insertOne",
-                        params: {
-                          database: activeDb,
-                          collection: activeCol,
-                          document: parsed,
-                        },
-                      });
-                    } else {
-                      await Backend.mongoExecute({
-                        profileId,
-                        op: "updateOne",
-                        params: {
-                          database: activeDb,
-                          collection: activeCol,
-                          filter: { _id: editorModal.idValue },
-                          document: parsed,
-                        },
-                      });
+                    try {
+                      const parsed = JSON.parse(editorModal.jsonText);
+                      if (editorModal.isNew) {
+                        await Backend.mongoExecute({
+                          profileId,
+                          op: "insertOne",
+                          params: {
+                            db: activeDb,
+                            collection: activeCol,
+                            document: parsed,
+                          },
+                        });
+                      } else {
+                        await Backend.mongoExecute({
+                          profileId,
+                          op: "updateOne",
+                          params: {
+                            db: activeDb,
+                            collection: activeCol,
+                            filter: { _id: editorModal.idValue },
+                            replacement: parsed,
+                          },
+                        });
+                      }
+                      onSetEditorModal(null);
+                      onToast(t("mongo.saveDocBtn"));
+                      onSavedOrDeleted();
+                    } catch (e) {
+                      onToast(String(e));
                     }
-                    onSetEditorModal(null);
-                    onToast(t("mongo.saveDocBtn"));
-                    onSavedOrDeleted();
                   }}
                 >
                   {t("mongo.saveDocBtn")}
@@ -224,16 +228,20 @@ export const MongoDocModals: React.FC<{
           onConfirm={async () => {
             const targetId = deleteDocId;
             onSetDeleteDocId(null);
-            await Backend.mongoExecute({
-              profileId,
-              op: "deleteOne",
-              params: {
-                database: activeDb,
-                collection: activeCol,
-                filter: { _id: targetId },
-              },
-            });
-            onSavedOrDeleted();
+            try {
+              await Backend.mongoExecute({
+                profileId,
+                op: "deleteOne",
+                params: {
+                  db: activeDb,
+                  collection: activeCol,
+                  filter: { _id: targetId },
+                },
+              });
+              onSavedOrDeleted();
+            } catch (e) {
+              onToast(String(e));
+            }
           }}
         />
       )}

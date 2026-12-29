@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   open as openFileDialog,
   save as saveFileDialog,
 } from "@tauri-apps/plugin-dialog";
 import {
+  Cloud,
   Download,
   FileSpreadsheet,
   FolderPlus,
@@ -15,50 +16,189 @@ import {
 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
-import type { FileSqlQueryResult, WorkspaceTab } from "../../types";
+import type {
+  ConnectionProfile,
+  FileSqlQueryResult,
+  FileSqlTableMeta,
+  WorkspaceTab,
+} from "../../types";
 import { SyntaxCodeEditor } from "../chrome/SyntaxCodeEditor";
+import { FileSqlS3PullModal } from "./FileSqlS3PullModal";
 import { FileSqlSftpPullModal } from "./FileSqlSftpPullModal";
+import {
+  callFederatedSqlOp,
+  DEFAULT_FEDERATED_SESSION_ID,
+  FEDERATED_SQL_UPDATED_EVENT,
+  queryFederatedDuckSession,
+} from "./federatedSqlBus";
 
 export const FileSqlWorkbenchPane: React.FC<{
+  sessionId?: string;
   initialFiles?: string[];
   activeSshTabs?: WorkspaceTab[];
+  s3Profiles?: ConnectionProfile[];
   onChangeFiles?: (paths: string[]) => void;
   onToast: (msg: string) => void;
-}> = ({ initialFiles = [], activeSshTabs = [], onChangeFiles, onToast }) => {
+}> = ({
+  sessionId = DEFAULT_FEDERATED_SESSION_ID,
+  initialFiles = [],
+  activeSshTabs = [],
+  s3Profiles = [],
+  onChangeFiles,
+  onToast,
+}) => {
   const { t } = useI18n();
-  const [files, setFiles] = useState<string[]>(initialFiles);
+  const [tables, setTables] = useState<FileSqlTableMeta[]>([]);
   const [sql, setSql] = useState<string>("SELECT * FROM file_1 LIMIT 100;");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<FileSqlQueryResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [sftpModalOpen, setSftpModalOpen] = useState(false);
+  const [s3ModalOpen, setS3ModalOpen] = useState(false);
+  const mountedInitialRef = useRef<Set<string>>(new Set());
 
-  useEffect(() => {
-    if (initialFiles.length > 0 && files.length === 0) {
-      setFiles(initialFiles);
+  const refreshTables = useCallback(async () => {
+    try {
+      const list = await callFederatedSqlOp<FileSqlTableMeta[]>({
+        op: "listTables",
+        sessionId,
+      });
+      setTables(list);
+      return list;
+    } catch (e) {
+      setErr(String(e));
+      return [];
     }
-  }, [initialFiles, files.length]);
+  }, [sessionId]);
 
-  const appendFiles = (incoming: string[]) => {
-    const merged = Array.from(new Set([...files, ...incoming.filter(Boolean)]));
-    setFiles(merged);
-    onChangeFiles?.(merged);
-  };
+  const runQuery = useCallback(
+    async (overrideSql?: string) => {
+      const targetSql = (overrideSql ?? sql).trim();
+      if (!targetSql) return;
+      setBusy(true);
+      setErr(null);
+      try {
+        const res = await queryFederatedDuckSession({
+          sessionId,
+          sql: targetSql,
+          maxRows: 5000,
+        });
+        setResult(res);
+        if (res.tables) setTables(res.tables);
+      } catch (e) {
+        setErr(String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [sessionId, sql]
+  );
 
-  const runQuery = async (overrideFiles?: string[], overrideSql?: string) => {
-    const targetFiles = overrideFiles || files;
-    const targetSql = (overrideSql || sql).trim();
-    if (targetFiles.length === 0 || !targetSql) return;
+  const mountLocalFiles = useCallback(
+    async (paths: string[], sourceKind: "local" | "sftp" = "local") => {
+      const valid = paths.map((p) => p.trim()).filter(Boolean);
+      if (valid.length === 0) return;
+      setBusy(true);
+      setErr(null);
+      try {
+        let lastMeta: FileSqlTableMeta | null = null;
+        for (const p of valid) {
+          lastMeta = await callFederatedSqlOp<FileSqlTableMeta>({
+            op: "mountFile",
+            sessionId,
+            path: p,
+            sourceKind,
+          });
+        }
+        const list = await refreshTables();
+        const localPaths = list
+          .filter((tb) => tb.sourceKind === "local" || tb.sourceKind === "sftp")
+          .map((tb) => tb.filePath);
+        onChangeFiles?.(localPaths);
+        if (lastMeta) {
+          const previewSql = `SELECT * FROM "${lastMeta.alias}" LIMIT 200;`;
+          setSql(previewSql);
+          const res = await queryFederatedDuckSession({
+            sessionId,
+            sql: previewSql,
+            maxRows: 5000,
+          });
+          setResult(res);
+          if (res.tables) setTables(res.tables);
+        }
+      } catch (e) {
+        setErr(String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [sessionId, refreshTables, onChangeFiles]
+  );
+
+  // Sync existing session tables on mount and release session when tab is closed
+  useEffect(() => {
+    void refreshTables().then((existing) => {
+      if (existing.length > 0 && !result) {
+        const first = existing[existing.length - 1];
+        const autoSql = `SELECT * FROM "${first.alias}" LIMIT 200;`;
+        setSql(autoSql);
+        void runQuery(autoSql);
+      }
+    });
+    return () => {
+      void callFederatedSqlOp({ op: "closeSession", sessionId }).catch(() => {});
+    };
+  }, [sessionId]);
+
+  // Mount any initial files passed when opening tab from SFTP or file association
+  useEffect(() => {
+    const fresh = initialFiles.filter(
+      (fp) => fp && !mountedInitialRef.current.has(fp)
+    );
+    if (fresh.length > 0) {
+      for (const fp of fresh) mountedInitialRef.current.add(fp);
+      void mountLocalFiles(fresh, "local");
+    }
+  }, [initialFiles, mountLocalFiles]);
+
+  // Live updates when user mounts S3 / API / DB / Mongo datasets from another pane!
+  useEffect(() => {
+    const onFederatedUpdated = (ev: Event) => {
+      const mounted = (ev as CustomEvent).detail as FileSqlTableMeta | undefined;
+      void refreshTables().then(() => {
+        if (mounted?.alias) {
+          const previewSql = `SELECT * FROM "${mounted.alias}" LIMIT 200;`;
+          setSql(previewSql);
+          void runQuery(previewSql);
+        }
+      });
+    };
+    window.addEventListener(FEDERATED_SQL_UPDATED_EVENT, onFederatedUpdated);
+    return () =>
+      window.removeEventListener(
+        FEDERATED_SQL_UPDATED_EVENT,
+        onFederatedUpdated
+      );
+  }, [refreshTables, runQuery]);
+
+  const switchExcelSheet = async (tb: FileSqlTableMeta, sheetName: string) => {
     setBusy(true);
     setErr(null);
     try {
-      const res = await Backend.filesqlQuery({
-        filePaths: targetFiles,
-        sql: targetSql,
-        limit: 1000,
+      const meta = await callFederatedSqlOp<FileSqlTableMeta>({
+        op: "mountFile",
+        sessionId,
+        path: tb.filePath,
+        preferredAlias: tb.alias,
+        sourceKind: tb.sourceKind || "local",
+        displaySource: tb.displaySource || null,
+        sheetName,
       });
-      setResult(res);
+      await refreshTables();
+      const previewSql = `SELECT * FROM "${meta.alias}" LIMIT 200;`;
+      setSql(previewSql);
+      await runQuery(previewSql);
     } catch (e) {
       setErr(String(e));
     } finally {
@@ -66,10 +206,41 @@ export const FileSqlWorkbenchPane: React.FC<{
     }
   };
 
+  const insertCrossJoinTemplate = () => {
+    if (tables.length < 2) return;
+    const a = tables[0];
+    const b = tables[1];
+    const aCols = a.columns.map((c) => c.name);
+    const bCols = b.columns.map((c) => c.name);
+    const shared = bCols.find((bc) =>
+      aCols.some((ac) => ac.toLowerCase() === bc.toLowerCase())
+    );
+    const leftKey = shared || aCols[0] || "id";
+    const rightKey = shared || bCols[0] || "id";
+    const lines = [
+      "SELECT a.*, b.*",
+      `FROM "${a.alias}" AS a`,
+      `JOIN "${b.alias}" AS b ON a."${leftKey}" = b."${rightKey}"`,
+    ];
+    if (tables.length >= 3) {
+      const c = tables[2];
+      const cCols = c.columns.map((x) => x.name);
+      const cKey =
+        cCols.find((cc) =>
+          aCols.some((ac) => ac.toLowerCase() === cc.toLowerCase())
+        ) ||
+        cCols[0] ||
+        "id";
+      lines.push(`LEFT JOIN "${c.alias}" AS c ON a."${cKey}" = c."${cKey}"`);
+    }
+    lines.push("LIMIT 200;");
+    setSql(lines.join("\n"));
+  };
+
   const exportResult = async (fmt: "csv" | "json") => {
     if (!result) return;
     const out = await saveFileDialog({
-      defaultPath: `filesql_result.${fmt}`,
+      defaultPath: `federated_duckdb_result.${fmt}`,
     });
     if (!out) return;
     if (fmt === "json") {
@@ -90,6 +261,23 @@ export const FileSqlWorkbenchPane: React.FC<{
     }
     onToast(out);
   };
+
+  const badgeLabelForKind = (kind?: string) => {
+    switch ((kind || "local").toLowerCase()) {
+      case "s3":
+        return "S3/OSS";
+      case "sftp":
+        return "SFTP";
+      case "api":
+        return "API";
+      case "db":
+        return "DB";
+      default:
+        return "LOCAL";
+    }
+  };
+
+  const isTruncated = Boolean(result?.resultTruncated ?? result?.truncated);
 
   return (
     <div
@@ -114,7 +302,7 @@ export const FileSqlWorkbenchPane: React.FC<{
           const anyFile = f as File & { path?: string };
           if (anyFile.path) dropped.push(anyFile.path);
         }
-        if (dropped.length > 0) appendFiles(dropped);
+        if (dropped.length > 0) void mountLocalFiles(dropped, "local");
       }}
     >
       {/* Header */}
@@ -129,9 +317,11 @@ export const FileSqlWorkbenchPane: React.FC<{
       >
         <FileSpreadsheet size={15} color="var(--fs-accent)" />
         <div>
-          <strong style={{ fontSize: 12.5 }}>{t("filesql.title")}</strong>
+          <strong style={{ fontSize: 12.5 }}>
+            {t("filesql.title")} · DuckDB
+          </strong>
           <div style={{ fontSize: 10.5, color: "var(--fs-muted)" }}>
-            {t("filesql.subtitle")}
+            Parquet (ZSTD/LZ4) · Excel (.xlsx/.xls) · CSV/JSONL · S3/OSS · API · DB 跨源联邦 JOIN（零截断精确聚合）
           </div>
         </div>
         <div style={{ flex: 1 }} />
@@ -143,13 +333,26 @@ export const FileSqlWorkbenchPane: React.FC<{
               multiple: true,
               filters: [
                 {
-                  name: "Data Files (Parquet / CSV / TSV / JSONL)",
-                  extensions: ["parquet", "csv", "tsv", "jsonl", "ndjson", "json"],
+                  name: "Data & Excel Files (Parquet / Excel / CSV / TSV / JSONL)",
+                  extensions: [
+                    "parquet",
+                    "pq",
+                    "xlsx",
+                    "xls",
+                    "xlsb",
+                    "ods",
+                    "csv",
+                    "tsv",
+                    "jsonl",
+                    "ndjson",
+                    "json",
+                  ],
                 },
               ],
             });
-            if (Array.isArray(picked)) appendFiles(picked);
-            else if (typeof picked === "string") appendFiles([picked]);
+            if (Array.isArray(picked)) void mountLocalFiles(picked, "local");
+            else if (typeof picked === "string")
+              void mountLocalFiles([picked], "local");
           }}
         >
           <FolderPlus size={12} />
@@ -163,15 +366,19 @@ export const FileSqlWorkbenchPane: React.FC<{
           <Server size={12} />
           <span>{t("filesql.importSftpBtn")}</span>
         </button>
-        {files.length >= 2 && (
+        <button
+          type="button"
+          className="fs-btn compact"
+          onClick={() => setS3ModalOpen(true)}
+        >
+          <Cloud size={12} />
+          <span>从 S3 / OSS 挂载…</span>
+        </button>
+        {tables.length >= 2 && (
           <button
             type="button"
             className="fs-btn compact"
-            onClick={() =>
-              setSql(
-                "SELECT a.*, b.*\nFROM file_1 AS a\nJOIN file_2 AS b ON a.id = b.id\nLIMIT 100;"
-              )
-            }
+            onClick={insertCrossJoinTemplate}
           >
             <GitMerge size={12} />
             <span>{t("filesql.joinTemplateBtn")}</span>
@@ -180,7 +387,7 @@ export const FileSqlWorkbenchPane: React.FC<{
         <button
           type="button"
           className="fs-btn fs-btn-primary compact"
-          disabled={busy || files.length === 0}
+          disabled={busy || !sql.trim()}
           onClick={() => void runQuery()}
         >
           {busy ? <Loader2 size={12} className="fs-spin" /> : <Play size={12} />}
@@ -188,12 +395,14 @@ export const FileSqlWorkbenchPane: React.FC<{
         </button>
       </div>
 
-      {/* Mounted Files Pill Strip / Drop Zone */}
+      {/* Mounted Federated Sources Pill Strip / Drop Zone */}
       <div
         style={{
           padding: "7px 12px",
           borderBottom: "1px solid var(--fs-track)",
-          background: dragOver ? "rgba(184, 167, 217, 0.14)" : "var(--fs-listing)",
+          background: dragOver
+            ? "rgba(184, 167, 217, 0.14)"
+            : "var(--fs-listing)",
           display: "flex",
           alignItems: "center",
           gap: 6,
@@ -203,45 +412,112 @@ export const FileSqlWorkbenchPane: React.FC<{
         <span style={{ fontSize: 11, color: "var(--fs-muted)" }}>
           {t("filesql.mappedTables")}:
         </span>
-        {files.length === 0 ? (
+        {tables.length === 0 ? (
           <span style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-            {t("filesql.dropHint")}
+            拖放 .parquet / .xlsx / .xls / .csv / .jsonl 到此，或从 S3/OSS、API 工作台、数据库工作台一键挂载跨源表
           </span>
         ) : (
-          files.map((fp, idx) => {
-            const alias = `file_${idx + 1}`;
-            const base = fp.split(/[\\/]/).pop() || fp;
-            const meta = result?.tables?.find((tb) => tb.alias === alias);
+          tables.map((tb, idx) => {
+            const fileAlias = tb.fileAlias || `file_${idx + 1}`;
+            const shortAlias = tb.shortAlias || `t${idx + 1}`;
             return (
               <span
-                key={fp}
+                key={`${tb.alias}-${idx}`}
                 className="fs-mono"
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
                   gap: 5,
                   padding: "2px 8px",
-                  borderRadius: 4,
+                  borderRadius: 5,
                   background: "var(--fs-surface)",
                   border: "1px solid var(--fs-edge)",
                   fontSize: 11,
                 }}
-                title={
-                  meta
-                    ? meta.columns.map((c) => `${c.name}: ${c.dataType}`).join(", ")
-                    : fp
-                }
+                title={`${tb.displaySource || tb.filePath}\nAliases: ${tb.alias}, ${fileAlias}, ${shortAlias}\nColumns: ${tb.columns
+                  .map((c) => `${c.name}: ${c.dataType}`)
+                  .join(", ")}`}
               >
-                <strong style={{ color: "var(--fs-accent)" }}>{alias}</strong>
-                <span>← {base}</span>
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    padding: "1px 5px",
+                    borderRadius: 3,
+                    background: "rgba(99, 179, 237, 0.16)",
+                    color: "var(--fs-accent)",
+                  }}
+                >
+                  {badgeLabelForKind(tb.sourceKind)}
+                </span>
+                <button
+                  type="button"
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    padding: 0,
+                    cursor: "pointer",
+                    color: "var(--fs-accent)",
+                    fontWeight: 700,
+                    fontFamily: "inherit",
+                    fontSize: 11,
+                  }}
+                  onClick={() => {
+                    const nextSql = `SELECT * FROM "${tb.alias}" LIMIT 200;`;
+                    setSql(nextSql);
+                    void runQuery(nextSql);
+                  }}
+                >
+                  {tb.alias}
+                </button>
+                <span style={{ color: "var(--fs-muted)", fontSize: 10 }}>
+                  ({fileAlias}/{shortAlias}) · {tb.format}
+                  {tb.rowCountHint != null ? ` · ${tb.rowCountHint}` : ""}
+                </span>
+                {tb.sheets && tb.sheets.length > 1 && (
+                  <select
+                    value={tb.activeSheet || tb.sheets[0]}
+                    style={{
+                      fontSize: 10,
+                      padding: "0 3px",
+                      borderRadius: 3,
+                      background: "var(--fs-listing)",
+                      color: "var(--fs-ink)",
+                      border: "1px solid var(--fs-track)",
+                    }}
+                    onChange={(e) => void switchExcelSheet(tb, e.target.value)}
+                  >
+                    {tb.sheets.map((sh) => (
+                      <option key={sh} value={sh}>
+                        {sh}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   className="fs-btn-icon sm"
                   style={{ width: 16, height: 16 }}
-                  onClick={() => {
-                    const next = files.filter((_, i) => i !== idx);
-                    setFiles(next);
-                    onChangeFiles?.(next);
+                  onClick={async () => {
+                    try {
+                      const remaining = await callFederatedSqlOp<
+                        FileSqlTableMeta[]
+                      >({
+                        op: "unmount",
+                        sessionId,
+                        alias: tb.alias,
+                      });
+                      setTables(remaining);
+                      const localPaths = remaining
+                        .filter(
+                          (x) =>
+                            x.sourceKind === "local" || x.sourceKind === "sftp"
+                        )
+                        .map((x) => x.filePath);
+                      onChangeFiles?.(localPaths);
+                    } catch (e) {
+                      setErr(String(e));
+                    }
                   }}
                 >
                   <Trash2 size={10} />
@@ -264,13 +540,26 @@ export const FileSqlWorkbenchPane: React.FC<{
       </div>
 
       {err && (
-        <div style={{ padding: "6px 12px", color: "var(--fs-error)", fontSize: 11.5 }}>
+        <div
+          style={{
+            padding: "6px 12px",
+            color: "var(--fs-error)",
+            fontSize: 11.5,
+          }}
+        >
           {err}
         </div>
       )}
 
       {/* Results Grid */}
-      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
         {result && (
           <div
             style={{
@@ -285,6 +574,9 @@ export const FileSqlWorkbenchPane: React.FC<{
           >
             <span>
               {result.rows.length} rows · {result.elapsedMs} ms
+              {isTruncated
+                ? " · (UI 预览前 5,000 行，底层 COUNT/SUM/JOIN 聚合 100% 全量零截断)"
+                : ""}
             </span>
             <div style={{ flex: 1 }} />
             <button
@@ -312,17 +604,34 @@ export const FileSqlWorkbenchPane: React.FC<{
               <thead>
                 <tr>
                   <th>#</th>
-                  {result.columns.map((c) => (
-                    <th key={c} className="fs-mono">
-                      {c}
-                    </th>
-                  ))}
+                  {result.columns.map((c, idx) => {
+                    const dtype = result.columnTypes?.[idx]?.dataType;
+                    return (
+                      <th key={`${c}-${idx}`} className="fs-mono">
+                        <div>{c}</div>
+                        {dtype && (
+                          <div
+                            style={{
+                              fontSize: 9.5,
+                              fontWeight: 400,
+                              color: "var(--fs-muted)",
+                            }}
+                          >
+                            {dtype}
+                          </div>
+                        )}
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
                 {result.rows.map((row, rIdx) => (
                   <tr key={rIdx}>
-                    <td className="fs-mono" style={{ color: "var(--fs-muted)" }}>
+                    <td
+                      className="fs-mono"
+                      style={{ color: "var(--fs-muted)" }}
+                    >
                       {rIdx + 1}
                     </td>
                     {row.map((cell, cIdx) => (
@@ -358,9 +667,24 @@ export const FileSqlWorkbenchPane: React.FC<{
       <FileSqlSftpPullModal
         open={sftpModalOpen}
         activeSshTabs={activeSshTabs}
-        onPulledFile={(localTmp) => appendFiles([localTmp])}
+        onPulledFile={(localTmp) => void mountLocalFiles([localTmp], "sftp")}
         onError={setErr}
         onClose={() => setSftpModalOpen(false)}
+      />
+
+      <FileSqlS3PullModal
+        open={s3ModalOpen}
+        sessionId={sessionId}
+        s3Profiles={s3Profiles}
+        onMounted={(meta) => {
+          void refreshTables().then(() => {
+            const nextSql = `SELECT * FROM "${meta.alias}" LIMIT 200;`;
+            setSql(nextSql);
+            void runQuery(nextSql);
+          });
+        }}
+        onError={setErr}
+        onClose={() => setS3ModalOpen(false)}
       />
     </div>
   );

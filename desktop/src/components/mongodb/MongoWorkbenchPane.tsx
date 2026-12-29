@@ -11,6 +11,7 @@ import {
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ConnectionProfile, PluginStatusItem } from "../../types";
+import { mountMongoDocsToFederatedSql } from "../filesql/federatedSqlBus";
 import { WorkbenchSegmented } from "../common/WorkbenchControls";
 import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
 import {
@@ -531,6 +532,23 @@ export const MongoWorkbenchPane: React.FC<{
                   <Plus size={11} />
                   <span>{t("mongo.insertDoc")}</span>
                 </button>
+                {docs.length > 0 && (
+                  <button
+                    type="button"
+                    className="fs-btn compact"
+                    onClick={() =>
+                      void mountMongoDocsToFederatedSql({
+                        collectionName: activeCol,
+                        databaseName: activeDb,
+                        docsJson: JSON.stringify(docs),
+                        onToast,
+                      }).catch((e) => onToast(String(e)))
+                    }
+                  >
+                    <Database size={11} />
+                    <span>送入联邦 SQL (DuckDB)</span>
+                  </button>
+                )}
               </>
             )}
           </div>

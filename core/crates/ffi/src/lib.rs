@@ -14,9 +14,14 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::{ptr, slice};
 
 mod events;
+mod filesql_ffi;
 pub mod mcp_ffi;
 mod ssh_ext_ffi;
 pub use events::{fs_batch_at, fs_batch_count, fs_release_batch, fs_wait_batch, FsBatch, FsEvent};
+pub use filesql_ffi::{
+    fs_filesql_session_call, fs_filesql_session_close, fs_filesql_session_open,
+    fs_filesql_string_free, FsFileSqlSession,
+};
 pub use mcp_ffi::{
     fs_mcp_audit_clear, fs_mcp_audit_list_json, fs_mcp_bridge_complete, fs_mcp_bridge_start,
     fs_mcp_bridge_status_json, fs_mcp_bridge_stop, fs_mcp_bridge_update_config,

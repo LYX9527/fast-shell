@@ -20,6 +20,12 @@ struct ObjectStorageInspectorPane: View {
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .lineLimit(1)
                     Spacer()
+                    if entry.isFederatedSQLQueryable {
+                        WorkbenchAction("用联邦 SQL (DuckDB) 查询", systemImage: "cylinder.split.1x2", primary: true, compact: true) {
+                            Task { await session.mountEntryInFederatedSQL(entry) }
+                        }
+                        .disabled(session.busy)
+                    }
                     WorkbenchAction("下载", systemImage: "arrow.down.circle", compact: true) {
                         onDownload(entry)
                     }

@@ -563,6 +563,7 @@ fn fs_cli_end_to_end_subcommands_and_offline_engines() {
         String::from_utf8_lossy(&out_fsql.stderr)
     );
     let fsql_val: Value = serde_json::from_slice(&out_fsql.stdout).unwrap();
+    assert_eq!(fsql_val["engine"], json!("duckdb"));
     assert_eq!(fsql_val["rows"][0], json!(["VIP", 550]));
     assert_eq!(fsql_val["rows"][1], json!(["STANDARD", 150]));
 

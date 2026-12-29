@@ -367,7 +367,7 @@ final class MCPGatewayStore: ObservableObject {
         case "sql.schema":
             return try await routeSQLSchema(params: params)
         case "filesql.query":
-            return try routeFileSQLQuery(params: params)
+            return try await routeFileSQLQuery(params: params)
         case "redis.inspect":
             return try await routeRedisInspect(params: params)
         case "k8s.inspect":
@@ -641,27 +641,50 @@ final class MCPGatewayStore: ObservableObject {
 
     // MARK: 3. FileSQL Ad-Hoc Query
 
-    private func routeFileSQLQuery(params: [String: Any]) throws -> Any {
-        var files: [String] = (params["files"] as? [String]) ?? []
-        if let single = params["file"] as? String, !single.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if !files.contains(single) { files.append(single) }
+    private func routeFileSQLQuery(params: [String: Any]) async throws -> Any {
+        var files: [String] = ((params["files"] as? [String]) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if let single = params["file"] as? String {
+            let trimmed = single.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !files.contains(trimmed) {
+                files.append(trimmed)
+            }
         }
         let sql = (params["sql"] as? String) ?? ""
         let limit = UInt32(max(1, min(50_000, (params["limit"] as? Int) ?? 1_000)))
+        guard DatabaseReadOnlyGuard.isReadOnlySQL(sql) else {
+            throw GatewayRoutingError(message: "Policy blocked SQL: only read-only SELECT/WITH/EXPLAIN queries are allowed via MCP")
+        }
+
+        if files.isEmpty, let liveEngine = FederatedFileSQLCoordinator.shared.activeEngineIfMounted {
+            let maxRows = Int(limit)
+            let rawData = try await Task.detached(priority: .userInitiated) {
+                try liveEngine.queryRawJSONData(sql, maxRows: maxRows)
+            }.value
+            return try JSONSerialization.jsonObject(with: rawData)
+        }
+
         let filesData = try JSONSerialization.data(withJSONObject: files)
         let filesBytes = Array(filesData)
         let sqlBytes = Array(sql.utf8)
 
-        var buf: OpaquePointer?
-        let rc = filesBytes.withUnsafeBufferPointer { fPtr in
-            sqlBytes.withUnsafeBufferPointer { sPtr in
-                fs_mcp_offline_filesql_json(fPtr.baseAddress, fPtr.count, sPtr.baseAddress, sPtr.count, limit, &buf)
+        let rawData: Data = try await Task.detached(priority: .userInitiated) {
+            var buf: OpaquePointer?
+            let rc = filesBytes.withUnsafeBufferPointer { fPtr in
+                sqlBytes.withUnsafeBufferPointer { sPtr in
+                    fs_mcp_offline_filesql_json(fPtr.baseAddress, fPtr.count, sPtr.baseAddress, sPtr.count, limit, &buf)
+                }
             }
-        }
-        defer { if let buf { fs_mcp_buffer_free(buf) } }
-        guard rc == FS_OK, let rawData = Self.decodeBufferData(buf),
-              let wrapper = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] else {
-            throw GatewayRoutingError(message: "FileSQL execution failed")
+            defer { if let buf { fs_mcp_buffer_free(buf) } }
+            guard rc == FS_OK, let data = Self.decodeBufferData(buf) else {
+                throw GatewayRoutingError(message: "FileSQL DuckDB execution failed")
+            }
+            return data
+        }.value
+
+        guard let wrapper = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] else {
+            throw GatewayRoutingError(message: "FileSQL DuckDB execution failed")
         }
         if (wrapper["ok"] as? Bool) == true, let inner = wrapper["data"] {
             return inner

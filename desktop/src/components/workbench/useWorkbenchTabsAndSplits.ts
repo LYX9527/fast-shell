@@ -400,6 +400,25 @@ function decodeDetachedTabPayload(raw: string): WorkspaceTab | null {
     (filePaths?: string[]) => {
       const { t, onSetPreviewedProfileId } = latestRef.current;
       onSetPreviewedProfileId(null);
+      const existing = tabs.find((x) => x.kind === "fileSql");
+      if (existing) {
+        if (filePaths && filePaths.length > 0) {
+          setTabs((prev) =>
+            prev.map((x) =>
+              x.id === existing.id
+                ? {
+                    ...x,
+                    initialFilePaths: Array.from(
+                      new Set([...(x.initialFilePaths || []), ...filePaths])
+                    ),
+                  }
+                : x
+            )
+          );
+        }
+        activateTab(existing);
+        return existing.id;
+      }
       const id = `tab-filesql-${Date.now()}`;
       appendTabToPane({
         id,
@@ -415,7 +434,7 @@ function decodeDetachedTabPayload(raw: string): WorkspaceTab | null {
       });
       return id;
     },
-    [effectiveFocusedPane, appendTabToPane]
+    [tabs, setTabs, activateTab, effectiveFocusedPane, appendTabToPane]
   );
 
   const openProfileTab = useCallback(

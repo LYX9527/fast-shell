@@ -623,6 +623,14 @@ struct APIWorkbench: View {
                 }
                 WorkbenchAction("复制", compact: true) { attempt { try copy(bodyPreview.text) } }.disabled(bodyPreview.text.isEmpty)
                 WorkbenchAction("另存…", compact: true) { attempt { try saveFile(response.body, name: "response.bin") } }.disabled(response.reachedDownloadLimit)
+                WorkbenchAction("挂载至联邦 SQL (DuckDB)", systemImage: "cylinder.split.1x2", compact: true) {
+                    FederatedFileSQLCoordinator.shared.mountAPIResponse(
+                        requestName: session.request.name,
+                        method: session.request.method,
+                        urlString: session.request.url,
+                        bodyData: response.body
+                    )
+                }.disabled(response.body.isEmpty)
                 Spacer(minLength: 0)
             }.padding(.horizontal, 7).padding(.top, 4)
             if response.previewIsTruncated || response.reachedDownloadLimit {

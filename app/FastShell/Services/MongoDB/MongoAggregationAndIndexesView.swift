@@ -67,6 +67,16 @@ struct MongoAggregationPipelineView: View {
                     Text("管道输出结果 (\(session.aggregateDocuments.count) 条)")
                         .font(.system(size: 11.5, weight: .semibold))
                     Spacer()
+                    if !session.aggregateDocuments.isEmpty {
+                        let coll = session.selectedCollection ?? "agg"
+                        WorkbenchAction("送入联邦 SQL (DuckDB)", systemImage: "cylinder.split.1x2", compact: true) {
+                            FederatedFileSQLCoordinator.shared.mountMongoJSONDocuments(
+                                collectionName: "\(coll)_agg",
+                                displaySource: "MongoDB Agg · \(session.selectedDatabase).\(coll)",
+                                prettyJSONDocuments: session.aggregateDocuments.map(\.prettyJSON)
+                            )
+                        }
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)

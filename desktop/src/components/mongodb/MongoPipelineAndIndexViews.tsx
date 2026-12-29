@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { Loader2, Play, Plus, Trash2 } from "lucide-react";
+import { Database, Loader2, Play, Plus, Trash2 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import { SyntaxCodeEditor } from "../chrome/SyntaxCodeEditor";
+import { mountMongoDocsToFederatedSql } from "../filesql/federatedSqlBus";
 import {
   WorkbenchConfirmAlert,
   WorkbenchDropdown,
@@ -35,7 +36,7 @@ export const MongoAggregationPipelineView: React.FC<{
   database: string;
   collection: string;
   onToast: (msg: string) => void;
-}> = ({ profileId, database, collection }) => {
+}> = ({ profileId, database, collection, onToast }) => {
   const { t } = useI18n();
   const [stages, setStages] = useState<MongoPipelineStageDraft[]>([
     {
@@ -253,6 +254,26 @@ export const MongoAggregationPipelineView: React.FC<{
 
       {/* Right: Pipeline Output */}
       <div style={{ display: "flex", flexDirection: "column", minHeight: 0, padding: 10, gap: 6 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <strong style={{ fontSize: 11.5 }}>Pipeline Output</strong>
+          {outputJson.trim() !== "[]" && Boolean(outputJson.trim()) && (
+            <button
+              type="button"
+              className="fs-btn compact"
+              onClick={() =>
+                void mountMongoDocsToFederatedSql({
+                  collectionName: `${collection || "agg"}_agg`,
+                  databaseName: database,
+                  docsJson: outputJson,
+                  onToast,
+                }).catch((e) => onToast(String(e)))
+              }
+            >
+              <Database size={11} />
+              <span>送入联邦 SQL (DuckDB)</span>
+            </button>
+          )}
+        </div>
         {err && (
           <div style={{ color: "var(--fs-error)", fontSize: 11.5 }}>{err}</div>
         )}

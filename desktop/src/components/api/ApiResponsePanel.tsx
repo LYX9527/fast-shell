@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronsDownUp,
   Copy,
+  Database,
   FileArchive,
   GitCompare,
   Pin,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
+import { mountApiResponseToFederatedSql } from "../filesql/federatedSqlBus";
 import {
   formatJsonLossless,
   SyntaxCodeEditor,
@@ -250,6 +252,25 @@ export const ApiResponsePanel: React.FC<{
                 >
                   <GitCompare size={11} />
                   <span>{t("api.jsonDiffTab")}</span>
+                </button>
+              )}
+              {!response.isBinary && Boolean(response.body.trim()) && (
+                <button
+                  type="button"
+                  className="fs-btn compact"
+                  style={{ height: 22 }}
+                  title="将当前 API JSON 响应挂载至内嵌 DuckDB 联邦分析会话 (api_*)"
+                  onClick={() =>
+                    void mountApiResponseToFederatedSql({
+                      name: "response",
+                      jsonBody: response.body,
+                      displaySource: `API HTTP ${response.status}`,
+                      onToast,
+                    }).catch((e) => onToast(String(e)))
+                  }
+                >
+                  <Database size={11} />
+                  <span>挂载至联邦 SQL (DuckDB)</span>
                 </button>
               )}
               {onPinIncident && (

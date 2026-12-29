@@ -10,121 +10,258 @@ import WorkbenchUI
 struct DatabaseFileSQLSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    var workspace: WorkspaceModel? = nil
 
-    @State private var engine: DatabaseFileSQLEngine? = try? DatabaseFileSQLEngine()
-    @State private var mountedTables: [MountedFileSQLTable] = []
-    @State private var sql = ""
-    @State private var result: TabularResult?
+    @ObservedObject private var coordinator = FederatedFileSQLCoordinator.shared
     @State private var resizedWidths: [Int: CGFloat] = [:]
     @State private var dropTargeted = false
-    @State private var running = false
-    @State private var errorMessage: String?
-    @State private var statusBanner: String?
+    @State private var showingS3Picker = false
+    @State private var showingSFTPPicker = false
+
+    private func localized(_ resource: LocalizedStringResource) -> String {
+        WorkbenchLocalization.string(resource, locale: locale)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "doc.text.magnifyingglass").font(.system(size: 16)).foregroundStyle(PanelPalette.accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("FileSQL · 本地 Parquet / CSV / JSONL 零导入直查分析台").font(.system(size: 15, weight: .semibold))
-                    Text("拖入一个或多个本地数据文件即刻挂载为虚拟内存表，直接执行多表 JOIN、GROUP BY 聚合与窗口函数分析。")
-                        .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
-                }
-                Spacer()
-                WorkbenchAction("添加数据文件…", primary: mountedTables.isEmpty, compact: true) {
-                    pickFiles()
-                }
+            headerToolbar
+            mountedTablesStrip
+            sqlToolbar
+            sqlEditor
+
+            if let errorMessage = coordinator.errorMessage {
+                Text(verbatim: errorMessage)
+                    .font(.system(size: 11))
+                    .foregroundStyle(PanelPalette.error)
+            } else if let statusBanner = coordinator.statusBanner {
+                Text(verbatim: statusBanner)
+                    .font(.system(size: 11))
+                    .foregroundStyle(PanelPalette.good)
             }
 
-            HStack(spacing: 8) {
-                if mountedTables.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.down.doc.fill").foregroundStyle(PanelPalette.accent)
-                        Text("将 .parquet / .csv / .tsv / .jsonl / .json 文件拖放到此处，或点击右上角「添加数据文件…」")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(PanelPalette.muted)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                } else {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 6) {
-                            ForEach(mountedTables) { tbl in
-                                Button {
-                                    sql = "SELECT * FROM \"\(tbl.tableName)\" LIMIT 200;"
-                                    executeSQL()
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "tablecells").font(.system(size: 10.5)).foregroundStyle(PanelPalette.accent)
-                                        Text(verbatim: tbl.tableName).font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                        Text(verbatim: "\(tbl.formatLabel) · \(tbl.rowCount) rows")
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundStyle(PanelPalette.muted)
-                                    }
-                                    .padding(.horizontal, 9).padding(.vertical, 5)
-                                    .background(PanelPalette.selected, in: RoundedRectangle(cornerRadius: 5))
-                                }
-                                .buttonStyle(.plain)
-                                .help(tbl.columns.joined(separator: ", "))
-                            }
+            resultArea
+            footerActions
+        }
+        .padding(16)
+        .frame(width: 980, height: 650)
+        .background(PanelPalette.surface)
+        .foregroundStyle(PanelPalette.ink)
+        .sheet(isPresented: $showingS3Picker) {
+            FileSQLS3ObjectPickerSheet(store: workspace?.store)
+        }
+        .sheet(isPresented: $showingSFTPPicker) {
+            if let workspace {
+                FileSQLSFTPPullSheet(workspace: workspace)
+            }
+        }
+    }
+
+    private var headerToolbar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "cylinder.split.1x2.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(PanelPalette.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("联邦 SQL 分析台 (内嵌 DuckDB) · 本地 / SFTP / S3 / API 响应 / 数据库结果跨源 JOIN")
+                    .font(.system(size: 14.5, weight: .semibold))
+                Text("零行数截断精确聚合 · 原生支持 ZSTD/LZ4 Parquet、Excel (.xlsx/.xls)、CSV/TSV、JSON/NDJSON 与跨工作台同库对账")
+                    .font(.system(size: 11))
+                    .foregroundStyle(PanelPalette.muted)
+            }
+            Spacer()
+            WorkbenchAction("添加本地文件…", systemImage: "doc.badge.plus", primary: coordinator.mountedTables.isEmpty, compact: true) {
+                pickFiles()
+            }
+            if workspace != nil {
+                WorkbenchAction("从 SFTP 挂载…", systemImage: "server.rack", compact: true) {
+                    showingSFTPPicker = true
+                }
+            }
+            WorkbenchAction("从 S3 / OSS 挂载…", systemImage: "externaldrive.fill.badge.icloud", compact: true) {
+                showingS3Picker = true
+            }
+        }
+    }
+
+    private var mountedTablesStrip: some View {
+        HStack(spacing: 8) {
+            if coordinator.mountedTables.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.doc.fill").foregroundStyle(PanelPalette.accent)
+                    Text("拖放 .parquet / .xlsx / .xls / .csv / .tsv / .jsonl / .json 到此处，或从 S3/OSS、API 工作台、数据库工作台一键送入跨源表")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PanelPalette.muted)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 7) {
+                        ForEach(coordinator.mountedTables) { tbl in
+                            tableChip(tbl)
                         }
                     }
                 }
             }
-            .padding(.horizontal, 10).padding(.vertical, 4)
-            .background(dropTargeted ? PanelPalette.selected : PanelPalette.listing, in: RoundedRectangle(cornerRadius: 7))
-            .overlay {
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(dropTargeted ? PanelPalette.accent : PanelPalette.track, style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(dropTargeted ? PanelPalette.selected : PanelPalette.listing, in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(dropTargeted ? PanelPalette.accent : PanelPalette.track, style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
+        }
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            handleDrop(providers)
+        }
+    }
+
+    @ViewBuilder
+    private func tableChip(_ tbl: MountedFileSQLTable) -> some View {
+        HStack(spacing: 5) {
+            Button {
+                coordinator.sql = "SELECT * FROM \"\(tbl.tableName)\" LIMIT 200;"
+                coordinator.executeSQL()
+            } label: {
+                HStack(spacing: 5) {
+                    Text(verbatim: tbl.sourceBadgeLabel)
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(PanelPalette.accent.opacity(0.16), in: Capsule())
+                        .foregroundStyle(PanelPalette.accent)
+                    Text(verbatim: tbl.tableName)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    Text(verbatim: "(\(tbl.fileAlias)/\(tbl.shortAlias))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(PanelPalette.muted)
+                    Text(verbatim: "· \(tbl.formatLabel) · \(tbl.rowCount) rows")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(PanelPalette.muted)
+                }
             }
-            .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
-                handleDrop(providers)
+            .buttonStyle(.plain)
+            .help("\(tbl.displaySource)\n列: " + tbl.columnsMeta.map { "\($0.name): \($0.dataType)" }.joined(separator: ", "))
+
+            if tbl.sheets.count > 1 {
+                WorkbenchMenuButton(label: localized("切换 Excel 工作表"), items: {
+                    tbl.sheets.map { sh in
+                        WorkbenchPopupItem(
+                            sh,
+                            icon: tbl.activeSheet == sh ? "checkmark.circle.fill" : "tablecells"
+                        ) {
+                            coordinator.switchExcelSheet(for: tbl, to: sh)
+                        }
+                    }
+                }) {
+                    Text(verbatim: tbl.activeSheet ?? "Sheet")
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
             }
 
-            HStack(spacing: 8) {
-                Text("SQL 查询").font(.system(size: 11.5, weight: .semibold))
-                Spacer()
-                WorkbenchAction("格式化 SQL", compact: true) {
-                    sql = DatabaseSQLFormatter.format(sql)
-                }.disabled(sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                WorkbenchAction("运行查询 (⌘↩)", primary: true, compact: true, action: executeSQL)
-                    .disabled(running || sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button {
+                coordinator.unmount(tbl)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(PanelPalette.muted)
+            }
+            .buttonStyle(.plain)
+            .help("卸载此表")
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(PanelPalette.selected, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private var sqlToolbar: some View {
+        HStack(spacing: 8) {
+            Text("DuckDB 联邦 SQL").font(.system(size: 11.5, weight: .semibold))
+            Text("支持直接引用表名、file_1 / file_2 或 t1 / t2")
+                .font(.system(size: 10.5))
+                .foregroundStyle(PanelPalette.muted)
+            Spacer()
+            if coordinator.mountedTables.count >= 2 {
+                WorkbenchAction("跨源 JOIN 模板", systemImage: "arrow.triangle.merge", compact: true) {
+                    coordinator.insertCrossJoinTemplate()
+                }
+            }
+            WorkbenchAction("格式化 SQL", compact: true) {
+                coordinator.sql = DatabaseSQLFormatter.format(coordinator.sql)
+            }
+            .disabled(coordinator.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            if let res = coordinator.result, !res.columns.isEmpty {
+                WorkbenchAction("导出 CSV…", systemImage: "square.and.arrow.up", compact: true) {
+                    exportResult(res, asJSON: false)
+                }
+                WorkbenchAction("导出 JSON…", systemImage: "curlybraces", compact: true) {
+                    exportResult(res, asJSON: true)
+                }
             }
 
-            TextEditor(text: $sql)
-                .font(.system(size: 12.5, design: .monospaced))
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .frame(height: 92)
-                .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 6))
+            WorkbenchAction(
+                coordinator.running ? "正在分析…" : "运行查询 (⌘↩)",
+                systemImage: "play.fill",
+                primary: true,
+                compact: true
+            ) {
+                coordinator.executeSQL()
+            }
+            .keyboardShortcut(.return, modifiers: [.command])
+            .disabled(coordinator.running || coordinator.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private var sqlEditor: some View {
+        TextEditor(text: $coordinator.sql)
+            .font(.system(size: 12.5, design: .monospaced))
+            .scrollContentBackground(.hidden)
+            .padding(8)
+            .frame(height: 100)
+            .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 6))
+            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(PanelPalette.track) }
+    }
+
+    @ViewBuilder
+    private var resultArea: some View {
+        if let result = coordinator.result {
+            DatabaseDataGrid(result: result, resizedWidths: $resizedWidths)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(PanelPalette.track) }
+        } else {
+            Text("查询结果将显示在此表格中。聚合运算 (COUNT / SUM / AVG / GROUP BY / JOIN) 在 100% 全量数据上零截断执行。")
+                .font(.system(size: 12))
+                .foregroundStyle(PanelPalette.muted)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
 
-            if let errorMessage {
-                Text(verbatim: errorMessage).font(.system(size: 11)).foregroundStyle(PanelPalette.error)
-            } else if let statusBanner {
-                Text(verbatim: statusBanner).font(.system(size: 11)).foregroundStyle(PanelPalette.good)
+    private var footerActions: some View {
+        HStack {
+            if !coordinator.mountedTables.isEmpty {
+                WorkbenchAction("结束并释放 DuckDB 会话", destructive: true, compact: true) {
+                    coordinator.closeAndReleaseSession()
+                    dismiss()
+                }
             }
-
-            if let result {
-                DatabaseDataGrid(result: result, resizedWidths: $resizedWidths)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(PanelPalette.track) }
-            } else {
-                Text("查询结果将显示在此表格中。")
-                    .font(.system(size: 12)).foregroundStyle(PanelPalette.muted)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 6))
-            }
-
-            WorkbenchFormActions {
-                WorkbenchAction("关闭", shortcut: .cancelAction) { dismiss() }
+            Spacer()
+            WorkbenchAction(
+                coordinator.mountedTables.isEmpty ? "关闭" : "隐藏面板（保留已挂载表继续跨源添加）",
+                shortcut: .cancelAction
+            ) {
+                if coordinator.mountedTables.isEmpty {
+                    coordinator.closeAndReleaseSession()
+                }
+                dismiss()
             }
         }
-        .padding(16)
-        .frame(width: 880, height: 590)
-        .background(PanelPalette.surface)
-        .foregroundStyle(PanelPalette.ink)
     }
 
     private func pickFiles() {
@@ -133,49 +270,63 @@ struct DatabaseFileSQLSheet: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
-        mountURLs(panel.urls)
+        coordinator.mountLocalURLs(panel.urls)
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         for provider in providers {
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
                 guard let url else { return }
-                Task { @MainActor in mountURLs([url]) }
+                Task { @MainActor in coordinator.mountLocalURLs([url]) }
             }
         }
         return !providers.isEmpty
     }
 
-    private func mountURLs(_ urls: [URL]) {
-        guard let engine else { return }
-        errorMessage = nil
-        for url in urls {
-            do {
-                let mounted = try engine.mountFile(at: url)
-                mountedTables.removeAll { $0.tableName == mounted.tableName }
-                mountedTables.append(mounted)
-                statusBanner = WorkbenchLocalization.string("已挂载表「\(mounted.tableName)」（\(mounted.formatLabel)，\(mounted.rowCount) 行，\(mounted.columns.count) 列）。", locale: locale)
-                if sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    sql = "SELECT * FROM \"\(mounted.tableName)\" LIMIT 200;"
-                    executeSQL()
-                }
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func executeSQL() {
-        guard let engine, !running else { return }
-        running = true
-        errorMessage = nil
+    private func exportResult(_ res: TabularResult, asJSON: Bool) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = asJSON ? "federated_result.json" : "federated_result.csv"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
         do {
-            let res = try engine.query(sql)
-            result = res
-            statusBanner = WorkbenchLocalization.string("返回 \(res.rows.count) 行\(res.truncated ? "（前 2,000 行）" : "")。", locale: locale)
+            if asJSON {
+                let objs: [[String: Any]] = res.rows.map { row in
+                    var dict: [String: Any] = [:]
+                    for (idx, col) in res.columns.enumerated() where idx < row.count {
+                        let cell = row[idx]
+                        switch cell.kind {
+                        case .null: dict[col] = NSNull()
+                        case .number:
+                            if let iv = Int64(cell.value) { dict[col] = iv }
+                            else if let dv = Double(cell.value) { dict[col] = dv }
+                            else { dict[col] = cell.value }
+                        default: dict[col] = cell.value
+                        }
+                    }
+                    return dict
+                }
+                let data = try JSONSerialization.data(withJSONObject: objs, options: [.prettyPrinted, .sortedKeys])
+                try data.write(to: dest, options: .atomic)
+            } else {
+                func esc(_ s: String) -> String {
+                    if s.contains(",") || s.contains("\"") || s.contains("\n") {
+                        return "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                    }
+                    return s
+                }
+                var lines = [res.columns.map(esc).joined(separator: ",")]
+                for row in res.rows {
+                    let line = res.columns.indices.map { idx -> String in
+                        guard idx < row.count, row[idx].kind != .null else { return "" }
+                        return esc(row[idx].value)
+                    }.joined(separator: ",")
+                    lines.append(line)
+                }
+                try Data(lines.joined(separator: "\n").utf8).write(to: dest, options: .atomic)
+            }
+            coordinator.statusBanner = "已导出结果至 \(dest.path)"
         } catch {
-            errorMessage = error.localizedDescription
+            coordinator.errorMessage = error.localizedDescription
         }
-        running = false
     }
 }

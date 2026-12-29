@@ -325,6 +325,12 @@ struct ObjectStorageWorkbenchView: View {
                 .frame(width: 78, alignment: .trailing)
 
             if !entry.isFolder {
+                if entry.isFederatedSQLQueryable {
+                    WorkbenchAction("用联邦 SQL (DuckDB) 查询", systemImage: "cylinder.split.1x2", compact: true) {
+                        Task { await session.mountEntryInFederatedSQL(entry) }
+                    }
+                    .disabled(session.busy)
+                }
                 WorkbenchAction("下载", compact: true) { promptSaveObject(entry) }
                 WorkbenchAction("删除", destructive: true, compact: true) { deletingEntry = entry }
             }

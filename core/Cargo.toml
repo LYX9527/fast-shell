@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine", "crates/ffi", "crates/mcp"]
+members = ["crates/engine", "crates/ffi", "crates/filesql", "crates/mcp"]
 exclude = ["crates/rdp"]
 resolver = "2"
 
@@ -11,4 +11,11 @@ version = "0.1.0"
 [workspace.dependencies]
 libc = "=0.2.191"
 fastshell-engine = { path = "crates/engine" }
+fastshell-filesql = { path = "crates/filesql" }
 fastshell-mcp = { path = "crates/mcp" }
+
+[profile.dev.package.libduckdb-sys]
+debug = false
+
+[profile.test.package.libduckdb-sys]
+debug = false

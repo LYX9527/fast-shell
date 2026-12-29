@@ -7,7 +7,9 @@
 //!   SSH `agent_exec`, API Workbench, and `NetDiag`)
 //! - Exposes Tauri IPC commands for `McpGatewaySettingsSection.tsx`.
 
-use crate::file_sql_host::execute_filesql_query;
+use crate::file_sql_host::{
+    FederatedSessionRegistry, DEFAULT_FEDERATED_SESSION_KEY, DEFAULT_PREVIEW_MAX_ROWS,
+};
 use crate::vault::{ConnectionGroup, ConnectionProfile};
 use crate::vectordb_api_host::{execute_api_request_with_k8s, ApiExecutionRequest};
 use crate::AppState;
@@ -487,14 +489,15 @@ async fn route_filesql_query(_deps: &AppState, params: &Value) -> Result<Value, 
         .and_then(|v| v.as_array())
         .map(|a| {
             a.iter()
-                .filter_map(|x| x.as_str().map(str::to_owned))
+                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
                 .collect()
         })
         .unwrap_or_default();
     if let Some(single) = params
         .get("file")
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
         if !files.contains(&single.to_string()) {
             files.push(single.to_string());
@@ -505,14 +508,33 @@ async fn route_filesql_query(_deps: &AppState, params: &Value) -> Result<Value, 
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    fastshell_mcp::PolicyGuard::validate_readonly_sql(&sql).into_result()?;
     let limit = params
         .get("limit")
         .and_then(|v| v.as_u64())
         .map(|n| n as usize);
-    let res = tokio::task::spawn_blocking(move || execute_filesql_query(files, sql, limit))
-        .await
-        .map_err(|e| format!("FileSQL worker failed: {e}"))??;
-    serde_json::to_value(res).map_err(|e| e.to_string())
+
+    tokio::task::spawn_blocking(move || {
+        if !files.is_empty() {
+            fastshell_mcp::execute_offline_filesql(&files, &sql, limit.unwrap_or(1_000))
+        } else {
+            let sess_arc = FederatedSessionRegistry::global()
+                .get_or_create(DEFAULT_FEDERATED_SESSION_KEY)?;
+            let mut sess = sess_arc
+                .lock()
+                .map_err(|_| "DuckDB federated session lock poisoned".to_string())?;
+            let res = sess.query(&sql, Some(limit.unwrap_or(DEFAULT_PREVIEW_MAX_ROWS)))?;
+            let row_count = res.rows.len();
+            let mut val = serde_json::to_value(res).map_err(|e| e.to_string())?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("engine".into(), json!("duckdb"));
+                obj.insert("rowCount".into(), json!(row_count));
+            }
+            Ok(val)
+        }
+    })
+    .await
+    .map_err(|e| format!("FileSQL DuckDB worker failed: {e}"))?
 }
 
 async fn route_redis_inspect(deps: &AppState, params: &Value) -> Result<Value, String> {

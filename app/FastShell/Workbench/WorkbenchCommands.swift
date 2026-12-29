@@ -329,6 +329,7 @@ extension WorkbenchView {
             ("act-split-v", localized("切换上下分屏 (1×2)"), "Split Vertical", "rectangle.split.1x2", { model.applySplitPreset(.stacked, in: windowID) }),
             ("act-split-pin", localized("切换左1右2 品字形分屏"), "Left 1 Right 2 Split", "rectangle.leadinghalf.inset.filled", { model.applySplitPreset(.leftOneRightTwo, in: windowID) }),
             ("act-netdiag", localized("双视角网络与 X.509 证书链诊断"), "Local Mac / SSH Bastion TCP · MTR · Dig · TLS CA", "network", { netDiagOpen = true }),
+            ("act-filesql", localized("联邦 SQL 分析台 (内嵌 DuckDB)"), "Parquet (ZSTD) / Excel (.xlsx) / CSV / S3 / API / DB 跨源 JOIN", "cylinder.split.1x2", { FederatedFileSQLCoordinator.shared.present() }),
             ("act-timeline", localized("事故时间线与零信任脱敏复盘导出"), "Incident Pinboard · Markdown / HTML Report", "timeline.selection", { incidentTimelineOpen = true }),
             ("act-drivers", localized("打开数据库与服务插件管理"), "JDBC / Go Wire Plugins", "shippingbox", { showDrivers() })
         ]

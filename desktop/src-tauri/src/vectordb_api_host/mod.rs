@@ -4,9 +4,11 @@
 
 
 mod api_http_sse;
+mod api_sse_stream;
 mod es_weaviate_pg;
 mod models;
 mod qdrant_milvus;
+mod vectordb_mutations;
 
 pub use api_http_sse::{
     cancel_api_request, clear_api_cookie_jar, execute_api_request_with_k8s,

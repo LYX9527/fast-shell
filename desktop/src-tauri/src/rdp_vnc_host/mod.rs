@@ -7,6 +7,7 @@
 
 
 mod rdp_session;
+mod vnc_rfb_codec;
 mod vnc_session;
 
 pub use rdp_session::FsRdpInput;

@@ -1,34 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowDownToLine,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Database,
-  Eye,
-  Layers,
-  RotateCcw,
-} from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
-import { mountDbCellsToFederatedSql } from "../filesql/federatedSqlBus";
-import { WorkbenchFloatingContextMenu } from "../WorkbenchChrome";
-import { SmartEntityLensFloatingItems } from "../workbench/smartEntityLens";
 import type { DbCell, DbQueryResult } from "../../types";
+import {
+  buildResultGeneratedUpdateStatements,
+  DatabaseSqlResultContextMenu,
+  DatabaseSqlResultExecutedStrip,
+  DatabaseSqlResultHeaderBar,
+  DatabaseSqlResultStagedBar,
+  inferSingleTableFromSql,
+  type NormalizedResultSelectionBox,
+  type ResultCellOverride,
+} from "./DatabaseSqlResultChromeAndMenu";
 import {
   type CellSelectionBox,
   formatSelectionAsJson,
   formatTsvCell,
-  qualifiedRelation,
-  quoteIdent,
-  quoteLiteral,
   sampleGridColumnWidths,
 } from "./dbUtils";
-import {
-  buildCopyAsSqlInsert,
-  buildCopyAsSqlUpdate,
-} from "./sqlStatementSplitter";
 
 export interface DatabaseSqlResultGridProps {
   tabId?: string;
@@ -51,32 +40,6 @@ export interface DatabaseSqlResultGridProps {
     colName: string
   ) => void;
   onStatusMessage: (msg: string) => void;
-}
-
-interface ResultCellOverride {
-  value: string;
-  isNull: boolean;
-}
-
-function inferSingleTableFromSql(
-  sql?: string
-): { schema: string; table: string } | null {
-  if (!sql) return null;
-  const upper = sql.toUpperCase();
-  if (
-    upper.includes(" JOIN ") ||
-    upper.includes(" UNION ") ||
-    upper.includes(" GROUP BY ")
-  ) {
-    return null;
-  }
-  const match = /\bFROM\s+([`"\[\]A-Za-z0-9_.]+)/i.exec(sql);
-  if (!match) return null;
-  const clean = match[1].replace(/[`"\[\]]/g, "");
-  const parts = clean.split(".").filter(Boolean);
-  if (parts.length === 2) return { schema: parts[0], table: parts[1] };
-  if (parts.length === 1) return { schema: "", table: parts[0] };
-  return null;
 }
 
 /**
@@ -151,7 +114,7 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
     [res]
   );
 
-  const normalizedResBox = useMemo(() => {
+  const normalizedResBox = useMemo<NormalizedResultSelectionBox | null>(() => {
     if (!resSelBox) return null;
     return {
       minR: Math.min(resSelBox.r1, resSelBox.r2),
@@ -212,72 +175,17 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
     [readOnlyLocked, res, resolveCell]
   );
 
-  const generatedUpdateStatements = useMemo(() => {
-    const keys = Object.keys(stagedOverrides);
-    if (!res || keys.length === 0 || res.columns.length === 0) return [];
-    const targetRel = inferredTable
-      ? qualifiedRelation(
-          database,
-          inferredTable.schema,
-          inferredTable.table,
-          engine
-        )
-      : quoteIdent("query_result", engine);
-
-    const byRow: Record<number, Record<number, ResultCellOverride>> = {};
-    for (const [k, ov] of Object.entries(stagedOverrides)) {
-      const [rs, cs] = k.split("-");
-      const r = Number(rs);
-      const c = Number(cs);
-      if (!byRow[r]) byRow[r] = {};
-      byRow[r][c] = ov;
-    }
-
-    const idIdx = res.columns.findIndex((c) => c.toLowerCase() === "id");
-    const stmts: string[] = [];
-
-    for (const rStr of Object.keys(byRow)) {
-      const r = Number(rStr);
-      const origRow = res.rows[r];
-      if (!origRow) continue;
-      const colMap = byRow[r];
-      const setParts = Object.entries(colMap).map(([cStr, ov]) => {
-        const c = Number(cStr);
-        const qCol = quoteIdent(res.columns[c] ?? `col_${c}`, engine);
-        if (ov.isNull) return `${qCol} = NULL`;
-        const origKind = origRow[c]?.kind;
-        if (origKind === 1 && /^-?\d+(\.\d+)?$/.test(ov.value)) {
-          return `${qCol} = ${ov.value}`;
-        }
-        return `${qCol} = ${quoteLiteral(ov.value)}`;
-      });
-
-      const whereCols =
-        idIdx >= 0
-          ? [idIdx]
-          : res.columns
-              .map((_, idx) => idx)
-              .filter((idx) => origRow[idx] && origRow[idx].kind !== 3 && origRow[idx].kind !== 4);
-      const whereParts = whereCols.map((c) => {
-        const qCol = quoteIdent(res.columns[c] ?? `col_${c}`, engine);
-        const orig = origRow[c];
-        if (!orig || orig.kind === 2) return `${qCol} IS NULL`;
-        if (orig.kind === 1 && /^-?\d+(\.\d+)?$/.test(orig.value)) {
-          return `${qCol} = ${orig.value}`;
-        }
-        return `${qCol} = ${quoteLiteral(orig.value)}`;
-      });
-
-      if (setParts.length > 0 && whereParts.length > 0) {
-        stmts.push(
-          `UPDATE ${targetRel} SET ${setParts.join(", ")} WHERE ${whereParts.join(
-            " AND "
-          )};`
-        );
-      }
-    }
-    return stmts;
-  }, [res, stagedOverrides, inferredTable, database, engine]);
+  const generatedUpdateStatements = useMemo(
+    () =>
+      buildResultGeneratedUpdateStatements({
+        res,
+        stagedOverrides,
+        inferredTable,
+        database,
+        engine,
+      }),
+    [res, stagedOverrides, inferredTable, database, engine]
+  );
 
   const commitResultUpdates = async () => {
     if (
@@ -294,7 +202,6 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
       for (const stmt of generatedUpdateStatements) {
         await Backend.dbExecuteSql(sessionId, stmt.replace(/;\s*$/, ""));
       }
-      // Update displayed base cells in place and clear staged map
       if (res) {
         for (const [k, ov] of Object.entries(stagedOverrides)) {
           const [rs, cs] = k.split("-");
@@ -347,7 +254,11 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
     const effectiveRows = res.rows.map((row, ri) =>
       row.map((cell, ci) => resolveCell(ri, ci) ?? cell)
     );
-    const json = formatSelectionAsJson(res.columns, effectiveRows, normalizedResBox);
+    const json = formatSelectionAsJson(
+      res.columns,
+      effectiveRows,
+      normalizedResBox
+    );
     await navigator.clipboard.writeText(json);
     onStatusMessage(t("common.copied"));
   };
@@ -364,203 +275,39 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
       }}
       onMouseUp={() => setIsDraggingResSel(false)}
     >
-      {/* 29px Query Results Header */}
-      <div
-        style={{
-          height: 29,
-          minHeight: 29,
-          padding: "0 10px",
-          borderBottom: "1px solid var(--fs-track)",
-          background: "var(--fs-surface)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          fontSize: 11,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ fontWeight: 600 }}>{t("查询结果")}</span>
-          {normalizedResBox && res && res.columns.length > 0 && (
-            <button
-              type="button"
-              className="fs-btn compact"
-              style={{ height: 21 }}
-              onClick={() => void copyResultSelectionTsv(true)}
-            >
-              <Copy size={10} />
-              <span>{t("复制选中内容（含表头）")}</span>
-            </button>
-          )}
-          {res && res.columns.length > 0 && onExportSql && (
-            <button
-              type="button"
-              className="fs-btn compact"
-              style={{ height: 21 }}
-              onClick={onExportSql}
-            >
-              <ArrowDownToLine size={10} />
-              <span>{t("db.exportDataBtn")}</span>
-            </button>
-          )}
-          {res && res.columns.length > 0 && (
-            <button
-              type="button"
-              className="fs-btn compact"
-              style={{ height: 21 }}
-              title="将当前查询结果集送入内嵌 DuckDB 联邦分析会话 (db_*)"
-              onClick={() =>
-                void mountDbCellsToFederatedSql({
-                  name: database ? `${database}_query` : "query_result",
-                  columns: res.columns,
-                  rows: res.rows,
-                  displaySource: `${engine.toUpperCase()} · ${database || "Query"}`,
-                  onToast: onStatusMessage,
-                }).catch((e) => onStatusMessage(String(e)))
-              }
-            >
-              <Database size={10} />
-              <span>送入联邦 SQL (DuckDB)</span>
-            </button>
-          )}
-          {res?.more && onLoadMore && (
-            <button
-              type="button"
-              className="fs-btn fs-btn-primary compact"
-              style={{ height: 21 }}
-              disabled={loadingMore}
-              onClick={onLoadMore}
-            >
-              <ChevronDown size={10} />
-              <span>
-                {loadingMore ? t("db.loadingMore") : t("db.loadMore1000")}
-              </span>
-            </button>
-          )}
-          {onToggleValueInspector && (
-            <button
-              type="button"
-              className={`fs-btn compact ${
-                showValueInspector ? "fs-btn-primary" : ""
-              }`}
-              style={{ height: 21 }}
-              onClick={onToggleValueInspector}
-            >
-              <Eye size={10} />
-              <span>{t("db.valueInspector")}</span>
-            </button>
-          )}
-        </div>
-        {res && (
-          <div
-            className="fs-mono"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              color: "var(--fs-muted)",
-            }}
-          >
-            <span>
-              {res.columns.length > 0
-                ? `${res.rows.length}${res.more ? "+" : ""} ${t("行")}`
-                : `${t("影响")} ${Math.max(0, res.updates)} ${t("行")}`}
-            </span>
-            {res.updates > 0 && res.columns.length > 0 && (
-              <span>{`${t("影响")} ${res.updates} ${t("行")}`}</span>
-            )}
-            {elapsedMs !== undefined && <span>{`${elapsedMs} ms`}</span>}
-          </div>
-        )}
-      </div>
+      <DatabaseSqlResultHeaderBar
+        res={res}
+        elapsedMs={elapsedMs}
+        engine={engine}
+        database={database}
+        hasSelection={Boolean(normalizedResBox)}
+        showValueInspector={showValueInspector}
+        loadingMore={loadingMore}
+        onCopyWithHeaders={() => void copyResultSelectionTsv(true)}
+        onExportSql={onExportSql}
+        onLoadMore={onLoadMore}
+        onToggleValueInspector={onToggleValueInspector}
+        onStatusMessage={onStatusMessage}
+      />
 
-      {/* Inline Staged Result Changeset Bar */}
       {stagedCount > 0 && (
-        <div
-          style={{
-            borderBottom: "1px solid var(--fs-track)",
-            background: "var(--fs-selected)",
-            display: "flex",
-            flexDirection: "column",
-            fontSize: 11.5,
-          }}
-        >
-          <div
-            style={{
-              padding: "5px 10px",
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-            }}
-          >
-            <Layers size={12} color="var(--fs-accent)" />
-            <strong>{`待提交变更：修改 ${stagedCount} 处`}</strong>
-            <div style={{ flex: 1 }} />
-            {sessionId != null && inferredTable && !readOnlyLocked && (
-              <button
-                type="button"
-                className="fs-btn fs-btn-primary compact"
-                disabled={committing}
-                onClick={() => void commitResultUpdates()}
-              >
-                <Check size={11} />
-                <span>{committing ? "正在提交…" : "提交更改 (⌘S)"}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="fs-btn compact"
-              disabled={generatedUpdateStatements.length === 0}
-              onClick={() => setShowSqlPreview((v) => !v)}
-            >
-              <Eye size={11} />
-              <span>{showSqlPreview ? "收起 SQL" : "预览 SQL"}</span>
-            </button>
-            <button
-              type="button"
-              className="fs-btn compact"
-              disabled={generatedUpdateStatements.length === 0}
-              onClick={async () => {
-                await navigator.clipboard.writeText(
-                  generatedUpdateStatements.join("\n")
-                );
-                onStatusMessage(t("common.copied"));
-              }}
-            >
-              <Copy size={11} />
-              <span>复制 UPDATE</span>
-            </button>
-            <button
-              type="button"
-              className="fs-btn compact"
-              disabled={committing}
-              onClick={() => {
-                setEditingCell(null);
-                setStagedOverrides({});
-                setShowSqlPreview(false);
-              }}
-            >
-              <RotateCcw size={11} />
-              <span>撤销全部</span>
-            </button>
-          </div>
-          {showSqlPreview && generatedUpdateStatements.length > 0 && (
-            <pre
-              className="fs-mono"
-              style={{
-                margin: 0,
-                padding: "6px 10px",
-                borderTop: "1px solid var(--fs-track)",
-                background: "var(--fs-listing)",
-                color: "var(--fs-accent)",
-                fontSize: 11,
-                maxHeight: 84,
-                overflow: "auto",
-              }}
-            >
-              {generatedUpdateStatements.join("\n")}
-            </pre>
+        <DatabaseSqlResultStagedBar
+          stagedCount={stagedCount}
+          canCommitDirect={Boolean(
+            sessionId != null && inferredTable && !readOnlyLocked
           )}
-        </div>
+          committing={committing}
+          generatedUpdateStatements={generatedUpdateStatements}
+          showSqlPreview={showSqlPreview}
+          onToggleSqlPreview={() => setShowSqlPreview((v) => !v)}
+          onCommit={() => void commitResultUpdates()}
+          onDiscardAll={() => {
+            setEditingCell(null);
+            setStagedOverrides({});
+            setShowSqlPreview(false);
+          }}
+          onStatusMessage={onStatusMessage}
+        />
       )}
 
       {queryRunning && <div className="fs-activity-line" />}
@@ -603,8 +350,16 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
             !readOnlyLocked
           ) {
             e.preventDefault();
-            for (let r = normalizedResBox.minR; r <= normalizedResBox.maxR; r++) {
-              for (let c = normalizedResBox.minC; c <= normalizedResBox.maxC; c++) {
+            for (
+              let r = normalizedResBox.minR;
+              r <= normalizedResBox.maxR;
+              r++
+            ) {
+              for (
+                let c = normalizedResBox.minC;
+                c <= normalizedResBox.maxC;
+                c++
+              ) {
                 stageCellOverride(r, c, "", true);
               }
             }
@@ -950,243 +705,33 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
         )}
       </div>
 
-      {/* Collapsible 已执行 SQL Strip */}
-      {res?.executedSql && (
-        <div
-          style={{
-            padding: "5px 10px",
-            borderTop: "1px solid var(--fs-track)",
-            background: "var(--fs-surface)",
-            fontSize: 11,
-            color: "var(--fs-muted)",
-            display: "flex",
-            alignItems: "flex-start",
-            justifyContent: "space-between",
-            gap: 10,
-            cursor: "pointer",
-          }}
-          onClick={() => setShowExecSql((v) => !v)}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "flex-start",
-              gap: 6,
-              minWidth: 0,
-              flex: 1,
-            }}
-          >
-            <strong
-              style={{
-                whiteSpace: "nowrap",
-                flexShrink: 0,
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 3,
-              }}
-            >
-              {showExecSql ? (
-                <ChevronDown size={12} />
-              ) : (
-                <ChevronRight size={12} />
-              )}
-              <span>{t("db.executedSql")}</span>
-            </strong>
-            <code
-              className="fs-mono"
-              style={{
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: showExecSql ? "pre-wrap" : "nowrap",
-                color: "var(--fs-accent)",
-                maxHeight: showExecSql ? 84 : 18,
-              }}
-            >
-              {res.executedSql}
-            </code>
-          </div>
-          <div
-            className="fs-mono"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              flexShrink: 0,
-              color: "var(--fs-dim)",
-            }}
-          >
-            {res.columns.length > 0 && (
-              <span>{`${t("返回")} ${res.rows.length} ${t("行")}`}</span>
-            )}
-            <span>{`${t("影响")} ${Math.max(0, res.updates)} ${t("行")}`}</span>
-            {elapsedMs !== undefined && <span>{`${elapsedMs} ms`}</span>}
-          </div>
-        </div>
+      {res && (
+        <DatabaseSqlResultExecutedStrip
+          res={res}
+          elapsedMs={elapsedMs}
+          showExecSql={showExecSql}
+          onToggleShowExecSql={() => setShowExecSql((v) => !v)}
+        />
       )}
 
       {resCtxMenu && res && (
-        <WorkbenchFloatingContextMenu
-          x={resCtxMenu.x}
-          y={resCtxMenu.y}
-          minWidth={210}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          {!readOnlyLocked && (
-            <>
-              <button
-                type="button"
-                className="fs-ctx-item"
-                onClick={() => {
-                  openResultCellEditor(resCtxMenu.r, resCtxMenu.c);
-                  setResCtxMenu(null);
-                }}
-              >
-                <span>原位编辑单元格</span>
-                <span
-                  className="fs-mono"
-                  style={{ fontSize: 10, color: "var(--fs-muted)" }}
-                >
-                  ↩
-                </span>
-              </button>
-              <button
-                type="button"
-                className="fs-ctx-item"
-                onClick={() => {
-                  if (normalizedResBox) {
-                    for (
-                      let r = normalizedResBox.minR;
-                      r <= normalizedResBox.maxR;
-                      r++
-                    ) {
-                      for (
-                        let c = normalizedResBox.minC;
-                        c <= normalizedResBox.maxC;
-                        c++
-                      ) {
-                        stageCellOverride(r, c, "", true);
-                      }
-                    }
-                  } else {
-                    stageCellOverride(resCtxMenu.r, resCtxMenu.c, "", true);
-                  }
-                  setResCtxMenu(null);
-                }}
-              >
-                <span>{t("db.setNull")}</span>
-              </button>
-              <div className="fs-ctx-sep" />
-            </>
-          )}
-          <button
-            type="button"
-            className="fs-ctx-item"
-            onClick={async () => {
-              const cell = resolveCell(resCtxMenu.r, resCtxMenu.c);
-              await navigator.clipboard.writeText(
-                !cell || cell.kind === 2 ? "NULL" : cell.value
-              );
-              onStatusMessage(t("common.copied"));
-              setResCtxMenu(null);
-            }}
-          >
-            <span>{t("复制单元格")}</span>
-          </button>
-          <button
-            type="button"
-            className="fs-ctx-item"
-            onClick={() => {
-              void copyResultSelectionTsv(false);
-              setResCtxMenu(null);
-            }}
-          >
-            <span>{t("复制选中内容 (TSV)")}</span>
-            <span
-              className="fs-mono"
-              style={{ fontSize: 10, color: "var(--fs-muted)" }}
-            >
-              ⌘C
-            </span>
-          </button>
-          <button
-            type="button"
-            className="fs-ctx-item"
-            onClick={() => {
-              void copyResultSelectionTsv(true);
-              setResCtxMenu(null);
-            }}
-          >
-            <span>{t("复制选中内容（含表头）")}</span>
-          </button>
-          <div className="fs-ctx-sep" />
-          <button
-            type="button"
-            className="fs-ctx-item"
-            onClick={() => {
-              void copyResultSelectionJson();
-              setResCtxMenu(null);
-            }}
-          >
-            <span>{t("复制为 JSON")}</span>
-          </button>
-          {normalizedResBox && (
-            <>
-              <button
-                type="button"
-                className="fs-ctx-item"
-                onClick={async () => {
-                  const sql = buildCopyAsSqlInsert({
-                    tableName: inferredTable?.table || "query_result",
-                    engine,
-                    database,
-                    schema: inferredTable?.schema || "",
-                    columns: res.columns,
-                    rows: res.rows,
-                    box: normalizedResBox,
-                  });
-                  await navigator.clipboard.writeText(sql);
-                  onStatusMessage(t("common.copied"));
-                  setResCtxMenu(null);
-                }}
-              >
-                <span>{t("db.copyAsSqlInsert")}</span>
-              </button>
-              <button
-                type="button"
-                className="fs-ctx-item"
-                onClick={async () => {
-                  const sql = buildCopyAsSqlUpdate({
-                    tableName: inferredTable?.table || "query_result",
-                    engine,
-                    database,
-                    schema: inferredTable?.schema || "",
-                    columns: res.columns,
-                    rows: res.rows,
-                    box: normalizedResBox,
-                  });
-                  await navigator.clipboard.writeText(sql);
-                  onStatusMessage(t("common.copied"));
-                  setResCtxMenu(null);
-                }}
-              >
-                <span>{t("db.copyAsSqlUpdate")}</span>
-              </button>
-            </>
-          )}
-          {(() => {
-            const cell = resolveCell(resCtxMenu.r, resCtxMenu.c);
-            const val = cell && cell.kind !== 2 ? cell.value.trim() : "";
-            if (!val) return null;
-            return (
-              <SmartEntityLensFloatingItems
-                value={val}
-                fieldHint={res.columns[resCtxMenu.c]}
-                sourceTabId={tabId}
-                onAfterSelect={() => setResCtxMenu(null)}
-              />
-            );
-          })()}
-        </WorkbenchFloatingContextMenu>
+        <DatabaseSqlResultContextMenu
+          resCtxMenu={resCtxMenu}
+          res={res}
+          tabId={tabId}
+          readOnlyLocked={readOnlyLocked}
+          engine={engine}
+          database={database}
+          inferredTable={inferredTable}
+          normalizedResBox={normalizedResBox}
+          resolveCell={resolveCell}
+          onOpenCellEditor={openResultCellEditor}
+          onStageCellOverride={stageCellOverride}
+          onCopyTsv={(hdr) => void copyResultSelectionTsv(hdr)}
+          onCopyJson={() => void copyResultSelectionJson()}
+          onClose={() => setResCtxMenu(null)}
+          onStatusMessage={onStatusMessage}
+        />
       )}
     </div>
   );

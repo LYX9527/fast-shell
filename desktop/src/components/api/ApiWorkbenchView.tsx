@@ -1,80 +1,45 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
-import {
-  Code2,
-  Copy,
-  FileUp,
-  KeyRound,
-  LockOpen,
-  MoreHorizontal,
-  Play,
-  Plus,
-  SlidersHorizontal,
-} from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
-import type { ApiCollectionModel, ApiEnvironmentModel, ApiLibraryState, ApiRequestModel } from "../../types";
-import {
-  WorkbenchConfirmAlert,
-  WorkbenchDropdown,
-  WorkbenchMenuButton,
-} from "../WorkbenchChrome";
-import { pinIncidentEvidence } from "../incident/incidentPinboardStore";
+import type {
+  ApiCollectionModel,
+  ApiEnvironmentModel,
+  ApiLibraryState,
+  ApiRequestModel,
+} from "../../types";
 import {
   inferApiEnvTier,
   isProdApiWriteMethod,
   workbenchSplitContextStore,
 } from "../workbench/envContextHelpers";
-import {
-  ApiCodeSnippetModal,
-  ApiPreRequestOAuthModal,
-  ApiResponseDiffAndAiModal,
-  mergeCollectionIncremental,
-} from "./ApiCodeSnippetAndDiffModals";
-import { ApiCollectionAndEnvModals } from "./ApiCollectionAndEnvModals";
-import { ApiCollectionRunnerModal } from "./ApiCollectionRunnerModal";
-import { ApiImportAndSaveModals } from "./ApiImportAndSaveModals";
-import { ApiRequestSectionEditors } from "./ApiKeyValueEditors";
+import { mergeCollectionIncremental } from "./ApiCodeSnippetAndDiffModals";
+import { ApiHttpRequestResponseStage } from "./ApiHttpRequestResponseStage";
 import { ApiLibrarySidebar } from "./ApiLibrarySidebar";
 import {
   type ApiRequestSection,
   type ApiResponseData,
   type ApiWorkbenchPaneProps,
   baseApiUrlIsBlank,
-  buildApiCurlString,
   buildAutomaticHeaders,
   type CollectionModalState,
   type ConfirmRemovalState,
   type CredentialModalState,
-  dispatchOpenNetDiag,
   executeApiRequest,
   hasEffectiveApiRequestBody,
   isSensitiveHeaderName,
-  mergeUrlIntoQueryRows,
   normalizeApiRequestUrlAndQuery,
   parseApiPasteText,
-  parseDiagTargetFromUrl,
   type PastePreviewModel,
   type PasteSheetState,
-  resolveInheritedAuth,
-  resolveSyncEnvVars,
   type SaveModalState,
 } from "./apiModels";
-import { ApiOAuthPkceModal } from "./ApiOAuthPkceModal";
-import { ApiResponsePanel } from "./ApiResponsePanel";
 import { ApiStreamingPane } from "./ApiStreamingPane";
+import {
+  type ApiProdConfirmAction,
+  ApiWorkbenchModalsHost,
+  ApiWorkbenchTopToolbar,
+} from "./ApiWorkbenchHeaderAndModals";
 import { GrpcWorkbenchPane } from "./grpc/GrpcWorkbenchPane";
-
-const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
-const REQ_SECTIONS = [
-  ["query", "参数"],
-  ["headers", "请求头"],
-  ["auth", "认证"],
-  ["body", "请求体"],
-  ["rules", "断言"],
-  ["options", "选项"],
-] as const;
 
 export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
   request,
@@ -92,9 +57,9 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
 }) => {
   const { t } = useI18n();
   const [showLibrary, setShowLibrary] = useState(true);
-  const [protocolMode, setProtocolMode] = useState<"http" | "ws" | "sse" | "grpc">(
-    request.protocolMode || "http"
-  );
+  const [protocolMode, setProtocolMode] = useState<
+    "http" | "ws" | "sse" | "grpc"
+  >(request.protocolMode || "http");
   const onUpdateRequest = (next: ApiRequestModel) => {
     rawOnUpdateRequest(next);
     onDirtyChange?.(true);
@@ -114,15 +79,19 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
 
   const [pasteSheet, setPasteSheet] = useState<PasteSheetState | null>(null);
   const [saveModal, setSaveModal] = useState<SaveModalState | null>(null);
-  const [collectionModal, setCollectionModal] = useState<CollectionModalState | null>(null);
-  const [credentialModal, setCredentialModal] = useState<CredentialModalState | null>(null);
+  const [collectionModal, setCollectionModal] =
+    useState<CollectionModalState | null>(null);
+  const [credentialModal, setCredentialModal] =
+    useState<CredentialModalState | null>(null);
   const [oauthOpen, setOauthOpen] = useState(false);
   const [preOauthOpen, setPreOauthOpen] = useState(false);
   const [codeSnippetOpen, setCodeSnippetOpen] = useState(false);
   const [diffOrAiMode, setDiffOrAiMode] = useState<"diff" | "ai" | null>(null);
   const [pendingCurlOverwrite, setPendingCurlOverwrite] =
     useState<ApiRequestModel | null>(null);
-  const [runnerCollectionId, setRunnerCollectionId] = useState<string | null>(null);
+  const [runnerCollectionId, setRunnerCollectionId] = useState<string | null>(
+    null
+  );
 
   const [envModal, setEnvModal] = useState(false);
   const [envSelectedId, setEnvSelectedId] = useState<string>("");
@@ -131,19 +100,28 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
     name: "",
     variables: [],
   });
-  const [envPendingSecrets, setEnvPendingSecrets] = useState<Record<string, string>>({});
+  const [envPendingSecrets, setEnvPendingSecrets] = useState<
+    Record<string, string>
+  >({});
   const [envFailure, setEnvFailure] = useState<string | null>(null);
-  const [confirmRemoval, setConfirmRemoval] = useState<ConfirmRemovalState | null>(null);
-  const [reqCtxMenu, setReqCtxMenu] = useState<{ x: number; y: number; req: ApiRequestModel } | null>(null);
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null);
-  const [prodConfirmAction, setProdConfirmAction] = useState<
-    | { kind: "send" }
-    | { kind: "runner"; collectionId: string }
-    | null
-  >(null);
+  const [confirmRemoval, setConfirmRemoval] =
+    useState<ConfirmRemovalState | null>(null);
+  const [reqCtxMenu, setReqCtxMenu] = useState<{
+    x: number;
+    y: number;
+    req: ApiRequestModel;
+  } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    text: string;
+  } | null>(null);
+  const [prodConfirmAction, setProdConfirmAction] =
+    useState<ApiProdConfirmAction | null>(null);
 
   const activeEnv = useMemo(
-    () => library.environments.find((e) => e.id === request.environmentId) || null,
+    () =>
+      library.environments.find((e) => e.id === request.environmentId) || null,
     [library.environments, request.environmentId]
   );
   const isProdEnv = useMemo(
@@ -163,10 +141,7 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
   // (or vice versa), normalize synchronously without marking the tab dirty.
   useEffect(() => {
     const normalized = normalizeApiRequestUrlAndQuery(request);
-    if (
-      normalized.url !== request.url ||
-      normalized.query !== request.query
-    ) {
+    if (normalized.url !== request.url || normalized.query !== request.query) {
       rawOnUpdateRequest(normalized);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -232,12 +207,15 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
         request,
         activeEnv,
         t,
-        { requestId: reqId, collections: library.collections, extraVars: sessionVars }
+        {
+          requestId: reqId,
+          collections: library.collections,
+          extraVars: sessionVars,
+        }
       );
       if (inflightReqIdRef.current !== reqId) return;
       setResponse(nextRes);
 
-      // Record split-pane troubleshooting digest & emit terminal visual bookmark!
       let urlPath = finalUrl;
       try {
         const u = new URL(finalUrl);
@@ -366,8 +344,13 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
     onToast(t("已导入 API 请求"));
   };
 
-  const acceptPastePreview = (preview: PastePreviewModel, keepSensitiveHeaders: boolean) => {
-    const stripFolderHeaders = (col: ApiCollectionModel): ApiCollectionModel => ({
+  const acceptPastePreview = (
+    preview: PastePreviewModel,
+    keepSensitiveHeaders: boolean
+  ) => {
+    const stripFolderHeaders = (
+      col: ApiCollectionModel
+    ): ApiCollectionModel => ({
       ...col,
       requests: keepSensitiveHeaders
         ? col.requests
@@ -423,7 +406,9 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
 
   const openEnvModal = (initialEnvId?: string | null) => {
     const found =
-      (initialEnvId && library.environments.find((e) => e.id === initialEnvId)) || null;
+      (initialEnvId &&
+        library.environments.find((e) => e.id === initialEnvId)) ||
+      null;
     setEnvSelectedId(found ? found.id : "");
     setEnvDraft(
       found
@@ -449,7 +434,13 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
 
   return (
     <div
-      style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0, background: "var(--fs-surface)" }}
+      style={{
+        display: "flex",
+        flex: 1,
+        minWidth: 0,
+        minHeight: 0,
+        background: "var(--fs-surface)",
+      }}
       onClick={() => {
         setCtxMenu(null);
         setReqCtxMenu(null);
@@ -474,199 +465,36 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
         onToast={onToast}
       />
 
-      <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
-        <div
-          style={{
-            height: 37,
-            minHeight: 37,
-            padding: "0 9px",
-            borderBottom: "1px solid var(--fs-track)",
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-          }}
-        >
-          <button className="fs-btn compact" onClick={() => setShowLibrary((v) => !v)}>
-            {t("集合")}
-          </button>
-          <button
-            className="fs-btn compact"
-            onClick={async () => {
-              const clip = await readText().catch(() => "");
-              setPasteSheet({
-                fromFile: false,
-                text: clip || "",
-                preview: null,
-                revealHeaders: false,
-                keepSensitiveHeaders: false,
-                failure: null,
-              });
-            }}
-          >
-            {t("粘贴导入")}
-          </button>
-          <button
-            className="fs-btn compact"
-            onClick={() => {
-              const targetColId =
-                library.collections[0]?.id || "col-default";
-              if (isProdEnv) {
-                setProdConfirmAction({
-                  kind: "runner",
-                  collectionId: targetColId,
-                });
-              } else {
-                setRunnerCollectionId(targetColId);
-              }
-            }}
-          >
-            <Play size={11} /> {t("运行集合…")}
-          </button>
-          <div style={{ flex: 1 }} />
-
-          {library.environments.length > 0 && (
-            <WorkbenchDropdown
-              ariaLabel={t("请求环境")}
-              compact
-              width={126}
-              value={request.environmentId || ""}
-              onChange={(val) => onUpdateRequest({ ...request, environmentId: val || null })}
-              choices={[
-                { value: "", label: t("无环境") },
-                ...library.environments.map((env) => ({ value: env.id, label: env.name })),
-              ]}
-            />
-          )}
-
-          <WorkbenchDropdown
-            ariaLabel={t("协议")}
-            compact
-            width={124}
-            value={protocolMode}
-            onChange={(v) => {
-              const nextMode = v as "http" | "ws" | "sse" | "grpc";
-              setProtocolMode(nextMode);
-              onUpdateRequest({ ...request, protocolMode: nextMode });
-            }}
-            choices={[
-              { value: "http", label: "HTTP" },
-              { value: "grpc", label: "gRPC" },
-              { value: "ws", label: "WebSocket" },
-              { value: "sse", label: "SSE" },
-            ]}
-          />
-
-          <WorkbenchMenuButton
-            ariaLabel={t("更多操作")}
-            align="right"
-            className="fs-btn compact"
-            style={{ width: 26, padding: 0, justifyContent: "center" }}
-            items={[
-              {
-                label: t("运行集合…"),
-                icon: <Play size={12} />,
-                onClick: () => setRunnerCollectionId(library.collections[0]?.id || "col-default"),
-              },
-              {
-                label: t("api.codeGenBtn"),
-                icon: <Code2 size={12} />,
-                onClick: () => setCodeSnippetOpen(true),
-              },
-              {
-                label: t("api.oauthPreReqBtn"),
-                icon: <KeyRound size={12} />,
-                onClick: () => setPreOauthOpen(true),
-              },
-              {
-                label: "OAuth 2.0 / PKCE…",
-                icon: <KeyRound size={12} />,
-                onClick: () => setOauthOpen(true),
-              },
-              {
-                label: t("api.importOpenApi"),
-                icon: <FileUp size={12} />,
-                separatorBefore: true,
-                onClick: async () => {
-                  const p = await openFileDialog({
-                    multiple: false,
-                    filters: [
-                      {
-                        name: "OpenAPI / Swagger (JSON / YAML)",
-                        extensions: ["json", "yaml", "yml"],
-                      },
-                    ],
-                  });
-                  if (typeof p === "string") {
-                    const txt = await Backend.readLocalTextFile(p);
-                    await parsePasteInput(txt, true);
-                  }
-                },
-              },
-              {
-                label: t("导入 Postman 集合…"),
-                icon: <FileUp size={12} />,
-                onClick: async () => {
-                  const p = await openFileDialog({
-                    multiple: false,
-                    filters: [{ name: "Postman JSON", extensions: ["json"] }],
-                  });
-                  if (typeof p === "string") {
-                    const txt = await Backend.readLocalTextFile(p);
-                    await parsePasteInput(txt, true);
-                  }
-                },
-              },
-              {
-                label: t("复制脱敏 cURL"),
-                icon: <Copy size={12} />,
-                onClick: async () => {
-                  const envVars = resolveSyncEnvVars(activeEnv, sessionVars);
-                  const resolvedAuth =
-                    request.auth.kind === "inherit"
-                      ? resolveInheritedAuth(request.id, library.collections).auth
-                      : request.auth;
-                  await writeText(
-                    buildApiCurlString(request, false, { envVars, resolvedAuth })
-                  );
-                  onToast(t("common.copied"));
-                },
-              },
-              {
-                label: t("复制含原始请求头的 cURL…"),
-                icon: <Copy size={12} />,
-                onClick: async () => {
-                  const envVars = resolveSyncEnvVars(activeEnv, sessionVars);
-                  const resolvedAuth =
-                    request.auth.kind === "inherit"
-                      ? resolveInheritedAuth(request.id, library.collections).auth
-                      : request.auth;
-                  await writeText(
-                    buildApiCurlString(request, true, { envVars, resolvedAuth })
-                  );
-                  onToast(t("common.copied"));
-                },
-              },
-              {
-                label: t("复制为新请求"),
-                icon: <Plus size={12} />,
-                onClick: () =>
-                  onOpenRequestInTab({
-                    ...request,
-                    id: `req-${Date.now()}`,
-                    name: `${request.name || t("未命名请求")} ${t("副本")}`,
-                  }),
-              },
-              {
-                label: t("环境管理…"),
-                icon: <SlidersHorizontal size={12} />,
-                separatorBefore: true,
-                onClick: () => openEnvModal(request.environmentId),
-              },
-            ]}
-          >
-            <MoreHorizontal size={13} />
-          </WorkbenchMenuButton>
-        </div>
+      <div
+        style={{
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
+        <ApiWorkbenchTopToolbar
+          request={request}
+          library={library}
+          activeEnv={activeEnv}
+          sessionVars={sessionVars}
+          isProdEnv={isProdEnv}
+          protocolMode={protocolMode}
+          onToggleShowLibrary={() => setShowLibrary((v) => !v)}
+          onChangeProtocolMode={setProtocolMode}
+          onUpdateRequest={onUpdateRequest}
+          onOpenRequestInTab={onOpenRequestInTab}
+          onSetPasteSheet={setPasteSheet}
+          onParsePasteInput={parsePasteInput}
+          onSetProdConfirmAction={setProdConfirmAction}
+          onSetRunnerCollectionId={setRunnerCollectionId}
+          onOpenCodeSnippet={() => setCodeSnippetOpen(true)}
+          onOpenPreOauth={() => setPreOauthOpen(true)}
+          onOpenOauth={() => setOauthOpen(true)}
+          onOpenEnvModal={openEnvModal}
+          onToast={onToast}
+        />
 
         {protocolMode === "grpc" ? (
           <GrpcWorkbenchPane
@@ -699,227 +527,55 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
             onToast={onToast}
           />
         ) : (
-          <>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                padding: 8,
-                borderBottom: "1px solid var(--fs-track)",
-              }}
-            >
-              <WorkbenchDropdown
-                ariaLabel="HTTP Method"
-                width={94}
-                disabled={request.bodyKind === "graphql"}
-                value={request.bodyKind === "graphql" ? "POST" : request.method}
-                onChange={(method) => onUpdateRequest({ ...request, method })}
-                choices={HTTP_METHODS.map((m) => ({ value: m, label: m }))}
-              />
-              <input
-                className="fs-input fs-mono"
-                style={{ flex: 1 }}
-                placeholder="https://api.example.com/v1/items"
-                value={request.url}
-                onChange={(e) => {
-                  const nextUrl = e.target.value;
-                  onUpdateRequest({
-                    ...request,
-                    url: nextUrl,
-                    query: mergeUrlIntoQueryRows(nextUrl, request.query),
-                  });
-                }}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") void sendRequest();
-                }}
-              />
-              {request.url.trim().toLowerCase().startsWith("http://") && (
-                <span
-                  title={t("明文 HTTP：请求和响应不会加密。")}
-                  style={{ color: "var(--fs-warning)", display: "flex" }}
-                >
-                  <LockOpen size={14} />
-                </span>
-              )}
-              <button
-                className="fs-btn compact"
-                title={t("复制脱敏 cURL")}
-                onClick={async () => {
-                  await writeText(buildApiCurlString(request, false));
-                  onToast(t("common.copied"));
-                }}
-              >
-                <Copy size={12} />
-              </button>
-              <button
-                className="fs-btn compact"
-                disabled={running}
-                onClick={() =>
-                  setSaveModal({
-                    name: request.name || "",
-                    collectionId: library.collections[0]?.id || "col-default",
-                    environmentId: request.environmentId || "",
-                  })
-                }
-              >
-                {t("common.save")}
-              </button>
-              <button
-                className={`fs-btn compact ${running ? "fs-btn-danger" : "fs-btn-primary"}`}
-                disabled={!running && baseApiUrlIsBlank(request.url)}
-                onClick={() => void sendRequest()}
-              >
-                {running ? t("取消") : t("发送")}
-              </button>
-            </div>
-
-            <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-              <div
-                style={{
-                  flex: `0 0 ${Math.round(requestFraction * 100)}%`,
-                  minHeight: 130,
-                  display: "flex",
-                  flexDirection: "column",
-                  background: "var(--fs-listing)",
-                  overflow: "hidden",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    gap: 2,
-                    padding: "4px 7px 3px",
-                    background: "var(--fs-surface)",
-                    borderBottom: "1px solid var(--fs-track)",
-                  }}
-                >
-                  {REQ_SECTIONS.map(([id, labelKey]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`fs-pill ${section === id ? "active" : ""}`}
-                      onClick={() => setSection(id)}
-                    >
-                      {t(labelKey)}
-                    </button>
-                  ))}
-                </div>
-
-                <div
-                  style={{
-                    flex: 1,
-                    minHeight: 0,
-                    overflowY: "auto",
-                    padding: 9,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 7,
-                  }}
-                >
-                  <ApiRequestSectionEditors
-                    section={section}
-                    request={request}
-                    collections={library.collections}
-                    sshProfiles={sshProfiles}
-                    allProfiles={profiles}
-                    automaticHeaders={automaticHeaders}
-                    showAutoHeaders={showAutoHeaders}
-                    onToggleAutoHeaders={() => setShowAutoHeaders((v) => !v)}
-                    bodyFormatErr={bodyFormatErr}
-                    onSetBodyFormatErr={setBodyFormatErr}
-                    onUpdateRequest={onUpdateRequest}
-                    onOpenRequestCredential={() =>
-                      setCredentialModal({
-                        target: "request",
-                        secretId: request.auth.secretId || null,
-                        value: "",
-                        copied: false,
-                        failure: null,
-                      })
-                    }
-                    onOpenOAuthModal={() => setOauthOpen(true)}
-                    onToast={onToast}
-                  />
-                </div>
-              </div>
-
-              <div
-                className="fs-row-divider"
-                onDoubleClick={() => setRequestFraction(0.5)}
-                onMouseDown={(e) => {
-                  const startY = e.clientY;
-                  const startFrac = requestFraction;
-                  const totalH =
-                    e.currentTarget.parentElement?.getBoundingClientRect().height || 500;
-                  const onMove = (ev: MouseEvent) => {
-                    const delta = (ev.clientY - startY) / totalH;
-                    setRequestFraction(Math.min(0.78, Math.max(0.22, startFrac + delta)));
-                  };
-                  const onUp = () => {
-                    window.removeEventListener("mousemove", onMove);
-                    window.removeEventListener("mouseup", onUp);
-                  };
-                  window.addEventListener("mousemove", onMove);
-                  window.addEventListener("mouseup", onUp);
-                }}
-              />
-
-              <ApiResponsePanel
-                running={running}
-                notice={notice}
-                response={response}
-                ctxMenu={ctxMenu}
-                onSetCtxMenu={setCtxMenu}
-                onCrossPaneFilterSql={onCrossPaneFilterSql}
-                onCrossPaneLocateRedis={onCrossPaneLocateRedis}
-                onOpenDiff={() => setDiffOrAiMode("diff")}
-                onOpenAiDiag={() => setDiffOrAiMode("ai")}
-                onOpenNetDiag={
-                  (notice && notice !== t("已取消请求")) ||
-                  Boolean(response && response.status >= 502 && response.status <= 504)
-                    ? () => {
-                        const target = parseDiagTargetFromUrl(
-                          request.url,
-                          resolveSyncEnvVars(activeEnv, sessionVars),
-                          request.url.trim().toLowerCase().startsWith("http://")
-                            ? 80
-                            : 443,
-                          !request.url.trim().toLowerCase().startsWith("http://")
-                        );
-                        if (target) {
-                          dispatchOpenNetDiag({
-                            host: target.host,
-                            port: target.port,
-                            mode: "tcpMatrix",
-                          });
-                        }
-                      }
-                    : undefined
-                }
-                onPinIncident={() => {
-                  if (!response) return;
-                  const title = `${request.method} ${request.url}`;
-                  pinIncidentEvidence({
-                    kind: "api",
-                    title,
-                    sourceLabel: `${response.status} (${response.elapsedMs} ms)`,
-                    content: `Request: ${request.method} ${request.url}\n${
-                      request.body ? `Body:\n${request.body.slice(0, 1200)}\n\n` : ""
-                    }Response (${response.status}):\n${response.body.slice(0, 2500)}`,
-                  });
-                  onToast(t("inc.pinnedToast", title));
-                }}
-                onToast={onToast}
-              />
-            </div>
-          </>
+          <ApiHttpRequestResponseStage
+            request={request}
+            collections={library.collections}
+            activeEnv={activeEnv}
+            sessionVars={sessionVars}
+            sshProfiles={sshProfiles}
+            profiles={profiles}
+            section={section}
+            onSetSection={setSection}
+            automaticHeaders={automaticHeaders}
+            showAutoHeaders={showAutoHeaders}
+            onToggleAutoHeaders={() => setShowAutoHeaders((v) => !v)}
+            bodyFormatErr={bodyFormatErr}
+            onSetBodyFormatErr={setBodyFormatErr}
+            requestFraction={requestFraction}
+            onSetRequestFraction={setRequestFraction}
+            running={running}
+            notice={notice}
+            response={response}
+            ctxMenu={ctxMenu}
+            onSetCtxMenu={setCtxMenu}
+            onUpdateRequest={onUpdateRequest}
+            onOpenSaveModal={setSaveModal}
+            onSendRequest={() => void sendRequest()}
+            onOpenRequestCredential={() =>
+              setCredentialModal({
+                target: "request",
+                secretId: request.auth.secretId || null,
+                value: "",
+                copied: false,
+                failure: null,
+              })
+            }
+            onOpenOAuthModal={() => setOauthOpen(true)}
+            onOpenDiff={() => setDiffOrAiMode("diff")}
+            onOpenAiDiag={() => setDiffOrAiMode("ai")}
+            onCrossPaneFilterSql={onCrossPaneFilterSql}
+            onCrossPaneLocateRedis={onCrossPaneLocateRedis}
+            onToast={onToast}
+          />
         )}
       </div>
 
-      <ApiImportAndSaveModals
+      <ApiWorkbenchModalsHost
         request={request}
         library={library}
+        activeEnv={activeEnv}
+        sessionVars={sessionVars}
+        response={response}
         pasteSheet={pasteSheet}
         setPasteSheet={setPasteSheet}
         saveModal={saveModal}
@@ -929,58 +585,21 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
         }}
         onParsePasteInput={parsePasteInput}
         onAcceptPastePreview={acceptPastePreview}
-        onUpdateRequest={(next) => {
+        onUpdateSavedRequest={(next) => {
           rawOnUpdateRequest(next);
           onDirtyChange?.(false);
         }}
+        onUpdateRequest={onUpdateRequest}
         onUpdateLibrary={onUpdateLibrary}
-        onToast={onToast}
-      />
-
-      <ApiCodeSnippetModal
-        open={codeSnippetOpen}
-        request={request}
-        activeEnv={activeEnv}
-        collections={library.collections}
-        sessionVars={sessionVars}
-        onClose={() => setCodeSnippetOpen(false)}
-        onToast={onToast}
-      />
-
-      <ApiPreRequestOAuthModal
-        open={preOauthOpen}
-        requestId={request.id}
-        config={request.preRequestAuth}
-        onSave={(cfg) => onUpdateRequest({ ...request, preRequestAuth: cfg })}
-        onClose={() => setPreOauthOpen(false)}
-        onToast={onToast}
-      />
-
-      <ApiResponseDiffAndAiModal
-        mode={diffOrAiMode}
-        currentResponse={response}
-        history={library.history}
-        onClose={() => setDiffOrAiMode(null)}
-      />
-
-      {pendingCurlOverwrite && (
-        <WorkbenchConfirmAlert
-          title={t("api.confirmOverwriteCurlTitle")}
-          message={t("api.confirmOverwriteCurlDesc")}
-          confirmLabel={t("common.confirm")}
-          danger
-          onCancel={() => setPendingCurlOverwrite(null)}
-          onConfirm={() => {
-            const target = pendingCurlOverwrite;
-            setPendingCurlOverwrite(null);
-            applySinglePastedRequest(target);
-          }}
-        />
-      )}
-
-      <ApiCollectionAndEnvModals
-        request={request}
-        library={library}
+        codeSnippetOpen={codeSnippetOpen}
+        setCodeSnippetOpen={setCodeSnippetOpen}
+        preOauthOpen={preOauthOpen}
+        setPreOauthOpen={setPreOauthOpen}
+        diffOrAiMode={diffOrAiMode}
+        setDiffOrAiMode={setDiffOrAiMode}
+        pendingCurlOverwrite={pendingCurlOverwrite}
+        setPendingCurlOverwrite={setPendingCurlOverwrite}
+        onApplySinglePastedRequest={applySinglePastedRequest}
         collectionModal={collectionModal}
         setCollectionModal={setCollectionModal}
         credentialModal={credentialModal}
@@ -997,61 +616,20 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
         setEnvFailure={setEnvFailure}
         confirmRemoval={confirmRemoval}
         setConfirmRemoval={setConfirmRemoval}
-        onUpdateRequest={onUpdateRequest}
-        onUpdateLibrary={onUpdateLibrary}
-        onToast={onToast}
-      />
-
-      <ApiOAuthPkceModal
-        open={oauthOpen}
-        onClose={() => setOauthOpen(false)}
-        onTokenAcquired={async (accessToken) => {
-          const secId = request.auth.secretId || `apisec-oauth-${Date.now()}`;
-          await Backend.setApiSecret(secId, accessToken);
-          onUpdateRequest({
-            ...request,
-            auth: { ...request.auth, kind: "bearer", secretId: secId },
-          });
-        }}
-        onToast={onToast}
-      />
-
-      <ApiCollectionRunnerModal
-        open={runnerCollectionId !== null}
-        initialCollectionId={runnerCollectionId}
-        initialEnvironmentId={request.environmentId}
-        library={library}
-        onClose={() => setRunnerCollectionId(null)}
+        oauthOpen={oauthOpen}
+        setOauthOpen={setOauthOpen}
+        runnerCollectionId={runnerCollectionId}
+        setRunnerCollectionId={setRunnerCollectionId}
         onApplyExtractedVars={(envId, vars) =>
-          onUpdateLibrary(applyExtractedVariablesToLibrary(library, envId, vars))
+          onUpdateLibrary(
+            applyExtractedVariablesToLibrary(library, envId, vars)
+          )
         }
+        prodConfirmAction={prodConfirmAction}
+        setProdConfirmAction={setProdConfirmAction}
+        onConfirmProdSend={() => void sendRequest(true)}
+        onToast={onToast}
       />
-
-      {prodConfirmAction && (
-        <WorkbenchConfirmAlert
-          title={t("env.prodWriteConfirmTitle")}
-          message={t(
-            "env.prodWriteConfirmDesc",
-            prodConfirmAction.kind === "send"
-              ? `${
-                  request.bodyKind === "graphql" ? "POST" : request.method
-                } ${request.url}`
-              : t("运行集合…")
-          )}
-          confirmLabel={t("env.confirmExecuteProd")}
-          danger
-          onCancel={() => setProdConfirmAction(null)}
-          onConfirm={() => {
-            const act = prodConfirmAction;
-            setProdConfirmAction(null);
-            if (act.kind === "send") {
-              void sendRequest(true);
-            } else {
-              setRunnerCollectionId(act.collectionId);
-            }
-          }}
-        />
-      )}
     </div>
   );
 };

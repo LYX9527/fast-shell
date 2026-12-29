@@ -445,6 +445,52 @@ void fs_rdp_frame_release(FS_RDPFrame *frame);
 void fs_rdp_cancel(const FS_RDPSession *session);
 void fs_rdp_destroy(FS_RDPSession *session);
 
+/* ============================================================================
+ * FastShell Zero-Trust Local MCP Bridge & CLI Gateway C-FFI
+ * ============================================================================ */
+
+typedef struct FsMcpBridge FS_MCPBridge;
+typedef struct FsMcpBuffer FS_MCPBuffer;
+
+/* Non-blocking host dispatch callback invoked when an authenticated, policy-checked
+   MCP/CLI request arrives at the local loopback bridge. Copy request_json before
+   returning and resolve asynchronously via fs_mcp_bridge_complete(). */
+typedef void (*FS_MCPDispatchCallback)(void *userdata, uint64_t request_id,
+                                       const uint8_t *request_json, size_t request_len);
+
+const uint8_t *fs_mcp_buffer_bytes(const FS_MCPBuffer *buffer);
+size_t fs_mcp_buffer_len(const FS_MCPBuffer *buffer);
+void fs_mcp_buffer_free(FS_MCPBuffer *buffer);
+
+int32_t fs_mcp_bridge_start(const uint8_t *app_data_dir, size_t app_data_dir_len,
+                            const uint8_t *config_json, size_t config_json_len,
+                            FS_MCPDispatchCallback callback, void *userdata,
+                            FS_MCPBridge **out);
+int32_t fs_mcp_bridge_complete(FS_MCPBridge *bridge, uint64_t request_id, int32_t is_ok,
+                               const uint8_t *result_json, size_t result_json_len);
+int32_t fs_mcp_bridge_update_config(FS_MCPBridge *bridge, const uint8_t *config_json,
+                                     size_t config_json_len);
+int32_t fs_mcp_bridge_status_json(const FS_MCPBridge *bridge, const uint8_t *app_data_dir,
+                                  size_t app_data_dir_len, FS_MCPBuffer **out);
+void fs_mcp_bridge_stop(FS_MCPBridge *bridge);
+
+int32_t fs_mcp_config_load_json(const uint8_t *app_data_dir, size_t app_data_dir_len,
+                                FS_MCPBuffer **out);
+int32_t fs_mcp_config_save_json(const uint8_t *app_data_dir, size_t app_data_dir_len,
+                                const uint8_t *config_json, size_t config_json_len);
+int32_t fs_mcp_audit_list_json(const uint8_t *app_data_dir, size_t app_data_dir_len,
+                               uint32_t limit, FS_MCPBuffer **out);
+int32_t fs_mcp_audit_clear(const uint8_t *app_data_dir, size_t app_data_dir_len);
+int32_t fs_mcp_client_snippet_json(const uint8_t *client_kind, size_t client_kind_len,
+                                   const uint8_t *fs_bin_path, size_t fs_bin_path_len,
+                                   FS_MCPBuffer **out);
+int32_t fs_mcp_redact_utf8(const uint8_t *input, size_t input_len, FS_MCPBuffer **out);
+int32_t fs_mcp_offline_filesql_json(const uint8_t *files_json, size_t files_json_len,
+                                    const uint8_t *sql, size_t sql_len, uint32_t limit,
+                                    FS_MCPBuffer **out);
+int32_t fs_mcp_offline_netdiag_json(const uint8_t *host, size_t host_len, uint16_t port,
+                                    int32_t inspect_tls, FS_MCPBuffer **out);
+
 #ifdef __cplusplus
 }
 #endif

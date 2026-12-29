@@ -14,7 +14,16 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::{ptr, slice};
 
 mod events;
+pub mod mcp_ffi;
 pub use events::{fs_batch_at, fs_batch_count, fs_release_batch, fs_wait_batch, FsBatch, FsEvent};
+pub use mcp_ffi::{
+    fs_mcp_audit_clear, fs_mcp_audit_list_json, fs_mcp_bridge_complete, fs_mcp_bridge_start,
+    fs_mcp_bridge_status_json, fs_mcp_bridge_stop, fs_mcp_bridge_update_config,
+    fs_mcp_buffer_bytes, fs_mcp_buffer_free, fs_mcp_buffer_len, fs_mcp_client_snippet_json,
+    fs_mcp_config_load_json, fs_mcp_config_save_json, fs_mcp_offline_filesql_json,
+    fs_mcp_offline_netdiag_json, fs_mcp_redact_utf8, FsMcpBridge, FsMcpBuffer,
+    FsMcpDispatchCallback,
+};
 
 const ABI_VERSION: u32 = 8;
 const OK: i32 = 0;

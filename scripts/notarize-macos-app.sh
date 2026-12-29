@@ -91,6 +91,11 @@ done <<< "$identities"
 # Sign inside out so the outer signature seals the final helper signature.
 sign=(/usr/bin/codesign --force --sign "$identity" --keychain "$keychain" --options runtime --timestamp)
 "${sign[@]}" "$helper"
+fs_helper="$app/Contents/Helpers/fs"
+if [[ -f "$fs_helper" ]]; then
+    "${sign[@]}" "$fs_helper"
+    /usr/bin/codesign --verify --strict "$fs_helper"
+fi
 "${sign[@]}" "$app"
 /usr/bin/codesign --verify --strict "$helper"
 /usr/bin/codesign --verify --strict --deep "$app"

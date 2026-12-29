@@ -28,24 +28,45 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/build/rust}"
 destination="${BUILT_PRODUCTS_DIR:-$root/build/rust-library-$target_arch}"
 cargo_command=(cargo)
-args=(build --manifest-path "$root/core/Cargo.toml" --locked -p fastshell-core --target "$rust_target" --no-default-features)
+core_args=(build --manifest-path "$root/core/Cargo.toml" --locked -p fastshell-core --target "$rust_target" --no-default-features)
+mcp_bin_args=(build --manifest-path "$root/core/Cargo.toml" --locked -p fastshell-mcp --bin fs --target "$rust_target")
 if [[ "${FASTSHELL_EXPERIMENTAL_SSH:-0}" == 1 ]]; then
   scratch="$(mktemp -d)"
   trap 'rm -rf "$scratch"' EXIT
   upstream="$(bash "$root/scripts/prepare-russh.sh" "$scratch")"
   # The source-only override retains the registry lock shared with local builds.
   cargo_command+=(--config "paths=[\"$upstream\"]")
-  args+=(--features ssh)
+  core_args+=(--features ssh)
   export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/experimental-ssh"
 fi
 profile=debug
 if [[ "${CONFIGURATION:-Debug}" == Release ]]; then
-  args+=(--release)
+  core_args+=(--release)
+  mcp_bin_args+=(--release)
   profile=release
 fi
-"${cargo_command[@]}" "${args[@]}"
+"${cargo_command[@]}" "${core_args[@]}"
+"${cargo_command[@]}" "${mcp_bin_args[@]}"
 mkdir -p "$destination"
 archive="$CARGO_TARGET_DIR/$rust_target/$profile/libfastshell_core.a"
 if ! cmp -s "$archive" "$destination/libfastshell_core.a"; then
   cp "$archive" "$destination/libfastshell_core.a"
+fi
+fs_bin="$CARGO_TARGET_DIR/$rust_target/$profile/fs"
+if ! cmp -s "$fs_bin" "$destination/fs"; then
+  install -m 0755 "$fs_bin" "$destination/fs"
+fi
+if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
+  helpers_dir="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
+  mkdir -p "$helpers_dir"
+  install -m 0755 "$fs_bin" "$helpers_dir/fs"
+  sign_options=()
+  if [[ "${ENABLE_HARDENED_RUNTIME:-NO}" == YES ]]; then
+    sign_options+=(--options runtime)
+  fi
+  identity="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+  if [[ "$identity" == '-' ]]; then
+    sign_options+=(--timestamp=none)
+  fi
+  /usr/bin/codesign --force --sign "$identity" ${sign_options[@]+"${sign_options[@]}"} "$helpers_dir/fs"
 fi

@@ -12,6 +12,7 @@ export type SettingsSectionId =
   | "security"
   | "sync"
   | "ai"
+  | "mcp"
   | "diagnostics"
   | "audit"
   | "configuration"

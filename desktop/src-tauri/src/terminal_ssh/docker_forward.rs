@@ -450,6 +450,48 @@ impl TerminalManager {
         })
     }
 
+    pub async fn ssh_agent_exec_for_profile(
+        &self,
+        profile: &crate::vault::ConnectionProfile,
+        argv: Vec<String>,
+    ) -> Result<AgentExecOutput, String> {
+        let existing_sid = {
+            let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .iter()
+                .find(|(_, meta)| {
+                    meta.is_remote
+                        && meta.connected
+                        && meta.profile_id.as_deref() == Some(profile.id.as_str())
+                })
+                .map(|(&sid, _)| sid)
+        };
+        if let Some(sid) = existing_sid {
+            return self.ssh_agent_exec(sid, argv).await;
+        }
+
+        let (sid, rx_opt) = self.open_ssh_internal(profile, 24, 80, true)?;
+        if let Some(rx) = rx_opt {
+            match tokio::time::timeout(Duration::from_secs(45), rx).await {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(e))) => {
+                    let _ = self.engine.close(sid);
+                    return Err(format!("SSH handshake failed: {e}"));
+                }
+                _ => {
+                    let _ = self.engine.close(sid);
+                    return Err(format!(
+                        "SSH session '{}' requires interactive 2FA or host-key approval; open its terminal tab in FastShell first",
+                        profile.name
+                    ));
+                }
+            }
+        }
+        let res = self.ssh_agent_exec(sid, argv).await;
+        let _ = self.engine.close(sid);
+        res
+    }
+
     pub async fn probe_facts(&self, session: SessionId) -> Result<ServerFactsSnapshot, String> {
         let raw = self
             .run_ssh_tool(session, 8, String::new(), String::new(), None)

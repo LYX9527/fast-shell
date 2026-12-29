@@ -82,11 +82,13 @@ final class NativeTerminalConnection {
     enum Endpoint {
         case telnet(host: String, port: UInt16)
         case serial(devicePath: String, baudRate: UInt32, settings: SerialSettings)
+        case localDockerExec(socketPath: String, containerID: String)
     }
 
     enum Failure: LocalizedError, Sendable {
         case invalidTelnetEndpoint, telnetConnect, telnetIO
         case invalidSerialDevice, serialOpen, serialConfigure, serialIO
+        case dockerExecConnect, dockerExecIO
         case outputBacklog
 
         var errorDescription: String? {
@@ -98,6 +100,8 @@ final class NativeTerminalConnection {
             case .serialOpen: "无法打开串口设备，请检查设备和访问权限。"
             case .serialConfigure: "无法配置串口设备，请检查设备支持的波特率、帧格式和流控。"
             case .serialIO: "串口连接读写失败。"
+            case .dockerExecConnect: "无法在本地 Docker 容器中启动交互式终端 (docker exec -it)。"
+            case .dockerExecIO: "本地 Docker 容器终端连接已中断。"
             case .outputBacklog: "终端发送缓冲区已满，连接已关闭。"
             }
             return WorkbenchLocalization.string(resource)
@@ -116,6 +120,8 @@ final class NativeTerminalConnection {
     private var connectDeadline: Task<Void, Never>?
     private var telnet: NativeTelnetCodec
     private var serial: SerialTerminalIO?
+    private var dockerExec: LocalDockerExecTerminalIO?
+    private var initialSize: TerminalSize
     private var output = Data()
     private var writingBytes = 0
 
@@ -123,6 +129,7 @@ final class NativeTerminalConnection {
          onData: @escaping ([UInt8]) -> Void, onReady: @escaping () -> Void,
          onFailure: @escaping (Failure) -> Void, onEnd: @escaping () -> Void) {
         self.endpoint = endpoint
+        self.initialSize = initialSize
         self.telnet = NativeTelnetCodec(size: initialSize)
         self.onData = onData
         self.onReady = onReady
@@ -134,6 +141,7 @@ final class NativeTerminalConnection {
         connectDeadline?.cancel()
         tcp?.cancel()
         serial?.close()
+        dockerExec?.close()
     }
 
     func start() {
@@ -147,6 +155,12 @@ final class NativeTerminalConnection {
             }
             self.serial = serial
             serial.start(path: devicePath, baudRate: baudRate, settings: settings)
+        case let .localDockerExec(socketPath, containerID):
+            let execIO = LocalDockerExecTerminalIO { [weak self] event in
+                Task { @MainActor in self?.handleDockerExec(event) }
+            }
+            self.dockerExec = execIO
+            execIO.start(socketPath: socketPath, containerID: containerID, initialSize: initialSize)
         }
     }
 
@@ -161,8 +175,15 @@ final class NativeTerminalConnection {
     }
 
     func resize(_ size: TerminalSize) {
-        guard case .telnet = endpoint, phase != .closed else { return }
-        enqueue(telnet.resize(size))
+        guard phase != .closed else { return }
+        switch endpoint {
+        case .telnet:
+            enqueue(telnet.resize(size))
+        case .localDockerExec:
+            dockerExec?.resize(size)
+        case .serial:
+            break
+        }
     }
 
     /// User-initiated close is silent. Remote close calls onEnd; failure calls only onFailure.
@@ -176,6 +197,8 @@ final class NativeTerminalConnection {
         tcp = nil
         serial?.close()
         serial = nil
+        dockerExec?.close()
+        dockerExec = nil
         output = Data()
         writingBytes = 0
     }
@@ -209,6 +232,8 @@ final class NativeTerminalConnection {
                     if failed { finish(.telnetIO) } else { didWrite() }
                 }
             })
+        } else if let dockerExec {
+            dockerExec.send(data)
         } else {
             serial?.send(data)
         }
@@ -296,6 +321,28 @@ final class NativeTerminalConnection {
             didWrite()
         case .end: finish()
         case let .failed(failure): finish(failure)
+        }
+    }
+
+    private func handleDockerExec(_ event: LocalDockerExecTerminalIO.Event) {
+        switch event {
+        case let .ready(initialBytes):
+            guard phase == .connecting else { return }
+            phase = .ready
+            onReady()
+            if !initialBytes.isEmpty { onData(initialBytes) }
+            dockerExec?.resumeReading()
+        case let .data(bytes):
+            guard phase == .ready else { return }
+            onData(bytes)
+            dockerExec?.resumeReading()
+        case .written:
+            guard phase == .ready else { return }
+            didWrite()
+        case .end:
+            finish()
+        case let .failed(failure):
+            finish(failure)
         }
     }
 }
@@ -671,5 +718,268 @@ private final class SerialTerminalFile: @unchecked Sendable {
         _ = tcsetattr(fd, TCSANOW, &original)
         _ = ioctl(fd, TIOCNXCL)
         _ = Darwin.close(fd)
+    }
+}
+
+/// Interactive container PTY (`docker exec -it`) attached directly over a local Unix Domain Socket
+/// via Docker Engine's `/containers/{id}/exec` + `/exec/{id}/start` `Connection: Upgrade` protocol.
+private final class LocalDockerExecTerminalIO: @unchecked Sendable {
+    enum Event: Sendable {
+        case ready([UInt8])
+        case data([UInt8])
+        case written
+        case end
+        case failed(NativeTerminalConnection.Failure)
+    }
+
+    private final class SocketHandle: @unchecked Sendable {
+        let fd: Int32
+        private var remainingSources = 2
+        init(fd: Int32) { self.fd = fd }
+        func releaseSource() {
+            remainingSources -= 1
+            if remainingSources == 0 {
+                _ = Darwin.shutdown(fd, SHUT_RDWR)
+                _ = Darwin.close(fd)
+            }
+        }
+    }
+
+    private let queue = DispatchQueue(label: "com.fastshell.terminal.docker-exec", qos: .userInitiated)
+    private let emit: @Sendable (Event) -> Void
+    private var socketPath: String = ""
+    private var execID: String = ""
+    private var handle: SocketHandle?
+    private var reader: DispatchSourceRead?
+    private var writer: DispatchSourceWrite?
+    private var reading = false
+    private var waitingToWrite = false
+    private var stopped = false
+    private var pending = Data()
+    private var written = 0
+
+    init(emit: @escaping @Sendable (Event) -> Void) {
+        self.emit = emit
+    }
+
+    func start(socketPath: String, containerID: String, initialSize: TerminalSize) {
+        queue.async { [self] in
+            guard !stopped, DockerContainer.validID(containerID) else {
+                stop(.failed(.dockerExecConnect))
+                return
+            }
+            self.socketPath = socketPath
+
+            // 1. Create interactive TTY exec instance on local Docker Engine
+            let createSpec: [String: Any] = [
+                "AttachStdin": true,
+                "AttachStdout": true,
+                "AttachStderr": true,
+                "Tty": true,
+                "Env": ["TERM=xterm-256color", "LANG=en_US.UTF-8"],
+                "Cmd": ["/bin/sh", "-c", "if [ -x /bin/bash ]; then exec /bin/bash -i; else exec /bin/sh -i; fi"]
+            ]
+            guard let createBody = try? JSONSerialization.data(withJSONObject: createSpec),
+                  let createResp = try? LocalDockerUnixClient.performHTTPSync(
+                      socketPath: socketPath,
+                      method: "POST",
+                      path: "/containers/\(containerID)/exec",
+                      body: createBody,
+                      contentType: "application/json",
+                      timeoutSecs: 10
+                  ),
+                  (200..<300).contains(createResp.statusCode),
+                  let createJSON = (try? JSONSerialization.jsonObject(with: createResp.body)) as? [String: Any],
+                  let id = createJSON["Id"] as? String, !id.isEmpty else {
+                stop(.failed(.dockerExecConnect))
+                return
+            }
+            self.execID = id
+
+            // 2. Open dedicated Unix socket and upgrade to raw full-duplex PTY stream
+            guard let streamFD = try? LocalDockerUnixClient.connectUnixSocket(path: socketPath) else {
+                stop(.failed(.dockerExecConnect))
+                return
+            }
+            let startBody = Data(#"{"Detach":false,"Tty":true}"#.utf8)
+            let upgradeReq = "POST /exec/\(id)/start HTTP/1.1\r\n"
+                + "Host: localhost\r\n"
+                + "Connection: Upgrade\r\n"
+                + "Upgrade: tcp\r\n"
+                + "Content-Type: application/json\r\n"
+                + "Content-Length: \(startBody.count)\r\n\r\n"
+            var reqWire = Data(upgradeReq.utf8)
+            reqWire.append(startBody)
+
+            do {
+                try LocalDockerUnixClient.writeAllSync(fd: streamFD, data: reqWire)
+            } catch {
+                Darwin.close(streamFD)
+                stop(.failed(.dockerExecConnect))
+                return
+            }
+
+            var headerBuf = Data()
+            let sep = Data([13, 10, 13, 10])
+            var readBuf = [UInt8](repeating: 0, count: 4096)
+            while headerBuf.range(of: sep) == nil {
+                let n = Darwin.read(streamFD, &readBuf, readBuf.count)
+                if n > 0 {
+                    headerBuf.append(readBuf, count: n)
+                    if headerBuf.count > 65_536 {
+                        Darwin.close(streamFD)
+                        stop(.failed(.dockerExecConnect))
+                        return
+                    }
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    Darwin.close(streamFD)
+                    stop(.failed(.dockerExecConnect))
+                    return
+                }
+            }
+            let endRange = headerBuf.range(of: sep)!
+            let statusLine = (String(data: headerBuf[..<endRange.lowerBound], encoding: .isoLatin1) ?? "")
+                .components(separatedBy: "\r\n").first ?? ""
+            guard statusLine.contains(" 101 ") || statusLine.contains(" 200 ") else {
+                Darwin.close(streamFD)
+                stop(.failed(.dockerExecConnect))
+                return
+            }
+            let initialOutput = Array(headerBuf[endRange.upperBound...])
+
+            // 3. Switch fd to nonblocking and bind DispatchSourceRead & DispatchSourceWrite
+            let flags = Darwin.fcntl(streamFD, F_GETFL)
+            _ = Darwin.fcntl(streamFD, F_SETFL, flags | O_NONBLOCK)
+
+            let sockHandle = SocketHandle(fd: streamFD)
+            self.handle = sockHandle
+            let reader = DispatchSource.makeReadSource(fileDescriptor: streamFD, queue: queue)
+            let writer = DispatchSource.makeWriteSource(fileDescriptor: streamFD, queue: queue)
+            reader.setEventHandler { [weak self] in self?.readNow() }
+            writer.setEventHandler { [weak self] in self?.writeNow() }
+            reader.setCancelHandler { sockHandle.releaseSource() }
+            writer.setCancelHandler { sockHandle.releaseSource() }
+            self.reader = reader
+            self.writer = writer
+            reader.activate()
+            writer.activate()
+            reader.suspend()
+            writer.suspend()
+
+            sendResizeSync(size: initialSize)
+            emit(.ready(initialOutput))
+        }
+    }
+
+    func resumeReading() {
+        queue.async { [self] in
+            guard let reader, !reading else { return }
+            reading = true
+            reader.resume()
+        }
+    }
+
+    func send(_ data: Data) {
+        queue.async { [self] in
+            guard !stopped else { return }
+            pending = data
+            written = 0
+            writeNow()
+        }
+    }
+
+    func resize(_ size: TerminalSize) {
+        let sp = socketPath
+        let eid = execID
+        guard !sp.isEmpty, !eid.isEmpty, size.rows > 0, size.cols > 0 else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = try? LocalDockerUnixClient.performHTTPSync(
+                socketPath: sp,
+                method: "POST",
+                path: "/exec/\(eid)/resize?h=\(size.rows)&w=\(size.cols)",
+                body: Data(),
+                timeoutSecs: 3
+            )
+        }
+    }
+
+    private func sendResizeSync(size: TerminalSize) {
+        guard !socketPath.isEmpty, !execID.isEmpty, size.rows > 0, size.cols > 0 else { return }
+        _ = try? LocalDockerUnixClient.performHTTPSync(
+            socketPath: socketPath,
+            method: "POST",
+            path: "/exec/\(execID)/resize?h=\(size.rows)&w=\(size.cols)",
+            body: Data(),
+            timeoutSecs: 3
+        )
+    }
+
+    func close() {
+        queue.async { [self] in stop() }
+    }
+
+    private func stop(_ event: Event? = nil) {
+        guard !stopped else { return }
+        stopped = true
+        reader?.cancel()
+        writer?.cancel()
+        if !reading { reader?.resume() }
+        if !waitingToWrite { writer?.resume() }
+        reader = nil
+        writer = nil
+        handle = nil
+        pending = Data()
+        if let event { emit(event) }
+    }
+
+    private func readNow() {
+        guard let handle, let reader, reading else { return }
+        var bytes = [UInt8](repeating: 0, count: 16 * 1024)
+        let count = bytes.withUnsafeMutableBytes { buffer in
+            var result: Int
+            repeat { result = Darwin.read(handle.fd, buffer.baseAddress!, buffer.count) } while result < 0 && errno == EINTR
+            return result
+        }
+        if count > 0 {
+            reading = false
+            reader.suspend()
+            bytes.removeLast(bytes.count - count)
+            emit(.data(bytes))
+        } else if count == 0 {
+            stop(.end)
+        } else if errno != EAGAIN && errno != EWOULDBLOCK {
+            stop(.failed(.dockerExecIO))
+        }
+    }
+
+    private func writeNow() {
+        guard let handle, let writer, !pending.isEmpty else { return }
+        while written < pending.count {
+            let result = pending.withUnsafeBytes { buffer in
+                Darwin.write(handle.fd, buffer.baseAddress!.advanced(by: written), buffer.count - written)
+            }
+            if result > 0 {
+                written += result
+            } else if result < 0 && errno == EINTR {
+                continue
+            } else if result == 0 || errno == EAGAIN || errno == EWOULDBLOCK {
+                if !waitingToWrite {
+                    waitingToWrite = true
+                    writer.resume()
+                }
+                return
+            } else {
+                stop(.failed(.dockerExecIO))
+                return
+            }
+        }
+        pending = Data()
+        if waitingToWrite {
+            waitingToWrite = false
+            writer.suspend()
+        }
+        emit(.written)
     }
 }

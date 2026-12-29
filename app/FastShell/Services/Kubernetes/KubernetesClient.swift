@@ -27,6 +27,26 @@ struct KubernetesClient: Sendable {
         return KubeClientIdentityLoader.loadSecIdentity(certPEM: cert, keyPEM: key)
     }
 
+    func resolveEffectiveAuth() async throws -> (bearerToken: String?, clientIdentity: HTTPTransport.ClientIdentity?, secIdentity: SecIdentity?) {
+        if let token = context.bearerToken, !token.isEmpty {
+            return (token, clientIdentity, secIdentityForWebSocket)
+        }
+        if clientIdentity != nil {
+            return (nil, clientIdentity, secIdentityForWebSocket)
+        }
+        if let dynamic = try await KubeExecCredentialCache.shared.credential(for: context) {
+            var dynIdentity: HTTPTransport.ClientIdentity?
+            var dynSec: SecIdentity?
+            if let cert = dynamic.clientCertificatePEM, let key = dynamic.clientKeyPEM,
+               let loaded = KubeClientIdentityLoader.loadSecIdentity(certPEM: cert, keyPEM: key) {
+                dynSec = loaded
+                dynIdentity = HTTPTransport.ClientIdentity(loaded)
+            }
+            return (dynamic.token, dynIdentity, dynSec)
+        }
+        return (nil, nil, nil)
+    }
+
     // MARK: - Discovery & Resource Listings
 
     func listNamespaces() async throws -> [String] {
@@ -97,9 +117,29 @@ struct KubernetesClient: Sendable {
         return items.compactMap { Self.parseKeyValueResource($0, kind: .secret, fallbackNamespace: namespace) }
     }
 
+    func listEvents(namespace: String) async throws -> [KubeEventItem] {
+        let root = try await requestJSON(method: "GET", path: "/api/v1/namespaces/\(encodeSeg(namespace))/events")
+        let items = (root["items"] as? [[String: Any]]) ?? []
+        return items.compactMap { Self.parseEvent($0, fallbackNamespace: namespace) }
+            .sorted { a, b in
+                let da = a.effectiveDate ?? .distantPast
+                let db = b.effectiveDate ?? .distantPast
+                if da != db { return da > db }
+                if a.isWarning != b.isWarning { return a.isWarning && !b.isWarning }
+                return a.name > b.name
+            }
+    }
+
     // MARK: - Pod Logs, Rollout Restart, ConfigMap / Secret Update & Service Target Resolution
 
-    func fetchPodLogs(namespace: String, pod: String, container: String?, tailLines: Int = 300, sinceSeconds: Int? = nil) async throws -> String {
+    func fetchPodLogs(
+        namespace: String,
+        pod: String,
+        container: String?,
+        tailLines: Int = 300,
+        sinceSeconds: Int? = nil,
+        previous: Bool = false
+    ) async throws -> String {
         var query: [URLQueryItem] = [
             URLQueryItem(name: "tailLines", value: String(max(10, min(5_000, tailLines)))),
             URLQueryItem(name: "timestamps", value: "true")
@@ -110,6 +150,9 @@ struct KubernetesClient: Sendable {
         if let sinceSeconds, sinceSeconds > 0 {
             query.append(URLQueryItem(name: "sinceSeconds", value: String(sinceSeconds)))
         }
+        if previous {
+            query.append(URLQueryItem(name: "previous", value: "true"))
+        }
         let resp = try await sendRaw(
             method: "GET",
             path: "/api/v1/namespaces/\(encodeSeg(namespace))/pods/\(encodeSeg(pod))/log",
@@ -118,6 +161,162 @@ struct KubernetesClient: Sendable {
             body: nil
         )
         return String(decoding: resp.body, as: UTF8.self)
+    }
+
+    func streamPodLogs(
+        namespace: String,
+        pod: String,
+        container: String?,
+        tailLines: Int = 300,
+        previous: Bool = false
+    ) -> AsyncThrowingStream<String, Error> {
+        let copy = self
+        return AsyncThrowingStream { continuation in
+            let task = Task.detached(priority: .userInitiated) {
+                if previous {
+                    do {
+                        let full = try await copy.fetchPodLogs(
+                            namespace: namespace,
+                            pod: pod,
+                            container: container,
+                            tailLines: tailLines,
+                            previous: true
+                        )
+                        if !full.isEmpty { continuation.yield(full) }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                    return
+                }
+
+                var lease: SSHTunnelBroker.Lease?
+                var sessionToClose: URLSession?
+                defer {
+                    sessionToClose?.invalidateAndCancel()
+                    lease?.release()
+                }
+                do {
+                    guard var comps = URLComponents(url: copy.context.serverURL, resolvingAgainstBaseURL: false) else {
+                        throw KubeconfigError.invalidServerURL(copy.context.serverURL.absoluteString)
+                    }
+                    let basePath = comps.path.hasSuffix("/") ? String(comps.path.dropLast()) : comps.path
+                    comps.path = basePath + "/api/v1/namespaces/\(copy.encodeSeg(namespace))/pods/\(copy.encodeSeg(pod))/log"
+                    var query: [URLQueryItem] = [
+                        URLQueryItem(name: "follow", value: "true"),
+                        URLQueryItem(name: "timestamps", value: "true"),
+                        URLQueryItem(name: "tailLines", value: String(max(10, min(5_000, tailLines))))
+                    ]
+                    if let container, !container.isEmpty {
+                        query.append(URLQueryItem(name: "container", value: container))
+                    }
+                    comps.queryItems = query
+                    guard let url = comps.url else {
+                        throw KubeconfigError.invalidServerURL(comps.path)
+                    }
+
+                    let auth = try await copy.resolveEffectiveAuth()
+                    if let sshID = copy.sshProfileID, let host = url.host {
+                        let remotePort = UInt16(exactly: url.port ?? (url.scheme == "https" ? 443 : 80)) ?? 6443
+                        let oid = copy.ownerID
+                        lease = try await MainActor.run {
+                            Task { @MainActor in
+                                try await SSHTunnelBroker.shared.acquire(
+                                    sshProfileID: sshID,
+                                    remoteHost: host,
+                                    remotePort: remotePort,
+                                    label: "K8s Logs · \(host):\(remotePort)",
+                                    ownerID: oid
+                                )
+                            }
+                        }.value
+                    }
+
+                    let customCADERs: [Data]? = if !copy.context.insecureSkipTLSVerify,
+                                                    let ca = copy.context.caPEM?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                    !ca.isEmpty {
+                        try HTTPTransport.decodeCAPEMToDERCertificates(ca)
+                    } else {
+                        nil
+                    }
+
+                    let config = URLSessionConfiguration.ephemeral
+                    config.tlsMinimumSupportedProtocolVersion = .TLSv12
+                    config.httpShouldSetCookies = false
+                    config.urlCredentialStorage = nil
+                    config.urlCache = nil
+                    config.requestCachePolicy = .reloadIgnoringLocalCacheData
+                    config.timeoutIntervalForRequest = 300
+                    config.timeoutIntervalForResource = 86_400
+                    if let localPort = lease?.localPort, localPort > 0 {
+                        HTTPTunnelSessionBuilder.configure(config)
+                    }
+
+                    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 300)
+                    req.httpMethod = "GET"
+                    req.setValue("text/plain, */*", forHTTPHeaderField: "Accept")
+                    if let token = auth.bearerToken, !token.isEmpty {
+                        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                    }
+                    if let localPort = lease?.localPort, localPort > 0 {
+                        req = HTTPTunnelSessionBuilder.decorate(
+                            req,
+                            tunnelLocalPort: localPort,
+                            insecureSkipTLSVerify: copy.context.insecureSkipTLSVerify,
+                            customCADERs: customCADERs,
+                            clientIdentity: auth.clientIdentity
+                        )
+                    }
+
+                    let delegate = KubeStreamingTLSDelegate(
+                        insecureSkipTLSVerify: copy.context.insecureSkipTLSVerify,
+                        customCADERs: customCADERs,
+                        secIdentity: auth.secIdentity
+                    )
+                    let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+                    sessionToClose = session
+
+                    let (bytes, response) = try await session.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse else {
+                        throw APIProblem(localized: "Kubernetes 日志流未返回有效的 HTTP 响应。")
+                    }
+                    guard (200..<300).contains(http.statusCode) else {
+                        var errBytes = Data()
+                        for try await b in bytes {
+                            errBytes.append(b)
+                            if errBytes.count >= 1024 { break }
+                        }
+                        if let errObj = (try? JSONSerialization.jsonObject(with: errBytes)) as? [String: Any],
+                           let msg = errObj["message"] as? String {
+                            throw APIProblem("K8s HTTP \(http.statusCode): \(msg)")
+                        }
+                        let snippet = String(decoding: errBytes, as: UTF8.self)
+                        throw APIProblem("K8s HTTP \(http.statusCode): \(snippet)")
+                    }
+
+                    var lineBuffer: [UInt8] = []
+                    lineBuffer.reserveCapacity(512)
+                    for try await byte in bytes {
+                        if Task.isCancelled { break }
+                        lineBuffer.append(byte)
+                        if byte == 0x0A || lineBuffer.count >= 8_192 {
+                            let chunk = String(decoding: lineBuffer, as: UTF8.self)
+                            lineBuffer.removeAll(keepingCapacity: true)
+                            continuation.yield(chunk)
+                        }
+                    }
+                    if !lineBuffer.isEmpty && !Task.isCancelled {
+                        continuation.yield(String(decoding: lineBuffer, as: UTF8.self))
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
     }
 
     func rolloutRestartDeployment(namespace: String, name: String) async throws {
@@ -235,7 +434,8 @@ struct KubernetesClient: Sendable {
         path: String,
         query: [URLQueryItem],
         contentType: String?,
-        body: Data?
+        body: Data?,
+        allowExecRetry: Bool = true
     ) async throws -> HTTPTransport.Response {
         guard var comps = URLComponents(url: context.serverURL, resolvingAgainstBaseURL: false) else {
             throw KubeconfigError.invalidServerURL(context.serverURL.absoluteString)
@@ -247,11 +447,12 @@ struct KubernetesClient: Sendable {
             throw KubeconfigError.invalidServerURL(path)
         }
 
+        let auth = try await resolveEffectiveAuth()
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let contentType { req.setValue(contentType, forHTTPHeaderField: "Content-Type") }
-        if let token = context.bearerToken, !token.isEmpty {
+        if let token = auth.bearerToken, !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         req.httpBody = body
@@ -276,7 +477,7 @@ struct KubernetesClient: Sendable {
         }
 
         let connector = try WorkbenchConnectorCatalog.require(HTTPConnector.self)
-        let session = try await connector.connect(nil, credential: clientIdentity)
+        let session = try await connector.connect(nil, credential: auth.clientIdentity)
         let response: HTTPTransport.Response
         do {
             response = try await session.performOperation(HTTPOperation(
@@ -290,6 +491,18 @@ struct KubernetesClient: Sendable {
         } catch {
             await session.close()
             throw error
+        }
+
+        if response.statusCode == 401, allowExecRetry, context.execConfig != nil, context.bearerToken == nil {
+            await KubeExecCredentialCache.shared.invalidate(for: context)
+            return try await sendRaw(
+                method: method,
+                path: path,
+                query: query,
+                contentType: contentType,
+                body: body,
+                allowExecRetry: false
+            )
         }
 
         guard (200..<300).contains(response.statusCode) else {
@@ -403,5 +616,109 @@ struct KubernetesClient: Sendable {
             rawResourceJSON: String(decoding: rawJSONData, as: UTF8.self),
             createdAt: KubeAgeFormatter.parseTimestamp(meta["creationTimestamp"] as? String)
         )
+    }
+
+    private static func parseEvent(_ item: [String: Any], fallbackNamespace: String) -> KubeEventItem? {
+        guard let meta = item["metadata"] as? [String: Any],
+              let name = meta["name"] as? String else { return nil }
+        let ns = (meta["namespace"] as? String) ?? fallbackNamespace
+        let type = (item["type"] as? String) ?? "Normal"
+        let reason = (item["reason"] as? String) ?? "—"
+        let message = ((item["message"] as? String) ?? (item["note"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let involved = (item["involvedObject"] as? [String: Any]) ?? (item["regarding"] as? [String: Any]) ?? [:]
+        let involvedKind = (involved["kind"] as? String) ?? ""
+        let involvedName = (involved["name"] as? String) ?? ""
+        let seriesCount = ((item["series"] as? [String: Any])?["count"] as? NSNumber)?.intValue
+        let count = (item["count"] as? NSNumber)?.intValue
+            ?? (item["deprecatedCount"] as? NSNumber)?.intValue
+            ?? seriesCount
+            ?? 1
+        let sourceObj = (item["source"] as? [String: Any]) ?? (item["deprecatedSource"] as? [String: Any]) ?? [:]
+        let sourceComponent = (sourceObj["component"] as? String)
+            ?? (item["reportingController"] as? String)
+            ?? ""
+        let firstTS = KubeAgeFormatter.parseTimestamp(
+            (item["firstTimestamp"] as? String)
+                ?? (item["deprecatedFirstTimestamp"] as? String)
+                ?? (meta["creationTimestamp"] as? String)
+        )
+        let lastTS = KubeAgeFormatter.parseTimestamp(
+            (item["lastTimestamp"] as? String)
+                ?? (item["eventTime"] as? String)
+                ?? (item["deprecatedLastTimestamp"] as? String)
+                ?? (meta["creationTimestamp"] as? String)
+        )
+        return KubeEventItem(
+            name: name,
+            namespace: ns,
+            type: type,
+            reason: reason,
+            involvedKind: involvedKind,
+            involvedName: involvedName,
+            message: message,
+            count: max(1, count),
+            sourceComponent: sourceComponent,
+            firstTimestamp: firstTS,
+            lastTimestamp: lastTS
+        )
+    }
+}
+
+private final class KubeStreamingTLSDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let insecureSkipTLSVerify: Bool
+    private let customCADERs: [Data]?
+    private let clientCredential: URLCredential?
+
+    init(insecureSkipTLSVerify: Bool, customCADERs: [Data]?, secIdentity: SecIdentity?) {
+        self.insecureSkipTLSVerify = insecureSkipTLSVerify
+        self.customCADERs = customCADERs
+        self.clientCredential = secIdentity.map { URLCredential(identity: $0, certificates: nil, persistence: .none) }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let space = challenge.protectionSpace
+        switch space.authenticationMethod {
+        case NSURLAuthenticationMethodServerTrust:
+            guard let trust = space.serverTrust else {
+                completionHandler(.performDefaultHandling, nil)
+                return
+            }
+            if insecureSkipTLSVerify {
+                completionHandler(.useCredential, URLCredential(trust: trust))
+                return
+            }
+            if let customCADERs, !customCADERs.isEmpty {
+                let certs = customCADERs.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+                guard certs.count == customCADERs.count else {
+                    completionHandler(.cancelAuthenticationChallenge, nil)
+                    return
+                }
+                let policy = SecPolicyCreateSSL(true, space.host as CFString)
+                SecTrustSetPolicies(trust, policy)
+                SecTrustSetAnchorCertificates(trust, certs as CFArray)
+                SecTrustSetAnchorCertificatesOnly(trust, true)
+                if SecTrustEvaluateWithError(trust, nil) {
+                    completionHandler(.useCredential, URLCredential(trust: trust))
+                } else {
+                    completionHandler(.cancelAuthenticationChallenge, nil)
+                }
+                return
+            }
+            completionHandler(.performDefaultHandling, nil)
+        case NSURLAuthenticationMethodClientCertificate:
+            if let clientCredential, challenge.previousFailureCount == 0 {
+                completionHandler(.useCredential, clientCredential)
+            } else {
+                completionHandler(.rejectProtectionSpace, nil)
+            }
+        default:
+            completionHandler(.performDefaultHandling, nil)
+        }
     }
 }

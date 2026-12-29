@@ -31,11 +31,17 @@ enum GRPCProtobufCodec {
         let trimmed = jsonText.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawText = trimmed.isEmpty ? "{}" : trimmed
         guard let jsonData = rawText.data(using: .utf8),
-              let dict = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any] else {
+              let parsedAny = try? JSONSerialization.jsonObject(with: jsonData, options: [.fragmentsAllowed]) else {
             throw GRPCProtobufError.invalidJSONPayload
         }
         guard let descriptor = registry.message(for: messageType) else {
             throw GRPCProtobufError.unknownMessageDescriptor(messageType)
+        }
+        if let coercedDict = coerceWellKnownJSONValue(parsedAny, descriptor: descriptor) {
+            return try encodeMessage(coercedDict, descriptor: descriptor, registry: registry)
+        }
+        guard let dict = parsedAny as? [String: Any] else {
+            throw GRPCProtobufError.invalidJSONPayload
         }
         return try encodeMessage(dict, descriptor: descriptor, registry: registry)
     }
@@ -170,8 +176,15 @@ enum GRPCProtobufCodec {
             appendVarint(UInt64(bytes.count), to: &out)
             out.append(bytes)
         case .message, .group:
-            guard let subDict = val as? [String: Any],
-                  let subDesc = registry.message(for: field.typeName, contextMessage: parentFull) else {
+            guard let subDesc = registry.message(for: field.typeName, contextMessage: parentFull) else {
+                return
+            }
+            let subDict: [String: Any]
+            if let coerced = coerceWellKnownJSONValue(val, descriptor: subDesc) {
+                subDict = coerced
+            } else if let d = val as? [String: Any] {
+                subDict = d
+            } else {
                 return
             }
             let subBytes = try encodeMessage(subDict, descriptor: subDesc, registry: registry)
@@ -179,6 +192,105 @@ enum GRPCProtobufCodec {
             appendVarint(UInt64(subBytes.count), to: &out)
             out.append(subBytes)
         }
+    }
+
+    /// Supports both raw descriptor field dictionaries (`{"seconds": 123}`, `{"value": "abc"}`)
+    /// and canonical ProtoJSON shorthand (`"2026-12-29T01:36:06Z"`, `"3.5s"`, `"abc"`, `{"a": 1}`) for Well-Known Types.
+    private static func coerceWellKnownJSONValue(_ val: Any, descriptor: GRPCMessageDescriptor) -> [String: Any]? {
+        switch descriptor.fullName {
+        case "google.protobuf.Timestamp":
+            if let str = val as? String, let date = KubeAgeFormatter.parseTimestamp(str) {
+                let ti = date.timeIntervalSince1970
+                let secs = Int64(floor(ti))
+                let nanos = Int32((ti - Double(secs)) * 1_000_000_000)
+                return ["seconds": secs, "nanos": nanos]
+            }
+            return val as? [String: Any]
+        case "google.protobuf.Duration":
+            if let str = val as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                let numPart = trimmed.hasSuffix("s") ? String(trimmed.dropLast()) : trimmed
+                if let d = Double(numPart), d.isFinite {
+                    let secs = Int64(d.rounded(.towardZero))
+                    let nanos = Int32(((d - Double(secs)) * 1_000_000_000).rounded())
+                    return ["seconds": secs, "nanos": nanos]
+                }
+            }
+            return val as? [String: Any]
+        case "google.protobuf.FieldMask":
+            if let str = val as? String {
+                let paths = str.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                return ["paths": paths]
+            }
+            return val as? [String: Any]
+        case "google.protobuf.DoubleValue", "google.protobuf.FloatValue",
+             "google.protobuf.Int64Value", "google.protobuf.UInt64Value",
+             "google.protobuf.Int32Value", "google.protobuf.UInt32Value",
+             "google.protobuf.BoolValue", "google.protobuf.StringValue",
+             "google.protobuf.BytesValue":
+            if let dict = val as? [String: Any] { return dict }
+            if val is NSNull { return nil }
+            return ["value": val]
+        case "google.protobuf.Struct":
+            if let dict = val as? [String: Any] {
+                if dict.count == 1, let explicitFields = dict["fields"] as? [String: Any],
+                   explicitFields.values.allSatisfy({ valueObj in
+                       guard let m = valueObj as? [String: Any] else { return false }
+                       return m.keys.contains(where: { ["null_value", "nullValue", "number_value", "numberValue", "string_value", "stringValue", "bool_value", "boolValue", "struct_value", "structValue", "list_value", "listValue"].contains($0) })
+                   }) {
+                    return dict
+                }
+                var mapped: [String: Any] = [:]
+                for (k, v) in dict {
+                    mapped[k] = coerceToProtobufValueDict(v)
+                }
+                return ["fields": mapped]
+            }
+            return nil
+        case "google.protobuf.ListValue":
+            if let arr = val as? [Any] {
+                return ["values": arr.map(coerceToProtobufValueDict)]
+            }
+            return val as? [String: Any]
+        case "google.protobuf.Value":
+            if let dict = val as? [String: Any],
+               dict.keys.contains(where: { ["null_value", "nullValue", "number_value", "numberValue", "string_value", "stringValue", "bool_value", "boolValue", "struct_value", "structValue", "list_value", "listValue"].contains($0) }) {
+                return dict
+            }
+            return coerceToProtobufValueDict(val)
+        default:
+            return nil
+        }
+    }
+
+    private static func coerceToProtobufValueDict(_ val: Any) -> [String: Any] {
+        if val is NSNull {
+            return ["null_value": "NULL_VALUE"]
+        }
+        if let b = val as? Bool {
+            return ["bool_value": b]
+        }
+        if let n = val as? NSNumber {
+            // Distinguish CFBoolean from numeric NSNumber on macOS Objective-C bridge
+            if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                return ["bool_value": n.boolValue]
+            }
+            return ["number_value": n.doubleValue]
+        }
+        if let s = val as? String {
+            return ["string_value": s]
+        }
+        if let arr = val as? [Any] {
+            return ["list_value": ["values": arr.map(coerceToProtobufValueDict)]]
+        }
+        if let dict = val as? [String: Any] {
+            var fields: [String: Any] = [:]
+            for (k, v) in dict {
+                fields[k] = coerceToProtobufValueDict(v)
+            }
+            return ["struct_value": ["fields": fields]]
+        }
+        return ["string_value": "\(val)"]
     }
 
     // MARK: - Protobuf Binary Wire -> JSON Decoder

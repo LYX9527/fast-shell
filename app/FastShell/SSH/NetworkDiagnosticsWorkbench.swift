@@ -22,6 +22,8 @@ struct NetworkDiagnosticsWorkbench: View {
     @State private var rawOutput = ""
     @State private var parsedCerts: [ParsedX509CertificateItem] = []
     @State private var verifyStatus = ""
+    @State private var systemTrusted = false
+    @State private var systemTrustDetail = ""
     @State private var selectedBindConnectionID: UUID?
     @State private var statusBanner: String?
     @State private var errorMessage: String?
@@ -157,22 +159,55 @@ struct NetworkDiagnosticsWorkbench: View {
     }
 
     private var certificateChainSection: some View {
-        let rootCert = parsedCerts.last
+        let tailCert = parsedCerts.last
+        let openSSLVerified = verifyStatus.contains(" 0 ") || verifyStatus.hasSuffix(" 0 (ok)")
+        let effectiveTrusted = (vantage == .localMac) ? systemTrusted : (systemTrusted || openSSLVerified)
+
         return VStack(alignment: .leading, spacing: 8) {
-            if !verifyStatus.isEmpty {
-                Text(verbatim: verifyStatus)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(verifyStatus.contains(" 0 ") ? PanelPalette.good : PanelPalette.warning)
+            HStack(spacing: 8) {
+                Image(systemName: effectiveTrusted ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(effectiveTrusted ? PanelPalette.good : PanelPalette.warning)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: systemTrustDetail)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(effectiveTrusted ? PanelPalette.good : PanelPalette.warning)
+                    if !verifyStatus.isEmpty {
+                        Text(verbatim: verifyStatus)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(PanelPalette.muted)
+                    }
+                }
+                Spacer()
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                (effectiveTrusted ? PanelPalette.good : PanelPalette.warning).opacity(0.10),
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder((effectiveTrusted ? PanelPalette.good : PanelPalette.warning).opacity(0.35), lineWidth: 1)
+            }
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(parsedCerts) { cert in
+                        let isRoot = cert.role == "root"
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Image(systemName: cert.id == parsedCerts.count - 1 ? "checkmark.shield.fill" : "doc.text.magnifyingglass")
-                                    .foregroundStyle(cert.id == parsedCerts.count - 1 ? PanelPalette.good : PanelPalette.accent)
+                                Image(systemName: isRoot ? "checkmark.shield.fill" : (cert.role == "intermediate" ? "link.circle.fill" : "doc.text.magnifyingglass"))
+                                    .foregroundStyle(isRoot ? PanelPalette.good : PanelPalette.accent)
+                                Text(verbatim: cert.role.uppercased())
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .foregroundStyle(isRoot ? PanelPalette.good : PanelPalette.accent)
+                                    .background((isRoot ? PanelPalette.good : PanelPalette.accent).opacity(0.14), in: Capsule())
                                 Text(verbatim: cert.roleLabel).font(.system(size: 11.5, weight: .bold))
                                 Text(verbatim: "· \(cert.subjectSummary)").font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
                                 Spacer()
                                 WorkbenchAction("复制 PEM", compact: true) {
                                     NSPasteboard.general.clearContents()
@@ -180,6 +215,9 @@ struct NetworkDiagnosticsWorkbench: View {
                                     statusBanner = WorkbenchLocalization.string("已复制证书 #\(cert.id + 1) PEM。", locale: locale)
                                 }
                             }
+                            Text(verbatim: "Issuer: \(cert.issuerSummary)\(cert.isSelfSigned ? " (subject == issuer 自签发)" : "")")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(PanelPalette.muted)
                             Text(verbatim: "SHA-256: \(cert.sha256Fingerprint)")
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(PanelPalette.muted)
@@ -198,22 +236,24 @@ struct NetworkDiagnosticsWorkbench: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if let rootCert {
+            if let tailCert {
+                let tailIsRoot = tailCert.role == "root"
                 HStack(spacing: 8) {
                     Image(systemName: "key.viewfinder").foregroundStyle(PanelPalette.copper)
-                    Text("根 CA 一键落库：").font(.system(size: 11.5, weight: .semibold))
+                    Text(tailIsRoot ? "根 CA 一键落库：" : "链尾中间 CA 绑定（服务端未下发自签根）：")
+                        .font(.system(size: 11.5, weight: .semibold))
                     WorkbenchDropdown(
                         WorkbenchLocalization.string("目标连接", locale: locale),
                         selection: $selectedBindConnectionID,
                         choices: bindableConnections
                     )
-                    .frame(width: 280)
-                    WorkbenchAction("提取根 CA 绑定到连接", primary: true, compact: true) {
-                        bindRootCA(rootCert.pem)
+                    .frame(width: 250)
+                    WorkbenchAction(tailIsRoot ? "提取根 CA 绑定到连接" : "绑定该 CA 到连接", primary: true, compact: true) {
+                        bindRootCA(tailCert.pem)
                     }
                     .disabled(selectedBindConnectionID == nil)
-                    WorkbenchAction("导出根 CA (.pem)…", compact: true) {
-                        exportRootCAPEM(rootCert.pem)
+                    WorkbenchAction(tailIsRoot ? "导出根 CA (.pem)…" : "导出链尾 CA (.pem)…", compact: true) {
+                        exportRootCAPEM(tailCert.pem)
                     }
                 }
                 .padding(8)
@@ -232,6 +272,8 @@ struct NetworkDiagnosticsWorkbench: View {
         statusBanner = nil
         parsedCerts = []
         verifyStatus = ""
+        systemTrusted = false
+        systemTrustDetail = ""
 
         Task {
             defer { running = false }
@@ -262,9 +304,11 @@ struct NetworkDiagnosticsWorkbench: View {
                 args: ["s_client", "-showcerts", "-servername", effectiveSNI, "-connect", "\(host):\(port)"],
                 timeoutSecs: 12
             )
-            let parsed = LocalNetworkDiagnosticsRunner.parseCertificateChain(from: rawOutput)
+            let parsed = LocalNetworkDiagnosticsRunner.parseCertificateChain(from: rawOutput, targetHost: effectiveSNI)
             parsedCerts = parsed.certs
             verifyStatus = parsed.verifyStatus
+            systemTrusted = parsed.systemTrusted
+            systemTrustDetail = parsed.systemTrustDetail
         }
     }
 
@@ -287,9 +331,12 @@ struct NetworkDiagnosticsWorkbench: View {
             }
             rawOutput = text
             if tool == .tls {
-                let parsed = LocalNetworkDiagnosticsRunner.parseCertificateChain(from: text)
+                let effectiveSNI = sni.isEmpty ? host : sni
+                let parsed = LocalNetworkDiagnosticsRunner.parseCertificateChain(from: text, targetHost: effectiveSNI)
                 parsedCerts = parsed.certs
                 verifyStatus = parsed.verifyStatus
+                systemTrusted = parsed.systemTrusted
+                systemTrustDetail = parsed.systemTrustDetail
             }
         } catch {
             guard !isWorkbenchCancellation(error) else { return }

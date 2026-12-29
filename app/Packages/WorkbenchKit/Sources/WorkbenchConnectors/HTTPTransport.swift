@@ -29,8 +29,8 @@ public enum HTTPTransport {
     }
 
     public struct ClientIdentity: Sendable {
-        fileprivate let credential: URLCredential
-        fileprivate let secIdentity: SecIdentityBox
+        let credential: URLCredential
+        let secIdentity: SecIdentityBox
 
         public init(_ identity: SecIdentity, certificates: [SecCertificate]? = nil) {
             credential = URLCredential(identity: identity, certificates: certificates, persistence: .none)
@@ -84,14 +84,43 @@ public enum HTTPTransport {
         public var previewIsTruncated: Bool { reachedDownloadLimit || receivedBytes > HTTPTransport.maxPreviewBytes }
     }
 
-    private static func decodeCAPEMToDER(_ pem: String) throws -> Data {
+    public static func decodeCAPEMToDERCertificates(_ pem: String) throws -> [Data] {
         let trimmed = pem.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lines = trimmed.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("-----") }.joined()
-        guard !lines.isEmpty, let der = Data(base64Encoded: lines),
-              SecCertificateCreateWithData(nil, der as CFData) != nil else {
+        let beginMarker = "-----BEGIN CERTIFICATE-----"
+        let endMarker = "-----END CERTIFICATE-----"
+        var ders: [Data] = []
+        var remainder = trimmed[...]
+        var sawBegin = false
+        while let start = remainder.range(of: beginMarker) {
+            sawBegin = true
+            let afterBegin = remainder[start.upperBound...]
+            guard let end = afterBegin.range(of: endMarker) else {
+                throw APIProblem(localized: "自定义 CA PEM 格式无效，请粘贴有效的 X.509 CA 证书。")
+            }
+            let b64 = afterBegin[..<end.lowerBound].filter { !$0.isWhitespace }
+            guard !b64.isEmpty,
+                  let der = Data(base64Encoded: String(b64)),
+                  SecCertificateCreateWithData(nil, der as CFData) != nil else {
+                throw APIProblem(localized: "自定义 CA PEM 格式无效，请粘贴有效的 X.509 CA 证书。")
+            }
+            ders.append(der)
+            remainder = afterBegin[end.upperBound...]
+        }
+        if !sawBegin {
+            let lines = trimmed.split(whereSeparator: \.isNewline)
+                .filter { !$0.hasPrefix("-----") }
+                .joined()
+                .filter { !$0.isWhitespace }
+            if !lines.isEmpty,
+               let der = Data(base64Encoded: String(lines)),
+               SecCertificateCreateWithData(nil, der as CFData) != nil {
+                ders.append(der)
+            }
+        }
+        guard !ders.isEmpty else {
             throw APIProblem(localized: "自定义 CA PEM 格式无效，请粘贴有效的 X.509 CA 证书。")
         }
-        return der
+        return ders
     }
 
     static func send(_ operation: HTTPOperation, cookieSession: CookieSession? = nil,
@@ -103,8 +132,8 @@ public enum HTTPTransport {
         if clientIdentity != nil, url.scheme?.lowercased() != "https" {
             throw APIProblem(localized: "客户端证书只能用于 HTTPS 请求。")
         }
-        let customCADER: Data? = if let pem = operation.customCAPEM?.trimmingCharacters(in: .whitespacesAndNewlines), !pem.isEmpty {
-            try decodeCAPEMToDER(pem)
+        let customCADERs: [Data]? = if let pem = operation.customCAPEM?.trimmingCharacters(in: .whitespacesAndNewlines), !pem.isEmpty {
+            try decodeCAPEMToDERCertificates(pem)
         } else {
             nil
         }
@@ -129,8 +158,8 @@ public enum HTTPTransport {
             if operation.insecureSkipTLSVerify {
                 URLProtocol.setProperty(true, forKey: HTTPTunnelURLProtocol.insecureTLSProperty, in: mutable)
             }
-            if let customCADER {
-                URLProtocol.setProperty(customCADER, forKey: HTTPTunnelURLProtocol.customCADERProperty, in: mutable)
+            if let customCADERs, !customCADERs.isEmpty {
+                URLProtocol.setProperty(customCADERs, forKey: HTTPTunnelURLProtocol.customCADERsProperty, in: mutable)
             }
             if let clientIdentity {
                 URLProtocol.setProperty(clientIdentity.secIdentity, forKey: HTTPTunnelURLProtocol.identityProperty, in: mutable)
@@ -144,7 +173,7 @@ public enum HTTPTransport {
             followsRedirects: operation.followsRedirects,
             clientIdentity: clientIdentity,
             insecureSkipTLSVerify: operation.insecureSkipTLSVerify,
-            customCADER: customCADER,
+            customCADERs: customCADERs,
             routedViaSSHTunnel: operation.tunnelLocalPort != nil,
             completion: completion
         )
@@ -193,7 +222,7 @@ public enum HTTPTransport {
         let followsRedirects: Bool
         let clientIdentity: ClientIdentity?
         let insecureSkipTLSVerify: Bool
-        let customCADER: Data?
+        let customCADERs: [Data]?
         let routedViaSSHTunnel: Bool
         let completion: AsyncThrowingStream<Response, Error>.Continuation
         let started = ProcessInfo.processInfo.systemUptime
@@ -208,13 +237,13 @@ public enum HTTPTransport {
         var redirects = 0
 
         init(request: URLRequest, followsRedirects: Bool, clientIdentity: ClientIdentity?,
-             insecureSkipTLSVerify: Bool, customCADER: Data?, routedViaSSHTunnel: Bool,
+             insecureSkipTLSVerify: Bool, customCADERs: [Data]?, routedViaSSHTunnel: Bool,
              completion: AsyncThrowingStream<Response, Error>.Continuation) {
             self.original = request
             self.followsRedirects = followsRedirects
             self.clientIdentity = clientIdentity
             self.insecureSkipTLSVerify = insecureSkipTLSVerify
-            self.customCADER = customCADER
+            self.customCADERs = customCADERs
             self.routedViaSSHTunnel = routedViaSSHTunnel
             self.completion = completion
             self.origin = request.url.flatMap(Origin.init)
@@ -255,14 +284,15 @@ public enum HTTPTransport {
                         completionHandler(.useCredential, URLCredential(trust: trust))
                         return
                     }
-                    if let customCADER {
-                        guard let caCert = SecCertificateCreateWithData(nil, customCADER as CFData) else {
+                    if let customCADERs, !customCADERs.isEmpty {
+                        let caCerts = customCADERs.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+                        guard caCerts.count == customCADERs.count else {
                             completionHandler(.cancelAuthenticationChallenge, nil)
                             return
                         }
                         let policy = SecPolicyCreateSSL(true, space.host as CFString)
                         SecTrustSetPolicies(trust, policy)
-                        SecTrustSetAnchorCertificates(trust, [caCert] as CFArray)
+                        SecTrustSetAnchorCertificates(trust, caCerts as CFArray)
                         SecTrustSetAnchorCertificatesOnly(trust, true)
                         if SecTrustEvaluateWithError(trust, nil) {
                             completionHandler(.useCredential, URLCredential(trust: trust))

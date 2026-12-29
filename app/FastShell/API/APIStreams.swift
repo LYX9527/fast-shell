@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Network
 import Security
@@ -18,6 +19,8 @@ private enum APIStreamKind: CaseIterable, Sendable {
 private enum APIStreamLimit {
     static let urlBytes = 8 * 1024
     static let messageBytes = 64 * 1024
+    static let sseEventBytes = 256 * 1024
+    static let sseRequestBodyBytes = 512 * 1024
     static let metadataBytes = 4 * 1024
     static let historyBytes = 512 * 1024
     static let historyCount = 200
@@ -88,12 +91,12 @@ private enum APIStreamEndpoint {
 private final class APIStreamDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private let webSocketOpened: @Sendable () -> Void
     private let insecureSkipTLSVerify: Bool
-    private let customCADER: Data?
+    private let customCADERs: [Data]?
 
-    init(insecureSkipTLSVerify: Bool = false, customCADER: Data? = nil,
+    init(insecureSkipTLSVerify: Bool = false, customCADERs: [Data]? = nil,
          webSocketOpened: @escaping @Sendable () -> Void) {
         self.insecureSkipTLSVerify = insecureSkipTLSVerify
-        self.customCADER = customCADER
+        self.customCADERs = customCADERs
         self.webSocketOpened = webSocketOpened
     }
 
@@ -128,14 +131,15 @@ private final class APIStreamDelegate: NSObject, URLSessionWebSocketDelegate, @u
             completionHandler(.useCredential, URLCredential(trust: trust))
             return
         }
-        if let customCADER {
-            guard let cert = SecCertificateCreateWithData(nil, customCADER as CFData) else {
+        if let customCADERs, !customCADERs.isEmpty {
+            let certs = customCADERs.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+            guard certs.count == customCADERs.count else {
                 completionHandler(.cancelAuthenticationChallenge, nil)
                 return
             }
             let policy = SecPolicyCreateSSL(true, challenge.protectionSpace.host as CFString)
             SecTrustSetPolicies(trust, policy)
-            SecTrustSetAnchorCertificates(trust, [cert] as CFArray)
+            SecTrustSetAnchorCertificates(trust, certs as CFArray)
             SecTrustSetAnchorCertificatesOnly(trust, true)
             if SecTrustEvaluateWithError(trust, nil) {
                 completionHandler(.useCredential, URLCredential(trust: trust))
@@ -176,9 +180,22 @@ private struct APIStreamEventParser {
             skipLF = byte == 0x0d
             return try finishLine()
         }
-        guard line.count < APIStreamLimit.messageBytes else { throw APIStreamFailure.eventLimit }
+        guard line.count < APIStreamLimit.sseEventBytes else { throw APIStreamFailure.eventLimit }
         line.append(byte)
         return nil
+    }
+
+    mutating func finishEOF() throws -> APIStreamEvent? {
+        if !line.isEmpty {
+            if let ev = try finishLine() { return ev }
+        }
+        guard !data.isEmpty else { return nil }
+        defer { eventName = ""; data.removeAll(keepingCapacity: false) }
+        return APIStreamEvent(
+            name: eventName.isEmpty ? "message" : eventName,
+            id: lastEventID,
+            data: String(decoding: data.dropLast(), as: UTF8.self)
+        )
     }
 
     private mutating func finishLine() throws -> APIStreamEvent? {
@@ -200,7 +217,7 @@ private struct APIStreamEventParser {
         var value = fieldLine[colon...].dropFirst()
         if value.first == 0x20 { value = value.dropFirst() }
         if field.elementsEqual("data".utf8) {
-            guard data.count + value.count + 1 <= APIStreamLimit.messageBytes else { throw APIStreamFailure.eventLimit }
+            guard data.count + value.count + 1 <= APIStreamLimit.sseEventBytes else { throw APIStreamFailure.eventLimit }
             data.append(contentsOf: value)
             data.append(0x0a)
         } else if field.elementsEqual("event".utf8) {
@@ -236,6 +253,151 @@ private struct APIStreamEntry: Identifiable {
     }
 }
 
+/// Extracts streaming LLM token deltas (`delta.content`, `delta.reasoning_content`, Anthropic `text_delta`/`thinking_delta`,
+/// Gemini `parts[].text`, Ollama, and MCP JSON-RPC notifications) and tracks TTFT & event/token rates.
+struct SSELLMStreamExtractor: Sendable {
+    struct DeltaChunk: Equatable, Sendable {
+        var content: String = ""
+        var reasoning: String = ""
+        var toolCall: String = ""
+        var providerLabel: String?
+        var isDoneMarker: Bool = false
+
+        var hasTokenText: Bool {
+            !content.isEmpty || !reasoning.isEmpty || !toolCall.isEmpty
+        }
+    }
+
+    static func extract(eventName: String, rawData: String) -> DeltaChunk {
+        let trimmed = rawData.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return DeltaChunk() }
+        if trimmed == "[DONE]" {
+            return DeltaChunk(isDoneMarker: true)
+        }
+        if eventName == "endpoint" && !trimmed.hasPrefix("{") {
+            return DeltaChunk(content: "[MCP Endpoint] \(trimmed)\n", providerLabel: "MCP SSE")
+        }
+        guard let jsonBytes = trimmed.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: jsonBytes)) as? [String: Any] else {
+            return DeltaChunk()
+        }
+
+        var chunk = DeltaChunk()
+
+        // 1. OpenAI / DeepSeek / Moonshot / GLM / Compatible Chat & Legacy Completions
+        if let choices = obj["choices"] as? [[String: Any]], !choices.isEmpty {
+            chunk.providerLabel = "OpenAI / DeepSeek"
+            for choice in choices {
+                if let delta = choice["delta"] as? [String: Any] {
+                    if let c = delta["content"] as? String, !c.isEmpty {
+                        chunk.content += c
+                    }
+                    if let r = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String), !r.isEmpty {
+                        chunk.reasoning += r
+                    }
+                    if let toolCalls = delta["tool_calls"] as? [[String: Any]] {
+                        for tc in toolCalls {
+                            if let fn = tc["function"] as? [String: Any] {
+                                if let name = fn["name"] as? String, !name.isEmpty {
+                                    chunk.toolCall += "\n[tool: \(name)] "
+                                }
+                                if let args = fn["arguments"] as? String, !args.isEmpty {
+                                    chunk.toolCall += args
+                                }
+                            }
+                        }
+                    }
+                } else if let text = choice["text"] as? String, !text.isEmpty {
+                    chunk.content += text
+                }
+            }
+            return chunk
+        }
+
+        // 2. Anthropic Messages API (`content_block_delta` / `content_block_start`)
+        if let type = obj["type"] as? String {
+            if type == "content_block_delta", let delta = obj["delta"] as? [String: Any] {
+                chunk.providerLabel = "Anthropic"
+                let deltaType = (delta["type"] as? String) ?? ""
+                if deltaType == "text_delta", let text = delta["text"] as? String {
+                    chunk.content += text
+                } else if deltaType == "thinking_delta", let thinking = delta["thinking"] as? String {
+                    chunk.reasoning += thinking
+                } else if deltaType == "input_json_delta", let partial = delta["partial_json"] as? String {
+                    chunk.toolCall += partial
+                } else if let text = delta["text"] as? String {
+                    chunk.content += text
+                }
+                return chunk
+            }
+            if type == "content_block_start",
+               let block = obj["content_block"] as? [String: Any],
+               (block["type"] as? String) == "tool_use",
+               let name = block["name"] as? String {
+                chunk.providerLabel = "Anthropic"
+                chunk.toolCall += "\n[tool_use: \(name)] "
+                return chunk
+            }
+            // OpenAI Responses API (`response.output_text.delta` / `response.reasoning_summary_text.delta`)
+            if let deltaStr = obj["delta"] as? String, !deltaStr.isEmpty {
+                chunk.providerLabel = "OpenAI Responses"
+                if type.contains("reasoning") {
+                    chunk.reasoning += deltaStr
+                } else {
+                    chunk.content += deltaStr
+                }
+                return chunk
+            }
+        }
+
+        // 3. Google Gemini (`candidates[].content.parts[].text`)
+        if let candidates = obj["candidates"] as? [[String: Any]], !candidates.isEmpty {
+            chunk.providerLabel = "Gemini"
+            for cand in candidates {
+                if let contentObj = cand["content"] as? [String: Any],
+                   let parts = contentObj["parts"] as? [[String: Any]] {
+                    for part in parts {
+                        if let text = part["text"] as? String, !text.isEmpty {
+                            if (part["thought"] as? Bool) == true {
+                                chunk.reasoning += text
+                            } else {
+                                chunk.content += text
+                            }
+                        }
+                    }
+                }
+            }
+            return chunk
+        }
+
+        // 4. Ollama native stream
+        if let msg = obj["message"] as? [String: Any], let c = msg["content"] as? String, !c.isEmpty {
+            chunk.providerLabel = "Ollama"
+            chunk.content += c
+            return chunk
+        }
+        if let resp = obj["response"] as? String, !resp.isEmpty {
+            chunk.providerLabel = "Ollama"
+            chunk.content += resp
+            return chunk
+        }
+
+        // 5. MCP JSON-RPC 2.0 over SSE
+        if (obj["jsonrpc"] as? String) == "2.0" {
+            chunk.providerLabel = "MCP JSON-RPC"
+            if let method = obj["method"] as? String {
+                chunk.content += "[notification] \(method)\n"
+            } else if obj["result"] != nil,
+                      let pretty = try? JSONSerialization.data(withJSONObject: obj["result"]!, options: [.sortedKeys]) {
+                chunk.content += String(decoding: pretty, as: UTF8.self) + "\n"
+            }
+            return chunk
+        }
+
+        return chunk
+    }
+}
+
 @MainActor @Observable
 private final class APIStreamsModel {
     enum Phase: Equatable {
@@ -255,11 +417,27 @@ private final class APIStreamsModel {
 
     private(set) var kind: APIStreamKind = .webSocket
     private(set) var address = ""
+    var sseMethod = "GET"
+    var sseBody = ""
     private(set) var draft = ""
     private(set) var phase = Phase.idle
     private(set) var inputError: LocalizedStringResource?
+    private(set) var rawErrorText: String?
     private(set) var entries: [APIStreamEntry] = []
     private(set) var sending = false
+
+    // SSE LLM Aggregation & Telemetry
+    private(set) var aggregatedContent = ""
+    private(set) var aggregatedReasoning = ""
+    private(set) var aggregatedToolCalls = ""
+    private(set) var detectedLLMFormat: String?
+    private(set) var ttftMs: Double?
+    private(set) var firstEventMs: Double?
+    private(set) var totalEventsReceived = 0
+    private(set) var tokenChunkCount = 0
+    private(set) var latestElapsedSec: Double = 0
+    @ObservationIgnored private var connectStartUptime: TimeInterval?
+
     @ObservationIgnored private var inactiveAddress = ""
     @ObservationIgnored private var historyBytes = 0
     @ObservationIgnored private var attemptID: UUID?
@@ -267,6 +445,7 @@ private final class APIStreamsModel {
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
     @ObservationIgnored private var nwWebSocket: NWConnection?
     @ObservationIgnored private var tunnelLease: SSHTunnelBroker.Lease?
+    @ObservationIgnored private var k8sTunnelLease: K8sTunnelBroker.Lease?
     @ObservationIgnored private var reader: Task<Void, Never>?
     @ObservationIgnored private var writer: Task<Void, Never>?
     var inheritContext = true
@@ -277,9 +456,79 @@ private final class APIStreamsModel {
         nwWebSocket?.cancel()
         session?.invalidateAndCancel()
         tunnelLease?.release()
+        k8sTunnelLease?.release()
     }
 
     var canSend: Bool { kind == .webSocket && phase == .connected && !sending && !draft.isEmpty }
+    var hasAggregatedLLMOutput: Bool {
+        !aggregatedContent.isEmpty || !aggregatedReasoning.isEmpty || !aggregatedToolCalls.isEmpty
+    }
+    var eventsPerSecond: Double {
+        guard totalEventsReceived > 0, latestElapsedSec > 0.02 else { return 0 }
+        return Double(totalEventsReceived) / latestElapsedSec
+    }
+    var tokenChunksPerSecond: Double {
+        guard tokenChunkCount > 0, latestElapsedSec > 0.02 else { return 0 }
+        return Double(tokenChunkCount) / latestElapsedSec
+    }
+
+    func importFromHTTPRequest(_ req: APIRequest) {
+        guard !phase.active else { return }
+        if !req.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            setAddress(req.url.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        let upper = req.method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(upper) {
+            sseMethod = upper
+        }
+        if !req.body.isEmpty && req.body.utf8.count <= APIStreamLimit.sseRequestBodyBytes {
+            sseBody = req.body
+            if sseMethod == "GET" { sseMethod = "POST" }
+        }
+    }
+
+    func applyLLMPreset(_ preset: String) {
+        guard !phase.active else { return }
+        sseMethod = "POST"
+        switch preset {
+        case "openai":
+            if address.isEmpty { address = "https://api.openai.com/v1/chat/completions" }
+            sseBody = """
+            {
+              "model": "gpt-4o-mini",
+              "stream": true,
+              "messages": [
+                { "role": "user", "content": "你好，请简要介绍 HTTP SSE 流式协议。" }
+              ]
+            }
+            """
+        case "deepseek":
+            if address.isEmpty { address = "https://api.deepseek.com/chat/completions" }
+            sseBody = """
+            {
+              "model": "deepseek-reasoner",
+              "stream": true,
+              "messages": [
+                { "role": "user", "content": "推导 TCP 拥塞控制慢启动阈值变化过程。" }
+              ]
+            }
+            """
+        case "anthropic":
+            if address.isEmpty { address = "https://api.anthropic.com/v1/messages" }
+            sseBody = """
+            {
+              "model": "claude-sonnet-4-20250514",
+              "max_tokens": 1024,
+              "stream": true,
+              "messages": [
+                { "role": "user", "content": "Explain Kubernetes ExecCredential caching." }
+              ]
+            }
+            """
+        default:
+            break
+        }
+    }
 
     func select(_ kind: APIStreamKind) {
         guard !phase.active, self.kind != kind else { return }
@@ -315,7 +564,9 @@ private final class APIStreamsModel {
     func connect(apiSession: APISession? = nil, library: APILibrary? = nil) {
         guard !phase.active else { return }
         inputError = nil
+        rawErrorText = nil
         clearHistory()
+        connectStartUptime = ProcessInfo.processInfo.systemUptime
         phase = .connecting
         let id = UUID()
         attemptID = id
@@ -324,6 +575,8 @@ private final class APIStreamsModel {
         let envSnapshot = inheritContext ? (apiSession?.environmentID.flatMap { library?.environment($0) }) : nil
         let inheritedAuth = inheritContext ? (reqSnapshot.flatMap { library?.request($0.id)?.1 } ?? APIAuth()) : APIAuth()
         let rawAddress = address
+        let chosenSSEMethod = sseMethod.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let rawSSEBody = sseBody
 
         reader = Task { @MainActor [weak self] in
             guard let self, self.attemptID == id else { return }
@@ -374,13 +627,9 @@ private final class APIStreamsModel {
                 }
 
                 let insecure = reqSnapshot?.insecureSkipTLSVerify ?? false
-                var customCADER: Data?
+                var customCADERs: [Data]?
                 if let pem = reqSnapshot?.customCAPEM?.trimmingCharacters(in: .whitespacesAndNewlines), !pem.isEmpty {
-                    let body = pem.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("-----") }.joined()
-                    guard let der = Data(base64Encoded: body), SecCertificateCreateWithData(nil, der as CFData) != nil else {
-                        throw APIStreamFailure.invalidURL
-                    }
-                    customCADER = der
+                    customCADERs = try HTTPTransport.decodeCAPEMToDERCertificates(pem)
                 }
 
                 let sshID = reqSnapshot?.sshProfileID ?? envSnapshot?.sshProfileID
@@ -397,20 +646,51 @@ private final class APIStreamsModel {
                     guard self.attemptID == id, !Task.isCancelled else { lease.release(); return }
                     self.tunnelLease = lease
                     localTunnelPort = lease.localPort
+                } else if let k8sTarget = reqSnapshot?.k8sTunnel,
+                          !k8sTarget.targetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          let store = APICrossStackContextRegistry.workspace?.store {
+                    let k8sLease = try await K8sTunnelBroker.shared.acquire(target: k8sTarget, using: store)
+                    guard self.attemptID == id, !Task.isCancelled else { k8sLease.release(); return }
+                    self.k8sTunnelLease = k8sLease
+                    localTunnelPort = k8sLease.localPort
                 }
 
                 switch self.kind {
                 case .webSocket:
                     if let localTunnelPort {
                         self.startTunneledWebSocket(id: id, originalURL: url, localPort: localTunnelPort,
-                                                    headers: extraHeaders, insecure: insecure, customCADER: customCADER)
+                                                    headers: extraHeaders, insecure: insecure, customCADERs: customCADERs)
                     } else {
                         self.startURLSessionWebSocket(id: id, url: url, headers: extraHeaders,
-                                                      insecure: insecure, customCADER: customCADER)
+                                                      insecure: insecure, customCADERs: customCADERs)
                     }
                 case .sse:
-                    self.startSSE(id: id, url: url, headers: extraHeaders, localTunnelPort: localTunnelPort,
-                                  insecure: insecure, customCADER: customCADER)
+                    var preparedBody: Data?
+                    if !["GET", "HEAD"].contains(chosenSSEMethod) {
+                        let sourceBody: String
+                        if !rawSSEBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            sourceBody = rawSSEBody
+                        } else if let inheritedBody = reqSnapshot?.body,
+                                  reqSnapshot?.bodyKind == .json || reqSnapshot?.bodyKind == .text,
+                                  !inheritedBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            sourceBody = inheritedBody
+                        } else {
+                            sourceBody = ""
+                        }
+                        if !sourceBody.isEmpty {
+                            let expandedBody = self.inheritContext
+                                ? try APITransport.expandTemplate(sourceBody, environment: envVars, limit: APIStreamLimit.sseRequestBodyBytes)
+                                : sourceBody
+                            guard expandedBody.utf8.count <= APIStreamLimit.sseRequestBodyBytes else {
+                                throw APIProblem(localized: "SSE 请求体超过 512 KiB 限制。")
+                            }
+                            preparedBody = Data(expandedBody.utf8)
+                        }
+                    }
+                    self.startSSE(id: id, method: chosenSSEMethod.isEmpty ? "GET" : chosenSSEMethod,
+                                  url: url, headers: extraHeaders, body: preparedBody,
+                                  localTunnelPort: localTunnelPort,
+                                  insecure: insecure, customCADERs: customCADERs)
                 }
             } catch {
                 self.finish(id, as: .failed((error as? APIProblem)?.resource ?? APIStreamFailure.safeMessage(for: error)))
@@ -419,8 +699,8 @@ private final class APIStreamsModel {
     }
 
     private func startURLSessionWebSocket(id: UUID, url: URL, headers: [(String, String)],
-                                          insecure: Bool, customCADER: Data?) {
-        let delegate = APIStreamDelegate(insecureSkipTLSVerify: insecure, customCADER: customCADER) { [weak self] in
+                                          insecure: Bool, customCADERs: [Data]?) {
+        let delegate = APIStreamDelegate(insecureSkipTLSVerify: insecure, customCADERs: customCADERs) { [weak self] in
             Task { @MainActor [weak self] in self?.opened(id) }
         }
         let session = URLSession(configuration: APIStreamDelegate.configuration(), delegate: delegate, delegateQueue: nil)
@@ -465,7 +745,7 @@ private final class APIStreamsModel {
     }
 
     private func startTunneledWebSocket(id: UUID, originalURL: URL, localPort: UInt16,
-                                        headers: [(String, String)], insecure: Bool, customCADER: Data?) {
+                                        headers: [(String, String)], insecure: Bool, customCADERs: [Data]?) {
         let isSecure = originalURL.scheme?.lowercased() == "wss"
         let host = originalURL.host ?? "127.0.0.1"
         let defaultPort = isSecure ? 443 : 80
@@ -495,9 +775,10 @@ private final class APIStreamsModel {
                 let trust = sec_trust_copy_ref(peer).takeRetainedValue()
                 let policy = SecPolicyCreateSSL(true, sni as CFString)
                 guard SecTrustSetPolicies(trust, policy) == errSecSuccess else { complete(false); return }
-                if let customCADER {
-                    guard let cert = SecCertificateCreateWithData(nil, customCADER as CFData),
-                          SecTrustSetAnchorCertificates(trust, [cert] as CFArray) == errSecSuccess,
+                if let customCADERs, !customCADERs.isEmpty {
+                    let certs = customCADERs.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+                    guard certs.count == customCADERs.count,
+                          SecTrustSetAnchorCertificates(trust, certs as CFArray) == errSecSuccess,
                           SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess else { complete(false); return }
                 }
                 complete(SecTrustEvaluateWithError(trust, nil))
@@ -574,25 +855,42 @@ private final class APIStreamsModel {
         }
     }
 
-    private func startSSE(id: UUID, url: URL, headers: [(String, String)], localTunnelPort: UInt16?,
-                          insecure: Bool, customCADER: Data?) {
-        let delegate = APIStreamDelegate(insecureSkipTLSVerify: insecure, customCADER: customCADER) { [weak self] in
+    private func startSSE(id: UUID, method: String, url: URL, headers: [(String, String)], body: Data?,
+                          localTunnelPort: UInt16?, insecure: Bool, customCADERs: [Data]?) {
+        let delegate = APIStreamDelegate(insecureSkipTLSVerify: insecure, customCADERs: customCADERs) { [weak self] in
             Task { @MainActor [weak self] in self?.opened(id) }
         }
         let session = URLSession(configuration: APIStreamDelegate.configuration(tunnelLocalPort: localTunnelPort),
                                  delegate: delegate, delegateQueue: nil)
         self.session = session
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 180)
+        request.httpMethod = method
         request.httpShouldHandleCookies = false
-        for (k, v) in headers { request.addValue(v, forHTTPHeaderField: k) }
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        var hasContentType = false
+        var hasAccept = false
+        for (k, v) in headers {
+            if k.caseInsensitiveCompare("Content-Type") == .orderedSame { hasContentType = true }
+            if k.caseInsensitiveCompare("Accept") == .orderedSame { hasAccept = true }
+            request.addValue(v, forHTTPHeaderField: k)
+        }
+        if let body {
+            request.httpBody = body
+            if !hasContentType {
+                let trimmed = String(decoding: body.prefix(64), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let inferred = (trimmed.hasPrefix("{") || trimmed.hasPrefix("[")) ? "application/json" : "text/plain; charset=utf-8"
+                request.setValue(inferred, forHTTPHeaderField: "Content-Type")
+            }
+        }
+        if !hasAccept {
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        }
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         if let localTunnelPort {
             request = HTTPTunnelSessionBuilder.decorate(
                 request,
                 tunnelLocalPort: localTunnelPort,
                 insecureSkipTLSVerify: insecure,
-                customCADER: customCADER
+                customCADERs: customCADERs
             )
         }
         reader = Task.detached { [weak self, request] in
@@ -600,8 +898,26 @@ private final class APIStreamsModel {
                 let (bytes, response) = try await session.bytes(for: request)
                 guard let http = response as? HTTPURLResponse else { throw APIStreamFailure.unexpectedResponse }
                 guard !(300...399).contains(http.statusCode) else { throw APIStreamFailure.redirect }
-                guard http.statusCode == 200 else { throw APIStreamFailure.httpStatus(http.statusCode) }
-                guard http.mimeType?.lowercased() == "text/event-stream" else { throw APIStreamFailure.wrongContentType }
+                guard (200...299).contains(http.statusCode) else {
+                    var errBuf = Data()
+                    for try await b in bytes {
+                        errBuf.append(b)
+                        if errBuf.count >= 1024 { break }
+                    }
+                    let errDetail = String(decoding: errBuf, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !errDetail.isEmpty {
+                        await MainActor.run { [weak self] in
+                            if self?.attemptID == id {
+                                self?.rawErrorText = "HTTP \(http.statusCode): \(String(errDetail.prefix(400)))"
+                            }
+                        }
+                    }
+                    throw APIStreamFailure.httpStatus(http.statusCode)
+                }
+                let mime = http.mimeType?.lowercased() ?? ""
+                guard mime == "text/event-stream" || mime == "application/x-ndjson" || mime == "application/jsonl" else {
+                    throw APIStreamFailure.wrongContentType
+                }
                 await self?.opened(id)
                 var parser = APIStreamEventParser()
                 var untilCancellationCheck = 4096
@@ -614,6 +930,10 @@ private final class APIStreamsModel {
                     guard let event = try parser.consume(byte) else { continue }
                     await self?.received(APIStreamEntry(kind: .event, text: event.data,
                                                        eventName: event.name, eventID: event.id), id: id)
+                }
+                if let trailing = try parser.finishEOF() {
+                    await self?.received(APIStreamEntry(kind: .event, text: trailing.data,
+                                                       eventName: trailing.name, eventID: trailing.id), id: id)
                 }
                 await self?.finish(id, as: .ended)
             } catch {
@@ -671,6 +991,15 @@ private final class APIStreamsModel {
     func clearHistory() {
         entries.removeAll()
         historyBytes = 0
+        aggregatedContent = ""
+        aggregatedReasoning = ""
+        aggregatedToolCalls = ""
+        detectedLLMFormat = nil
+        ttftMs = nil
+        firstEventMs = nil
+        totalEventsReceived = 0
+        tokenChunkCount = 0
+        latestElapsedSec = 0
     }
 
     private func opened(_ id: UUID) {
@@ -681,6 +1010,34 @@ private final class APIStreamsModel {
     private func received(_ entry: APIStreamEntry, id: UUID) {
         guard attemptID == id else { return }
         opened(id) // A received message can arrive before the delegate's main-actor hop.
+        if entry.kind == .event {
+            let nowUptime = ProcessInfo.processInfo.systemUptime
+            let elapsed = connectStartUptime.map { max(0.001, nowUptime - $0) } ?? 0.001
+            latestElapsedSec = elapsed
+            totalEventsReceived += 1
+            if firstEventMs == nil {
+                firstEventMs = elapsed * 1000.0
+            }
+            let delta = SSELLMStreamExtractor.extract(eventName: entry.eventName, rawData: entry.text)
+            if let provider = delta.providerLabel, detectedLLMFormat == nil {
+                detectedLLMFormat = provider
+            }
+            if delta.hasTokenText {
+                if ttftMs == nil {
+                    ttftMs = elapsed * 1000.0
+                }
+                tokenChunkCount += 1
+                if !delta.content.isEmpty && aggregatedContent.utf8.count < 1024 * 1024 {
+                    aggregatedContent += delta.content
+                }
+                if !delta.reasoning.isEmpty && aggregatedReasoning.utf8.count < 512 * 1024 {
+                    aggregatedReasoning += delta.reasoning
+                }
+                if !delta.toolCall.isEmpty && aggregatedToolCalls.utf8.count < 256 * 1024 {
+                    aggregatedToolCalls += delta.toolCall
+                }
+            }
+        }
         append(entry)
     }
 
@@ -694,6 +1051,9 @@ private final class APIStreamsModel {
 
     private func finish(_ id: UUID, as phase: Phase) {
         guard attemptID == id else { return }
+        if let started = connectStartUptime, totalEventsReceived > 0 {
+            latestElapsedSec = max(latestElapsedSec, ProcessInfo.processInfo.systemUptime - started)
+        }
         attemptID = nil
         reader?.cancel()
         writer?.cancel()
@@ -702,6 +1062,9 @@ private final class APIStreamsModel {
         let lease = tunnelLease
         tunnelLease = nil
         lease?.release()
+        let kLease = k8sTunnelLease
+        k8sTunnelLease = nil
+        kLease?.release()
         reader = nil
         writer = nil
         socket = nil
@@ -715,10 +1078,24 @@ private final class APIStreamsModel {
 
 /// Mount inside the API workbench. Only an explicit connection action opens a network request.
 struct APIStreamsPage: View {
+    private enum SSEOutputTab: String, CaseIterable {
+        case llmPreview
+        case rawEvents
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .llmPreview: "LLM 流式聚合预览"
+            case .rawEvents: "原始事件流"
+            }
+        }
+    }
+
     @APIViewLocalization private var localized
     var apiSession: APISession? = nil
     var library: APILibrary? = nil
     @State private var model = APIStreamsModel()
+    @State private var showSSEBodyEditor = true
+    @State private var sseOutputTab: SSEOutputTab = .rawEvents
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -726,11 +1103,27 @@ struct APIStreamsPage: View {
                 // Explicit setters avoid a Swift 6.3 IR generation crash for actor-isolated method references.
                 WorkbenchDropdown(localized("流协议"), selection: Binding(get: { model.kind }, set: { model.select($0) }),
                                   choices: APIStreamKind.allCases.map { ($0, localized($0.title)) })
-                    .frame(width: 112).disabled(model.phase.active)
+                    .frame(width: 106).disabled(model.phase.active)
+                if model.kind == .sse {
+                    WorkbenchDropdown(
+                        localized("SSE HTTP 方法"),
+                        selection: $model.sseMethod,
+                        choices: ["GET", "POST", "PUT", "PATCH", "DELETE"].map { ($0, $0) }
+                    )
+                    .frame(width: 82)
+                    .disabled(model.phase.active)
+                }
                 WorkbenchField(label: localized("流地址"), text: Binding(get: { model.address }, set: { model.setAddress($0) }),
                                placeholder: model.kind.placeholder, icon: "link",
                                onSubmit: { model.connect(apiSession: apiSession, library: library) })
                     .disabled(model.phase.active)
+                if model.kind == .sse, let req = apiSession?.request {
+                    WorkbenchAction("带入 HTTP 请求", compact: true) {
+                        model.importFromHTTPRequest(req)
+                    }
+                    .disabled(model.phase.active)
+                    .help("一键将当前 HTTP 标签的方法、地址与 JSON 请求体带入 SSE 调试器")
+                }
                 WorkbenchAction("连接", primary: true) { model.connect(apiSession: apiSession, library: library) }
                     .disabled(model.phase.active || model.address.isEmpty)
                 WorkbenchAction("断开", action: model.disconnect).disabled(!model.phase.active)
@@ -739,17 +1132,35 @@ struct APIStreamsPage: View {
                 Circle().fill(statusColor).frame(width: 6, height: 6).accessibilityHidden(true)
                 Text(model.phase.title).fontWeight(.semibold).foregroundStyle(statusColor)
                     .accessibilityLabel("连接状态：\(localized(model.phase.title))")
-                WorkbenchTogglePill(title: "继承当前环境变量、请求头、认证与 SSH 隧道", isOn: $model.inheritContext)
+                WorkbenchTogglePill(title: "继承当前环境变量、请求头、认证与 SSH/K8s 隧道", isOn: $model.inheritContext)
                     .disabled(model.phase.active)
                     .padding(.leading, 8)
+                if model.kind == .sse && model.sseMethod != "GET" {
+                    WorkbenchTogglePill(title: showSSEBodyEditor ? "收起请求体" : "编辑请求体", isOn: $showSSEBodyEditor)
+                }
                 Spacer(minLength: 4)
-                Text("记录仅保留在内存，不自动重连").foregroundStyle(PanelPalette.muted)
+                if model.kind == .sse {
+                    sseTelemetryStrip
+                } else {
+                    Text("记录仅保留在内存，不自动重连").foregroundStyle(PanelPalette.muted)
+                }
             }.font(.system(size: 11))
-            if let error = model.inputError {
+
+            if let rawErr = model.rawErrorText {
+                Text(verbatim: rawErr)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(PanelPalette.error)
+                    .textSelection(.enabled)
+            } else if let error = model.inputError {
                 errorLabel(error)
             } else if case let .failed(error) = model.phase {
                 errorLabel(error)
             }
+
+            if model.kind == .sse && model.sseMethod != "GET" && showSSEBodyEditor {
+                sseRequestBodySection
+            }
+
             if model.kind == .webSocket {
                 HStack(spacing: 7) {
                     WorkbenchField(label: localized("WebSocket 文本消息"), text: Binding(get: { model.draft }, set: { model.setDraft($0) }),
@@ -761,7 +1172,74 @@ struct APIStreamsPage: View {
             transcript
         }
         .padding(12).background(PanelPalette.surface).foregroundStyle(PanelPalette.ink)
+        .onChange(of: model.hasAggregatedLLMOutput) { _, hasLLM in
+            if hasLLM { sseOutputTab = .llmPreview }
+        }
         .onDisappear { model.disconnect() }
+    }
+
+    @ViewBuilder
+    private var sseTelemetryStrip: some View {
+        HStack(spacing: 10) {
+            if let format = model.detectedLLMFormat {
+                Text(verbatim: format)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(PanelPalette.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(PanelPalette.selected, in: Capsule())
+            }
+            if let ttft = model.ttftMs ?? model.firstEventMs {
+                let label = model.ttftMs != nil ? "TTFT" : "首事件"
+                Text(verbatim: String(format: "%@ %.0f ms", label, ttft))
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(PanelPalette.good)
+            }
+            if model.totalEventsReceived > 0 {
+                Text(verbatim: String(format: "%.1f ev/s · %d 条 · %.2fs",
+                                      model.eventsPerSecond,
+                                      model.totalEventsReceived,
+                                      model.latestElapsedSec))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(PanelPalette.muted)
+            }
+        }
+    }
+
+    private var sseRequestBodySection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text("SSE 请求体 (JSON / Raw，支持 {{变量}})")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(PanelPalette.muted)
+                Spacer()
+                WorkbenchMenuButton(label: localized("填入大模型流式模板"), items: {
+                    [
+                        WorkbenchPopupItem("OpenAI / 兼容 Chat Stream (POST)") { model.applyLLMPreset("openai") },
+                        WorkbenchPopupItem("DeepSeek Reasoner (含 reasoning_content)") { model.applyLLMPreset("deepseek") },
+                        WorkbenchPopupItem("Anthropic Messages Stream") { model.applyLLMPreset("anthropic") }
+                    ]
+                }) {
+                    Text("LLM 模板 ▾")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.phase.active)
+
+                WorkbenchAction("格式化 JSON", compact: true) {
+                    if let pretty = try? APIJSONFormatting.pretty(model.sseBody) {
+                        model.sseBody = pretty
+                    }
+                }
+                .disabled(model.phase.active || model.sseBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            APICodeEditor(text: $model.sseBody, syntax: .json, label: "SSE JSON 请求体", readOnly: model.phase.active)
+                .frame(minHeight: 86, idealHeight: 116, maxHeight: 165)
+                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(PanelPalette.track).allowsHitTesting(false) }
+        }
     }
 
     private var statusColor: Color {
@@ -781,14 +1259,38 @@ struct APIStreamsPage: View {
     private var transcript: some View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
-                Text(model.kind == .webSocket ? "消息记录" : "事件记录")
-                    .font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                if model.kind == .sse {
+                    WorkbenchSegmentedTabs(
+                        selection: $sseOutputTab,
+                        items: SSEOutputTab.allCases.map { ($0, localized($0.title)) },
+                        expand: false
+                    )
+                } else {
+                    Text("消息记录")
+                        .font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                }
                 Text("\(model.entries.count) 条").foregroundStyle(PanelPalette.muted).font(.system(size: 11))
                 Spacer(minLength: 4)
-                WorkbenchAction("清空记录", compact: true, action: model.clearHistory).disabled(model.entries.isEmpty)
+                if model.kind == .sse && sseOutputTab == .llmPreview && model.hasAggregatedLLMOutput {
+                    WorkbenchAction("复制拼接全文", compact: true) {
+                        var combined = ""
+                        if !model.aggregatedReasoning.isEmpty {
+                            combined += "<think>\n\(model.aggregatedReasoning)\n</think>\n\n"
+                        }
+                        combined += model.aggregatedContent
+                        if !model.aggregatedToolCalls.isEmpty {
+                            combined += "\n" + model.aggregatedToolCalls
+                        }
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(combined, forType: .string)
+                    }
+                }
+                WorkbenchAction("清空记录", compact: true, action: model.clearHistory).disabled(model.entries.isEmpty && !model.hasAggregatedLLMOutput)
             }.padding(8)
             Divider().overlay(PanelPalette.track).accessibilityHidden(true)
-            if model.entries.isEmpty {
+            if model.kind == .sse && sseOutputTab == .llmPreview {
+                llmAggregatedPreviewPane
+            } else if model.entries.isEmpty {
                 Text(model.phase == .connected ? "等待消息或事件…" : "连接后，消息或事件将显示在这里。")
                     .font(.system(size: 12)).foregroundStyle(PanelPalette.muted)
                     .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -803,6 +1305,70 @@ struct APIStreamsPage: View {
         .frame(minHeight: 100, maxHeight: .infinity)
         .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 6))
         .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(PanelPalette.track).allowsHitTesting(false) }
+    }
+
+    @ViewBuilder
+    private var llmAggregatedPreviewPane: some View {
+        if !model.hasAggregatedLLMOutput {
+            Text(model.phase == .connected
+                 ? "正在等待大模型 delta.content / reasoning_content 流式输出…"
+                 : "发送 OpenAI / Anthropic / DeepSeek / Gemini / MCP 流式请求后，这里将实时拼接展示思考过程与完整回复，并统计 TTFT 与速率。")
+                .font(.system(size: 12))
+                .foregroundStyle(PanelPalette.muted)
+                .padding(14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !model.aggregatedReasoning.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("思考推理链 (reasoning_content / thinking)", systemImage: "brain")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(PanelPalette.accent)
+                            Text(verbatim: model.aggregatedReasoning)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(PanelPalette.muted)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(9)
+                        .background(PanelPalette.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
+                        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(PanelPalette.track) }
+                    }
+                    if !model.aggregatedContent.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("流式输出正文 (delta.content)", systemImage: "text.bubble")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(PanelPalette.good)
+                            Text(verbatim: model.aggregatedContent)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(PanelPalette.ink)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(9)
+                        .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(PanelPalette.track) }
+                    }
+                    if !model.aggregatedToolCalls.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("工具调用参数流 (tool_calls)", systemImage: "wrench.and.screwdriver")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(PanelPalette.warning)
+                            Text(verbatim: model.aggregatedToolCalls)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(PanelPalette.ink)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(9)
+                        .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(PanelPalette.track) }
+                    }
+                }
+                .padding(10)
+            }
+        }
     }
 }
 

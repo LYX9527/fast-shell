@@ -6,7 +6,9 @@ import UniformTypeIdentifiers
 final class ObjectStorageWorkbenchSession {
     private(set) var ready = false
     private(set) var busy = false
+    private(set) var loadingMore = false
     private(set) var uploading = false
+    private(set) var uploadProgressText: String?
     private(set) var loadingPreview = false
     var errorMessage: String?
     var statusBanner: String?
@@ -19,7 +21,13 @@ final class ObjectStorageWorkbenchSession {
     var manualBucketInput: String = ""
     private(set) var currentPrefix: String = ""
     private(set) var entries: [ObjectStorageEntry] = []
+    private(set) var isTruncated = false
+    private(set) var nextContinuationToken: String?
     var filterText: String = ""
+
+    var canLoadMore: Bool {
+        isTruncated && (nextContinuationToken?.isEmpty == false)
+    }
 
     var selectedEntry: ObjectStorageEntry?
     private(set) var preview: ObjectStorageObjectPreview?
@@ -83,7 +91,9 @@ final class ObjectStorageWorkbenchSession {
     func disconnect() {
         ready = false
         busy = false
+        loadingMore = false
         uploading = false
+        uploadProgressText = nil
         loadingPreview = false
         client = nil
         profile = nil
@@ -91,6 +101,8 @@ final class ObjectStorageWorkbenchSession {
         selectedBucket = ""
         currentPrefix = ""
         entries = []
+        isTruncated = false
+        nextContinuationToken = nil
         selectedEntry = nil
         preview = nil
         generatedPresignedURL = nil
@@ -143,12 +155,57 @@ final class ObjectStorageWorkbenchSession {
         let targetBucket = selectedBucket
         let targetPrefix = currentPrefix
         errorMessage = nil
+        isTruncated = false
+        nextContinuationToken = nil
         busy = true
         defer { if selectedBucket == targetBucket && currentPrefix == targetPrefix { busy = false } }
         do {
             let result = try await client.listObjectsV2(bucket: targetBucket, prefix: targetPrefix)
             guard selectedBucket == targetBucket, currentPrefix == targetPrefix else { return }
             entries = result.entries
+            isTruncated = result.isTruncated
+            nextContinuationToken = result.isTruncated ? result.nextContinuationToken : nil
+        } catch {
+            guard !isWorkbenchCancellation(error), selectedBucket == targetBucket, currentPrefix == targetPrefix else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func loadMoreObjects() async {
+        guard let client,
+              !selectedBucket.isEmpty,
+              let token = nextContinuationToken, !token.isEmpty,
+              !loadingMore, !busy else { return }
+        let targetBucket = selectedBucket
+        let targetPrefix = currentPrefix
+        errorMessage = nil
+        loadingMore = true
+        defer { if selectedBucket == targetBucket && currentPrefix == targetPrefix { loadingMore = false } }
+
+        do {
+            let result = try await client.listObjectsV2(
+                bucket: targetBucket,
+                prefix: targetPrefix,
+                continuationToken: token
+            )
+            guard selectedBucket == targetBucket, currentPrefix == targetPrefix else { return }
+            var seen = Set(entries.map(\.id))
+            var merged = entries
+            for item in result.entries where seen.insert(item.id).inserted {
+                merged.append(item)
+            }
+            merged.sort { a, b in
+                if a.isFolder != b.isFolder { return a.isFolder && !b.isFolder }
+                return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending
+            }
+            entries = merged
+            if result.isTruncated, let nextTok = result.nextContinuationToken, !nextTok.isEmpty, nextTok != token {
+                isTruncated = true
+                nextContinuationToken = nextTok
+            } else {
+                isTruncated = false
+                nextContinuationToken = nil
+            }
         } catch {
             guard !isWorkbenchCancellation(error), selectedBucket == targetBucket, currentPrefix == targetPrefix else { return }
             errorMessage = error.localizedDescription
@@ -237,19 +294,39 @@ final class ObjectStorageWorkbenchSession {
         guard let client, !selectedBucket.isEmpty, !urls.isEmpty else { return }
         errorMessage = nil
         uploading = true
-        defer { uploading = false }
+        uploadProgressText = nil
+        defer {
+            uploading = false
+            uploadProgressText = nil
+        }
 
         var uploadedCount = 0
-        for fileURL in urls {
+        for (idx, fileURL) in urls.enumerated() {
             let scoped = fileURL.startAccessingSecurityScopedResource()
             defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
             do {
                 let vals = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
                 guard vals.isRegularFile == true else { continue }
-                let data = try Data(contentsOf: fileURL, options: [.mappedIfSafe])
-                let targetKey = currentPrefix + fileURL.lastPathComponent
-                let contentType = Self.inferContentType(for: fileURL.lastPathComponent)
-                try await client.putObject(bucket: selectedBucket, key: targetKey, data: data, contentType: contentType)
+                let fileName = fileURL.lastPathComponent
+                let targetKey = currentPrefix + fileName
+                let contentType = Self.inferContentType(for: fileName)
+                let fileOrdinalPrefix = urls.count > 1 ? "(\(idx + 1)/\(urls.count)) " : ""
+                try await client.uploadFile(
+                    bucket: selectedBucket,
+                    key: targetKey,
+                    fileURL: fileURL,
+                    contentType: contentType
+                ) { [weak self] sent, total in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.uploading else { return }
+                        if total > ObjectStorageClient.multipartThresholdBytes {
+                            let pct = total > 0 ? Int((Double(sent) / Double(total)) * 100.0) : 100
+                            self.uploadProgressText = "\(fileOrdinalPrefix)\(fileName) · \(MongoJSONHelper.formatBytes(sent)) / \(MongoJSONHelper.formatBytes(total)) (\(pct)%)"
+                        } else {
+                            self.uploadProgressText = "\(fileOrdinalPrefix)\(fileName)"
+                        }
+                    }
+                }
                 uploadedCount += 1
             } catch {
                 errorMessage = error.localizedDescription

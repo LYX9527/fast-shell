@@ -12,6 +12,7 @@ enum ObjectStorageError: LocalizedError, Sendable {
     case missingBucket
     case httpError(status: Int, code: String, message: String)
     case invalidXML
+    case multipartUploadFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -30,6 +31,8 @@ enum ObjectStorageError: LocalizedError, Sendable {
             return "HTTP \(status)"
         case .invalidXML:
             return WorkbenchLocalization.string("无法解析对象存储返回的 XML 响应。")
+        case let .multipartUploadFailed(detail):
+            return WorkbenchLocalization.string("分片上传失败：\(detail)")
         }
     }
 }
@@ -85,8 +88,11 @@ enum ObjectStorageEndpointResolver {
         if !queryItems.isEmpty {
             let pairs = queryItems.map { item -> String in
                 let encName = ObjectStorageSigV4.awsURIEncode(item.name, encodeSlash: true)
-                let encVal = ObjectStorageSigV4.awsURIEncode(item.value ?? "", encodeSlash: true)
-                return "\(encName)=\(encVal)"
+                if let value = item.value {
+                    let encVal = ObjectStorageSigV4.awsURIEncode(value, encodeSlash: true)
+                    return "\(encName)=\(encVal)"
+                }
+                return encName
             }
             queryPart = "?" + pairs.joined(separator: "&")
         }

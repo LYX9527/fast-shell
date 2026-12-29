@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import WorkbenchConnectors
 
@@ -48,6 +49,15 @@ struct ObjectStorageObjectPreview: Equatable, Sendable {
 }
 
 struct ObjectStorageClient: Sendable {
+    static let multipartThresholdBytes: Int64 = 16 * 1024 * 1024
+    static let defaultMultipartChunkBytes: Int = 8 * 1024 * 1024
+    static let minimumMultipartChunkBytes: Int = 5 * 1024 * 1024
+
+    struct CompletedPart: Sendable, Equatable {
+        let partNumber: Int
+        let etag: String
+    }
+
     let options: ObjectStorageOptions
     let credentials: ObjectStorageCredentials
     let caPEM: String?
@@ -154,6 +164,213 @@ struct ObjectStorageClient: Sendable {
         )
     }
 
+    static func optimalMultipartChunkSize(for fileSize: Int64) -> Int {
+        let minChunk = Int64(defaultMultipartChunkBytes)
+        // S3 limits Multipart Upload to 10,000 parts; keep comfortably <= 9,000 parts.
+        let requiredForCap = (fileSize + 8_999) / 9_000
+        let chosen = max(minChunk, requiredForCap)
+        let mb: Int64 = 1024 * 1024
+        let aligned = ((chosen + mb - 1) / mb) * mb
+        return Int(min(aligned, 512 * mb))
+    }
+
+    /// Streams a local file to S3/OSS without reading the full file into memory.
+    /// Uses single `PUT` up to `multipartThreshold` (default 16 MiB) and S3 Multipart Upload above it,
+    /// automatically aborting orphan multipart uploads on error or cancellation.
+    func uploadFile(
+        bucket: String,
+        key: String,
+        fileURL: URL,
+        contentType: String,
+        multipartThreshold: Int64 = Self.multipartThresholdBytes,
+        onProgress: (@Sendable (_ sentBytes: Int64, _ totalBytes: Int64) -> Void)? = nil
+    ) async throws {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+
+        var st = Darwin.stat()
+        guard Darwin.fstat(handle.fileDescriptor, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            throw ObjectStorageError.multipartUploadFailed("无法读取常规本地文件：\(fileURL.lastPathComponent)")
+        }
+        let totalBytes = Int64(st.st_size)
+
+        if totalBytes <= max(Int64(Self.minimumMultipartChunkBytes), multipartThreshold) {
+            let smallData = (totalBytes > 0 ? (try handle.read(upToCount: Int(totalBytes))) : Data()) ?? Data()
+            onProgress?(0, totalBytes)
+            try await putObject(bucket: bucket, key: key, data: smallData, contentType: contentType)
+            onProgress?(totalBytes, totalBytes)
+            return
+        }
+
+        let partSize = Self.optimalMultipartChunkSize(for: totalBytes)
+        let uploadID = try await createMultipartUpload(bucket: bucket, key: key, contentType: contentType)
+        let clientCopy = self
+
+        do {
+            var completedParts: [CompletedPart] = []
+            var sentBytes: Int64 = 0
+            var partNumber = 1
+            onProgress?(0, totalBytes)
+
+            while true {
+                try Task.checkCancellation()
+                guard let chunk = try handle.read(upToCount: partSize), !chunk.isEmpty else {
+                    break
+                }
+                let etag = try await uploadPart(
+                    bucket: bucket,
+                    key: key,
+                    uploadID: uploadID,
+                    partNumber: partNumber,
+                    data: chunk
+                )
+                completedParts.append(CompletedPart(partNumber: partNumber, etag: etag))
+                sentBytes += Int64(chunk.count)
+                onProgress?(min(sentBytes, totalBytes), totalBytes)
+                partNumber += 1
+            }
+
+            guard !completedParts.isEmpty else {
+                throw ObjectStorageError.multipartUploadFailed("未读取到可上传的文件分片数据。")
+            }
+            try await completeMultipartUpload(
+                bucket: bucket,
+                key: key,
+                uploadID: uploadID,
+                parts: completedParts
+            )
+            onProgress?(totalBytes, totalBytes)
+        } catch {
+            await Task.detached(priority: .utility) {
+                try? await clientCopy.abortMultipartUpload(bucket: bucket, key: key, uploadID: uploadID)
+            }.value
+            throw error
+        }
+    }
+
+    func createMultipartUpload(
+        bucket: String,
+        key: String,
+        contentType: String
+    ) async throws -> String {
+        let url = try ObjectStorageEndpointResolver.buildURL(
+            endpointURL: options.endpointURL,
+            bucket: bucket,
+            key: key,
+            forcePathStyle: options.forcePathStyle,
+            queryItems: [URLQueryItem(name: "uploads", value: nil)]
+        )
+        let (data, _) = try await performRequest(
+            method: "POST",
+            url: url,
+            body: Data(),
+            extraHeaders: ["Content-Type": contentType]
+        )
+        let uploadID = try S3XMLParsers.parseInitiateMultipartUpload(data)
+        guard !uploadID.isEmpty else {
+            throw ObjectStorageError.invalidXML
+        }
+        return uploadID
+    }
+
+    func uploadPart(
+        bucket: String,
+        key: String,
+        uploadID: String,
+        partNumber: Int,
+        data: Data
+    ) async throws -> String {
+        let url = try ObjectStorageEndpointResolver.buildURL(
+            endpointURL: options.endpointURL,
+            bucket: bucket,
+            key: key,
+            forcePathStyle: options.forcePathStyle,
+            queryItems: [
+                URLQueryItem(name: "partNumber", value: String(partNumber)),
+                URLQueryItem(name: "uploadId", value: uploadID)
+            ]
+        )
+        let (_, headers) = try await performRequest(
+            method: "PUT",
+            url: url,
+            body: data,
+            timeoutInterval: 180
+        )
+        guard let rawETag = headers.first(where: { $0.name.caseInsensitiveCompare("ETag") == .orderedSame })?.value
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawETag.isEmpty else {
+            throw ObjectStorageError.multipartUploadFailed("分片 #\(partNumber) 响应缺少 ETag 头。")
+        }
+        let clean = rawETag.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        return "\"\(clean)\""
+    }
+
+    func completeMultipartUpload(
+        bucket: String,
+        key: String,
+        uploadID: String,
+        parts: [CompletedPart]
+    ) async throws {
+        let sorted = parts.sorted { $0.partNumber < $1.partNumber }
+        var xml = "<CompleteMultipartUpload>"
+        for part in sorted {
+            let escapedETag = Self.xmlEscape(part.etag)
+            xml += "<Part><PartNumber>\(part.partNumber)</PartNumber><ETag>\(escapedETag)</ETag></Part>"
+        }
+        xml += "</CompleteMultipartUpload>"
+
+        let url = try ObjectStorageEndpointResolver.buildURL(
+            endpointURL: options.endpointURL,
+            bucket: bucket,
+            key: key,
+            forcePathStyle: options.forcePathStyle,
+            queryItems: [URLQueryItem(name: "uploadId", value: uploadID)]
+        )
+        let (respBody, _) = try await performRequest(
+            method: "POST",
+            url: url,
+            body: Data(xml.utf8),
+            extraHeaders: ["Content-Type": "application/xml"],
+            timeoutInterval: 120
+        )
+        // S3 can return HTTP 200 OK with an <Error> XML body if final part assembly fails asynchronously.
+        if S3XMLParsers.isErrorRootXML(respBody) {
+            let errInfo = S3XMLParsers.parseError(respBody)
+            throw ObjectStorageError.httpError(
+                status: 500,
+                code: errInfo.code.isEmpty ? "CompleteMultipartUploadFailed" : errInfo.code,
+                message: errInfo.message
+            )
+        }
+    }
+
+    func abortMultipartUpload(
+        bucket: String,
+        key: String,
+        uploadID: String
+    ) async throws {
+        let url = try ObjectStorageEndpointResolver.buildURL(
+            endpointURL: options.endpointURL,
+            bucket: bucket,
+            key: key,
+            forcePathStyle: options.forcePathStyle,
+            queryItems: [URLQueryItem(name: "uploadId", value: uploadID)]
+        )
+        _ = try await performRequest(
+            method: "DELETE",
+            url: url,
+            body: Data(),
+            timeoutInterval: 30
+        )
+    }
+
+    private static func xmlEscape(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
     func deleteObject(bucket: String, key: String) async throws {
         let url = try ObjectStorageEndpointResolver.buildURL(
             endpointURL: options.endpointURL,
@@ -189,9 +406,10 @@ struct ObjectStorageClient: Sendable {
         method: String,
         url: URL,
         body: Data?,
-        extraHeaders: [String: String] = [:]
+        extraHeaders: [String: String] = [:],
+        timeoutInterval: TimeInterval = 45
     ) async throws -> (Data, [HTTPTransport.Header]) {
-        var req = URLRequest(url: url, timeoutInterval: 45)
+        var req = URLRequest(url: url, timeoutInterval: timeoutInterval)
         req.httpMethod = method
         req.httpBody = body
         for (k, v) in extraHeaders {
@@ -268,6 +486,58 @@ private enum S3XMLParsers {
         }
         let fallback = String(decoding: data.prefix(400), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return ("", fallback)
+    }
+
+    static func parseInitiateMultipartUpload(_ data: Data) throws -> String {
+        let delegate = InitiateMultipartXMLDelegate()
+        let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = delegate
+        guard parser.parse(), !delegate.uploadID.isEmpty else {
+            throw ObjectStorageError.invalidXML
+        }
+        return delegate.uploadID
+    }
+
+    static func isErrorRootXML(_ data: Data) -> Bool {
+        let delegate = RootElementXMLDelegate()
+        let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = delegate
+        _ = parser.parse()
+        return delegate.rootElement.caseInsensitiveCompare("Error") == .orderedSame
+    }
+}
+
+private final class InitiateMultipartXMLDelegate: NSObject, XMLParserDelegate {
+    var uploadID = ""
+    private var currentText = ""
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        currentText = ""
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        currentText += string
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        let localName = elementName.split(separator: ":").last.map(String.init) ?? elementName
+        if localName == "UploadId" {
+            uploadID = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        currentText = ""
+    }
+}
+
+private final class RootElementXMLDelegate: NSObject, XMLParserDelegate {
+    var rootElement = ""
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        if rootElement.isEmpty {
+            rootElement = elementName.split(separator: ":").last.map(String.init) ?? elementName
+            parser.abortParsing()
+        }
     }
 }
 

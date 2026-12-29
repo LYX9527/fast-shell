@@ -424,13 +424,23 @@ enum ProductionSafetyGuard {
             $0.trimmingCharacters(in: .whitespacesAndNewlines)
         }.filter { !$0.isEmpty }
         for stmt in statements {
-            let tokens = stmt.uppercased().split(whereSeparator: { $0.isWhitespace || $0 == "(" }).map(String.init)
+            let tokens = stmt.uppercased().split(whereSeparator: { !$0.isASCII || (!$0.isLetter && !$0.isNumber && $0 != "_") }).map(String.init)
             guard let first = tokens.first else { continue }
-            if first == "DROP" || first == "TRUNCATE" {
-                return WorkbenchLocalization.string("检测到生产环境高危 DDL 语句（\(first)），执行后可能导致数据不可逆丢失。", locale: locale)
+            if first == "DROP" || first == "TRUNCATE" || tokens.contains("TRUNCATE") {
+                let kw = tokens.contains("TRUNCATE") ? "TRUNCATE" : first
+                return WorkbenchLocalization.string("检测到生产环境高危 DDL 语句（\(kw)），执行后可能导致数据不可逆丢失。", locale: locale)
             }
             if first == "ALTER" && tokens.contains("DROP") {
                 return WorkbenchLocalization.string("检测到生产环境 ALTER ... DROP 结构删除语句。", locale: locale)
+            }
+            // Catch both direct UPDATE/DELETE and writable CTEs (`WITH d AS (DELETE FROM ...)` / `UPDATE ...`)
+            let hasWritableCTE = (first == "WITH" || first == "EXPLAIN")
+                && (tokens.contains("DELETE") || tokens.contains("UPDATE") || tokens.contains("INSERT") || tokens.contains("MERGE"))
+            if hasWritableCTE {
+                if (tokens.contains("UPDATE") || tokens.contains("DELETE")) && !tokens.contains("WHERE") {
+                    return WorkbenchLocalization.string("检测到生产环境无 WHERE 条件的可写 CTE (UPDATE/DELETE) 语句，可能修改或清空整张表！", locale: locale)
+                }
+                return WorkbenchLocalization.string("检测到生产环境可写 CTE 变更语句 (WITH ... INSERT/UPDATE/DELETE/MERGE)，请仔细核对影响范围。", locale: locale)
             }
             if (first == "UPDATE" || first == "DELETE") && !tokens.contains("WHERE") {
                 return WorkbenchLocalization.string("检测到生产环境无 WHERE 条件的 \(first) 语句，可能修改或清空整张表！", locale: locale)

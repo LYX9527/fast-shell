@@ -4,6 +4,7 @@ enum KubeResourceTab: String, CaseIterable, Sendable {
     case pods
     case deployments
     case services
+    case events
     case configMaps
     case secrets
     case portForwards
@@ -13,6 +14,7 @@ enum KubeResourceTab: String, CaseIterable, Sendable {
         case .pods: "Pods"
         case .deployments: "Deployments"
         case .services: "Services"
+        case .events: "Events"
         case .configMaps: "ConfigMaps"
         case .secrets: "Secrets"
         case .portForwards: "端口转发"
@@ -24,10 +26,40 @@ enum KubeResourceTab: String, CaseIterable, Sendable {
         case .pods: "cube.fill"
         case .deployments: "square.stack.3d.up.fill"
         case .services: "network"
+        case .events: "exclamationmark.bubble.fill"
         case .configMaps: "doc.text"
         case .secrets: "key.fill"
         case .portForwards: "arrow.left.arrow.right.circle.fill"
         }
+    }
+}
+
+struct KubeEventItem: Identifiable, Equatable, Sendable {
+    var id: String { "\(namespace)/\(name)" }
+    let name: String
+    let namespace: String
+    let type: String // "Normal" | "Warning"
+    let reason: String
+    let involvedKind: String
+    let involvedName: String
+    let message: String
+    let count: Int
+    let sourceComponent: String
+    let firstTimestamp: Date?
+    let lastTimestamp: Date?
+
+    var isWarning: Bool {
+        type.caseInsensitiveCompare("Normal") != .orderedSame
+    }
+
+    var involvedSummary: String {
+        if involvedKind.isEmpty { return involvedName }
+        if involvedName.isEmpty { return involvedKind }
+        return "\(involvedKind)/\(involvedName)"
+    }
+
+    var effectiveDate: Date? {
+        lastTimestamp ?? firstTimestamp
     }
 }
 

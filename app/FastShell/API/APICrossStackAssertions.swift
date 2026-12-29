@@ -48,6 +48,45 @@ struct APICrossStackAssertion: Codable, Identifiable, Equatable, Sendable {
     var queryOrKey = ""
     var check: CheckKind = .exists
     var expected = ""
+    /// Optional eventual-consistency retry budget in milliseconds (`0` = no retry; default `1500` ms).
+    var retryTimeoutMs: Int = 1_500
+    /// Polling interval between retry attempts in milliseconds (default `250` ms).
+    var pollIntervalMs: Int = 250
+
+    init(
+        id: UUID = UUID(),
+        enabled: Bool = true,
+        target: TargetKind = .sql,
+        connectionID: UUID? = nil,
+        queryOrKey: String = "",
+        check: CheckKind = .exists,
+        expected: String = "",
+        retryTimeoutMs: Int = 1_500,
+        pollIntervalMs: Int = 250
+    ) {
+        self.id = id
+        self.enabled = enabled
+        self.target = target
+        self.connectionID = connectionID
+        self.queryOrKey = queryOrKey
+        self.check = check
+        self.expected = expected
+        self.retryTimeoutMs = retryTimeoutMs
+        self.pollIntervalMs = pollIntervalMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        target = try c.decodeIfPresent(TargetKind.self, forKey: .target) ?? .sql
+        connectionID = try c.decodeIfPresent(UUID.self, forKey: .connectionID)
+        queryOrKey = try c.decodeIfPresent(String.self, forKey: .queryOrKey) ?? ""
+        check = try c.decodeIfPresent(CheckKind.self, forKey: .check) ?? .exists
+        expected = try c.decodeIfPresent(String.self, forKey: .expected) ?? ""
+        retryTimeoutMs = try c.decodeIfPresent(Int.self, forKey: .retryTimeoutMs) ?? 1_500
+        pollIntervalMs = try c.decodeIfPresent(Int.self, forKey: .pollIntervalMs) ?? 250
+    }
 }
 
 @MainActor
@@ -125,6 +164,23 @@ enum APICrossStackContextRegistry {
         return verdicts
     }
 
+    /// Expands `{{variable}}` placeholders inside a SQL assertion template while escaping single quotes (`'` -> `''`)
+    /// and stripping NUL bytes in substituted values so extracted strings containing `'` never cause SQL syntax errors
+    /// or break out of SQL string literals.
+    nonisolated static func expandSQLTemplate(
+        _ template: String,
+        variables: [String: String],
+        limit: Int = 16_384
+    ) throws -> String {
+        var sanitizedVars: [String: String] = [:]
+        sanitizedVars.reserveCapacity(variables.count)
+        for (k, v) in variables {
+            let withoutNul = v.replacingOccurrences(of: "\0", with: "")
+            sanitizedVars[k] = withoutNul.replacingOccurrences(of: "'", with: "''")
+        }
+        return try APITransport.expandTemplate(template, environment: sanitizedVars, limit: limit)
+    }
+
     private static func evaluateSingle(
         _ rule: APICrossStackAssertion,
         index: Int,
@@ -133,8 +189,13 @@ enum APICrossStackContextRegistry {
         let expandedTarget: String
         let expandedExpected: String
         do {
-            expandedTarget = try APITransport.expandTemplate(rule.queryOrKey, environment: variables, limit: 16_384)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if rule.target == .sql {
+                expandedTarget = try expandSQLTemplate(rule.queryOrKey, variables: variables, limit: 16_384)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                expandedTarget = try APITransport.expandTemplate(rule.queryOrKey, environment: variables, limit: 16_384)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             expandedExpected = try APITransport.expandTemplate(rule.expected, environment: variables, limit: 16_384)
         } catch {
             return APIVerdict(label: "跨栈 \(index). \(rule.target.title)（变量未解析）", passed: false)
@@ -143,11 +204,42 @@ enum APICrossStackContextRegistry {
             return APIVerdict(label: "跨栈 \(index). \(rule.target.title)（查询或键为空）", passed: false)
         }
 
-        switch rule.target {
-        case .sql:
-            return await evaluateSQLAssertion(rule: rule, index: index, sql: expandedTarget, expected: expandedExpected)
-        case .redis:
-            return await evaluateRedisAssertion(rule: rule, index: index, keySpec: expandedTarget, expected: expandedExpected)
+        if rule.target == .sql && !DatabaseReadOnlyGuard.isReadOnlySQL(expandedTarget) {
+            return APIVerdict(label: "跨栈 \(index). SQL 落库断言（只读护栏已拦截非只读或可写 CTE 语句）", passed: false)
+        }
+
+        let maxRetryMs = max(0, min(rule.retryTimeoutMs, 30_000))
+        let basePollMs = max(50, min(rule.pollIntervalMs, 5_000))
+        let start = ContinuousClock.now
+        let deadline = start + .milliseconds(maxRetryMs)
+        var attempt = 0
+
+        while true {
+            attempt += 1
+            let verdict: APIVerdict
+            switch rule.target {
+            case .sql:
+                verdict = await evaluateSQLAssertion(rule: rule, index: index, sql: expandedTarget, expected: expandedExpected)
+            case .redis:
+                verdict = await evaluateRedisAssertion(rule: rule, index: index, keySpec: expandedTarget, expected: expandedExpected)
+            }
+            if verdict.passed || maxRetryMs == 0 || Task.isCancelled {
+                return verdict
+            }
+            let now = ContinuousClock.now
+            guard now < deadline else {
+                return verdict
+            }
+            let remaining = now.duration(to: deadline)
+            let remMs = max(1, Int(remaining.components.seconds * 1_000 + remaining.components.attoseconds / 1_000_000_000_000_000))
+            // Brief progressive backoff capped at 1000ms to absorb async DB/cache write propagation cleanly
+            let backoffMs = min(1_000, basePollMs + (attempt - 1) * (basePollMs / 2))
+            let sleepMs = min(remMs, backoffMs)
+            do {
+                try await Task.sleep(for: .milliseconds(sleepMs))
+            } catch {
+                return verdict
+            }
         }
     }
 
@@ -356,6 +448,19 @@ struct APICrossStackRulesSection: View {
                             selection: $rule.check,
                             choices: APICrossStackAssertion.CheckKind.allCases.map { ($0, localized($0.title)) }
                         ).frame(width: 140)
+                        WorkbenchDropdown(
+                            localized("异步重试"),
+                            selection: $rule.retryTimeoutMs,
+                            choices: [
+                                (0, localized("单次不重试")),
+                                (1_500, localized("重试 1.5s")),
+                                (3_000, localized("重试 3s")),
+                                (5_000, localized("重试 5s")),
+                                (10_000, localized("重试 10s"))
+                            ]
+                        )
+                        .frame(width: 108)
+                        .help("解决异步落库/写缓存延迟：断言未命中时按退避间隔自动轮询直至超时")
                         Spacer(minLength: 0)
                         WorkbenchAction("删除", compact: true) {
                             rules.removeAll { $0.id == rule.id }

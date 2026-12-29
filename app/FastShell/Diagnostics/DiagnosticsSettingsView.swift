@@ -190,11 +190,13 @@ struct DiagnosticsSettingsView: View {
 
 private struct TerminalAuditSettingsView: View {
     private typealias Event = TerminalCommandAuditEvent
+    @Environment(\.locale) private var locale
     @State private var showingSearch = false
     @State private var writeFailed = false
     @State private var filterDate = false
     @State private var since = Calendar.current.startOfDay(for: .now)
     @State private var decision: Event.Decision?
+    @State private var sourceFilter: Event.Source?
     @State private var keyword = ""
     @State private var events: [Event]?
     @State private var busy = false
@@ -204,7 +206,7 @@ private struct TerminalAuditSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("终端命令审计").font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            PanelNote("终端助手的命令、送审信息和输出会完整或按已标注的捕获范围保存在本机，可能包含敏感数据。普通诊断日志的开关和清理不影响命令审计。")
+            PanelNote("终端真人执行命令、多机广播命令（口令参数自动脱敏）以及终端 AI 助手的命令与送审记录均统一保存在本机审计账本中。普通诊断日志的开关和清理不影响命令审计。")
             if writeFailed {
                 PanelNote("本次运行曾发生终端命令审计写入失败。请检查本地存储权限和可用空间。", color: PanelPalette.warning)
             }
@@ -223,13 +225,20 @@ private struct TerminalAuditSettingsView: View {
             Text("终端命令审计").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
             WorkbenchField(label: WorkbenchLocalization.string("命令关键词"), text: $keyword, placeholder: WorkbenchLocalization.string("命令关键词"), icon: "magnifyingglass", onSubmit: search)
             HStack(spacing: 8) {
-                Text("审查结论").foregroundStyle(PanelPalette.muted)
+                Text("来源").foregroundStyle(PanelPalette.muted)
+                WorkbenchDropdown(
+                    WorkbenchLocalization.string("命令来源", locale: locale),
+                    selection: $sourceFilter,
+                    choices: [(Optional<Event.Source>.none, WorkbenchLocalization.string("全部来源", locale: locale))]
+                        + Event.Source.allCases.map { (Optional($0), WorkbenchLocalization.string($0.titleResource, locale: locale)) }
+                ).frame(width: 118)
+                Text("结论").foregroundStyle(PanelPalette.muted)
                 WorkbenchDropdown(
                     WorkbenchLocalization.string("审查结论"),
                     selection: $decision,
                     choices: [(Optional<Event.Decision>.none, WorkbenchLocalization.string("全部"))]
                         + Event.Decision.allCases.map { (Optional($0), $0.rawValue) }
-                ).frame(width: 120)
+                ).frame(width: 105)
                 WorkbenchCheckbox("起始日期", isOn: $filterDate, compact: true)
                 if filterDate { WorkbenchDateStepper(date: $since) }
                 Spacer()
@@ -245,8 +254,33 @@ private struct TerminalAuditSettingsView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(Array(proposals.prefix(30)), id: \.id) { event in
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(event.timestamp, format: .dateTime).foregroundStyle(PanelPalette.muted)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        let src = event.effectiveSource
+                                        let badgeColor: Color = switch src {
+                                        case .humanInteractive: PanelPalette.accent
+                                        case .multiHostBroadcast: PanelPalette.warning
+                                        case .aiAssistant: PanelPalette.good
+                                        }
+                                        Text(src.titleResource)
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(badgeColor)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(badgeColor.opacity(0.14), in: Capsule())
+                                        if let ctx = event.context {
+                                            let hostDesc = ctx.host.map { h in
+                                                let u = (ctx.user?.isEmpty == false) ? "\(ctx.user!)@" : ""
+                                                let p = ctx.port.map { ":\($0)" } ?? ""
+                                                return "\(u)\(h)\(p)"
+                                            } ?? ctx.transport
+                                            Text(verbatim: hostDesc)
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(PanelPalette.muted)
+                                        }
+                                        Spacer()
+                                        Text(event.timestamp, format: .dateTime).foregroundStyle(PanelPalette.muted)
+                                    }
                                     Text(verbatim: event.command ?? "").monospaced().textSelection(.enabled)
                                 }
                                 PanelRule()
@@ -272,13 +306,16 @@ private struct TerminalAuditSettingsView: View {
         .disabled(busy).interactiveDismissDisabled(busy)
         .onChange(of: keyword) { events = nil }
         .onChange(of: decision) { events = nil }
+        .onChange(of: sourceFilter) { events = nil }
         .onChange(of: filterDate) { events = nil }
         .onChange(of: since) { events = nil }
     }
 
     private func search() {
         let query = TerminalCommandAudit.Query(since: filterDate ? Calendar.current.startOfDay(for: since) : nil,
-                                               decision: decision, keyword: keyword.trimmingCharacters(in: .whitespacesAndNewlines))
+                                               decision: decision,
+                                               source: sourceFilter,
+                                               keyword: keyword.trimmingCharacters(in: .whitespacesAndNewlines))
         perform { events = try await TerminalCommandAudit.shared.search(query) }
     }
 

@@ -221,3 +221,118 @@ struct KubernetesPortForwardsView: View {
         }
     }
 }
+
+struct KubernetesEventsListView: View {
+    @Environment(\.locale) private var locale
+    let events: [KubeEventItem]
+    let filterText: String
+    let onSelectPod: (String, Bool) -> Void
+    @State private var warningsOnly = false
+
+    private func localized(_ resource: LocalizedStringResource) -> String {
+        WorkbenchLocalization.string(resource, locale: locale)
+    }
+
+    var body: some View {
+        let warningCount = events.filter(\.isWarning).count
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rows = events.filter { ev in
+            if warningsOnly && !ev.isWarning { return false }
+            if q.isEmpty { return true }
+            return ev.reason.localizedCaseInsensitiveContains(q)
+                || ev.message.localizedCaseInsensitiveContains(q)
+                || ev.involvedName.localizedCaseInsensitiveContains(q)
+                || ev.involvedKind.localizedCaseInsensitiveContains(q)
+                || ev.type.localizedCaseInsensitiveContains(q)
+        }
+
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("集群事件诊断 (Events)")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("\(rows.count) / \(events.count) 条")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(PanelPalette.muted)
+                WorkbenchTogglePill(
+                    title: "仅看告警 Warning (\(warningCount))",
+                    isOn: $warningsOnly
+                )
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            Divider().overlay(PanelPalette.track)
+
+            if rows.isEmpty {
+                Text(warningsOnly ? "当前命名空间暂无 Warning 级别异常事件。" : "当前命名空间暂无 Kubernetes 事件记录。")
+                    .foregroundStyle(PanelPalette.muted)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(rows) { ev in
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 8) {
+                                    Text(verbatim: ev.type)
+                                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(ev.isWarning ? PanelPalette.warning : PanelPalette.good)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(
+                                            (ev.isWarning ? PanelPalette.warning : PanelPalette.good).opacity(0.14),
+                                            in: Capsule()
+                                        )
+                                    Text(verbatim: ev.reason)
+                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(ev.isWarning ? PanelPalette.warning : PanelPalette.ink)
+                                    Text(verbatim: ev.involvedSummary)
+                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(PanelPalette.accent)
+                                        .lineLimit(1)
+                                    if ev.count > 1 {
+                                        Text(verbatim: "×\(ev.count)")
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(PanelPalette.muted)
+                                    }
+                                    Spacer()
+                                    if !ev.sourceComponent.isEmpty {
+                                        Text(verbatim: ev.sourceComponent)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(PanelPalette.muted)
+                                    }
+                                    Text(verbatim: KubeAgeFormatter.shortAge(since: ev.effectiveDate))
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(PanelPalette.muted)
+                                    if ev.involvedKind.caseInsensitiveCompare("Pod") == .orderedSame && !ev.involvedName.isEmpty {
+                                        let crashed = ev.reason.localizedCaseInsensitiveContains("BackOff")
+                                            || ev.reason.localizedCaseInsensitiveContains("Failed")
+                                            || ev.reason.localizedCaseInsensitiveContains("Killing")
+                                        WorkbenchAction(crashed ? "查看崩溃日志" : "查看 Pod 日志", compact: true) {
+                                            onSelectPod(ev.involvedName, crashed)
+                                        }
+                                    }
+                                }
+                                if !ev.message.isEmpty {
+                                    Text(verbatim: ev.message)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(PanelPalette.ink)
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            .padding(10)
+                            .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 6))
+                            .overlay {
+                                if ev.isWarning {
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .strokeBorder(PanelPalette.warning.opacity(0.35), lineWidth: 1)
+                                }
+                            }
+                        }
+                    }
+                    .padding(12)
+                }
+            }
+        }
+    }
+}

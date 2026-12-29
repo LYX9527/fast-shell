@@ -77,6 +77,7 @@ struct GRPCFieldDescriptor: Equatable, Sendable {
     var label: GRPCFieldLabel
     var type: GRPCFieldType
     var typeName: String // Fully-qualified or relative message/enum type name
+    var oneofIndex: Int? = nil
 }
 
 struct GRPCEnumDescriptor: Equatable, Sendable {
@@ -144,7 +145,12 @@ struct GRPCSchemaRegistry: Equatable, Sendable {
     private(set) var messagesByFullName: [String: GRPCMessageDescriptor] = [:]
     private(set) var enumsByFullName: [String: GRPCEnumDescriptor] = [:]
 
-    init(files: [GRPCFileDescriptor] = []) {
+    init(files: [GRPCFileDescriptor] = [], includeWellKnownTypes: Bool = true) {
+        if includeWellKnownTypes {
+            for wkt in GRPCWellKnownTypes.files {
+                register(file: wkt)
+            }
+        }
         for file in files {
             register(file: file)
         }
@@ -267,8 +273,15 @@ struct GRPCSchemaRegistry: Equatable, Sendable {
         var nextVisited = visited
         nextVisited.insert(desc.fullName)
         var dict: [String: Any] = [:]
+        var emittedOneofGroups: Set<Int> = []
 
         for field in desc.fields {
+            if let oneofGroup = field.oneofIndex {
+                // Only emit the first branch of each `oneof` group by default so sample JSON never sets mutually-exclusive fields simultaneously.
+                if !emittedOneofGroups.insert(oneofGroup).inserted {
+                    continue
+                }
+            }
             if field.label == .repeated {
                 if field.type == .message,
                    let entryDesc = message(for: field.typeName, contextMessage: desc.fullName),
@@ -352,4 +365,184 @@ struct GRPCInvokeResult: Equatable, Sendable {
         default: return "CODE_\(code)"
         }
     }
+}
+
+/// Built-in `google/protobuf/*` Well-Known Types automatically registered for local `.proto` schemas
+/// (`Empty`, `Timestamp`, `Duration`, `FieldMask`, `Any`, `Struct`/`Value`/`ListValue`/`NullValue`, and all Wrappers).
+enum GRPCWellKnownTypes {
+    static let files: [GRPCFileDescriptor] = [
+        emptyFile,
+        timestampFile,
+        durationFile,
+        fieldMaskFile,
+        anyFile,
+        structFile,
+        wrappersFile
+    ]
+
+    private static let emptyFile = GRPCFileDescriptor(
+        name: "google/protobuf/empty.proto",
+        packageName: "google.protobuf",
+        dependencies: [],
+        messages: [
+            GRPCMessageDescriptor(name: "Empty", fullName: "google.protobuf.Empty", fields: [])
+        ],
+        enums: [],
+        services: []
+    )
+
+    private static let timestampFile = GRPCFileDescriptor(
+        name: "google/protobuf/timestamp.proto",
+        packageName: "google.protobuf",
+        dependencies: [],
+        messages: [
+            GRPCMessageDescriptor(
+                name: "Timestamp",
+                fullName: "google.protobuf.Timestamp",
+                fields: [
+                    GRPCFieldDescriptor(name: "seconds", jsonName: "seconds", number: 1, label: .optional, type: .int64, typeName: ""),
+                    GRPCFieldDescriptor(name: "nanos", jsonName: "nanos", number: 2, label: .optional, type: .int32, typeName: "")
+                ]
+            )
+        ],
+        enums: [],
+        services: []
+    )
+
+    private static let durationFile = GRPCFileDescriptor(
+        name: "google/protobuf/duration.proto",
+        packageName: "google.protobuf",
+        dependencies: [],
+        messages: [
+            GRPCMessageDescriptor(
+                name: "Duration",
+                fullName: "google.protobuf.Duration",
+                fields: [
+                    GRPCFieldDescriptor(name: "seconds", jsonName: "seconds", number: 1, label: .optional, type: .int64, typeName: ""),
+                    GRPCFieldDescriptor(name: "nanos", jsonName: "nanos", number: 2, label: .optional, type: .int32, typeName: "")
+                ]
+            )
+        ],
+        enums: [],
+        services: []
+    )
+
+    private static let fieldMaskFile = GRPCFileDescriptor(
+        name: "google/protobuf/field_mask.proto",
+        packageName: "google.protobuf",
+        dependencies: [],
+        messages: [
+            GRPCMessageDescriptor(
+                name: "FieldMask",
+                fullName: "google.protobuf.FieldMask",
+                fields: [
+                    GRPCFieldDescriptor(name: "paths", jsonName: "paths", number: 1, label: .repeated, type: .string, typeName: "")
+                ]
+            )
+        ],
+        enums: [],
+        services: []
+    )
+
+    private static let anyFile = GRPCFileDescriptor(
+        name: "google/protobuf/any.proto",
+        packageName: "google.protobuf",
+        dependencies: [],
+        messages: [
+            GRPCMessageDescriptor(
+                name: "Any",
+                fullName: "google.protobuf.Any",
+                fields: [
+                    GRPCFieldDescriptor(name: "type_url", jsonName: "typeUrl", number: 1, label: .optional, type: .string, typeName: ""),
+                    GRPCFieldDescriptor(name: "value", jsonName: "value", number: 2, label: .optional, type: .bytes, typeName: "")
+                ]
+            )
+        ],
+        enums: [],
+        services: []
+    )
+
+    private static let structFile: GRPCFileDescriptor = {
+        let nullEnum = GRPCEnumDescriptor(
+            name: "NullValue",
+            fullName: "google.protobuf.NullValue",
+            valuesByNumber: [0: "NULL_VALUE"],
+            numbersByName: ["NULL_VALUE": 0]
+        )
+        let structEntry = GRPCMessageDescriptor(
+            name: "FieldsEntry",
+            fullName: "google.protobuf.Struct.FieldsEntry",
+            fields: [
+                GRPCFieldDescriptor(name: "key", jsonName: "key", number: 1, label: .optional, type: .string, typeName: ""),
+                GRPCFieldDescriptor(name: "value", jsonName: "value", number: 2, label: .optional, type: .message, typeName: "google.protobuf.Value")
+            ],
+            isMapEntry: true
+        )
+        let structMsg = GRPCMessageDescriptor(
+            name: "Struct",
+            fullName: "google.protobuf.Struct",
+            fields: [
+                GRPCFieldDescriptor(name: "fields", jsonName: "fields", number: 1, label: .repeated, type: .message, typeName: "FieldsEntry")
+            ],
+            nestedMessages: [structEntry]
+        )
+        let valueMsg = GRPCMessageDescriptor(
+            name: "Value",
+            fullName: "google.protobuf.Value",
+            fields: [
+                GRPCFieldDescriptor(name: "null_value", jsonName: "nullValue", number: 1, label: .optional, type: .enumType, typeName: "google.protobuf.NullValue", oneofIndex: 0),
+                GRPCFieldDescriptor(name: "number_value", jsonName: "numberValue", number: 2, label: .optional, type: .double, typeName: "", oneofIndex: 0),
+                GRPCFieldDescriptor(name: "string_value", jsonName: "stringValue", number: 3, label: .optional, type: .string, typeName: "", oneofIndex: 0),
+                GRPCFieldDescriptor(name: "bool_value", jsonName: "boolValue", number: 4, label: .optional, type: .bool, typeName: "", oneofIndex: 0),
+                GRPCFieldDescriptor(name: "struct_value", jsonName: "structValue", number: 5, label: .optional, type: .message, typeName: "google.protobuf.Struct", oneofIndex: 0),
+                GRPCFieldDescriptor(name: "list_value", jsonName: "listValue", number: 6, label: .optional, type: .message, typeName: "google.protobuf.ListValue", oneofIndex: 0)
+            ]
+        )
+        let listValueMsg = GRPCMessageDescriptor(
+            name: "ListValue",
+            fullName: "google.protobuf.ListValue",
+            fields: [
+                GRPCFieldDescriptor(name: "values", jsonName: "values", number: 1, label: .repeated, type: .message, typeName: "google.protobuf.Value")
+            ]
+        )
+        return GRPCFileDescriptor(
+            name: "google/protobuf/struct.proto",
+            packageName: "google.protobuf",
+            dependencies: [],
+            messages: [structMsg, valueMsg, listValueMsg],
+            enums: [nullEnum],
+            services: []
+        )
+    }()
+
+    private static let wrappersFile: GRPCFileDescriptor = {
+        let specs: [(String, GRPCFieldType)] = [
+            ("DoubleValue", .double),
+            ("FloatValue", .float),
+            ("Int64Value", .int64),
+            ("UInt64Value", .uint64),
+            ("Int32Value", .int32),
+            ("UInt32Value", .uint32),
+            ("BoolValue", .bool),
+            ("StringValue", .string),
+            ("BytesValue", .bytes)
+        ]
+        let msgs = specs.map { name, fType in
+            GRPCMessageDescriptor(
+                name: name,
+                fullName: "google.protobuf.\(name)",
+                fields: [
+                    GRPCFieldDescriptor(name: "value", jsonName: "value", number: 1, label: .optional, type: fType, typeName: "")
+                ]
+            )
+        }
+        return GRPCFileDescriptor(
+            name: "google/protobuf/wrappers.proto",
+            packageName: "google.protobuf",
+            dependencies: [],
+            messages: msgs,
+            enums: [],
+            services: []
+        )
+    }()
 }

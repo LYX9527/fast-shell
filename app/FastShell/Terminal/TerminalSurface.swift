@@ -38,6 +38,7 @@ final class TerminalSurface: TerminalViewDelegate {
     private var awaitingInputEcho = false
     private var promptDirectoryUser: String?
     private var promptDirectoryTask: Task<Void, Never>?
+    private var humanCommandTracker = TerminalHumanCommandTracker()
 
     func trackPromptDirectory(for user: String?) {
         guard promptDirectoryUser != user else { return }
@@ -283,6 +284,54 @@ final class TerminalSurface: TerminalViewDelegate {
         onInput?(Array(data))
     }
 
+    /// Reconstructs human-submitted shell commands on Enter while ignoring TUI/alternate-screen apps
+    /// (`vim`, `htop`, `less`) and no-echo password/passphrase/OTP prompts.
+    func captureSubmittedCommands(from inputBytes: [UInt8]) -> [String] {
+        guard view.acceptsShellInput, !feedingTerminal, !view.deliveringTerminalReply,
+              let state = view.terminalInputStateSnapshot() else {
+            return []
+        }
+        guard !state.isAlternateBuffer,
+              !state.applicationCursor,
+              !state.applicationKeypad,
+              state.mouseMode == .off else {
+            humanCommandTracker.reset()
+            return []
+        }
+
+        let cursorLine = currentCursorLineText() ?? ""
+        if TerminalCommandRedactor.isPasswordOrSecretPromptLine(cursorLine) {
+            humanCommandTracker.reset()
+            return []
+        }
+
+        return humanCommandTracker.consume(inputBytes) {
+            Self.extractCommandAfterPrompt(from: cursorLine)
+        }
+    }
+
+    private func currentCursorLineText() -> String? {
+        guard let snapshot = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: 0), buffer: .normal) else {
+            return nil
+        }
+        let idx = snapshot.cursorRow - snapshot.liveTopRow
+        guard snapshot.rows.indices.contains(idx) else { return nil }
+        let cells = snapshot.rows[idx].cells
+        return cells.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func extractCommandAfterPrompt(from rowText: String) -> String? {
+        guard !rowText.isEmpty else { return nil }
+        let delimiters = [" % ", " $ ", " # ", " ❯ ", " ➜ ", "% ", "$ ", "# ", "❯ ", "➜ ", "> "]
+        for delim in delimiters {
+            if let range = rowText.range(of: delim) {
+                let cmd = rowText[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cmd.isEmpty { return cmd }
+            }
+        }
+        return nil
+    }
+
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         syncSize(cols: newCols, rows: newRows)
     }
@@ -332,5 +381,127 @@ final class TerminalSurface: TerminalViewDelegate {
             return
         }
         NSWorkspace.shared.open(url)
+    }
+}
+
+private struct TerminalHumanCommandTracker {
+    private enum EscapeState {
+        case none
+        case esc
+        case csi([UInt8])
+        case ss3
+        case osc
+        case oscEsc
+    }
+
+    private var buffer: [UInt8] = []
+    private var escapeState: EscapeState = .none
+    private var usedShellEditing = false
+    private var lastWasCR = false
+
+    mutating func reset() {
+        buffer.removeAll(keepingCapacity: false)
+        escapeState = .none
+        usedShellEditing = false
+        lastWasCR = false
+    }
+
+    mutating func consume(_ bytes: [UInt8], echoedFallback: () -> String?) -> [String] {
+        var submitted: [String] = []
+
+        for b in bytes {
+            switch escapeState {
+            case .none:
+                if b == 0x1B {
+                    escapeState = .esc
+                    lastWasCR = false
+                    continue
+                }
+            case .esc:
+                if b == 0x5B { // '[' -> CSI
+                    escapeState = .csi([])
+                } else if b == 0x4F { // 'O' -> SS3
+                    escapeState = .ss3
+                } else if b == 0x5D { // ']' -> OSC
+                    escapeState = .osc
+                } else {
+                    escapeState = .none
+                    usedShellEditing = true
+                }
+                continue
+            case var .csi(params):
+                if (0x40...0x7E).contains(b) {
+                    // Ignore bracketed paste delimiters `200~` and `201~`; mark arrow/cursor CSI as shell editing
+                    let paramStr = String(decoding: params, as: UTF8.self)
+                    if !(b == 0x7E && (paramStr == "200" || paramStr == "201")) {
+                        usedShellEditing = true
+                    }
+                    escapeState = .none
+                } else {
+                    if params.count < 16 { params.append(b) }
+                    escapeState = .csi(params)
+                }
+                continue
+            case .ss3:
+                usedShellEditing = true
+                escapeState = .none
+                continue
+            case .osc:
+                if b == 0x07 { escapeState = .none }
+                else if b == 0x1B { escapeState = .oscEsc }
+                continue
+            case .oscEsc:
+                escapeState = .none
+                continue
+            }
+
+            if b == 0x0A && lastWasCR {
+                lastWasCR = false
+                continue
+            }
+            lastWasCR = (b == 0x0D)
+
+            switch b {
+            case 0x0D, 0x0A: // Enter
+                let typed = String(decoding: buffer, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let echoed = echoedFallback()?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let candidate: String
+                if usedShellEditing || typed.isEmpty {
+                    candidate = (echoed?.isEmpty == false) ? echoed! : typed
+                } else if let echoed, !echoed.isEmpty, echoed.count >= typed.count, echoed.hasPrefix(typed) {
+                    candidate = echoed
+                } else {
+                    candidate = typed
+                }
+                buffer.removeAll(keepingCapacity: true)
+                usedShellEditing = false
+                if !candidate.isEmpty {
+                    submitted.append(candidate)
+                }
+            case 0x03, 0x04, 0x07: // Ctrl+C, Ctrl+D, Ctrl+G cancel current draft
+                buffer.removeAll(keepingCapacity: true)
+                usedShellEditing = false
+            case 0x15: // Ctrl+U kill line
+                buffer.removeAll(keepingCapacity: true)
+                usedShellEditing = false
+            case 0x17: // Ctrl+W backward kill word
+                while buffer.last == 0x20 { buffer.removeLast() }
+                while let last = buffer.last, last != 0x20 { buffer.removeLast() }
+            case 0x7F, 0x08: // Backspace
+                // Pop one full UTF-8 scalar
+                while let popped = buffer.popLast() {
+                    if (popped & 0xC0) != 0x80 { break }
+                }
+            case 0x09: // Tab completion
+                usedShellEditing = true
+            default:
+                if b >= 0x20 && buffer.count < 16_384 {
+                    buffer.append(b)
+                } else if b < 0x20 {
+                    usedShellEditing = true
+                }
+            }
+        }
+        return submitted
     }
 }

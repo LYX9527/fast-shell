@@ -58,13 +58,17 @@ extension WorkbenchView {
         GeometryReader { proxy in
             let remote = selected.flatMap { $0.phase == .active ? $0.profile : nil }
             let remoteID = remote == nil ? nil : selectedID
-            let docker = terminalToolsEnabled ? remoteID.map { panels.docker(for: $0) } : nil
+            let localDockerOwnerID: UInt64? = (remote == nil && selected?.phase == .active && selected?.isExternalTerminal == false)
+                ? selectedID
+                : nil
+            let dockerOwnerID = remoteID ?? localDockerOwnerID
+            let docker = terminalToolsEnabled ? dockerOwnerID.map { panels.docker(for: $0) } : nil
             let fraction: CGFloat = remote == nil ? 0.50 : 0.64
             let detailsLimit: CGFloat = remote == nil || forwarding ? 475 : 540
             let detailsHeight = min(proxy.size.height - 126, min(detailsLimit, proxy.size.height * fraction))
             VStack(spacing: 0) {
                 if terminalToolsEnabled {
-                    terminalTools(remote: remote, remoteID: remoteID, docker: docker,
+                    terminalTools(remote: remote, remoteID: remoteID, dockerOwnerID: dockerOwnerID, docker: docker,
                                   compactTabs: docker?.socket != nil && proxy.size.width < 284)
                         .frame(height: terminalSFTPEnabled ? max(100, detailsHeight) : nil)
                 }
@@ -75,9 +79,9 @@ extension WorkbenchView {
                     .frame(height: terminalSFTPEnabled ? nil : 0, alignment: .top)
                     .clipped().allowsHitTesting(showsTerminalSFTP).accessibilityHidden(!showsTerminalSFTP)
             }
-            .task(id: showsTerminalTools ? remoteID : nil) {
-                if showsTerminalTools, let remoteID, let docker {
-                    docker.detect(model: model, session: remoteID)
+            .task(id: showsTerminalTools ? dockerOwnerID : nil) {
+                if showsTerminalTools, let dockerOwnerID, let docker {
+                    docker.detect(model: model, session: dockerOwnerID)
                 }
             }
         }
@@ -85,9 +89,9 @@ extension WorkbenchView {
         .accessibilityElement(children: .contain).accessibilityLabel("终端右栏")
     }
 
-    private func terminalTools(remote: ConnectionProfile?, remoteID: UInt64?, docker: DockerInspectorSession?,
-                               compactTabs: Bool) -> some View {
-        let showsDocker = remoteID != nil && dockerInspectorSession == remoteID && docker?.socket != nil
+    private func terminalTools(remote: ConnectionProfile?, remoteID: UInt64?, dockerOwnerID: UInt64?,
+                               docker: DockerInspectorSession?, compactTabs: Bool) -> some View {
+        let showsDocker = dockerOwnerID != nil && dockerInspectorSession == dockerOwnerID && docker?.socket != nil
         return VStack(spacing: 0) {
             HStack(spacing: 4) {
                 inspectorTab(localized("连接详情"), symbol: "info.circle", selected: !forwarding && !showsDocker, compact: compactTabs) {
@@ -96,9 +100,9 @@ extension WorkbenchView {
                 inspectorTab(localized("端口转发"), symbol: "arrow.left.arrow.right", selected: forwarding, compact: compactTabs) {
                     forwarding = true; dockerInspectorSession = nil
                 }
-                if let remoteID, docker?.socket != nil {
+                if let dockerOwnerID, docker?.socket != nil {
                     inspectorTab(localized("Docker 容器"), symbol: "shippingbox", selected: showsDocker) {
-                        forwarding = false; dockerInspectorSession = remoteID
+                        forwarding = false; dockerInspectorSession = dockerOwnerID
                     }
                 }
                 Spacer(minLength: 0)
@@ -107,14 +111,34 @@ extension WorkbenchView {
             rule
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
-                    if showsDocker, let docker, let session = remoteID, let remote {
-                        DockerInspector(model: model, session: session, windowID: windowID, host: remote.name, docker: docker,
-                                        isCurrent: { showsTerminalTools && dockerInspectorSession == session && model.selected(in: windowID)?.id == session && model.hasRemoteSession(session) },
-                                        locate: { file in
-                                            guard model.selected(in: windowID)?.id == session, model.hasRemoteSession(session) else { return }
-                                            setTerminalInspector(sftp: true)
-                                            panels.files(for: session).locateComposeFile(file)
-                                        }).id(session)
+                    if showsDocker, let docker, let session = dockerOwnerID {
+                        let hostTitle = remote?.name ?? localized("此 Mac")
+                        let isLocalDocker = docker.socket?.isLocal == true
+                        DockerInspector(
+                            model: model,
+                            session: session,
+                            windowID: windowID,
+                            host: hostTitle,
+                            docker: docker,
+                            isCurrent: {
+                                showsTerminalTools
+                                    && dockerInspectorSession == session
+                                    && model.selected(in: windowID)?.id == session
+                                    && (isLocalDocker ? model.hasLocalShellSession(session) : model.hasRemoteSession(session))
+                            },
+                            locate: { file in
+                                if isLocalDocker {
+                                    let fileURL = URL(fileURLWithPath: file.path)
+                                    if FileManager.default.fileExists(atPath: fileURL.path) {
+                                        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                                    }
+                                } else {
+                                    guard model.selected(in: windowID)?.id == session, model.hasRemoteSession(session) else { return }
+                                    setTerminalInspector(sftp: true)
+                                    panels.files(for: session).locateComposeFile(file)
+                                }
+                            }
+                        ).id(session)
                     } else if forwarding {
                         if let tab = selected, let profile = tab.profile {
                             ForwardingPanel(model: model, session: tab.id, profile: profile, visible: showsTerminalTools)

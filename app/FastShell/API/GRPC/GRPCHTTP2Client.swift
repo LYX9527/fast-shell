@@ -129,6 +129,26 @@ enum GRPCHTTP2Client {
         return NWConnection(host: NWEndpoint.Host(endpoint.host), port: nwPort, using: params)
     }
 
+    private struct H2ExchangeState {
+        static let defaultWindowSize = 65_535
+        static let defaultMaxFrameSize = 16_384
+
+        var peerInitialWindowSize: Int = defaultWindowSize
+        var connectionSendWindow: Int = defaultWindowSize
+        var streamSendWindow: Int = defaultWindowSize
+        var peerMaxFrameSize: Int = defaultMaxFrameSize
+
+        var hpack = GRPCHPACKDecoder()
+        var httpStatus = 200
+        var responseHeaders: [(String, String)] = []
+        var trailers: [(String, String)] = []
+        var streamData = Data()
+        var receivedInitialHeaders = false
+        var streamEnded = false
+        var pendingHeaderBlock = Data()
+        var pendingHeaderEndStream = false
+    }
+
     private static func performExchange(
         conn: NWConnection,
         endpoint: GRPCEndpointOptions,
@@ -140,14 +160,13 @@ enum GRPCHTTP2Client {
     ) async throws -> GRPCRawResponse {
         try await waitReady(conn)
 
-        // 1. Send HTTP/2 Client Preface + Initial SETTINGS + Connection WINDOW_UPDATE
+        // 1. Send HTTP/2 Client Preface + Initial SETTINGS + Connection WINDOW_UPDATE + Stream 1 HEADERS
         var initBatch = Data()
         initBatch.append(connectionPreface)
         initBatch.append(buildFrame(type: 0x04, flags: 0x00, streamID: 0, payload: Data())) // Empty SETTINGS
         var winIncrement = UInt32(4 * 1024 * 1024).bigEndian
         initBatch.append(buildFrame(type: 0x08, flags: 0x00, streamID: 0, payload: withUnsafeBytes(of: &winIncrement) { Data($0) }))
 
-        // 2. Build Stream 1 HEADERS + Length-Prefixed gRPC DATA frames
         var reqHeaders: [(String, String)] = [
             (":method", "POST"),
             (":scheme", endpoint.useTLS ? "https" : "http"),
@@ -169,134 +188,229 @@ enum GRPCHTTP2Client {
         for msg in requestFrames {
             framedPayload.append(packGRPCFrame(msg))
         }
-        // Chunk DATA frames into 16384-byte HTTP/2 default max frame size slices, setting END_STREAM = 0x01 on the last frame
+
         if framedPayload.isEmpty {
             initBatch.append(buildFrame(type: 0x00, flags: 0x01, streamID: 1, payload: Data()))
-        } else {
-            var offset = 0
-            while offset < framedPayload.count {
-                let end = min(offset + 16_384, framedPayload.count)
-                let isLast = (end == framedPayload.count)
-                initBatch.append(buildFrame(type: 0x00, flags: isLast ? 0x01 : 0x00, streamID: 1, payload: framedPayload[offset..<end]))
-                offset = end
-            }
         }
         try await sendBytes(conn, data: initBatch)
 
-        // 3. Read HTTP/2 frames until Stream 1 reaches END_STREAM (or RST_STREAM / GOAWAY)
-        var hpack = GRPCHPACKDecoder()
-        var httpStatus = 200
-        var responseHeaders: [(String, String)] = []
-        var trailers: [(String, String)] = []
-        var streamData = Data()
-        var receivedInitialHeaders = false
-        var streamEnded = false
-        var pendingHeaderBlock = Data()
-        var pendingHeaderEndStream = false
+        var state = H2ExchangeState()
 
-        while !streamEnded {
-            let headerBuf = try await readExact(conn, length: 9)
-            let length = (Int(headerBuf[0]) << 16) | (Int(headerBuf[1]) << 8) | Int(headerBuf[2])
-            let frameType = headerBuf[3]
-            let flags = headerBuf[4]
-            let streamID = ((UInt32(headerBuf[5]) & 0x7F) << 24)
-                | (UInt32(headerBuf[6]) << 16)
-                | (UInt32(headerBuf[7]) << 8)
-                | UInt32(headerBuf[8])
-            let payload = length > 0 ? try await readExact(conn, length: length) : Data()
-
-            switch frameType {
-            case 0x04: // SETTINGS
-                if (flags & 0x01) == 0 {
-                    // Send SETTINGS ACK
-                    try await sendBytes(conn, data: buildFrame(type: 0x04, flags: 0x01, streamID: 0, payload: Data()))
+        // 2. Flow-controlled DATA transmission respecting peer SETTINGS_INITIAL_WINDOW_SIZE & WINDOW_UPDATE (stream 0 + stream 1)
+        if !framedPayload.isEmpty {
+            var sendOffset = 0
+            while sendOffset < framedPayload.count && !state.streamEnded {
+                let availableWindow = min(state.connectionSendWindow, state.streamSendWindow)
+                if availableWindow <= 0 {
+                    // Send window exhausted; read peer frames (SETTINGS / WINDOW_UPDATE / PING / early trailers) until window opens.
+                    try await readAndProcessOneFrame(conn: conn, state: &state)
+                    continue
                 }
-            case 0x06: // PING
-                if (flags & 0x01) == 0 && payload.count == 8 {
-                    try await sendBytes(conn, data: buildFrame(type: 0x06, flags: 0x01, streamID: 0, payload: payload))
+                var outBatch = Data()
+                var budget = availableWindow
+                let maxFrame = max(H2ExchangeState.defaultMaxFrameSize, min(state.peerMaxFrameSize, 262_144))
+                while sendOffset < framedPayload.count && budget > 0 {
+                    let chunkLen = min(framedPayload.count - sendOffset, min(maxFrame, budget))
+                    let nextOffset = sendOffset + chunkLen
+                    let isLast = (nextOffset == framedPayload.count)
+                    let slice = Data(framedPayload[sendOffset..<nextOffset])
+                    outBatch.append(buildFrame(type: 0x00, flags: isLast ? 0x01 : 0x00, streamID: 1, payload: slice))
+                    sendOffset = nextOffset
+                    budget -= chunkLen
+                    state.connectionSendWindow -= chunkLen
+                    state.streamSendWindow -= chunkLen
                 }
-            case 0x01, 0x09: // HEADERS or CONTINUATION
-                if streamID == 1 {
-                    var slice = payload
-                    if frameType == 0x01 {
-                        pendingHeaderBlock.removeAll()
-                        pendingHeaderEndStream = (flags & 0x01) != 0
-                        var padLen = 0
-                        var idx = 0
-                        if (flags & 0x08) != 0 && idx < slice.count {
-                            padLen = Int(slice[slice.startIndex + idx]); idx += 1
-                        }
-                        if (flags & 0x20) != 0 { idx += 5 } // Priority
-                        let endIdx = max(idx, slice.count - padLen)
-                        slice = Data(slice[(slice.startIndex + idx)..<(slice.startIndex + endIdx)])
-                    }
-                    pendingHeaderBlock.append(slice)
-                    if (flags & 0x04) != 0 { // END_HEADERS
-                        let decoded = hpack.decode(pendingHeaderBlock)
-                        pendingHeaderBlock.removeAll()
-                        if !receivedInitialHeaders {
-                            receivedInitialHeaders = true
-                            for (k, v) in decoded {
-                                if k == ":status", let code = Int(v) { httpStatus = code }
-                                else { responseHeaders.append((k, v)) }
-                            }
-                        } else {
-                            trailers.append(contentsOf: decoded)
-                        }
-                        if pendingHeaderEndStream { streamEnded = true }
-                    }
+                if !outBatch.isEmpty {
+                    try await sendBytes(conn, data: outBatch)
                 }
-            case 0x00: // DATA
-                if streamID == 1 {
-                    var slice = payload
-                    if (flags & 0x08) != 0, let first = slice.first {
-                        let pad = Int(first)
-                        if 1 + pad <= slice.count {
-                            slice = Data(slice.dropFirst().dropLast(pad))
-                        }
-                    }
-                    streamData.append(slice)
-                    if !slice.isEmpty {
-                        var inc = UInt32(slice.count).bigEndian
-                        let wu = withUnsafeBytes(of: &inc) { Data($0) }
-                        try? await sendBytes(conn, data: buildFrame(type: 0x08, flags: 0, streamID: 0, payload: wu) + buildFrame(type: 0x08, flags: 0, streamID: 1, payload: wu))
-                    }
-                    if (flags & 0x01) != 0 { streamEnded = true }
-                }
-            case 0x03: // RST_STREAM
-                if streamID == 1 {
-                    throw APIProblem(localized: "gRPC 服务端重置了 HTTP/2 流 (RST_STREAM)。")
-                }
-            case 0x07: // GOAWAY
-                if !streamEnded && streamData.isEmpty {
-                    throw APIProblem(localized: "gRPC 服务端关闭连接 (HTTP/2 GOAWAY)。")
-                }
-                streamEnded = true
-            default:
-                break
             }
         }
 
-        let allMeta = trailers + responseHeaders
+        // 3. Read remaining HTTP/2 frames until Stream 1 reaches END_STREAM (or RST_STREAM / GOAWAY)
+        while !state.streamEnded {
+            try await readAndProcessOneFrame(conn: conn, state: &state)
+        }
+
+        let allMeta = state.trailers + state.responseHeaders
         let grpcStatusStr = allMeta.first(where: { $0.0 == "grpc-status" })?.1
-        let grpcStatus = grpcStatusStr.flatMap(Int.init) ?? (httpStatus == 200 ? 0 : 2)
+        let grpcStatus = grpcStatusStr.flatMap(Int.init) ?? (state.httpStatus == 200 ? 0 : 2)
         let rawMsg = allMeta.first(where: { $0.0 == "grpc-message" })?.1 ?? ""
         let grpcMessage = rawMsg.removingPercentEncoding ?? rawMsg
-        let encoding = (responseHeaders.first(where: { $0.0 == "grpc-encoding" })?.1 ?? "identity").lowercased()
+        let encoding = (state.responseHeaders.first(where: { $0.0 == "grpc-encoding" })?.1 ?? "identity").lowercased()
 
-        let unpackedFrames = try unpackGRPCFrames(streamData, encoding: encoding)
+        let unpackedFrames = try unpackGRPCFrames(state.streamData, encoding: encoding)
         let elapsed = ContinuousClock.now - start
         let elapsedMs = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
 
         return GRPCRawResponse(
-            httpStatus: httpStatus,
+            httpStatus: state.httpStatus,
             grpcStatus: grpcStatus,
             grpcMessage: grpcMessage,
-            responseHeaders: responseHeaders,
-            trailers: trailers,
+            responseHeaders: state.responseHeaders,
+            trailers: state.trailers,
             frames: unpackedFrames,
             elapsedMs: max(1, elapsedMs)
         )
+    }
+
+    private static func readAndProcessOneFrame(
+        conn: NWConnection,
+        state: inout H2ExchangeState
+    ) async throws {
+        let headerBuf = try await readExact(conn, length: 9)
+        let length = (Int(headerBuf[0]) << 16) | (Int(headerBuf[1]) << 8) | Int(headerBuf[2])
+        let frameType = headerBuf[3]
+        let flags = headerBuf[4]
+        let streamID = ((UInt32(headerBuf[5]) & 0x7F) << 24)
+            | (UInt32(headerBuf[6]) << 16)
+            | (UInt32(headerBuf[7]) << 8)
+            | UInt32(headerBuf[8])
+        let payload = length > 0 ? try await readExact(conn, length: length) : Data()
+
+        switch frameType {
+        case 0x04: // SETTINGS
+            if (flags & 0x01) == 0 {
+                // Parse peer SETTINGS pairs (6 bytes each: UInt16 identifier, UInt32 value)
+                var pos = 0
+                let bytes = Array(payload)
+                while pos + 6 <= bytes.count {
+                    let id = (UInt16(bytes[pos]) << 8) | UInt16(bytes[pos + 1])
+                    let val = (UInt32(bytes[pos + 2]) << 24)
+                        | (UInt32(bytes[pos + 3]) << 16)
+                        | (UInt32(bytes[pos + 4]) << 8)
+                        | UInt32(bytes[pos + 5])
+                    pos += 6
+                    switch id {
+                    case 0x04: // SETTINGS_INITIAL_WINDOW_SIZE (RFC 7540 §6.9.2)
+                        guard val <= 0x7FFF_FFFF else {
+                            throw APIProblem("gRPC HTTP/2 协议错误：服务端 SETTINGS_INITIAL_WINDOW_SIZE 溢出 (\(val))。")
+                        }
+                        let newInitial = Int(val)
+                        let delta = newInitial - state.peerInitialWindowSize
+                        state.peerInitialWindowSize = newInitial
+                        state.streamSendWindow += delta
+                    case 0x05: // SETTINGS_MAX_FRAME_SIZE
+                        if (16_384...16_777_215).contains(Int(val)) {
+                            state.peerMaxFrameSize = Int(val)
+                        }
+                    default:
+                        break
+                    }
+                }
+                // Send SETTINGS ACK
+                try await sendBytes(conn, data: buildFrame(type: 0x04, flags: 0x01, streamID: 0, payload: Data()))
+            }
+        case 0x08: // WINDOW_UPDATE (RFC 7540 §6.9)
+            if payload.count == 4 {
+                let b0 = UInt32(payload[payload.startIndex]) & 0x7F
+                let b1 = UInt32(payload[payload.startIndex + 1])
+                let b2 = UInt32(payload[payload.startIndex + 2])
+                let b3 = UInt32(payload[payload.startIndex + 3])
+                let increment = Int((b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+                if increment > 0 {
+                    if streamID == 0 {
+                        state.connectionSendWindow = min(Int(Int32.max), state.connectionSendWindow + increment)
+                    } else if streamID == 1 {
+                        state.streamSendWindow = min(Int(Int32.max), state.streamSendWindow + increment)
+                    }
+                }
+            }
+        case 0x06: // PING
+            if (flags & 0x01) == 0 && payload.count == 8 {
+                try await sendBytes(conn, data: buildFrame(type: 0x06, flags: 0x01, streamID: 0, payload: payload))
+            }
+        case 0x01, 0x09: // HEADERS or CONTINUATION
+            if streamID == 1 {
+                var slice = payload
+                if frameType == 0x01 {
+                    state.pendingHeaderBlock.removeAll()
+                    state.pendingHeaderEndStream = (flags & 0x01) != 0
+                    var padLen = 0
+                    var idx = 0
+                    if (flags & 0x08) != 0 && idx < slice.count {
+                        padLen = Int(slice[slice.startIndex + idx]); idx += 1
+                    }
+                    if (flags & 0x20) != 0 { idx += 5 } // Priority
+                    let endIdx = max(idx, slice.count - padLen)
+                    slice = Data(slice[(slice.startIndex + idx)..<(slice.startIndex + endIdx)])
+                }
+                state.pendingHeaderBlock.append(slice)
+                if (flags & 0x04) != 0 { // END_HEADERS
+                    let decoded = state.hpack.decode(state.pendingHeaderBlock)
+                    state.pendingHeaderBlock.removeAll()
+                    if !state.receivedInitialHeaders {
+                        state.receivedInitialHeaders = true
+                        for (k, v) in decoded {
+                            if k == ":status", let code = Int(v) { state.httpStatus = code }
+                            else { state.responseHeaders.append((k, v)) }
+                        }
+                    } else {
+                        state.trailers.append(contentsOf: decoded)
+                    }
+                    if state.pendingHeaderEndStream { state.streamEnded = true }
+                }
+            }
+        case 0x00: // DATA
+            if streamID == 1 {
+                var slice = payload
+                if (flags & 0x08) != 0, let first = slice.first {
+                    let pad = Int(first)
+                    if 1 + pad <= slice.count {
+                        slice = Data(slice.dropFirst().dropLast(pad))
+                    }
+                }
+                state.streamData.append(slice)
+                if !slice.isEmpty {
+                    var inc = UInt32(slice.count).bigEndian
+                    let wu = withUnsafeBytes(of: &inc) { Data($0) }
+                    try? await sendBytes(
+                        conn,
+                        data: buildFrame(type: 0x08, flags: 0, streamID: 0, payload: wu)
+                            + buildFrame(type: 0x08, flags: 0, streamID: 1, payload: wu)
+                    )
+                }
+                if (flags & 0x01) != 0 { state.streamEnded = true }
+            }
+        case 0x03: // RST_STREAM
+            if streamID == 1 {
+                let errCode = parseH2ErrorCode(payload, offset: 0)
+                throw APIProblem("gRPC 服务端重置了 HTTP/2 流 (RST_STREAM: \(errCode))。")
+            }
+        case 0x07: // GOAWAY
+            if !state.streamEnded && state.streamData.isEmpty && !state.receivedInitialHeaders {
+                let errCode = parseH2ErrorCode(payload, offset: 4)
+                throw APIProblem("gRPC 服务端关闭连接 (HTTP/2 GOAWAY: \(errCode))。")
+            }
+            state.streamEnded = true
+        default:
+            break
+        }
+    }
+
+    private static func parseH2ErrorCode(_ payload: Data, offset: Int) -> String {
+        guard payload.count >= offset + 4 else { return "UNKNOWN" }
+        let s = payload.startIndex + offset
+        let code = (UInt32(payload[s]) << 24)
+            | (UInt32(payload[s + 1]) << 16)
+            | (UInt32(payload[s + 2]) << 8)
+            | UInt32(payload[s + 3])
+        return switch code {
+        case 0x00: "NO_ERROR"
+        case 0x01: "PROTOCOL_ERROR"
+        case 0x02: "INTERNAL_ERROR"
+        case 0x03: "FLOW_CONTROL_ERROR"
+        case 0x04: "SETTINGS_TIMEOUT"
+        case 0x05: "STREAM_CLOSED"
+        case 0x06: "FRAME_SIZE_ERROR"
+        case 0x07: "REFUSED_STREAM"
+        case 0x08: "CANCEL"
+        case 0x09: "COMPRESSION_ERROR"
+        case 0x0A: "CONNECT_ERROR"
+        case 0x0B: "ENHANCE_YOUR_CALM"
+        case 0x0C: "INADEQUATE_SECURITY"
+        case 0x0D: "HTTP_1_1_REQUIRED"
+        default: String(format: "0x%02X", code)
+        }
     }
 
     // MARK: - gRPC 5-Byte Length-Prefixed Framing

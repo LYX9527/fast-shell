@@ -1,5 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ChevronDown, Copy, Database, Eye } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowDownToLine,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Database,
+  Eye,
+  Layers,
+  RotateCcw,
+} from "lucide-react";
+import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import { mountDbCellsToFederatedSql } from "../filesql/federatedSqlBus";
 import { WorkbenchFloatingContextMenu } from "../WorkbenchChrome";
@@ -9,6 +20,9 @@ import {
   type CellSelectionBox,
   formatSelectionAsJson,
   formatTsvCell,
+  qualifiedRelation,
+  quoteIdent,
+  quoteLiteral,
   sampleGridColumnWidths,
 } from "./dbUtils";
 import {
@@ -18,6 +32,8 @@ import {
 
 export interface DatabaseSqlResultGridProps {
   tabId?: string;
+  sessionId?: number;
+  readOnlyLocked?: boolean;
   engine?: string;
   database?: string;
   res: DbQueryResult | undefined;
@@ -37,13 +53,41 @@ export interface DatabaseSqlResultGridProps {
   onStatusMessage: (msg: string) => void;
 }
 
+interface ResultCellOverride {
+  value: string;
+  isNull: boolean;
+}
+
+function inferSingleTableFromSql(
+  sql?: string
+): { schema: string; table: string } | null {
+  if (!sql) return null;
+  const upper = sql.toUpperCase();
+  if (
+    upper.includes(" JOIN ") ||
+    upper.includes(" UNION ") ||
+    upper.includes(" GROUP BY ")
+  ) {
+    return null;
+  }
+  const match = /\bFROM\s+([`"\[\]A-Za-z0-9_.]+)/i.exec(sql);
+  if (!match) return null;
+  const clean = match[1].replace(/[`"\[\]]/g, "");
+  const parts = clean.split(".").filter(Boolean);
+  if (parts.length === 2) return { schema: parts[0], table: parts[1] };
+  if (parts.length === 1) return { schema: "", table: parts[0] };
+  return null;
+}
+
 /**
  * Interactive SQL Query Result Grid & Collapsible Executed SQL Strip
- * Supports single/multi-cell click & Shift-click selection, keyboard arrow navigation,
- * draggable 5px column resize handles, and TSV / Header-TSV / JSON copy context menu.
+ * Supports double-click / Enter inline cell editing, Tab / Shift+Tab cell navigation,
+ * multi-cell staged changeset + Ctrl/Cmd+S commit, and TSV / JSON / SQL copy context menu.
  */
 export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
   tabId,
+  sessionId,
+  readOnlyLocked = false,
   engine = "mysql",
   database = "",
   res,
@@ -70,10 +114,26 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
     c: number;
   } | null>(null);
 
+  // Inline cell editing & staged changeset state
+  const [editingCell, setEditingCell] = useState<{
+    r: number;
+    c: number;
+    val: string;
+    isNull: boolean;
+  } | null>(null);
+  const [stagedOverrides, setStagedOverrides] = useState<
+    Record<string, ResultCellOverride>
+  >({});
+  const [showSqlPreview, setShowSqlPreview] = useState(false);
+  const [committing, setCommitting] = useState(false);
+
   useEffect(() => {
     setResSelBox(null);
     setResColWidths({});
     setResCtxMenu(null);
+    setEditingCell(null);
+    setStagedOverrides({});
+    setShowSqlPreview(false);
   }, [res]);
 
   useEffect(() => {
@@ -101,6 +161,163 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
     };
   }, [resSelBox]);
 
+  const inferredTable = useMemo(
+    () => inferSingleTableFromSql(res?.executedSql),
+    [res?.executedSql]
+  );
+
+  const resolveCell = useCallback(
+    (r: number, c: number): DbCell | undefined => {
+      const base = res?.rows[r]?.[c];
+      if (!base) return undefined;
+      const ov = stagedOverrides[`${r}-${c}`];
+      if (!ov) return base;
+      return ov.isNull ? { kind: 2, value: "" } : { kind: 0, value: ov.value };
+    },
+    [res, stagedOverrides]
+  );
+
+  const stageCellOverride = useCallback(
+    (r: number, c: number, val: string, isNull: boolean) => {
+      if (!res) return;
+      const orig = res.rows[r]?.[c];
+      if (!orig) return;
+      const same = isNull
+        ? orig.kind === 2
+        : orig.kind !== 2 && orig.value === val;
+      const key = `${r}-${c}`;
+      setStagedOverrides((prev) => {
+        const next = { ...prev };
+        if (same) delete next[key];
+        else next[key] = { value: isNull ? "" : val, isNull };
+        return next;
+      });
+    },
+    [res]
+  );
+
+  const openResultCellEditor = useCallback(
+    (r: number, c: number) => {
+      if (readOnlyLocked || !res) return;
+      const base = res.rows[r]?.[c];
+      if (!base || base.kind === 3 || base.kind === 4) return;
+      const cur = resolveCell(r, c) ?? base;
+      setEditingCell({
+        r,
+        c,
+        val: cur.kind === 2 ? "" : cur.value,
+        isNull: cur.kind === 2,
+      });
+    },
+    [readOnlyLocked, res, resolveCell]
+  );
+
+  const generatedUpdateStatements = useMemo(() => {
+    const keys = Object.keys(stagedOverrides);
+    if (!res || keys.length === 0 || res.columns.length === 0) return [];
+    const targetRel = inferredTable
+      ? qualifiedRelation(
+          database,
+          inferredTable.schema,
+          inferredTable.table,
+          engine
+        )
+      : quoteIdent("query_result", engine);
+
+    const byRow: Record<number, Record<number, ResultCellOverride>> = {};
+    for (const [k, ov] of Object.entries(stagedOverrides)) {
+      const [rs, cs] = k.split("-");
+      const r = Number(rs);
+      const c = Number(cs);
+      if (!byRow[r]) byRow[r] = {};
+      byRow[r][c] = ov;
+    }
+
+    const idIdx = res.columns.findIndex((c) => c.toLowerCase() === "id");
+    const stmts: string[] = [];
+
+    for (const rStr of Object.keys(byRow)) {
+      const r = Number(rStr);
+      const origRow = res.rows[r];
+      if (!origRow) continue;
+      const colMap = byRow[r];
+      const setParts = Object.entries(colMap).map(([cStr, ov]) => {
+        const c = Number(cStr);
+        const qCol = quoteIdent(res.columns[c] ?? `col_${c}`, engine);
+        if (ov.isNull) return `${qCol} = NULL`;
+        const origKind = origRow[c]?.kind;
+        if (origKind === 1 && /^-?\d+(\.\d+)?$/.test(ov.value)) {
+          return `${qCol} = ${ov.value}`;
+        }
+        return `${qCol} = ${quoteLiteral(ov.value)}`;
+      });
+
+      const whereCols =
+        idIdx >= 0
+          ? [idIdx]
+          : res.columns
+              .map((_, idx) => idx)
+              .filter((idx) => origRow[idx] && origRow[idx].kind !== 3 && origRow[idx].kind !== 4);
+      const whereParts = whereCols.map((c) => {
+        const qCol = quoteIdent(res.columns[c] ?? `col_${c}`, engine);
+        const orig = origRow[c];
+        if (!orig || orig.kind === 2) return `${qCol} IS NULL`;
+        if (orig.kind === 1 && /^-?\d+(\.\d+)?$/.test(orig.value)) {
+          return `${qCol} = ${orig.value}`;
+        }
+        return `${qCol} = ${quoteLiteral(orig.value)}`;
+      });
+
+      if (setParts.length > 0 && whereParts.length > 0) {
+        stmts.push(
+          `UPDATE ${targetRel} SET ${setParts.join(", ")} WHERE ${whereParts.join(
+            " AND "
+          )};`
+        );
+      }
+    }
+    return stmts;
+  }, [res, stagedOverrides, inferredTable, database, engine]);
+
+  const commitResultUpdates = async () => {
+    if (
+      !sessionId ||
+      readOnlyLocked ||
+      !inferredTable ||
+      generatedUpdateStatements.length === 0 ||
+      committing
+    ) {
+      return;
+    }
+    setCommitting(true);
+    try {
+      for (const stmt of generatedUpdateStatements) {
+        await Backend.dbExecuteSql(sessionId, stmt.replace(/;\s*$/, ""));
+      }
+      // Update displayed base cells in place and clear staged map
+      if (res) {
+        for (const [k, ov] of Object.entries(stagedOverrides)) {
+          const [rs, cs] = k.split("-");
+          const r = Number(rs);
+          const c = Number(cs);
+          if (res.rows[r]?.[c]) {
+            res.rows[r][c] = ov.isNull
+              ? { kind: 2, value: "" }
+              : { kind: 0, value: ov.value };
+          }
+        }
+      }
+      const count = Object.keys(stagedOverrides).length;
+      setStagedOverrides({});
+      setShowSqlPreview(false);
+      onStatusMessage(`已提交查询结果更改（修改 ${count} 处）`);
+    } catch (err) {
+      onStatusMessage(String(err));
+    } finally {
+      setCommitting(false);
+    }
+  };
+
   const copyResultSelectionTsv = async (includeHeader: boolean) => {
     if (!res || !normalizedResBox) return;
     const lines: string[] = [];
@@ -116,7 +333,7 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
       if (!row) continue;
       const cells: string[] = [];
       for (let c = normalizedResBox.minC; c <= normalizedResBox.maxC; c++) {
-        const cell = row[c];
+        const cell = resolveCell(r, c);
         cells.push(!cell || cell.kind === 2 ? "" : formatTsvCell(cell.value));
       }
       lines.push(cells.join("\t"));
@@ -127,10 +344,15 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
 
   const copyResultSelectionJson = async () => {
     if (!res || !normalizedResBox) return;
-    const json = formatSelectionAsJson(res.columns, res.rows, normalizedResBox);
+    const effectiveRows = res.rows.map((row, ri) =>
+      row.map((cell, ci) => resolveCell(ri, ci) ?? cell)
+    );
+    const json = formatSelectionAsJson(res.columns, effectiveRows, normalizedResBox);
     await navigator.clipboard.writeText(json);
     onStatusMessage(t("common.copied"));
   };
+
+  const stagedCount = Object.keys(stagedOverrides).length;
 
   return (
     <div
@@ -251,6 +473,96 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
         )}
       </div>
 
+      {/* Inline Staged Result Changeset Bar */}
+      {stagedCount > 0 && (
+        <div
+          style={{
+            borderBottom: "1px solid var(--fs-track)",
+            background: "var(--fs-selected)",
+            display: "flex",
+            flexDirection: "column",
+            fontSize: 11.5,
+          }}
+        >
+          <div
+            style={{
+              padding: "5px 10px",
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+            }}
+          >
+            <Layers size={12} color="var(--fs-accent)" />
+            <strong>{`待提交变更：修改 ${stagedCount} 处`}</strong>
+            <div style={{ flex: 1 }} />
+            {sessionId != null && inferredTable && !readOnlyLocked && (
+              <button
+                type="button"
+                className="fs-btn fs-btn-primary compact"
+                disabled={committing}
+                onClick={() => void commitResultUpdates()}
+              >
+                <Check size={11} />
+                <span>{committing ? "正在提交…" : "提交更改 (⌘S)"}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="fs-btn compact"
+              disabled={generatedUpdateStatements.length === 0}
+              onClick={() => setShowSqlPreview((v) => !v)}
+            >
+              <Eye size={11} />
+              <span>{showSqlPreview ? "收起 SQL" : "预览 SQL"}</span>
+            </button>
+            <button
+              type="button"
+              className="fs-btn compact"
+              disabled={generatedUpdateStatements.length === 0}
+              onClick={async () => {
+                await navigator.clipboard.writeText(
+                  generatedUpdateStatements.join("\n")
+                );
+                onStatusMessage(t("common.copied"));
+              }}
+            >
+              <Copy size={11} />
+              <span>复制 UPDATE</span>
+            </button>
+            <button
+              type="button"
+              className="fs-btn compact"
+              disabled={committing}
+              onClick={() => {
+                setEditingCell(null);
+                setStagedOverrides({});
+                setShowSqlPreview(false);
+              }}
+            >
+              <RotateCcw size={11} />
+              <span>撤销全部</span>
+            </button>
+          </div>
+          {showSqlPreview && generatedUpdateStatements.length > 0 && (
+            <pre
+              className="fs-mono"
+              style={{
+                margin: 0,
+                padding: "6px 10px",
+                borderTop: "1px solid var(--fs-track)",
+                background: "var(--fs-listing)",
+                color: "var(--fs-accent)",
+                fontSize: 11,
+                maxHeight: 84,
+                overflow: "auto",
+              }}
+            >
+              {generatedUpdateStatements.join("\n")}
+            </pre>
+          )}
+        </div>
+      )}
+
       {queryRunning && <div className="fs-activity-line" />}
 
       {/* Interactive Result Grid */}
@@ -260,8 +572,13 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
         tabIndex={0}
         style={{ outline: "none" }}
         onKeyDown={(e) => {
+          if (editingCell) return;
           if (!res || res.columns.length === 0 || res.rows.length === 0) return;
-          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+          const mod = e.metaKey || e.ctrlKey;
+          if (mod && e.key.toLowerCase() === "s" && stagedCount > 0) {
+            e.preventDefault();
+            void commitResultUpdates();
+          } else if (mod && e.key.toLowerCase() === "a") {
             e.preventDefault();
             setResSelBox({
               r1: 0,
@@ -269,13 +586,28 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
               r2: res.rows.length - 1,
               c2: res.columns.length - 1,
             });
-          } else if (
-            (e.metaKey || e.ctrlKey) &&
-            e.key.toLowerCase() === "c" &&
-            normalizedResBox
-          ) {
+          } else if (mod && e.key.toLowerCase() === "c" && normalizedResBox) {
             e.preventDefault();
             void copyResultSelectionTsv(e.shiftKey);
+          } else if (
+            e.key === "Enter" &&
+            resSelBox &&
+            resSelBox.r1 === resSelBox.r2 &&
+            resSelBox.c1 === resSelBox.c2
+          ) {
+            e.preventDefault();
+            openResultCellEditor(resSelBox.r1, resSelBox.c1);
+          } else if (
+            (e.key === "Delete" || (mod && e.key === "Backspace")) &&
+            normalizedResBox &&
+            !readOnlyLocked
+          ) {
+            e.preventDefault();
+            for (let r = normalizedResBox.minR; r <= normalizedResBox.maxR; r++) {
+              for (let c = normalizedResBox.minC; c <= normalizedResBox.maxC; c++) {
+                stageCellOverride(r, c, "", true);
+              }
+            }
           } else if (e.key === "Escape") {
             setResSelBox(null);
             setResCtxMenu(null);
@@ -345,6 +677,15 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
                       }}
                       onClick={(e) => {
                         if (res.rows.length === 0) return;
+                        if (editingCell) {
+                          stageCellOverride(
+                            editingCell.r,
+                            editingCell.c,
+                            editingCell.val,
+                            editingCell.isNull
+                          );
+                          setEditingCell(null);
+                        }
                         const anchorC =
                           e.shiftKey && resSelBox ? resSelBox.c1 : idx;
                         setResSelBox({
@@ -410,6 +751,15 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
                   <td
                     className="fs-rownum"
                     onClick={(e) => {
+                      if (editingCell) {
+                        stageCellOverride(
+                          editingCell.r,
+                          editingCell.c,
+                          editingCell.val,
+                          editingCell.isNull
+                        );
+                        setEditingCell(null);
+                      }
                       if (e.shiftKey && resSelBox) {
                         setResSelBox({
                           ...resSelBox,
@@ -429,18 +779,31 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
                   >
                     {ri + 1}
                   </td>
-                  {r.map((cell, ci) => {
+                  {r.map((baseCell, ci) => {
                     const w = resColWidths[ci] ?? sampledWidths[ci] ?? 132;
+                    const cell = resolveCell(ri, ci) ?? baseCell;
+                    const isStaged = Boolean(stagedOverrides[`${ri}-${ci}`]);
+                    const isEditing =
+                      editingCell?.r === ri && editingCell?.c === ci;
                     const isSelected =
                       normalizedResBox != null &&
                       ri >= normalizedResBox.minR &&
                       ri <= normalizedResBox.maxR &&
                       ci >= normalizedResBox.minC &&
                       ci <= normalizedResBox.maxC;
+
                     return (
                       <td
                         key={ci}
-                        style={{ width: w, minWidth: w, maxWidth: w }}
+                        style={{
+                          width: w,
+                          minWidth: w,
+                          maxWidth: w,
+                          background: isStaged
+                            ? "rgba(122, 162, 247, 0.26)"
+                            : undefined,
+                          fontWeight: isStaged ? 500 : undefined,
+                        }}
                         className={`${isSelected ? "selected" : ""} ${
                           cell.kind === 2
                             ? "null-cell"
@@ -449,8 +812,17 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
                             : ""
                         }`}
                         onMouseDown={(e) => {
-                          if (e.button !== 0) return;
+                          if (e.button !== 0 || isEditing) return;
                           e.preventDefault();
+                          if (editingCell) {
+                            stageCellOverride(
+                              editingCell.r,
+                              editingCell.c,
+                              editingCell.val,
+                              editingCell.isNull
+                            );
+                            setEditingCell(null);
+                          }
                           if (e.shiftKey && resSelBox) {
                             setResSelBox({ ...resSelBox, r2: ri, c2: ci });
                           } else {
@@ -459,6 +831,9 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
                           }
                           onInspectCell?.(ri, ci, cell, res.columns[ci] ?? "");
                           gridContainerRef.current?.focus();
+                        }}
+                        onDoubleClick={() => {
+                          openResultCellEditor(ri, ci);
                         }}
                         onMouseEnter={() => {
                           if (isDraggingResSel && resSelBox) {
@@ -478,7 +853,93 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
                           });
                         }}
                       >
-                        {cell.kind === 2 ? "NULL" : cell.value}
+                        {isEditing && editingCell ? (
+                          <input
+                            autoFocus
+                            className="fs-input fs-mono"
+                            style={{
+                              height: 20,
+                              padding: "0 4px",
+                              width: "100%",
+                              borderColor: "var(--fs-accent)",
+                            }}
+                            placeholder={editingCell.isNull ? "NULL" : ""}
+                            value={editingCell.isNull ? "" : editingCell.val}
+                            onChange={(ev) =>
+                              setEditingCell({
+                                ...editingCell,
+                                isNull: false,
+                                val: ev.target.value,
+                              })
+                            }
+                            onBlur={() => {
+                              stageCellOverride(
+                                editingCell.r,
+                                editingCell.c,
+                                editingCell.val,
+                                editingCell.isNull
+                              );
+                              setEditingCell(null);
+                            }}
+                            onKeyDown={(ev) => {
+                              ev.stopPropagation();
+                              if (ev.nativeEvent.isComposing) return;
+                              if (ev.key === "Escape") {
+                                ev.preventDefault();
+                                setEditingCell(null);
+                                gridContainerRef.current?.focus();
+                              } else if (ev.key === "Enter") {
+                                ev.preventDefault();
+                                stageCellOverride(
+                                  editingCell.r,
+                                  editingCell.c,
+                                  editingCell.val,
+                                  editingCell.isNull
+                                );
+                                setEditingCell(null);
+                                const nextR = Math.min(
+                                  res.rows.length - 1,
+                                  ri + 1
+                                );
+                                setResSelBox({
+                                  r1: nextR,
+                                  c1: ci,
+                                  r2: nextR,
+                                  c2: ci,
+                                });
+                                gridContainerRef.current?.focus();
+                              } else if (ev.key === "Tab") {
+                                ev.preventDefault();
+                                stageCellOverride(
+                                  editingCell.r,
+                                  editingCell.c,
+                                  editingCell.val,
+                                  editingCell.isNull
+                                );
+                                let nextR = ri;
+                                let nextC = ci + (ev.shiftKey ? -1 : 1);
+                                if (nextC < 0) {
+                                  nextR = Math.max(0, ri - 1);
+                                  nextC = res.columns.length - 1;
+                                } else if (nextC >= res.columns.length) {
+                                  nextR = Math.min(res.rows.length - 1, ri + 1);
+                                  nextC = 0;
+                                }
+                                setResSelBox({
+                                  r1: nextR,
+                                  c1: nextC,
+                                  r2: nextR,
+                                  c2: nextC,
+                                });
+                                openResultCellEditor(nextR, nextC);
+                              }
+                            }}
+                          />
+                        ) : cell.kind === 2 ? (
+                          "NULL"
+                        ) : (
+                          cell.value
+                        )}
                       </td>
                     );
                   })}
@@ -510,13 +971,26 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
             style={{
               display: "flex",
               alignItems: "flex-start",
-              gap: 8,
+              gap: 6,
               minWidth: 0,
               flex: 1,
             }}
           >
-            <strong style={{ whiteSpace: "nowrap", flexShrink: 0 }}>
-              {showExecSql ? "▾" : "▸"} {t("db.executedSql")}
+            <strong
+              style={{
+                whiteSpace: "nowrap",
+                flexShrink: 0,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 3,
+              }}
+            >
+              {showExecSql ? (
+                <ChevronDown size={12} />
+              ) : (
+                <ChevronRight size={12} />
+              )}
+              <span>{t("db.executedSql")}</span>
             </strong>
             <code
               className="fs-mono"
@@ -557,11 +1031,58 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
           minWidth={210}
           onMouseDown={(e) => e.stopPropagation()}
         >
+          {!readOnlyLocked && (
+            <>
+              <button
+                type="button"
+                className="fs-ctx-item"
+                onClick={() => {
+                  openResultCellEditor(resCtxMenu.r, resCtxMenu.c);
+                  setResCtxMenu(null);
+                }}
+              >
+                <span>原位编辑单元格</span>
+                <span
+                  className="fs-mono"
+                  style={{ fontSize: 10, color: "var(--fs-muted)" }}
+                >
+                  ↩
+                </span>
+              </button>
+              <button
+                type="button"
+                className="fs-ctx-item"
+                onClick={() => {
+                  if (normalizedResBox) {
+                    for (
+                      let r = normalizedResBox.minR;
+                      r <= normalizedResBox.maxR;
+                      r++
+                    ) {
+                      for (
+                        let c = normalizedResBox.minC;
+                        c <= normalizedResBox.maxC;
+                        c++
+                      ) {
+                        stageCellOverride(r, c, "", true);
+                      }
+                    }
+                  } else {
+                    stageCellOverride(resCtxMenu.r, resCtxMenu.c, "", true);
+                  }
+                  setResCtxMenu(null);
+                }}
+              >
+                <span>{t("db.setNull")}</span>
+              </button>
+              <div className="fs-ctx-sep" />
+            </>
+          )}
           <button
             type="button"
             className="fs-ctx-item"
             onClick={async () => {
-              const cell = res.rows[resCtxMenu.r]?.[resCtxMenu.c];
+              const cell = resolveCell(resCtxMenu.r, resCtxMenu.c);
               await navigator.clipboard.writeText(
                 !cell || cell.kind === 2 ? "NULL" : cell.value
               );
@@ -615,9 +1136,10 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
                 className="fs-ctx-item"
                 onClick={async () => {
                   const sql = buildCopyAsSqlInsert({
-                    tableName: "query_result",
+                    tableName: inferredTable?.table || "query_result",
                     engine,
                     database,
+                    schema: inferredTable?.schema || "",
                     columns: res.columns,
                     rows: res.rows,
                     box: normalizedResBox,
@@ -634,9 +1156,10 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
                 className="fs-ctx-item"
                 onClick={async () => {
                   const sql = buildCopyAsSqlUpdate({
-                    tableName: "query_result",
+                    tableName: inferredTable?.table || "query_result",
                     engine,
                     database,
+                    schema: inferredTable?.schema || "",
                     columns: res.columns,
                     rows: res.rows,
                     box: normalizedResBox,
@@ -651,7 +1174,7 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
             </>
           )}
           {(() => {
-            const cell = res.rows[resCtxMenu.r]?.[resCtxMenu.c];
+            const cell = resolveCell(resCtxMenu.r, resCtxMenu.c);
             const val = cell && cell.kind !== 2 ? cell.value.trim() : "";
             if (!val) return null;
             return (

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import WorkbenchConnectors
 import WorkbenchUI
@@ -10,6 +11,7 @@ struct DatabaseTableBrowser: View {
     @ObservedObject var session: DatabaseSessionModel
     let document: DatabaseDocument
     let table: DatabaseTableDocument
+
     @State private var rulesOpen = false
     @State private var rules = JDBCTableRequest()
     @State private var selectedRows: [Int] = []
@@ -17,26 +19,42 @@ struct DatabaseTableBrowser: View {
     @State private var selectedPage: UUID?
     @State private var resizedWidths: [Int: CGFloat] = [:]
     @State private var widthColumns: [String] = []
-    @State private var sqlHovered = false
     @State private var hiddenColumns: Set<Int> = []
     @State private var freezePrimaryColumns = true
     @State private var showInGridFind = false
+    @State private var showSQLPreview = false
+    @State private var previewSQLText: String = ""
+    @State private var loadingPreviewSQL = false
 
     private var busy: Bool { session.operation != nil }
-    private var idle: Bool { !busy && !session.hasWriteDraft }
     private var hasPendingChanges: Bool { session.hasPendingInlineChanges(for: document.id) }
-    private var activeRowDraft: DatabaseRowDraft? {
-        session.rowDraft.flatMap { $0.document == document.id ? $0 : nil }
-    }
-    private var activeStagedEdit: DatabaseStagedGridEdit? {
-        session.stagedGridEdit.flatMap { $0.document == document.id ? $0 : nil }
+    private var idle: Bool { !busy && !hasPendingChanges }
+    private var activeChangeset: DatabaseTableChangeset? {
+        session.changeset(for: document.id)
     }
     private var ruleCount: Int { table.request.filters.count + table.request.sorts.count }
+
+    private var stagedCounts: (modified: Int, inserted: Int, deleted: Int) {
+        var mod = activeChangeset?.modifiedCellCount ?? 0
+        let ins = activeChangeset?.insertedRowCount ?? 0
+        let del = activeChangeset?.deletedRowCount ?? 0
+        if let draft = session.editDraft, draft.document == document.id, draft.hasChanges {
+            let coord = DatabaseStagedGridEdit.CellCoord(row: draft.row, column: draft.column)
+            if activeChangeset?.cellEdits[coord] == nil && !(activeChangeset?.deletedRows.contains(draft.row) ?? false) {
+                mod += 1
+            }
+        }
+        return (mod, ins, del)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             toolbar
             DatabaseRule()
+            if hasPendingChanges {
+                stagedChangesetBar
+                DatabaseRule()
+            }
             if rulesOpen, let columns = table.page?.result.columns, !columns.isEmpty {
                 DatabaseRulesEditor(rules: $rules, columns: columns) {
                     session.applyRules(rules, document: document.id)
@@ -87,28 +105,20 @@ struct DatabaseTableBrowser: View {
             }
         }
         .background(PanelPalette.listing)
-        .overlay(alignment: .bottomLeading) {
-            if sqlHovered, let sql = table.page?.sql, !sql.isEmpty {
-                Text(verbatim: sql)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(PanelPalette.ink)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: 640, alignment: .leading)
-                    .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(PanelPalette.track, lineWidth: 1)
-                    }
-                    .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
-                    .padding(.leading, 146)
-                    .padding(.bottom, 38)
-                    .allowsHitTesting(false)
+        .onChange(of: table.request) { rules = table.request }
+        .onChange(of: hasPendingChanges) { _, pending in
+            if !pending {
+                showSQLPreview = false
+                previewSQLText = ""
+            } else if showSQLPreview {
+                refreshPreviewSQL()
             }
         }
-        .onChange(of: table.request) { rules = table.request }
+        .onChange(of: activeChangeset) { _, _ in
+            if showSQLPreview {
+                refreshPreviewSQL()
+            }
+        }
         .onChange(of: session.externalFilterRevealToken) {
             rules = table.request
             if !table.request.filters.isEmpty {
@@ -124,11 +134,118 @@ struct DatabaseTableBrowser: View {
         }
     }
 
+    // MARK: - Staged Changeset Bar (`⌘S` Atomic Commit + Inline SQL Preview)
+
+    private var stagedChangesetBar: some View {
+        let counts = stagedCounts
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(PanelPalette.accent)
+                Text("待提交变更：修改 \(counts.modified) 处 · 新增 \(counts.inserted) 行 · 删除 \(counts.deleted) 行")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(PanelPalette.ink)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                WorkbenchAction(
+                    busy ? "正在提交…" : "提交更改 (⌘S)",
+                    systemImage: "checkmark",
+                    primary: true,
+                    compact: true,
+                    shortcut: KeyboardShortcut("s", modifiers: .command)
+                ) {
+                    session.commitInlineChanges(for: document.id)
+                }
+                .disabled(busy)
+
+                WorkbenchAction(
+                    showSQLPreview ? "收起 SQL" : "预览 SQL",
+                    systemImage: "doc.text.magnifyingglass",
+                    compact: true
+                ) {
+                    showSQLPreview.toggle()
+                    if showSQLPreview {
+                        refreshPreviewSQL()
+                    }
+                }
+                .disabled(busy)
+
+                WorkbenchAction(
+                    "撤销全部",
+                    systemImage: "arrow.uturn.backward",
+                    compact: true
+                ) {
+                    session.discardInlineChanges(for: document.id)
+                }
+                .disabled(busy)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(PanelPalette.selected.opacity(0.75))
+
+            if showSQLPreview {
+                DatabaseRule()
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(loadingPreviewSQL ? "正在生成预览 SQL…" : "即将执行的事务 SQL 预览")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(PanelPalette.muted)
+                        Spacer()
+                        WorkbenchAction("复制 SQL", compact: true) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(previewSQLText, forType: .string)
+                        }
+                        .disabled(previewSQLText.isEmpty)
+                    }
+                    ScrollView([.vertical, .horizontal]) {
+                        Text(verbatim: previewSQLText.isEmpty ? "--" : previewSQLText)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(PanelPalette.accent)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 96)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(PanelPalette.listing)
+            }
+        }
+    }
+
+    private func refreshPreviewSQL() {
+        loadingPreviewSQL = true
+        let docID = document.id
+        Task { @MainActor in
+            defer { loadingPreviewSQL = false }
+            do {
+                previewSQLText = try await session.previewStagedChangesSQL(for: docID)
+            } catch {
+                previewSQLText = "-- SQL 预览失败：\((error as? JDBCError)?.workbenchDescription(locale: locale) ?? error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - Toolbar
+
     private var toolbar: some View {
-        HStack(spacing: 7) {
+        let canAddRow = !busy && !rulesOpen && !session.isClientReadOnlyLocked && !(table.page?.insertColumns.isEmpty ?? true)
+        return HStack(spacing: 7) {
             Image(systemName: document.icon).foregroundStyle(PanelPalette.accent)
             Text(verbatim: table.object.schema.isEmpty ? table.object.name : "\(table.object.schema).\(table.object.name)")
                 .fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+
+            if !table.object.type.contains("VIEW") {
+                WorkbenchAction("新增行", systemImage: "plus", compact: true) {
+                    session.beginInsert(document.id)
+                }
+                .disabled(!canAddRow)
+                .help("在表格末尾直接插入一行可编辑新行 (⌘N)")
+            }
+
             Spacer(minLength: 4)
             if !table.object.type.contains("VIEW") {
                 Button {
@@ -272,12 +389,14 @@ struct DatabaseTableBrowser: View {
         }.font(.system(size: 11)).padding(.horizontal, 9).frame(height: 34).background(PanelPalette.surface)
     }
 
+    // MARK: - Grid & Footer
+
     private func grid(_ page: JDBCTablePage) -> some View {
         let sort = table.request.sorts.first
         let sortAction: ((Int) -> Void)? = idle && !rulesOpen ? { session.sortTable(document.id, column: $0) } : nil
-        let editAction: ((Int, Int) -> Void)? = !busy && activeRowDraft == nil ? { session.beginEdit(document.id, row: $0, column: $1) } : nil
-        let deleteAction: (([Int]) -> Void)? = page.deletableRows.contains(true) ? { session.confirmAndDeleteRows(document.id, rows: $0) } : nil
-        let canPaste = !busy && !rulesOpen && (!page.insertColumns.isEmpty || page.snapshot != 0)
+        let editAction: ((Int, Int) -> Void)? = !busy && !session.isClientReadOnlyLocked ? { session.beginEdit(document.id, row: $0, column: $1) } : nil
+        let deleteAction: (([Int]) -> Void)? = page.deletableRows.contains(true) ? { session.toggleMarkDeleteRows(document.id, rows: $0) } : nil
+        let canPaste = !busy && !rulesOpen && !session.isClientReadOnlyLocked && (!page.insertColumns.isEmpty || page.snapshot != 0)
         let pasteAction: ((DatabaseGridSelection?) -> Void)? = canPaste ? { sel in
             session.pasteClipboardDirectly(
                 document.id,
@@ -285,90 +404,95 @@ struct DatabaseTableBrowser: View {
                 clipboardText: clipboard().string(forType: .string)
             )
         } : nil
-        let stageAction: ((DatabaseGridSelection, String, Bool) -> Void)? = !busy && !rulesOpen && page.snapshot != 0 ? { sel, val, isNull in
+        let stageAction: ((DatabaseGridSelection, String, Bool) -> Void)? = !busy && !rulesOpen && !session.isClientReadOnlyLocked && page.snapshot != 0 ? { sel, val, isNull in
             session.stageSelectionEdit(document.id, selection: sel, value: val, isNull: isNull)
         } : nil
-        let addRowAction: (() -> Void)? = !busy && !rulesOpen && !page.insertColumns.isEmpty ? {
+        let addRowAction: (() -> Void)? = !busy && !rulesOpen && !session.isClientReadOnlyLocked && !page.insertColumns.isEmpty ? {
             session.beginInsert(document.id)
         } : nil
-        let inlineInsertModel: DatabaseInlineInsertRow? = activeRowDraft.flatMap { draft in
-            guard case let .insert(fields) = draft.action else { return nil }
-            return DatabaseInlineInsertRow(
-                draftID: draft.id,
-                fields: fields,
-                options: page.insertColumns,
-                busy: busy,
-                updateField: { col, mode, val in
-                    session.updateInsertField(draft.id, column: col, mode: mode, value: val)
-                },
-                commit: { session.commitInlineInsert() },
-                cancel: { session.cancelRows() }
-            )
-        }
-        let exitRows: (() -> Void)? = activeRowDraft == nil ? nil : { session.cancelRows() }
-        return DatabaseDataGrid(result: page.result,
-                                columnMeta: table.columnMeta,
-                                tableName: table.object.name,
-                                schemaName: table.object.schema,
-                                engine: session.profile?.engine,
-                                primaryKeyColumns: table.primaryKeyColumns,
-                                foreignKeysByColumn: table.foreignKeysByColumn,
-                                onJumpForeignKey: { fk, pairs in
-                                    session.jumpToForeignKeyParent(
-                                        database: document.database,
-                                        refSchema: fk.refSchema,
-                                        refTable: fk.refTable,
-                                        filterPairs: pairs
-                                    )
-                                },
-                                onInspectCell: { inspected, forceOpen in
-                                    session.inspectedCell = inspected
-                                    if forceOpen { session.showValueInspector = true }
-                                },
-                                smartEntityActions: { raw in
-                                    workspace.crossPaneEntityActions(rawText: raw, sourceKind: .database, locale: locale)
-                                },
-                                hiddenColumns: hiddenColumns,
-                                freezePrimaryColumns: freezePrimaryColumns,
-                                showInGridFind: $showInGridFind,
-                                rowOffset: table.request.offset,
-                                sortColumn: sort?.column, ascending: sort?.ascending ?? true,
-                                onSort: sortAction, onEdit: editAction, tableEdit: activeEdit,
-                                inlineInsert: inlineInsertModel,
-                                stagedEdit: activeStagedEdit,
-                                onStageSelectionEdit: stageAction,
-                                onCommitInlineChanges: { session.commitInlineChanges(for: document.id) },
-                                onDiscardInlineChanges: { session.discardInlineChanges(for: document.id) },
-                                onAddRow: addRowAction,
-                                onSelectionChange: { selectedPage = page.result.id; selectedRows = $0 },
-                                onRangeSelectionChange: { selectedPage = page.result.id; selectedRange = $0 },
-                                editableCellCount: { session.editableCoordinates(in: page, selection: $0).count },
-                                onPaste: pasteAction,
-                                onDeleteRows: deleteAction, canDeleteRows: { !busy && !rulesOpen && page.canDelete(rows: $0) },
-                                selectionEnabled: activeRowDraft == nil, onExitRowDraft: exitRows,
-                                resizedWidths: $resizedWidths)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        return DatabaseDataGrid(
+            result: page.result,
+            columnMeta: table.columnMeta,
+            tableName: table.object.name,
+            schemaName: table.object.schema,
+            engine: session.profile?.engine,
+            primaryKeyColumns: table.primaryKeyColumns,
+            foreignKeysByColumn: table.foreignKeysByColumn,
+            onJumpForeignKey: { fk, pairs in
+                session.jumpToForeignKeyParent(
+                    database: document.database,
+                    refSchema: fk.refSchema,
+                    refTable: fk.refTable,
+                    filterPairs: pairs
+                )
+            },
+            onInspectCell: { inspected, forceOpen in
+                session.inspectedCell = inspected
+                if forceOpen { session.showValueInspector = true }
+            },
+            smartEntityActions: { raw in
+                workspace.crossPaneEntityActions(rawText: raw, sourceKind: .database, locale: locale)
+            },
+            hiddenColumns: hiddenColumns,
+            freezePrimaryColumns: freezePrimaryColumns,
+            showInGridFind: $showInGridFind,
+            rowOffset: table.request.offset,
+            sortColumn: sort?.column,
+            ascending: sort?.ascending ?? true,
+            onSort: sortAction,
+            onEdit: editAction,
+            tableEdit: activeEdit,
+            changeset: activeChangeset,
+            insertColumnOptions: page.insertColumns,
+            activeInsertFocus: session.activeInsertFocus,
+            onFocusInsertCell: { focus in
+                session.foldActiveEditDraftIntoChangeset()
+                session.activeInsertFocus = focus
+            },
+            onUpdateInsertRowField: { rowID, col, mode, val in
+                session.updateStagedInsertField(document.id, rowID: rowID, column: col, mode: mode, value: val)
+            },
+            onRemoveInsertRow: { rowID in
+                session.removeStagedInsertRow(document.id, rowID: rowID)
+            },
+            onStepEditTab: { reverse, visCols in
+                session.stepEditByTab(reverse: reverse, visibleColumns: visCols)
+            },
+            onStageSelectionEdit: stageAction,
+            onCommitInlineChanges: { session.commitInlineChanges(for: document.id) },
+            onDiscardInlineChanges: { session.discardInlineChanges(for: document.id) },
+            onAddRow: addRowAction,
+            onSelectionChange: { selectedPage = page.result.id; selectedRows = $0 },
+            onRangeSelectionChange: { selectedPage = page.result.id; selectedRange = $0 },
+            editableCellCount: { session.editableCoordinates(in: page, selection: $0).count },
+            onPaste: pasteAction,
+            onDeleteRows: deleteAction,
+            canDeleteRows: { !busy && !rulesOpen && !session.isClientReadOnlyLocked && page.canDelete(rows: $0) },
+            selectionEnabled: true,
+            resizedWidths: $resizedWidths
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func footer(_ page: JDBCTablePage) -> some View {
         let count = page.result.rows.count
         let rows = selectedPage == page.result.id ? selectedRows : []
-        let canDeleteExisting = !busy && !rulesOpen && page.canDelete(rows: rows)
-        let canDeleteInlineDraft = !busy && activeRowDraft != nil
+        let canDeleteExisting = !busy && !rulesOpen && !session.isClientReadOnlyLocked && page.canDelete(rows: rows)
+        let canDeleteFocusedInsert = !busy && session.activeInsertFocus != nil
         let selectionNote: LocalizedStringResource = !rows.isEmpty && !page.canDelete(rows: rows)
-            ? "部分所选行无法核对原值，不能删除" : "删除所选记录"
+            ? "部分所选行无法核对原值，不能标记删除" : "标记删除所选记录（再次点击可撤销标记）"
         return HStack(spacing: 6) {
-            // Navicat standard bottom action bar: +  -  |  ✓  ✕  ↻
             DatabaseIconButton("plus", "新增记录 (⌘N)") { session.beginInsert(document.id) }
-                .disabled(busy || rulesOpen || page.insertColumns.isEmpty || activeRowDraft != nil)
-            DatabaseIconButton("minus", "删除记录") {
-                if activeRowDraft != nil {
-                    session.cancelRows()
+                .disabled(busy || rulesOpen || session.isClientReadOnlyLocked || page.insertColumns.isEmpty)
+            DatabaseIconButton("minus", "标记删除记录") {
+                if let focus = session.activeInsertFocus {
+                    session.removeStagedInsertRow(document.id, rowID: focus.rowID)
                 } else {
-                    session.confirmAndDeleteRows(document.id, rows: rows)
+                    session.toggleMarkDeleteRows(document.id, rows: rows)
                 }
             }
-            .disabled(!canDeleteExisting && !canDeleteInlineDraft)
+            .disabled(!canDeleteExisting && !canDeleteFocusedInsert)
             .help(Text(selectionNote))
 
             Rectangle().fill(PanelPalette.track).frame(width: 1, height: 14).padding(.horizontal, 2)
@@ -385,7 +509,7 @@ struct DatabaseTableBrowser: View {
                 fill: hasPendingChanges ? PanelPalette.good.opacity(0.15) : .clear
             ))
             .disabled(busy || !hasPendingChanges)
-            .help("保存修改 (Enter / ⌘S)")
+            .help("提交更改 (⌘S)")
 
             Button {
                 session.discardInlineChanges(for: document.id)
@@ -399,23 +523,14 @@ struct DatabaseTableBrowser: View {
                 fill: hasPendingChanges ? PanelPalette.error.opacity(0.12) : .clear
             ))
             .disabled(busy || !hasPendingChanges)
-            .help("放弃修改 (Esc)")
+            .help("撤销全部暂存更改")
 
             DatabaseIconButton("arrow.clockwise", "刷新数据") { session.refreshTable(document.id) }
                 .disabled(busy || hasPendingChanges)
 
             if !page.sql.isEmpty {
                 Rectangle().fill(PanelPalette.track).frame(width: 1, height: 14).padding(.horizontal, 2)
-
-                Text(verbatim: page.sql)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(sqlHovered ? PanelPalette.ink : PanelPalette.muted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onHover { sqlHovered = $0 }
-                    .help(page.sql)
+                DatabaseFooterSQLStrip(sql: page.sql)
             } else {
                 Spacer(minLength: 6)
             }
@@ -441,24 +556,62 @@ struct DatabaseTableBrowser: View {
 
     private var activeEdit: DatabaseGridEdit? {
         guard let draft = session.editDraft, draft.document == document.id else { return nil }
-        return DatabaseGridEdit(id: draft.id, row: draft.row, column: draft.column,
-                                value: Binding(get: {
-                                    guard let current = session.editDraft, current.id == draft.id else { return draft.value }
-                                    return current.isNull ? "" : current.value
-                                }, set: { value in
-                                    guard var next = session.editDraft, next.id == draft.id else { return }
-                                    next.value = value
-                                    next.isNull = false
-                                    session.updateEdit(next)
-                                }), isNull: draft.isNull, busy: session.operation != nil,
-                                canLeaveWithoutChanges: session.operation == nil && !draft.needsRefresh && !draft.hasChanges,
-                                save: session.saveEdit, cancel: session.cancelEdit, toggleNull: { toggleNull(draft.id) })
+        return DatabaseGridEdit(
+            id: draft.id,
+            row: draft.row,
+            column: draft.column,
+            value: Binding(
+                get: {
+                    guard let current = session.editDraft, current.id == draft.id else { return draft.value }
+                    return current.isNull ? "" : current.value
+                },
+                set: { value in
+                    guard var next = session.editDraft, next.id == draft.id else { return }
+                    next.value = value
+                    next.isNull = false
+                    session.updateEdit(next)
+                }
+            ),
+            isNull: draft.isNull,
+            busy: session.operation != nil,
+            canLeaveWithoutChanges: session.operation == nil && !draft.needsRefresh && !draft.hasChanges,
+            save: session.saveEdit,
+            cancel: session.cancelEdit,
+            toggleNull: { toggleNull(draft.id) }
+        )
     }
 
     private func toggleNull(_ id: UUID) {
         guard var next = session.editDraft, next.id == id else { return }
         next.isNull.toggle()
         session.updateEdit(next)
+    }
+}
+
+// MARK: - Isolated Footer SQL Hover Subview (Zero Parent Table/Grid Re-evaluation)
+
+private struct DatabaseFooterSQLStrip: View {
+    let sql: String
+    @State private var isHovered = false
+
+    var body: some View {
+        Text(verbatim: sql)
+            .font(.system(size: 10.5, design: .monospaced))
+            .foregroundStyle(isHovered ? PanelPalette.ink : PanelPalette.muted)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
+            .popover(isPresented: $isHovered, arrowEdge: .top) {
+                Text(verbatim: sql)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(PanelPalette.ink)
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: 620, alignment: .leading)
+                    .background(PanelPalette.surface)
+            }
     }
 }
 

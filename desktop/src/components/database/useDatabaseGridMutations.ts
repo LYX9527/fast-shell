@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { Backend } from "../../api";
 import type {
@@ -26,6 +26,7 @@ import {
   looksLikeClipboardHeaderRow,
   parseClipboardTsv,
   type StagedGridBatchEditState,
+  type StagedInsertRowItem,
 } from "./dbUtils";
 
 export interface UseDatabaseGridMutationsOptions {
@@ -103,6 +104,26 @@ export function useDatabaseGridMutations({
   onStatusMessage,
   t,
 }: UseDatabaseGridMutationsOptions) {
+  const [stagedDeletedRows, setStagedDeletedRows] = useState<number[]>([]);
+
+  // Reset staged deleted rows whenever page snapshot reloads
+  useEffect(() => {
+    setStagedDeletedRows([]);
+  }, [tablePage?.snapshotId, activeDoc?.id]);
+
+  const stagedInsertRows: StagedInsertRowItem[] = useMemo(() => {
+    if (!inlineRowDraft || inlineRowDraft.kind !== "insert") return [];
+    if (inlineRowDraft.rows && inlineRowDraft.rows.length > 0) {
+      return inlineRowDraft.rows;
+    }
+    return [{ id: "insert-0", fields: inlineRowDraft.fields }];
+  }, [inlineRowDraft]);
+
+  const activeInsertRowId: string | null =
+    inlineRowDraft?.kind === "insert"
+      ? inlineRowDraft.activeRowId ?? stagedInsertRows[0]?.id ?? null
+      : null;
+
   const extractRowPkTuple = useCallback(
     (rowIdx: number): { pkColumns: string[]; pkValues: string[] } => {
       if (!tablePage) return { pkColumns: [], pkValues: [] };
@@ -153,7 +174,6 @@ export function useDatabaseGridMutations({
           : [fk.refColumn];
       const { pkColumns, pkValues } = extractRowPkTuple(rowIndex);
 
-      // Resolve lossless FK values for all composite columns (handling Kind=4 truncated cells)
       const resolvedSrcValues: string[] = [];
       for (let i = 0; i < Math.max(1, srcColNames.length); i++) {
         const srcName = srcColNames[i];
@@ -178,7 +198,7 @@ export function useDatabaseGridMutations({
             });
             if (full.text != null) val = full.text;
           } catch {
-            // use stripped prefix fallback
+            // fallback
           }
         }
         resolvedSrcValues.push(val);
@@ -218,6 +238,7 @@ export function useDatabaseGridMutations({
       setActiveDocId(docId);
       setSorts([]);
       setInlineRowDraft(null);
+      setStagedDeletedRows([]);
       await applyImmediateTableFilter(refObj, nextFilters, false);
     },
     [
@@ -261,7 +282,9 @@ export function useDatabaseGridMutations({
 
   const editableSelectedCoords = useMemo(() => {
     if (!tablePage || tablePage.snapshotId === 0) return [];
+    const delSet = new Set(stagedDeletedRows);
     return selectedCellCoords.filter(({ r, c }) => {
+      if (delSet.has(r)) return false;
       const cell = tablePage.rows[r]?.[c];
       return (
         Boolean(tablePage.editableCells[r]?.[c]) &&
@@ -270,7 +293,7 @@ export function useDatabaseGridMutations({
         cell.kind !== 4
       );
     });
-  }, [tablePage, selectedCellCoords]);
+  }, [tablePage, selectedCellCoords, stagedDeletedRows]);
 
   const selectedRowIndices = useMemo(() => {
     if (!normalizedBox || !tablePage) return [];
@@ -283,8 +306,91 @@ export function useDatabaseGridMutations({
 
   const hasPendingInlineChanges =
     Boolean(inlineEdit) ||
-    Boolean(stagedBatchEdit) ||
-    inlineRowDraft?.kind === "insert";
+    Boolean(stagedBatchEdit && stagedBatchEdit.coords.length > 0) ||
+    stagedInsertRows.length > 0 ||
+    stagedDeletedRows.length > 0;
+
+  // Merge cell edits into accumulative stagedBatchEdit (smart-diffed against original DB values)
+  const mergeCoordsIntoStaged = useCallback(
+    (
+      updates: Array<{ r: number; c: number; value: string; isNull: boolean }>
+    ) => {
+      if (!tablePage || tablePage.snapshotId === 0 || updates.length === 0) {
+        return;
+      }
+      setStagedBatchEdit((prev) => {
+        const nextOverrides: Record<
+          string,
+          { value: string; isNull: boolean }
+        > = {};
+        if (prev) {
+          for (const pt of prev.coords) {
+            const key = `${pt.r}-${pt.c}`;
+            const ov = prev.cellOverrides?.[key];
+            nextOverrides[key] = ov
+              ? ov
+              : { value: prev.value, isNull: prev.isNull };
+          }
+        }
+        for (const item of updates) {
+          const orig = tablePage.rows[item.r]?.[item.c];
+          const sameAsOrig = orig
+            ? item.isNull
+              ? orig.kind === 2
+              : orig.kind !== 2 && orig.value === item.value
+            : false;
+          const key = `${item.r}-${item.c}`;
+          if (sameAsOrig) {
+            delete nextOverrides[key];
+          } else {
+            nextOverrides[key] = {
+              value: item.isNull ? "" : item.value,
+              isNull: item.isNull,
+            };
+          }
+        }
+        const entries = Object.entries(nextOverrides);
+        if (entries.length === 0) return null;
+        const coords = entries.map(([k]) => {
+          const [rs, cs] = k.split("-");
+          return { r: Number(rs), c: Number(cs) };
+        });
+        return {
+          coords,
+          value: "",
+          isNull: false,
+          cellOverrides: nextOverrides,
+        };
+      });
+    },
+    [tablePage, setStagedBatchEdit]
+  );
+
+  const stageSingleCellEdit = useCallback(
+    (r: number, c: number, val: string, isNull: boolean) => {
+      if (clientReadOnly) {
+        setActiveError(t("db.readOnlyInterceptMsg"));
+        return;
+      }
+      mergeCoordsIntoStaged([{ r, c, value: isNull ? "" : val, isNull }]);
+      setInlineEdit(null);
+      setActiveError(null);
+    },
+    [clientReadOnly, mergeCoordsIntoStaged, setInlineEdit, setActiveError, t]
+  );
+
+  const foldActiveInlineEdit = useCallback(() => {
+    if (!inlineEdit) return;
+    mergeCoordsIntoStaged([
+      {
+        r: inlineEdit.r,
+        c: inlineEdit.c,
+        value: inlineEdit.isNull ? "" : inlineEdit.val,
+        isNull: inlineEdit.isNull,
+      },
+    ]);
+    setInlineEdit(null);
+  }, [inlineEdit, mergeCoordsIntoStaged, setInlineEdit]);
 
   const stageSelectionEdit = (val: string, isNull: boolean) => {
     if (clientReadOnly) {
@@ -312,12 +418,36 @@ export function useDatabaseGridMutations({
       }
     }
     setActiveError(null);
-    setStagedBatchEdit({
-      coords,
-      value: isNull ? "" : val,
-      isNull,
-    });
+    mergeCoordsIntoStaged(
+      coords.map(({ r, c }) => ({
+        r,
+        c,
+        value: isNull ? "" : val,
+        isNull,
+      }))
+    );
   };
+
+  const toggleMarkDeleteRows = useCallback(
+    (rows: number[]) => {
+      if (clientReadOnly) {
+        setActiveError(t("db.readOnlyInterceptMsg"));
+        return;
+      }
+      if (!tablePage || tablePage.snapshotId === 0 || rows.length === 0) return;
+      foldActiveInlineEdit();
+      setStagedDeletedRows((prev) => {
+        const set = new Set(prev);
+        const allMarked = rows.every((r) => set.has(r));
+        for (const r of rows) {
+          if (allMarked) set.delete(r);
+          else set.add(r);
+        }
+        return Array.from(set).sort((a, b) => a - b);
+      });
+    },
+    [clientReadOnly, tablePage, foldActiveInlineEdit, setActiveError, t]
+  );
 
   const commitInlineChanges = async () => {
     if (clientReadOnly) {
@@ -326,112 +456,140 @@ export function useDatabaseGridMutations({
     }
     if (!session || !tablePage || mutationBusy) return;
 
-    if (inlineEdit) {
-      setInlineEdit((prev) =>
-        prev ? { ...prev, saving: true, error: null } : prev
-      );
-      try {
-        await Backend.dbMutateCell({
-          sessionId: session.sessionId,
-          snapshotId: tablePage.snapshotId,
-          rowIndex: inlineEdit.r,
-          colIndex: inlineEdit.c,
-          isNull: inlineEdit.isNull,
-          value: inlineEdit.isNull ? "" : inlineEdit.val,
-          apply: true,
-        });
-        setInlineEdit(null);
-        setActiveError(null);
-        onStatusMessage(t("db.savedCellsCount", 1));
-        await loadActiveTablePage();
-      } catch (err) {
-        setInlineEdit((prev) => (prev ? { ...prev, saving: false } : prev));
-        reportDbError(err);
-      }
-      return;
-    }
-
+    // Fold any currently open single-cell editor into the batch first
+    const nextOverrides: Record<string, { value: string; isNull: boolean }> =
+      {};
     if (stagedBatchEdit) {
-      setMutationBusy(true);
-      try {
-        const edits = stagedBatchEdit.coords.map((coord) => {
-          const ov = stagedBatchEdit.cellOverrides?.[`${coord.r}-${coord.c}`];
-          const isNull = ov ? ov.isNull : stagedBatchEdit.isNull;
-          const value = isNull ? "" : ov ? ov.value : stagedBatchEdit.value;
-          return {
-            rowIndex: coord.r,
-            colIndex: coord.c,
-            isNull,
-            value,
-          };
-        });
-        if (edits.length === 1) {
-          await Backend.dbMutateCell({
-            sessionId: session.sessionId,
-            snapshotId: tablePage.snapshotId,
-            rowIndex: edits[0].rowIndex,
-            colIndex: edits[0].colIndex,
-            isNull: edits[0].isNull,
-            value: edits[0].value,
-            apply: true,
-          });
-        } else {
-          await Backend.dbMutateBatchEdit({
-            sessionId: session.sessionId,
-            snapshotId: tablePage.snapshotId,
-            edits,
-            apply: true,
-          });
-        }
-        setStagedBatchEdit(null);
-        setActiveError(null);
-        onStatusMessage(t("db.savedCellsCount", edits.length));
-        await loadActiveTablePage();
-      } catch (err) {
-        reportDbError(err);
-      } finally {
-        setMutationBusy(false);
+      for (const pt of stagedBatchEdit.coords) {
+        const k = `${pt.r}-${pt.c}`;
+        const ov = stagedBatchEdit.cellOverrides?.[k];
+        nextOverrides[k] = ov
+          ? ov
+          : { value: stagedBatchEdit.value, isNull: stagedBatchEdit.isNull };
       }
-      return;
+    }
+    if (inlineEdit) {
+      const orig = tablePage.rows[inlineEdit.r]?.[inlineEdit.c];
+      const sameAsOrig = orig
+        ? inlineEdit.isNull
+          ? orig.kind === 2
+          : orig.kind !== 2 && orig.value === inlineEdit.val
+        : false;
+      const k = `${inlineEdit.r}-${inlineEdit.c}`;
+      if (sameAsOrig) delete nextOverrides[k];
+      else {
+        nextOverrides[k] = {
+          value: inlineEdit.isNull ? "" : inlineEdit.val,
+          isNull: inlineEdit.isNull,
+        };
+      }
     }
 
-    if (inlineRowDraft?.kind === "insert" && activeDoc?.object) {
-      setMutationBusy(true);
-      try {
-        const cols: InsertColumnAssignment[] = Object.entries(
-          inlineRowDraft.fields
-        )
+    const delSet = new Set(stagedDeletedRows);
+    const edits = Object.entries(nextOverrides)
+      .map(([k, v]) => {
+        const [rs, cs] = k.split("-");
+        return {
+          rowIndex: Number(rs),
+          colIndex: Number(cs),
+          isNull: v.isNull,
+          value: v.isNull ? "" : v.value,
+        };
+      })
+      .filter((e) => !delSet.has(e.rowIndex));
+
+    const insertRowsPayload: InsertColumnAssignment[][] = stagedInsertRows.map(
+      (row) =>
+        Object.entries(row.fields)
           .filter(([, f]) => f.mode !== "default")
           .map(([idxStr, f]) => ({
             colIndex: Number(idxStr),
             isNull: f.mode === "null",
             value: f.mode === "null" ? "" : f.val,
-          }));
-        await Backend.dbMutateInsert({
+          }))
+    );
+
+    const sortedDeletes = [...stagedDeletedRows].sort((a, b) => a - b);
+
+    if (
+      edits.length === 0 &&
+      insertRowsPayload.length === 0 &&
+      sortedDeletes.length === 0
+    ) {
+      setInlineEdit(null);
+      setStagedBatchEdit(null);
+      return;
+    }
+
+    setMutationBusy(true);
+    try {
+      if (edits.length === 1) {
+        await Backend.dbMutateCell({
           sessionId: session.sessionId,
-          handle: activeDoc.object.handle,
-          cols,
+          snapshotId: tablePage.snapshotId,
+          rowIndex: edits[0].rowIndex,
+          colIndex: edits[0].colIndex,
+          isNull: edits[0].isNull,
+          value: edits[0].value,
           apply: true,
         });
-        setInlineRowDraft(null);
-        setActiveError(null);
-        onStatusMessage(t("db.insertedOneRow"));
-        await loadActiveTablePage();
-      } catch (err) {
-        // Retain inline draft row so user can immediately fix the invalid cell and press Enter again!
-        reportDbError(err);
-      } finally {
-        setMutationBusy(false);
+      } else if (edits.length > 1) {
+        await Backend.dbMutateBatchEdit({
+          sessionId: session.sessionId,
+          snapshotId: tablePage.snapshotId,
+          edits,
+          apply: true,
+        });
       }
+
+      if (insertRowsPayload.length > 0 && activeDoc?.object) {
+        if (insertRowsPayload.length === 1) {
+          await Backend.dbMutateInsert({
+            sessionId: session.sessionId,
+            handle: activeDoc.object.handle,
+            cols: insertRowsPayload[0],
+            apply: true,
+          });
+        } else {
+          await Backend.dbMutateBatchInsert({
+            sessionId: session.sessionId,
+            handle: activeDoc.object.handle,
+            rows: insertRowsPayload,
+            apply: true,
+          });
+        }
+      }
+
+      if (sortedDeletes.length > 0) {
+        await Backend.dbMutateDelete({
+          sessionId: session.sessionId,
+          snapshotId: tablePage.snapshotId,
+          rowIndices: sortedDeletes,
+          apply: true,
+        });
+      }
+
+      setInlineEdit(null);
+      setStagedBatchEdit(null);
+      setInlineRowDraft(null);
+      setStagedDeletedRows([]);
+      setActiveError(null);
+      onStatusMessage(
+        `已提交变更（修改 ${edits.length} 处 · 新增 ${insertRowsPayload.length} 行 · 删除 ${sortedDeletes.length} 行）`
+      );
+      await loadActiveTablePage();
+    } catch (err) {
+      reportDbError(err);
+    } finally {
+      setMutationBusy(false);
     }
   };
 
   const discardInlineChanges = () => {
     setInlineEdit(null);
     setStagedBatchEdit(null);
-    if (inlineRowDraft?.kind === "insert") {
-      setInlineRowDraft(null);
-    }
+    setInlineRowDraft(null);
+    setStagedDeletedRows([]);
     setActiveError(null);
   };
 
@@ -452,6 +610,9 @@ export function useDatabaseGridMutations({
         rowIndices: rowsToDelete,
         apply: true,
       });
+      setStagedDeletedRows((prev) =>
+        prev.filter((r) => !rowsToDelete.includes(r))
+      );
       setActiveError(null);
       onStatusMessage(t("db.deletedRowsCount", rowsToDelete.length));
       await loadActiveTablePage();
@@ -563,11 +724,10 @@ export function useDatabaseGridMutations({
     }
     if (!clip) return;
 
-    // Strip a single trailing newline emitted by terminal/spreadsheet copy before checking scalar vs TSV matrix
     let trimmedSingle = clip;
     if (trimmedSingle.endsWith("\r\n")) {
       trimmedSingle = trimmedSingle.slice(0, -2);
-    } else if (trimmedSingle.endsWith("\n") || trimmedSingle.endsWith("\r")) {
+    } else if (trimmedSingle.endsWith("\n") || trimmedSingle.endsWith("\r") ) {
       trimmedSingle = trimmedSingle.slice(0, -1);
     }
 
@@ -599,7 +759,6 @@ export function useDatabaseGridMutations({
     const dataRows = hasHeader ? matrix.slice(1) : matrix;
     if (dataRows.length === 0) return;
 
-    // Inline 2D cell-matrix overwrite preview when selection exists and pasted block fits inside current page rows
     if (
       !hasHeader &&
       normalizedBox &&
@@ -607,11 +766,16 @@ export function useDatabaseGridMutations({
       tablePage.rows.length > 0 &&
       normalizedBox.minR + dataRows.length <= tablePage.rows.length
     ) {
-      const coords: { r: number; c: number }[] = [];
-      const overrides: Record<string, { value: string; isNull: boolean }> = {};
+      const delSet = new Set(stagedDeletedRows);
+      const updates: Array<{
+        r: number;
+        c: number;
+        value: string;
+        isNull: boolean;
+      }> = [];
       for (let rOff = 0; rOff < dataRows.length; rOff++) {
         const targetR = normalizedBox.minR + rOff;
-        if (targetR >= tablePage.rows.length) break;
+        if (targetR >= tablePage.rows.length || delSet.has(targetR)) continue;
         const rVals = dataRows[rOff];
         for (let cOff = 0; cOff < rVals.length; cOff++) {
           const targetC = normalizedBox.minC + cOff;
@@ -632,28 +796,22 @@ export function useDatabaseGridMutations({
               ? ((tablePage.insertColumnFlags[targetC] ?? 7) & 2) !== 0
               : true;
           if (wantsNull && !canNull) continue;
-          coords.push({ r: targetR, c: targetC });
-          overrides[`${targetR}-${targetC}`] = {
+          updates.push({
+            r: targetR,
+            c: targetC,
             value: wantsNull ? "" : rawVal,
             isNull: wantsNull,
-          };
+          });
         }
       }
-      if (coords.length > 0) {
-        setInlineEdit(null);
-        setInlineRowDraft(null);
+      if (updates.length > 0) {
+        foldActiveInlineEdit();
+        mergeCoordsIntoStaged(updates);
         setActiveError(null);
-        setStagedBatchEdit({
-          coords,
-          value: "",
-          isNull: false,
-          cellOverrides: overrides,
-        });
         return;
       }
     }
 
-    // Direct atomic batch row insert with zero confirmation modal
     if (!tablePage.canInsert || !activeDoc?.object) return;
     const hasAutoPk = tablePage.insertColumnFlags.some(
       (f) => (f & 1) === 0 && (f & 4) !== 0
@@ -693,10 +851,10 @@ export function useDatabaseGridMutations({
       return;
     }
     if (!tablePage || !tablePage.canInsert) return;
-    setInlineEdit(null);
-    setStagedBatchEdit(null);
+    foldActiveInlineEdit();
     setSelBox(null);
     setActiveError(null);
+
     const fields: Record<
       number,
       { mode: "default" | "value" | "null"; val: string }
@@ -714,27 +872,88 @@ export function useDatabaseGridMutations({
         val: "",
       };
     });
+
+    const newRowId = `ins-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const newRowItem: StagedInsertRowItem = { id: newRowId, fields };
+
     setActiveInsertCol(firstWritable);
-    setInlineRowDraft({
-      kind: "insert",
-      fields,
-      previewSql: null,
+    setInlineRowDraft((prev) => {
+      const prevRows =
+        prev && prev.kind === "insert"
+          ? prev.rows && prev.rows.length > 0
+            ? prev.rows
+            : [{ id: "insert-0", fields: prev.fields }]
+          : [];
+      return {
+        kind: "insert",
+        fields,
+        rows: [...prevRows, newRowItem],
+        activeRowId: newRowId,
+        previewSql: null,
+      };
     });
   };
+
+  const setActiveInsertRowId = useCallback(
+    (rowId: string | null) => {
+      setInlineRowDraft((prev) => {
+        if (!prev || prev.kind !== "insert") return prev;
+        return { ...prev, activeRowId: rowId };
+      });
+    },
+    [setInlineRowDraft]
+  );
+
+  const removeInsertRowDraft = useCallback(
+    (rowId: string) => {
+      setInlineRowDraft((prev) => {
+        if (!prev || prev.kind !== "insert") return prev;
+        const rows = (
+          prev.rows && prev.rows.length > 0
+            ? prev.rows
+            : [{ id: "insert-0", fields: prev.fields }]
+        ).filter((r) => r.id !== rowId);
+        if (rows.length === 0) return null;
+        return {
+          ...prev,
+          fields: rows[0].fields,
+          rows,
+          activeRowId:
+            prev.activeRowId === rowId ? null : prev.activeRowId ?? null,
+        };
+      });
+    },
+    [setInlineRowDraft]
+  );
 
   const updateInsertField = (
     colIdx: number,
     mode: "default" | "value" | "null",
-    val: string
+    val: string,
+    rowId?: string
   ) => {
     setInlineRowDraft((prev) => {
       if (!prev || prev.kind !== "insert") return prev;
+      const targetId = rowId ?? prev.activeRowId ?? "insert-0";
+      const baseRows =
+        prev.rows && prev.rows.length > 0
+          ? prev.rows
+          : [{ id: "insert-0", fields: prev.fields }];
+      const nextRows = baseRows.map((item) =>
+        item.id === targetId
+          ? {
+              ...item,
+              fields: {
+                ...item.fields,
+                [colIdx]: { mode, val },
+              },
+            }
+          : item
+      );
       return {
         ...prev,
-        fields: {
-          ...prev.fields,
-          [colIdx]: { mode, val },
-        },
+        fields: nextRows[0]?.fields ?? prev.fields,
+        rows: nextRows,
       };
     });
   };
@@ -747,6 +966,14 @@ export function useDatabaseGridMutations({
     editableSelectedCoords,
     selectedRowIndices,
     hasPendingInlineChanges,
+    stagedInsertRows,
+    activeInsertRowId,
+    setActiveInsertRowId,
+    removeInsertRowDraft,
+    stagedDeletedRows,
+    toggleMarkDeleteRows,
+    stageSingleCellEdit,
+    foldActiveInlineEdit,
     stageSelectionEdit,
     commitInlineChanges,
     discardInlineChanges,

@@ -85,6 +85,11 @@ struct DatabaseDocument: Identifiable {
         case let .table(table):
             return table.object.name
         case let .structure(structure):
+            if structure.isNewTable {
+                let title: LocalizedStringResource = "新建表"
+                let base = locale.map { WorkbenchLocalization.string(title, locale: $0) } ?? WorkbenchLocalization.string(title)
+                return structure.object.name.isEmpty ? base : "\(base) · \(structure.object.name)"
+            }
             let suffix: LocalizedStringResource = "结构"
             let label = locale.map { WorkbenchLocalization.string(suffix, locale: $0) } ?? WorkbenchLocalization.string(suffix)
             return "\(structure.object.name) · \(label)"
@@ -103,7 +108,7 @@ struct DatabaseDocument: Identifiable {
     var icon: String {
         switch content {
         case let .table(table): table.object.type.contains("VIEW") ? "eye" : "tablecells"
-        case .structure: "slider.horizontal.3"
+        case let .structure(structure): structure.isNewTable ? "plus.rectangle.on.rectangle" : "slider.horizontal.3"
         case .query: "chevron.left.forwardslash.chevron.right"
         case .users: "person.2"
         }
@@ -133,7 +138,7 @@ struct DatabaseEditDraft: Identifiable, Equatable {
     }
 }
 
-struct DatabaseStagedGridEdit: Identifiable, Equatable {
+struct DatabaseStagedGridEdit: Identifiable, Equatable, Sendable {
     struct CellCoord: Hashable, Sendable {
         let row: Int
         let column: Int
@@ -155,7 +160,7 @@ struct DatabaseStagedGridEdit: Identifiable, Equatable {
     }
 }
 
-enum DatabaseInsertMode: String, Hashable {
+enum DatabaseInsertMode: String, Hashable, Sendable {
     case databaseDefault, value, null
 
     var title: String {
@@ -167,9 +172,57 @@ enum DatabaseInsertMode: String, Hashable {
     }
 }
 
-struct DatabaseInsertField {
+struct DatabaseInsertField: Equatable, Sendable {
     var mode: DatabaseInsertMode
     var value = ""
+
+    var isBlankOrDefault: Bool {
+        mode == .databaseDefault || (mode == .value && value.isEmpty)
+    }
+}
+
+struct DatabaseStagedInsertRow: Identifiable, Equatable, Sendable {
+    let id: UUID
+    var fields: [DatabaseInsertField]
+
+    init(id: UUID = UUID(), fields: [DatabaseInsertField]) {
+        self.id = id
+        self.fields = fields
+    }
+
+    var isUntouchedBlank: Bool {
+        fields.allSatisfy(\.isBlankOrDefault)
+    }
+}
+
+struct DatabaseInsertCellFocus: Equatable, Hashable, Sendable {
+    let rowID: UUID
+    let column: Int
+}
+
+struct DatabaseTableChangeset: Equatable, Sendable {
+    let document: UUID
+    let snapshot: UInt32
+    var cellEdits: [DatabaseStagedGridEdit.CellCoord: String?] = [:]
+    var insertedRows: [DatabaseStagedInsertRow] = []
+    var deletedRows: Set<Int> = []
+
+    var isEmpty: Bool {
+        cellEdits.isEmpty && insertedRows.isEmpty && deletedRows.isEmpty
+    }
+
+    var modifiedCellCount: Int {
+        cellEdits.keys.filter { !deletedRows.contains($0.row) }.count
+    }
+
+    var insertedRowCount: Int { insertedRows.count }
+    var deletedRowCount: Int { deletedRows.count }
+
+    var dirtyRows: Set<Int> {
+        var out = deletedRows
+        for key in cellEdits.keys { out.insert(key.row) }
+        return out
+    }
 }
 
 struct DatabaseRowDraft: Identifiable {
@@ -184,7 +237,6 @@ struct DatabaseRowDraft: Identifiable {
     var statement: String?
     var needsRefresh = false
 }
-
 
 extension JDBCFilterOperator {
     var title: String {

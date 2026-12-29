@@ -196,21 +196,12 @@ export function useDatabaseGridKeyboardCapture({
     }
     if (e.key === "Escape") {
       e.preventDefault();
-      if (hasPendingInlineChanges) {
-        onDiscardInlineChanges();
-      } else {
-        setSelBox(null);
-      }
+      setSelBox(null);
       setGridCtxMenu(null);
       setHeaderCtxMenu(null);
       return true;
     }
     if (e.key === "Enter") {
-      if (stagedBatchEdit) {
-        e.preventDefault();
-        void onCommitInlineChanges();
-        return true;
-      }
       if (selBox && selectedCellCoords.length === 1) {
         e.preventDefault();
         const { r, c } = selectedCellCoords[0];
@@ -221,6 +212,22 @@ export function useDatabaseGridKeyboardCapture({
         return true;
       }
       return false;
+    }
+    if (e.key === "Tab" && selBox && rowCount > 0) {
+      e.preventDefault();
+      const step = e.shiftKey ? -1 : 1;
+      let nextR = selBox.r2;
+      let nextC = selBox.c2 + step;
+      if (nextC < 0) {
+        nextR = Math.max(0, nextR - 1);
+        nextC = colCount - 1;
+      } else if (nextC >= colCount) {
+        nextR = Math.min(rowCount - 1, nextR + 1);
+        nextC = 0;
+      }
+      setSelBox({ r1: nextR, c1: nextC, r2: nextR, c2: nextC });
+      scrollCellIntoView(nextR, nextC);
+      return true;
     }
     if (e.key === "F2" && selBox && selectedCellCoords.length === 1) {
       e.preventDefault();
@@ -253,7 +260,6 @@ export function useDatabaseGridKeyboardCapture({
       return true;
     }
     if (
-      !stagedBatchEdit &&
       ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key) &&
       rowCount > 0
     ) {
@@ -576,8 +582,6 @@ export const DatabaseTableGridHeader: React.FC<
               }}
               onClick={(e) => {
                 if (tablePage.rows.length === 0) return;
-                if (stagedBatchEdit) onDiscardInlineChanges();
-                if (inlineRowDraft?.kind === "insert") onDiscardInlineChanges();
                 setInlineEdit(null);
                 const anchorCol = e.shiftKey && selBox ? selBox.c1 : cIdx;
                 setSelBox({

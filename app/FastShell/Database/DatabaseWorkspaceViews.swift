@@ -128,11 +128,11 @@ struct JDBCWorkspace: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .lineLimit(1)
             Spacer(minLength: 6)
-            WorkbenchAction("✓ 提交 (Commit)", primary: true, compact: true) {
+            WorkbenchAction("提交 (Commit)", systemImage: "checkmark", primary: true, compact: true) {
                 session.commitQueryTransaction(documentID: txDoc.id)
             }
             .disabled(session.operation != nil)
-            WorkbenchAction("↺ 回滚 (Rollback)", compact: true) {
+            WorkbenchAction("回滚 (Rollback)", systemImage: "arrow.uturn.backward", compact: true) {
                 session.rollbackQueryTransaction(documentID: txDoc.id)
             }
             .disabled(session.operation != nil)
@@ -142,7 +142,7 @@ struct JDBCWorkspace: View {
         .background(PanelPalette.warning.opacity(0.16))
     }
 
-    /// 550px Decluttered Golden Toolbar: 4 core controls (`DB Selector [+新建库]`, `🔒只读`, `⚡手动事务`, `[工具 ▾]`).
+    /// 550px Decluttered Golden Toolbar: 4 core controls (`DB Selector [+新建库]`, `只读`, `手动事务`, `[工具]`).
     private func header(_ profile: JDBCProfile) -> some View {
         let activeQueryDoc: (id: UUID, query: DatabaseQueryDocument)? = {
             if let doc = session.activeDocument, case let .query(q) = doc.content { return (doc.id, q) }
@@ -441,7 +441,7 @@ struct JDBCWorkspace: View {
 
             Button {
                 if let db = session.activeDatabase {
-                    session.activeTableModal = .create(database: db)
+                    session.openCreateTableDesigner(in: db)
                 }
             } label: {
                 Label("新建表", systemImage: "tablecells").font(.system(size: 11, weight: .medium))
@@ -497,8 +497,8 @@ struct JDBCWorkspace: View {
                     WorkbenchAction("新建查询", primary: true, compact: true) {
                         session.createQuery(in: activeDB)
                     }
-                    WorkbenchAction("新建数据表…", compact: true) {
-                        session.activeTableModal = .create(database: activeDB)
+                    WorkbenchAction("新建数据表", compact: true) {
+                        session.openCreateTableDesigner(in: activeDB)
                     }
                     .disabled(sqliteLocked)
                 }

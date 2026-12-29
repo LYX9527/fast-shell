@@ -35,6 +35,8 @@ import WorkbenchCore
     @Published var editDraft: DatabaseEditDraft?
     @Published var rowDraft: DatabaseRowDraft?
     @Published var stagedGridEdit: DatabaseStagedGridEdit?
+    @Published var tableChangesets: [UUID: DatabaseTableChangeset] = [:]
+    @Published var activeInsertFocus: DatabaseInsertCellFocus?
     @Published private(set) var operation: LocalizedStringResource?
     @Published private(set) var canCancelQuery = false
     @Published var sqliteReadWrite = false
@@ -83,14 +85,23 @@ import WorkbenchCore
     var completionFields: [String: [JDBCRelationIdentity: [String]]] = [:]
     private var metadataEpochs: [String: UUID] = [:]
 
-    var hasWriteDraft: Bool { editDraft != nil || rowDraft != nil || stagedGridEdit != nil }
+    var hasWriteDraft: Bool {
+        editDraft != nil || rowDraft != nil || stagedGridEdit != nil ||
+            tableChangesets.values.contains(where: { !$0.isEmpty })
+    }
 
     func dismissFailure() {
         failure = nil
     }
 
+    func changeset(for documentID: UUID) -> DatabaseTableChangeset? {
+        guard let cs = tableChangesets[documentID], !cs.isEmpty else { return nil }
+        return cs
+    }
+
     func hasPendingInlineChanges(for documentID: UUID) -> Bool {
-        if let editDraft, editDraft.document == documentID { return true }
+        if let editDraft, editDraft.document == documentID, editDraft.hasChanges { return true }
+        if let cs = tableChangesets[documentID], !cs.isEmpty { return true }
         if let rowDraft, rowDraft.document == documentID { return true }
         if let stagedGridEdit, stagedGridEdit.document == documentID { return true }
         return false
@@ -398,7 +409,7 @@ import WorkbenchCore
         case .query, .users: clearInspection()
         case let .structure(structureDoc):
             clearInspection()
-            if structureDoc.structure == nil {
+            if !structureDoc.isNewTable && structureDoc.structure == nil {
                 work("正在读取表结构") {
                     try await self.loadStructure(id: id, database: document.database, objectKey: structureDoc.object)
                 }
@@ -423,7 +434,12 @@ import WorkbenchCore
     }
 
     func closeDocument(_ id: UUID) {
-        guard job == nil, !hasWriteDraft, let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        guard job == nil, let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        if editDraft?.document == id { editDraft = nil }
+        if rowDraft?.document == id { rowDraft = nil }
+        if stagedGridEdit?.document == id { stagedGridEdit = nil }
+        tableChangesets.removeValue(forKey: id)
+        activeInsertFocus = nil
         documents.remove(at: index)
         guard activeDocumentID == id else { return }
         if let next = documents.indices.contains(index) ? documents[index] : documents.last { activateDocument(next.id) }
@@ -526,6 +542,8 @@ import WorkbenchCore
         editDraft = nil
         rowDraft = nil
         stagedGridEdit = nil
+        tableChangesets = [:]
+        activeInsertFocus = nil
         activeCatalogModal = nil
         activeTableModal = nil
         explainPlanModal = nil
@@ -658,6 +676,7 @@ import WorkbenchCore
 
     func invalidatePages(in name: String, resetRules: Bool = false, except preserved: UUID? = nil) {
         for document in documents where document.database == name && document.id != preserved {
+            tableChangesets.removeValue(forKey: document.id)
             update(document.id) { content in
                 guard case var .table(table) = content else { return }
                 table.page = nil
@@ -683,6 +702,8 @@ import WorkbenchCore
         if let draft = rowDraft, removed.contains(draft.document) { rowDraft = nil }
         if let draft = editDraft, removed.contains(draft.document) { editDraft = nil }
         if let staged = stagedGridEdit, removed.contains(staged.document) { stagedGridEdit = nil }
+        for id in removed { tableChangesets.removeValue(forKey: id) }
+        activeInsertFocus = nil
         documents.removeAll { removed.contains($0.id) }
         if activeDatabase == name {
             activeDatabase = nil

@@ -55,9 +55,9 @@ extension WorkbenchView {
                         selectDatabase(profile)
                         session.createQuery(in: activeDB)
                     })
-                    items.append(WorkbenchPopupItem(localized("新建表…"), icon: "tablecells", enabled: idle && !sqliteLocked) {
+                    items.append(WorkbenchPopupItem(localized("新建表"), icon: "tablecells", enabled: idle && !sqliteLocked) {
                         selectDatabase(profile)
-                        session.activeTableModal = .create(database: activeDB)
+                        session.openCreateTableDesigner(in: activeDB)
                     })
                 }
                 if DatabaseUserSQL.supportsUserManagement(live.engine) {

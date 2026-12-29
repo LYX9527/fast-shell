@@ -1,342 +1,300 @@
-import React from "react";
-import { Plus, Trash2, X } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { Check, Copy, Eye, Layers, RotateCcw } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
+  BatchCellEditItem,
   DbObjectEntry,
   DbSessionSummary,
   DbTablePage,
   InsertColumnAssignment,
 } from "../../types";
-import { type DropdownChoice, WorkbenchDropdown } from "../WorkbenchChrome";
-import type { InlineRowDraftState } from "./dbUtils";
+import type {
+  ActiveCellEditState,
+  StagedGridBatchEditState,
+  StagedInsertRowItem,
+} from "./dbUtils";
 
 export interface DatabaseInlineRowDraftBarProps {
   session: DbSessionSummary;
   activeObject: DbObjectEntry;
   tablePage: DbTablePage;
-  pageOffset: number;
-  inlineRowDraft: InlineRowDraftState;
-  setInlineRowDraft: (next: InlineRowDraftState | null) => void;
-  loadActiveTablePage: () => Promise<void>;
+  inlineEdit?: ActiveCellEditState | null;
+  stagedBatchEdit: StagedGridBatchEditState | null;
+  stagedInsertRows: StagedInsertRowItem[];
+  stagedDeletedRows: number[];
+  busy: boolean;
+  onCommitAll: () => Promise<void>;
+  onDiscardAll: () => void;
   onStatusMessage: (msg: string) => void;
 }
 
+/**
+ * Unified Staged Changeset Bar for Table Data Grid:
+ * Displays `待提交变更：修改 X 处 · 新增 Y 行 · 删除 Z 行` + `[提交更改 (⌘S)]` · `[预览 SQL]` · `[撤销全部]`
+ */
 export const DatabaseInlineRowDraftBar: React.FC<
   DatabaseInlineRowDraftBarProps
 > = ({
   session,
   activeObject,
   tablePage,
-  pageOffset,
-  inlineRowDraft,
-  setInlineRowDraft,
-  loadActiveTablePage,
+  inlineEdit,
+  stagedBatchEdit,
+  stagedInsertRows,
+  stagedDeletedRows,
+  busy,
+  onCommitAll,
+  onDiscardAll,
   onStatusMessage,
 }) => {
   const { t } = useI18n();
+  const [showPreview, setShowPreview] = useState(false);
+  const [previewSql, setPreviewSql] = useState("");
+  const [loadingPreview, setLoadingPreview] = useState(false);
+
+  const deletedSet = new Set(stagedDeletedRows);
+  const stagedCoords = (stagedBatchEdit?.coords ?? []).filter(
+    (pt) => !deletedSet.has(pt.r)
+  );
+  const hasExtraActiveCell =
+    inlineEdit != null &&
+    !deletedSet.has(inlineEdit.r) &&
+    !stagedCoords.some((pt) => pt.r === inlineEdit.r && pt.c === inlineEdit.c);
+
+  const modifiedCount = stagedCoords.length + (hasExtraActiveCell ? 1 : 0);
+  const insertedCount = stagedInsertRows.length;
+  const deletedCount = stagedDeletedRows.length;
+
+  const generatePreviewSql = useCallback(async () => {
+    setLoadingPreview(true);
+    try {
+      const blocks: string[] = [];
+
+      const edits: BatchCellEditItem[] = stagedCoords.map((coord) => {
+        const ov = stagedBatchEdit?.cellOverrides?.[`${coord.r}-${coord.c}`];
+        const isNull = ov ? ov.isNull : Boolean(stagedBatchEdit?.isNull);
+        const value = isNull
+          ? ""
+          : ov
+          ? ov.value
+          : stagedBatchEdit?.value ?? "";
+        return {
+          rowIndex: coord.r,
+          colIndex: coord.c,
+          isNull,
+          value,
+        };
+      });
+      if (hasExtraActiveCell && inlineEdit) {
+        edits.push({
+          rowIndex: inlineEdit.r,
+          colIndex: inlineEdit.c,
+          isNull: inlineEdit.isNull,
+          value: inlineEdit.isNull ? "" : inlineEdit.val,
+        });
+      }
+
+      if (edits.length === 1) {
+        const [sql] = await Backend.dbMutateCell({
+          sessionId: session.sessionId,
+          snapshotId: tablePage.snapshotId,
+          rowIndex: edits[0].rowIndex,
+          colIndex: edits[0].colIndex,
+          isNull: edits[0].isNull,
+          value: edits[0].value,
+          apply: false,
+        });
+        if (sql) blocks.push(sql);
+      } else if (edits.length > 1) {
+        const [sql] = await Backend.dbMutateBatchEdit({
+          sessionId: session.sessionId,
+          snapshotId: tablePage.snapshotId,
+          edits,
+          apply: false,
+        });
+        if (sql) blocks.push(sql);
+      }
+
+      if (stagedInsertRows.length > 0) {
+        const rowsPayload: InsertColumnAssignment[][] = stagedInsertRows.map(
+          (row) =>
+            Object.entries(row.fields)
+              .filter(([, f]) => f.mode !== "default")
+              .map(([idxStr, f]) => ({
+                colIndex: Number(idxStr),
+                isNull: f.mode === "null",
+                value: f.mode === "null" ? "" : f.val,
+              }))
+        );
+        if (rowsPayload.length === 1) {
+          const [sql] = await Backend.dbMutateInsert({
+            sessionId: session.sessionId,
+            handle: activeObject.handle,
+            cols: rowsPayload[0],
+            apply: false,
+          });
+          if (sql) blocks.push(sql);
+        } else {
+          const [sql] = await Backend.dbMutateBatchInsert({
+            sessionId: session.sessionId,
+            handle: activeObject.handle,
+            rows: rowsPayload,
+            apply: false,
+          });
+          if (sql) blocks.push(sql);
+        }
+      }
+
+      if (stagedDeletedRows.length > 0) {
+        const [sql] = await Backend.dbMutateDelete({
+          sessionId: session.sessionId,
+          snapshotId: tablePage.snapshotId,
+          rowIndices: [...stagedDeletedRows].sort((a, b) => a - b),
+          apply: false,
+        });
+        if (sql) blocks.push(sql);
+      }
+
+      setPreviewSql(blocks.join("\n") || "-- 当前没有待提交的变更");
+    } catch (err) {
+      setPreviewSql(`-- SQL 预览生成失败: ${String(err)}`);
+    } finally {
+      setLoadingPreview(false);
+    }
+  }, [
+    stagedCoords,
+    stagedBatchEdit,
+    hasExtraActiveCell,
+    inlineEdit,
+    stagedInsertRows,
+    stagedDeletedRows,
+    session.sessionId,
+    tablePage.snapshotId,
+    activeObject.handle,
+  ]);
+
+  useEffect(() => {
+    if (showPreview) {
+      void generatePreviewSql();
+    }
+  }, [
+    showPreview,
+    modifiedCount,
+    insertedCount,
+    deletedCount,
+    stagedBatchEdit,
+    stagedInsertRows,
+  ]);
+
+  if (modifiedCount === 0 && insertedCount === 0 && deletedCount === 0) {
+    return null;
+  }
 
   return (
     <div
       style={{
-        padding: "6px 9px",
-        borderTop: "1px solid var(--fs-track)",
-        background: "var(--fs-surface)",
+        borderBottom: "1px solid var(--fs-track)",
+        background: "var(--fs-selected)",
         display: "flex",
         flexDirection: "column",
-        gap: 6,
-        fontSize: 11,
+        fontSize: 11.5,
       }}
     >
-      {inlineRowDraft.kind === "insert" ? (
-        <>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 7,
-            }}
-          >
-            <Plus size={12} color="var(--fs-accent)" />
-            <span style={{ color: "var(--fs-accent)", fontWeight: 600 }}>
-              {t("新增一行")}
-            </span>
-            <div style={{ flex: 1 }} />
-            {inlineRowDraft.previewSql ? (
-              <button
-                type="button"
-                className="fs-btn fs-btn-primary compact"
-                onClick={async () => {
-                  const cols: InsertColumnAssignment[] = Object.entries(
-                    inlineRowDraft.fields
-                  )
-                    .filter(([, f]) => f.mode !== "default")
-                    .map(([idxStr, f]) => ({
-                      colIndex: Number(idxStr),
-                      isNull: f.mode === "null",
-                      value: f.mode === "null" ? "" : f.val,
-                    }));
-                  try {
-                    await Backend.dbMutateInsert({
-                      sessionId: session.sessionId,
-                      handle: activeObject.handle,
-                      cols,
-                      apply: true,
-                    });
-                    setInlineRowDraft(null);
-                    await loadActiveTablePage();
-                  } catch (err) {
-                    onStatusMessage(String(err));
-                  }
-                }}
-              >
-                {t("确认新增 1 行")}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="fs-btn fs-btn-primary compact"
-                onClick={async () => {
-                  const cols: InsertColumnAssignment[] = Object.entries(
-                    inlineRowDraft.fields
-                  )
-                    .filter(([, f]) => f.mode !== "default")
-                    .map(([idxStr, f]) => ({
-                      colIndex: Number(idxStr),
-                      isNull: f.mode === "null",
-                      value: f.mode === "null" ? "" : f.val,
-                    }));
-                  try {
-                    const [sql] = await Backend.dbMutateInsert({
-                      sessionId: session.sessionId,
-                      handle: activeObject.handle,
-                      cols,
-                      apply: false,
-                    });
-                    setInlineRowDraft({
-                      ...inlineRowDraft,
-                      previewSql: sql,
-                    });
-                  } catch (err) {
-                    onStatusMessage(String(err));
-                  }
-                }}
-              >
-                {t("查看新增语句")}
-              </button>
-            )}
-            <button
-              type="button"
-              className="fs-btn-icon sm"
-              onClick={() => setInlineRowDraft(null)}
-            >
-              <X size={12} />
-            </button>
-          </div>
+      <div
+        style={{
+          padding: "6px 10px",
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+        }}
+      >
+        <Layers size={12} color="var(--fs-accent)" />
+        <strong style={{ color: "var(--fs-ink)" }}>
+          {`待提交变更：修改 ${modifiedCount} 处 · 新增 ${insertedCount} 行 · 删除 ${deletedCount} 行`}
+        </strong>
 
-          {/* Horizontal Column Cards */}
-          <div
-            style={{
-              display: "flex",
-              gap: 4,
-              overflowX: "auto",
-              paddingBottom: 2,
-            }}
-          >
-            {tablePage.columns.map((colName, idx) => {
-              const flags = tablePage.insertColumnFlags[idx] ?? 7;
-              const writable = (flags & 1) !== 0;
-              const nullable = (flags & 2) !== 0;
-              const omittable = (flags & 4) !== 0;
-              const field = inlineRowDraft.fields[idx] ?? {
-                mode: omittable ? "default" : "value",
-                val: "",
-              };
-              const modeChoices: DropdownChoice<
-                "default" | "value" | "null"
-              >[] = [];
-              if (omittable)
-                modeChoices.push({
-                  value: "default",
-                  label: t("数据库默认"),
-                });
-              if (writable)
-                modeChoices.push({
-                  value: "value",
-                  label: t("输入值"),
-                });
-              if (writable && nullable)
-                modeChoices.push({ value: "null", label: "NULL" });
+        <div style={{ flex: 1 }} />
 
-              return (
-                <div
-                  key={idx}
-                  style={{
-                    width: 155,
-                    flexShrink: 0,
-                    padding: 6,
-                    borderRadius: 5,
-                    background: "var(--fs-listing)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 4,
-                  }}
-                >
-                  <div
-                    className="fs-mono"
-                    style={{
-                      fontSize: 11,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {omittable ? colName : `${colName} · ${t("必填")}`}
-                  </div>
-                  {!writable ? (
-                    <span style={{ color: "var(--fs-muted)" }}>
-                      {t("由数据库填充")}
-                    </span>
-                  ) : (
-                    <>
-                      {modeChoices.length > 1 && (
-                        <WorkbenchDropdown
-                          compact
-                          value={field.mode}
-                          choices={modeChoices}
-                          onChange={(mode) =>
-                            setInlineRowDraft({
-                              ...inlineRowDraft,
-                              previewSql: null,
-                              fields: {
-                                ...inlineRowDraft.fields,
-                                [idx]: { ...field, mode },
-                              },
-                            })
-                          }
-                        />
-                      )}
-                      {field.mode === "value" && (
-                        <input
-                          className="fs-input fs-mono"
-                          style={{ height: 24 }}
-                          placeholder={t("输入值")}
-                          value={field.val}
-                          onChange={(e) =>
-                            setInlineRowDraft({
-                              ...inlineRowDraft,
-                              previewSql: null,
-                              fields: {
-                                ...inlineRowDraft.fields,
-                                [idx]: {
-                                  mode: "value",
-                                  val: e.target.value,
-                                },
-                              },
-                            })
-                          }
-                        />
-                      )}
-                    </>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </>
-      ) : (
-        /* Delete Selected Rows Inline Review Bar */
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 7,
+        <button
+          type="button"
+          className="fs-btn fs-btn-primary compact"
+          disabled={busy}
+          onClick={() => void onCommitAll()}
+        >
+          <Check size={11} />
+          <span>{busy ? "正在提交…" : "提交更改 (⌘S)"}</span>
+        </button>
+
+        <button
+          type="button"
+          className="fs-btn compact"
+          disabled={busy}
+          onClick={() => setShowPreview((v) => !v)}
+        >
+          <Eye size={11} />
+          <span>{showPreview ? "收起 SQL" : "预览 SQL"}</span>
+        </button>
+
+        <button
+          type="button"
+          className="fs-btn compact"
+          disabled={busy}
+          onClick={() => {
+            setShowPreview(false);
+            onDiscardAll();
           }}
         >
-          <Trash2 size={12} color="var(--fs-error)" />
-          <span style={{ color: "var(--fs-error)", fontWeight: 600 }}>
-            {`${t("删除所选")} ${inlineRowDraft.rowIndices.length} ${t("行")}`}
-          </span>
-          <span style={{ color: "var(--fs-muted)" }}>
-            {`${t("当前页行号")}：${inlineRowDraft.rowIndices
-              .slice(0, 8)
-              .map((r) => pageOffset + r + 1)
-              .join(", ")}`}
-          </span>
-          <div style={{ flex: 1 }} />
-          {inlineRowDraft.previewSql ? (
-            <button
-              type="button"
-              className="fs-btn fs-btn-danger compact"
-              onClick={async () => {
-                try {
-                  await Backend.dbMutateDelete({
-                    sessionId: session.sessionId,
-                    snapshotId: tablePage.snapshotId,
-                    rowIndices: inlineRowDraft.rowIndices,
-                    apply: true,
-                  });
-                  setInlineRowDraft(null);
-                  await loadActiveTablePage();
-                } catch (err) {
-                  onStatusMessage(String(err));
-                }
-              }}
-            >
-              {`${t("确认删除")} ${inlineRowDraft.rowIndices.length} ${t(
-                "行"
-              )}`}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="fs-btn fs-btn-primary compact"
-              onClick={async () => {
-                try {
-                  const [sql] = await Backend.dbMutateDelete({
-                    sessionId: session.sessionId,
-                    snapshotId: tablePage.snapshotId,
-                    rowIndices: inlineRowDraft.rowIndices,
-                    apply: false,
-                  });
-                  setInlineRowDraft({
-                    ...inlineRowDraft,
-                    previewSql: sql,
-                  });
-                } catch (err) {
-                  onStatusMessage(String(err));
-                }
-              }}
-            >
-              {t("查看删除语句")}
-            </button>
-          )}
-          <button
-            type="button"
-            className="fs-btn-icon sm"
-            onClick={() => setInlineRowDraft(null)}
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
+          <RotateCcw size={11} />
+          <span>撤销全部</span>
+        </button>
+      </div>
 
-      {inlineRowDraft.previewSql && (
-        <>
-          <div
+      {showPreview && (
+        <div
+          style={{
+            borderTop: "1px solid var(--fs-track)",
+            background: "var(--fs-listing)",
+            padding: "6px 10px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 4,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--fs-muted)" }}>
+              {loadingPreview ? "正在生成预览 SQL…" : "即将执行的事务 SQL 预览"}
+            </span>
+            <button
+              type="button"
+              className="fs-btn compact"
+              style={{ height: 20 }}
+              disabled={!previewSql}
+              onClick={async () => {
+                await writeText(previewSql);
+                onStatusMessage(t("common.copied"));
+              }}
+            >
+              <Copy size={10} />
+              <span>复制 SQL</span>
+            </button>
+          </div>
+          <pre
             className="fs-mono"
             style={{
+              margin: 0,
               color: "var(--fs-accent)",
-              overflowX: "auto",
-              whiteSpace: "nowrap",
+              fontSize: 11,
+              maxHeight: 96,
+              overflow: "auto",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
             }}
           >
-            {inlineRowDraft.previewSql}
-          </div>
-          <div style={{ color: "var(--fs-muted)" }}>
-            {t("确认后才执行。数据库触发器和级联规则仍会生效。")}
-          </div>
-        </>
+            {previewSql || "--"}
+          </pre>
+        </div>
       )}
     </div>
   );

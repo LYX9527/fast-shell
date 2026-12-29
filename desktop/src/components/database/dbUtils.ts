@@ -18,6 +18,8 @@ export interface DatabaseSubDoc {
   title: string;
   object?: DbObjectEntry;
   savedQueryId?: string;
+  isNewTable?: boolean;
+  initialAppendColumn?: boolean;
 }
 
 export interface CellSelectionBox {
@@ -58,6 +60,14 @@ export interface StagedGridBatchEditState {
   saving?: boolean;
 }
 
+export interface StagedInsertRowItem {
+  id: string;
+  fields: Record<
+    number,
+    { mode: "default" | "value" | "null"; val: string }
+  >;
+}
+
 export type InlineRowDraftState =
   | {
       kind: "insert";
@@ -65,6 +75,8 @@ export type InlineRowDraftState =
         number,
         { mode: "default" | "value" | "null"; val: string }
       >;
+      rows?: StagedInsertRowItem[];
+      activeRowId?: string | null;
       previewSql: string | null;
     }
   | {
@@ -420,7 +432,10 @@ export function columnTypeBadgeSymbol(rawType: string): string {
     lower.includes("time") ||
     lower.includes("year")
   ) {
-    return "◷";
+    return "T";
+  }
+  if (lower === "bool" || lower === "boolean" || lower === "bit(1)") {
+    return "0/1";
   }
   return "Abc";
 }

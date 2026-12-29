@@ -388,8 +388,22 @@ export function useDatabaseSessionAndActions({
 
   const openCreateTableSheet = () => {
     setCreateTableError(null);
-    setTableDraft(buildOpenSheetTableDraft(engine));
-    setShowCreateTableModal(true);
+    const dbName = session?.database || "main";
+    const docId = `create-table-${dbName}`;
+    setDocs((prev) => {
+      const exists = prev.find((d) => d.id === docId);
+      if (exists) return prev;
+      return [
+        ...prev,
+        {
+          id: docId,
+          kind: "design",
+          title: t("db.newTable"),
+          isNewTable: true,
+        },
+      ];
+    });
+    setActiveDocId(docId);
   };
 
   const openUsersDoc = () => {
@@ -419,7 +433,7 @@ export function useDatabaseSessionAndActions({
     setActiveDocId(id);
   };
 
-  const openDesignTableDoc = (rawTarget?: string) => {
+  const openDesignTableDoc = (rawTarget?: string, appendColumn = false) => {
     const fallbackObj = activeDoc?.object ?? lastInspectedObject;
     let sch = fallbackObj?.schema || "";
     let tbl = fallbackObj?.name || "";
@@ -443,7 +457,13 @@ export function useDatabaseSessionAndActions({
       const exists = prev.find((d) => d.id === docId);
       if (exists) {
         return prev.map((d) =>
-          d.id === docId ? { ...d, object: matchedObj } : d
+          d.id === docId
+            ? {
+                ...d,
+                object: matchedObj,
+                initialAppendColumn: appendColumn || d.initialAppendColumn,
+              }
+            : d
         );
       }
       return [
@@ -453,6 +473,7 @@ export function useDatabaseSessionAndActions({
           kind: "design",
           title: `${t("db.designTable")}: ${matchedObj.name}`,
           object: matchedObj,
+          initialAppendColumn: appendColumn,
         },
       ];
     });
@@ -464,6 +485,10 @@ export function useDatabaseSessionAndActions({
     rawTarget?: string,
     colName?: string
   ) => {
+    if (action === "addColumn" || action === "editColumn") {
+      openDesignTableDoc(rawTarget, action === "addColumn");
+      return;
+    }
     const fallbackObj = activeDoc?.object ?? lastInspectedObject;
     let sch = fallbackObj?.schema || "";
     let tbl = fallbackObj?.name || "";
@@ -510,7 +535,7 @@ export function useDatabaseSessionAndActions({
           ? tbl
           : action === "duplicateTable"
           ? `${tbl}_copy`
-          : action === "renameColumn" || action === "editColumn"
+          : action === "renameColumn"
           ? colName || ""
           : "",
       colType: existingCol?.dataType || defType,
@@ -523,38 +548,6 @@ export function useDatabaseSessionAndActions({
       copyWithData: true,
       error: null,
     });
-
-    // If editing a column whose metadata isn't in active tableColumns yet, fetch live column metadata!
-    if (
-      action === "editColumn" &&
-      colName &&
-      !existingCol &&
-      session &&
-      matchedObj
-    ) {
-      void Backend.dbGetColumns(session.sessionId, matchedObj.handle)
-        .then((cols) => {
-          const hit = cols.find((c) => c.name === colName);
-          if (!hit) return;
-          setTableMaintModal((prev) =>
-            prev &&
-            prev.action === "editColumn" &&
-            prev.oldColName === colName &&
-            prev.tableName === tbl
-              ? {
-                  ...prev,
-                  colType: hit.dataType,
-                  origColType: hit.dataType,
-                  nullable: hit.nullable,
-                  origNullable: hit.nullable,
-                  comment: hit.comment || "",
-                  origComment: hit.comment || "",
-                }
-              : prev
-          );
-        })
-        .catch(() => {});
-    }
   };
 
   useEffect(() => {

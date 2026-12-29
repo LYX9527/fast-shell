@@ -60,10 +60,8 @@ struct JDBCObjectInspector: View {
                                 .disabled(session.definition == nil)
                         } else if isEditableTable {
                             DatabaseIconButton("plus", "新增字段") {
-                                if schemaDialect != nil {
-                                    beginSchemaEdit(.add)
-                                } else if let db = session.inspectedDatabase, let obj = session.object {
-                                    session.activeTableModal = .addColumn(database: db, object: obj)
+                                if let db = session.inspectedDatabase, let obj = session.object {
+                                    session.openTableStructure(obj, in: db, appendNewColumn: true)
                                 }
                             }
                             .disabled(!canEditSchema)
@@ -197,11 +195,11 @@ struct JDBCObjectInspector: View {
             if isEditableTable, !name.isEmpty {
                 WorkbenchMenuButton(label: WorkbenchLocalization.string("字段操作：\(name)", locale: locale), items: {
                     var menu: [WorkbenchPopupItem] = []
-                    if schemaDialect != nil {
-                        menu.append(WorkbenchPopupItem(WorkbenchLocalization.string("编辑字段…", locale: locale), icon: "pencil", enabled: comment?.kind != .oversized) {
-                            beginSchemaEdit(.edit(name, comment: comment?.value ?? ""))
-                        })
-                    }
+                    menu.append(WorkbenchPopupItem(WorkbenchLocalization.string("在表结构中编辑", locale: locale), icon: "slider.horizontal.3") {
+                        if let db = session.inspectedDatabase, let obj = session.object {
+                            session.openTableStructure(obj, in: db)
+                        }
+                    })
                     menu.append(WorkbenchPopupItem(WorkbenchLocalization.string("重命名字段…", locale: locale), icon: "character.cursor.ibeam") {
                         if let db = session.inspectedDatabase, let obj = session.object {
                             session.activeTableModal = .renameColumn(database: db, object: obj, columnName: name)

@@ -57,6 +57,33 @@ extension DatabaseSessionModel {
 
     // MARK: - Multi-Statement SQL, Load More 1000 Rows, & Manual Transactions
 
+    func applyQueryResultInlineUpdates(
+        statements: [String],
+        database: String,
+        documentID: UUID,
+        rerunSQL: String,
+        onSuccess: @escaping @MainActor () -> Void
+    ) {
+        guard !statements.isEmpty, job == nil, checkWritableOrFail() else { return }
+        let combined = statements.joined(separator: "\n")
+        guard confirmProdMutationIfNeeded(actionDescription: "UPDATE \(statements.count) row(s) from query result", sql: combined) else {
+            return
+        }
+        work("正在提交查询结果修改") {
+            let worker = try await self.ensureQueryWorker(for: database)
+            for stmt in statements {
+                let clean = stmt.trimmingCharacters(in: CharacterSet(charactersIn: "; \t\n\r"))
+                if !clean.isEmpty {
+                    _ = try await worker.executeQuery(clean)
+                }
+            }
+            try Task.checkCancellation()
+            self.invalidatePages(in: database)
+            onSuccess()
+            self.notice = WorkbenchLocalization.string("已从查询结果原位更新 \(statements.count) 行。")
+        }
+    }
+
     func runMultiStatement(_ sql: String, document id: UUID) {
         guard let document = documents.first(where: { $0.id == id }),
               case let .query(queryDoc) = document.content,
@@ -374,14 +401,15 @@ extension DatabaseSessionModel {
         activateDocument(doc.id)
     }
 
-    // MARK: - Table Structure Designer & Foreign Key Navigation
+    // MARK: - Table Structure Designer, Inline Create Table & Foreign Key Navigation
 
-    func openTableStructure(_ item: JDBCObject, in name: String) {
-        guard branches[name]?.items.contains(item) == true, job == nil, !hasWriteDraft else { return }
-        let key = item.identity
+    func openCreateTableDesigner(in database: String? = nil) {
+        guard job == nil, !hasWriteDraft,
+              let db = database ?? activeDatabase,
+              branches[db] != nil else { return }
         if let existing = documents.first(where: { doc in
-            guard doc.database == name, case let .structure(s) = doc.content else { return false }
-            return s.object == key
+            guard doc.database == db, case let .structure(s) = doc.content else { return false }
+            return s.isNewTable
         }) {
             activateDocument(existing.id)
             return
@@ -390,7 +418,57 @@ extension DatabaseSessionModel {
             failure = WorkbenchLocalization.string("请先关闭一个标签（最多 \(documentLimit) 个）。")
             return
         }
-        let doc = DatabaseDocument(database: name, content: .structure(DatabaseStructureDocument(object: key)))
+        let eng = profile?.engine ?? .mysql
+        let defaultSchema = DatabaseAdminSQL.defaultSchema(for: eng, fallbackDatabase: db)
+        let placeholderIdentity = JDBCObject(
+            id: 0,
+            catalog: db,
+            schema: defaultSchema,
+            name: "",
+            type: "TABLE",
+            comment: ""
+        ).identity
+        let doc = DatabaseDocument(
+            database: db,
+            content: .structure(DatabaseStructureDocument(
+                object: placeholderIdentity,
+                structure: nil,
+                ddlText: nil,
+                isNewTable: true
+            ))
+        )
+        documents.append(doc)
+        activateDocument(doc.id)
+    }
+
+    func openTableStructure(_ item: JDBCObject, in name: String, appendNewColumn: Bool = false) {
+        guard branches[name]?.items.contains(item) == true, job == nil, !hasWriteDraft else { return }
+        let key = item.identity
+        if let existing = documents.first(where: { doc in
+            guard doc.database == name, case let .structure(s) = doc.content else { return false }
+            return !s.isNewTable && s.object == key
+        }) {
+            if appendNewColumn {
+                update(existing.id) { content in
+                    guard case var .structure(s) = content else { return }
+                    s.pendingAppendColumnNonce = UUID()
+                    content = .structure(s)
+                }
+            }
+            activateDocument(existing.id)
+            return
+        }
+        guard documents.count < documentLimit else {
+            failure = WorkbenchLocalization.string("请先关闭一个标签（最多 \(documentLimit) 个）。")
+            return
+        }
+        let doc = DatabaseDocument(
+            database: name,
+            content: .structure(DatabaseStructureDocument(
+                object: key,
+                pendingAppendColumnNonce: appendNewColumn ? UUID() : nil
+            ))
+        )
         documents.append(doc)
         activateDocument(doc.id)
     }

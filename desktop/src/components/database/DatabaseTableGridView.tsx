@@ -12,6 +12,7 @@ import type {
 import { DatabaseCellEditorPopover } from "./DatabaseCellEditorPopover";
 import { DatabaseColumnHeaderContextMenu } from "./DatabaseGridMenus";
 import { DatabaseInlineNewRow } from "./DatabaseInlineNewRow";
+import { DatabaseInlineRowDraftBar } from "./DatabaseInlineRowDraftBar";
 import {
   DatabaseGridFindAndColumnsBar,
   DatabaseTableGridHeader,
@@ -29,6 +30,7 @@ import {
   type NormalizedSelectionBox,
   sampleGridColumnWidths,
   type StagedGridBatchEditState,
+  type StagedInsertRowItem,
   type TableMaintAction,
 } from "./dbUtils";
 
@@ -78,6 +80,13 @@ export interface DatabaseTableGridViewProps {
     React.SetStateAction<ActiveCellEditState | null>
   >;
   stagedBatchEdit: StagedGridBatchEditState | null;
+  onStageSingleCellEdit: (
+    r: number,
+    c: number,
+    val: string,
+    isNull: boolean
+  ) => void;
+  onFoldActiveInlineEdit: () => void;
   onStageSelectionEdit: (val: string, isNull: boolean) => void;
   hasPendingInlineChanges: boolean;
   onCommitInlineChanges: () => Promise<void>;
@@ -86,12 +95,18 @@ export interface DatabaseTableGridViewProps {
     pos: { x: number; y: number; r?: number; c?: number } | null
   ) => void;
   inlineRowDraft: InlineRowDraftState | null;
+  stagedInsertRows: StagedInsertRowItem[];
+  activeInsertRowId: string | null;
+  setActiveInsertRowId: (rowId: string | null) => void;
+  onRemoveInsertRowDraft: (rowId: string) => void;
+  stagedDeletedRows: number[];
   activeInsertCol: number;
   setActiveInsertCol: (col: number) => void;
   onUpdateInsertField: (
     colIdx: number,
     mode: "default" | "value" | "null",
-    val: string
+    val: string,
+    rowId?: string
   ) => void;
   selectedCellCoords: { r: number; c: number }[];
   selectedRowIndices: number[];
@@ -145,12 +160,19 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
   inlineEdit,
   setInlineEdit,
   stagedBatchEdit,
+  onStageSingleCellEdit,
+  onFoldActiveInlineEdit,
   onStageSelectionEdit,
   hasPendingInlineChanges,
   onCommitInlineChanges,
   onDiscardInlineChanges,
   setGridCtxMenu,
   inlineRowDraft,
+  stagedInsertRows,
+  activeInsertRowId,
+  setActiveInsertRowId,
+  onRemoveInsertRowDraft,
+  stagedDeletedRows,
   activeInsertCol,
   setActiveInsertCol,
   onUpdateInsertField,
@@ -235,18 +257,25 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
     return map;
   }, [tablePage, colMetaByIndex, hiddenCols, colWidths, sampledWidths]);
 
+  const deletedRowSet = useMemo(
+    () => new Set(stagedDeletedRows),
+    [stagedDeletedRows]
+  );
+
   const stagedKeySet = useMemo(() => {
     const s = new Set<string>();
     if (stagedBatchEdit) {
       for (const item of stagedBatchEdit.coords) {
-        s.add(`${item.r}-${item.c}`);
+        if (!deletedRowSet.has(item.r)) {
+          s.add(`${item.r}-${item.c}`);
+        }
       }
     }
     return s;
-  }, [stagedBatchEdit]);
+  }, [stagedBatchEdit, deletedRowSet]);
 
   const dirtyRowSet = useMemo(() => {
-    const s = new Set<number>();
+    const s = new Set<number>(stagedDeletedRows);
     if (stagedBatchEdit) {
       for (const item of stagedBatchEdit.coords) {
         s.add(item.r);
@@ -256,13 +285,13 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
       s.add(inlineEdit.r);
     }
     return s;
-  }, [stagedBatchEdit, inlineEdit]);
+  }, [stagedBatchEdit, inlineEdit, stagedDeletedRows]);
 
   const shouldCaptureSelectionInput =
     Boolean(selBox) &&
     !readOnlyLocked &&
     !inlineEdit &&
-    inlineRowDraft?.kind !== "insert" &&
+    !activeInsertRowId &&
     !mutationBusy;
 
   const openCellEditor = (
@@ -271,21 +300,35 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
     forceExpand = false,
     anchorEl?: HTMLElement | null
   ) => {
-    if (!tablePage || mutationBusy || readOnlyLocked) return;
+    if (!tablePage || mutationBusy || readOnlyLocked || deletedRowSet.has(r)) {
+      return;
+    }
     const canEdit = tablePage.editableCells[r]?.[c] ?? false;
     if (!canEdit) return;
     const cell = tablePage.rows[r]?.[c];
     if (!cell || cell.kind === 4) return;
-    const rawVal = cell.kind === 2 ? "" : cell.value;
-    const isMultilineOrLong =
-      rawVal.includes("\n") || rawVal.includes("\r") || rawVal.length >= 96;
+    const cellKey = `${r}-${c}`;
+    const stagedOv = stagedBatchEdit?.cellOverrides?.[cellKey];
+    const effectiveNull = stagedOv
+      ? stagedOv.isNull
+      : stagedKeySet.has(cellKey)
+      ? Boolean(stagedBatchEdit?.isNull)
+      : cell.kind === 2;
+    const rawVal = effectiveNull
+      ? ""
+      : stagedOv
+      ? stagedOv.value
+      : stagedKeySet.has(cellKey)
+      ? stagedBatchEdit?.value ?? ""
+      : cell.value;
     const rect = anchorEl?.getBoundingClientRect();
+    setActiveInsertRowId(null);
     setInlineEdit({
       r,
       c,
       val: rawVal,
-      isNull: cell.kind === 2,
-      expanded: forceExpand || isMultilineOrLong,
+      isNull: effectiveNull,
+      expanded: forceExpand,
       saving: false,
       error: null,
       anchorRect: rect
@@ -329,39 +372,69 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
     setHeaderCtxMenu,
   });
 
-  const commitCellEdit = async (val: string, isNull: boolean) => {
+  const commitCellEdit = (val: string, isNull: boolean) => {
     if (!inlineEdit || !tablePage) return;
-    setInlineEdit((prev) =>
-      prev ? { ...prev, saving: true, error: null } : prev
-    );
-    try {
-      await Backend.dbMutateCell({
-        sessionId: session.sessionId,
-        snapshotId: tablePage.snapshotId,
-        rowIndex: inlineEdit.r,
-        colIndex: inlineEdit.c,
-        isNull,
-        value: isNull ? "" : val,
-        apply: true,
-      });
-      setInlineEdit(null);
-      onStatusMessage(t("db.savedCellsCount", 1));
-      await loadActiveTablePage();
-      focusSelectionCapture();
-    } catch (err) {
-      const errStr = String(err);
-      setInlineEdit((prev) =>
-        prev
-          ? {
-              ...prev,
-              saving: false,
-              expanded: true,
-              error: errStr,
-            }
-          : prev
-      );
-      onDbError(err);
+    const curR = inlineEdit.r;
+    const curC = inlineEdit.c;
+    onStageSingleCellEdit(curR, curC, val, isNull);
+    const nextR = Math.min(Math.max(0, tablePage.rows.length - 1), curR + 1);
+    setSelBox({ r1: nextR, c1: curC, r2: nextR, c2: curC });
+    focusSelectionCapture();
+  };
+
+  const stepCellEditByTab = (val: string, isNull: boolean, reverse: boolean) => {
+    if (!inlineEdit || !tablePage) return;
+    const curR = inlineEdit.r;
+    const curC = inlineEdit.c;
+    onStageSingleCellEdit(curR, curC, val, isNull);
+
+    const visCols = tablePage.columns
+      .map((_, i) => i)
+      .filter((i) => !hiddenCols[i]);
+    if (visCols.length === 0) return;
+
+    let r = curR;
+    let pos = visCols.indexOf(curC) + (reverse ? -1 : 1);
+    while (r >= 0 && r < tablePage.rows.length) {
+      while (pos >= 0 && pos < visCols.length) {
+        const candidateCol = visCols[pos];
+        const cell = tablePage.rows[r]?.[candidateCol];
+        if (
+          !deletedRowSet.has(r) &&
+          tablePage.editableCells[r]?.[candidateCol] &&
+          cell &&
+          cell.kind !== 3 &&
+          cell.kind !== 4
+        ) {
+          setSelBox({
+            r1: r,
+            c1: candidateCol,
+            r2: r,
+            c2: candidateCol,
+          });
+          const tdEl = gridContainerRef.current?.querySelector(
+            `td[data-grid-cell="${r}-${candidateCol}"]`
+          ) as HTMLElement | null;
+          openCellEditor(r, candidateCol, false, tdEl);
+          return;
+        }
+        pos += reverse ? -1 : 1;
+      }
+      r += reverse ? -1 : 1;
+      pos = reverse ? visCols.length - 1 : 0;
     }
+
+    if (!reverse && stagedInsertRows.length > 0) {
+      const firstWritable = tablePage.insertColumnFlags.findIndex(
+        (f) => ((f ?? 7) & 1) !== 0
+      );
+      if (firstWritable >= 0) {
+        setActiveInsertCol(firstWritable);
+        setActiveInsertRowId(stagedInsertRows[0].id);
+        return;
+      }
+    }
+    focusSelectionCapture();
   };
 
   return (
@@ -385,10 +458,27 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
         onOpenDesignTable={onOpenDesignTable}
         onOpenExportTable={onOpenExportTable}
         onOpenImportTable={onOpenImportTable}
+        onStartInsertRowDraft={onStartInsertRowDraft}
         copySelectionToClipboard={copySelectionToClipboard}
         openTableMaint={openTableMaint}
         loadActiveTablePage={loadActiveTablePage}
       />
+
+      {tablePage && hasPendingInlineChanges && (
+        <DatabaseInlineRowDraftBar
+          session={session}
+          activeObject={activeObject}
+          tablePage={tablePage}
+          inlineEdit={inlineEdit}
+          stagedBatchEdit={stagedBatchEdit}
+          stagedInsertRows={stagedInsertRows}
+          stagedDeletedRows={stagedDeletedRows}
+          busy={pageLoading || mutationBusy}
+          onCommitAll={onCommitInlineChanges}
+          onDiscardAll={onDiscardInlineChanges}
+          onStatusMessage={onStatusMessage}
+        />
+      )}
 
       {showFilterBar && tablePage && (
         <DatabaseRulesEditor
@@ -434,7 +524,7 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
           }
         }}
         onKeyDown={(e) => {
-          if (inlineEdit || inlineRowDraft?.kind === "insert") return;
+          if (inlineEdit || activeInsertRowId) return;
           const target = e.target as HTMLElement | null;
           if (
             target &&
@@ -503,6 +593,7 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
             />
             <tbody>
               {tablePage.rows.map((row, rIdx) => {
+                const isMarkedDeleted = deletedRowSet.has(rIdx);
                 const isDirtyRow = dirtyRowSet.has(rIdx);
                 const rowSelected =
                   normalizedBox != null &&
@@ -510,7 +601,17 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                   rIdx <= normalizedBox.maxR;
 
                 return (
-                  <tr key={rIdx}>
+                  <tr
+                    key={rIdx}
+                    style={
+                      isMarkedDeleted
+                        ? {
+                            background: "rgba(235, 87, 87, 0.08)",
+                            textDecoration: "line-through",
+                          }
+                        : undefined
+                    }
+                  >
                     <td
                       className="fs-rownum"
                       style={{
@@ -519,18 +620,27 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                         zIndex: 2,
                         width: 44,
                         minWidth: 44,
-                        color: isDirtyRow ? "var(--fs-accent)" : undefined,
-                        background: rowSelected
+                        color: isMarkedDeleted
+                          ? "var(--fs-error)"
+                          : isDirtyRow
+                          ? "var(--fs-accent)"
+                          : undefined,
+                        fontWeight: isMarkedDeleted ? 700 : undefined,
+                        fontSize: isMarkedDeleted ? 9.5 : undefined,
+                        background: isMarkedDeleted
+                          ? "rgba(235, 87, 87, 0.14)"
+                          : rowSelected
                           ? "var(--fs-selected)"
                           : "var(--fs-surface)",
-                        boxShadow: isDirtyRow
+                        boxShadow: isMarkedDeleted
+                          ? "inset 2.5px 0 0 var(--fs-error)"
+                          : isDirtyRow
                           ? "inset 2.5px 0 0 var(--fs-accent)"
                           : undefined,
                       }}
                       onClick={(e) => {
-                        if (stagedBatchEdit) onDiscardInlineChanges();
-                        if (inlineRowDraft?.kind === "insert")
-                          onDiscardInlineChanges();
+                        onFoldActiveInlineEdit();
+                        setActiveInsertRowId(null);
                         if (e.shiftKey && selBox) {
                           setSelBox({
                             ...selBox,
@@ -548,7 +658,7 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                         focusSelectionCapture();
                       }}
                     >
-                      {pageOffset + rIdx + 1}
+                      {isMarkedDeleted ? "DEL" : pageOffset + rIdx + 1}
                     </td>
 
                     {row.map((cell, cIdx) => {
@@ -639,9 +749,8 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                           onMouseDown={(e) => {
                             if (e.button !== 0 || isEditing) return;
                             e.preventDefault();
-                            if (stagedBatchEdit) onDiscardInlineChanges();
-                            if (inlineRowDraft?.kind === "insert")
-                              onDiscardInlineChanges();
+                            onFoldActiveInlineEdit();
+                            setActiveInsertRowId(null);
                             if (e.shiftKey && selBox) {
                               setSelBox({ ...selBox, r2: rIdx, c2: cIdx });
                             } else {
@@ -665,7 +774,7 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                             e.preventDefault();
                             setHeaderCtxMenu(null);
                             if (!isSelected) {
-                              if (stagedBatchEdit) onDiscardInlineChanges();
+                              onFoldActiveInlineEdit();
                               setSelBox({
                                 r1: rIdx,
                                 c1: cIdx,
@@ -681,7 +790,7 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                             });
                           }}
                           onDoubleClick={(e) => {
-                            if (stagedBatchEdit) onDiscardInlineChanges();
+                            onFoldActiveInlineEdit();
                             openCellEditor(rIdx, cIdx, false, e.currentTarget);
                           }}
                         >
@@ -693,8 +802,17 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                                 tablePage.columns[cIdx] ?? `col_${cIdx}`
                               }
                               colInfo={colMetaByIndex[cIdx]}
+                              nullable={
+                                ((tablePage.insertColumnFlags[cIdx] ?? 7) &
+                                  2) !==
+                                0
+                              }
                               rowDisplayNum={pageOffset + rIdx + 1}
                               onCommit={commitCellEdit}
+                              onStepTab={stepCellEditByTab}
+                              onBlurSave={(val, isNull) =>
+                                onStageSingleCellEdit(rIdx, cIdx, val, isNull)
+                              }
                             />
                           ) : (
                             <>
@@ -737,23 +855,32 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
                 );
               })}
 
-              {inlineRowDraft?.kind === "insert" && (
+              {stagedInsertRows.map((rowItem) => (
                 <DatabaseInlineNewRow
+                  key={rowItem.id}
                   tablePage={tablePage}
+                  hiddenCols={hiddenCols}
                   colWidths={colWidths}
                   sampledWidths={sampledWidths}
-                  draft={inlineRowDraft}
+                  rowItem={rowItem}
+                  allRows={stagedInsertRows}
+                  isRowFocused={activeInsertRowId === rowItem.id}
                   saving={mutationBusy}
                   activeCol={activeInsertCol}
                   setActiveCol={setActiveInsertCol}
+                  onFocusRow={(rId, cIdx) => {
+                    onFoldActiveInlineEdit();
+                    if (rId != null) setSelBox(null);
+                    if (cIdx !== undefined) setActiveInsertCol(cIdx);
+                    setActiveInsertRowId(rId);
+                  }}
                   onUpdateField={onUpdateInsertField}
-                  onCommit={onCommitInlineChanges}
-                  onCancel={onDiscardInlineChanges}
+                  onRemoveRow={onRemoveInsertRowDraft}
+                  onCommitAll={onCommitInlineChanges}
                 />
-              )}
+              ))}
 
-              {tablePage.rows.length === 0 &&
-                inlineRowDraft?.kind !== "insert" && (
+              {tablePage.rows.length === 0 && stagedInsertRows.length === 0 && (
                   <tr>
                     <td
                       colSpan={tablePage.columns.length + 1}
@@ -787,7 +914,7 @@ export const DatabaseTableGridView: React.FC<DatabaseTableGridViewProps> = ({
         setPageSize={setPageSize}
         busy={pageLoading || mutationBusy}
         hasPendingInlineChanges={hasPendingInlineChanges}
-        hasInlineInsert={inlineRowDraft?.kind === "insert"}
+        hasInlineInsert={Boolean(activeInsertRowId)}
         selectedRowIndices={selectedRowIndices}
         onStartInsertRowDraft={onStartInsertRowDraft}
         onRequestDeleteRows={onRequestDeleteRows}

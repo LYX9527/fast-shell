@@ -249,11 +249,11 @@ export const DatabaseGridContextMenu: React.FC<
           type="button"
           className="fs-ctx-item"
           onClick={() => {
-            onEditSingleCell(targetR, targetC, true);
+            onEditSingleCell(targetR, targetC, false);
             setGridCtxMenu(null);
           }}
         >
-          <span>{t("编辑单元格…")}</span>
+          <span>原位编辑单元格</span>
         </button>
       )}
 

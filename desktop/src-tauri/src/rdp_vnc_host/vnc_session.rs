@@ -41,11 +41,21 @@ impl RemoteDesktopHost {
             .ok()
             .flatten()
             .unwrap_or_default();
-        let requires_tls = profile
-            .options
-            .get("vncRequiresTLS")
-            .map(|s| s != "false" && s != "0")
-            .unwrap_or(true);
+        let has_ssh_tunnel = !profile.ssh_tunnel_profile_id.trim().is_empty();
+        let explicit_tls_mode = matches!(profile.tls_mode.as_str(), "verify" | "encryptOnly");
+        let requires_tls = match profile.options.get("vncRequiresTLS").map(|s| s.trim()) {
+            Some("true" | "1") => true,
+            Some("false" | "0") => false,
+            _ => {
+                if has_ssh_tunnel && !explicit_tls_mode {
+                    false
+                } else if profile.tls_mode == "plain" {
+                    false
+                } else {
+                    true
+                }
+            }
+        };
         let skip_verify = profile.tls_mode == "encryptOnly";
 
         let mut tunnel: Option<EphemeralTunnel> = None;

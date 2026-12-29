@@ -185,10 +185,22 @@ export const QuickConnectPalette: React.FC<QuickConnectPaletteProps> = ({
     if (row.direct) {
       const d = row.direct;
       if (d.kind === "tempConnect") {
+        const ephemeralProfile: ConnectionProfile = {
+          ...d.profile,
+          options: {
+            ...d.profile.options,
+            ephemeral: "true",
+          },
+        };
         if (isTauriRuntime()) {
           try {
-            const saved = await Backend.saveProfile(d.profile, d.password);
-            const found = saved.find((x) => x.id === d.profile.id) || d.profile;
+            const saved = await Backend.saveProfile(
+              ephemeralProfile,
+              d.password
+            );
+            const found =
+              saved.find((x) => x.id === ephemeralProfile.id) ||
+              ephemeralProfile;
             window.dispatchEvent(new CustomEvent("fastshell:profiles-mutated"));
             onSelectProfile(found);
             return;
@@ -196,7 +208,7 @@ export const QuickConnectPalette: React.FC<QuickConnectPaletteProps> = ({
             // fallback to direct open
           }
         }
-        onSelectProfile(d.profile);
+        onSelectProfile(ephemeralProfile);
       } else if (d.kind === "switchEnv") {
         onSwitchGlobalEnv?.(d.envTier);
       } else if (d.kind === "splitTopology") {

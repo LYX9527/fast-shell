@@ -17,6 +17,8 @@ interface PluginCenterPaneProps {
 /**
  * 1:1 port of `app/FastShell/Drivers/DriverCenter.swift`.
  */
+type ManagedPluginId = "sql" | "mongo" | "kafka";
+
 export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
   plugins,
   initialCategory = "database",
@@ -24,20 +26,28 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
   onPluginsChanged,
   onStatusMessage,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [category, setCategory] = useState<"database" | "messaging">(
     initialCategory
   );
-  const [installingId, setInstallingId] = useState<"sql" | "kafka" | null>(
+  const [installingId, setInstallingId] = useState<ManagedPluginId | null>(
     null
   );
-  const [confirmRemove, setConfirmRemove] = useState<"sql" | "kafka" | null>(
+  const [confirmRemove, setConfirmRemove] = useState<ManagedPluginId | null>(
     null
   );
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const sqlPlugin = plugins.find((p) => p.id === "sql");
+  const mongoPlugin = plugins.find((p) => p.id === "mongo");
   const kafkaPlugin = plugins.find((p) => p.id === "kafka");
+
+  const mongoTitle =
+    lang === "en" ? "MongoDB Document Plugin" : "MongoDB 文档数据库插件";
+  const mongoDesc =
+    lang === "en"
+      ? "Supports MongoDB wire protocol, Replica Set / SRV connections, document CRUD, aggregation pipelines, and index management."
+      : "支持 MongoDB 文档浏览与编辑、聚合管道、索引管理、runCommand 控制台及副本集 / SRV 连接。";
 
   const refreshPlugins = async () => {
     setErrorText(null);
@@ -49,7 +59,7 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
     }
   };
 
-  const handleDownload = async (id: "sql" | "kafka") => {
+  const handleDownload = async (id: ManagedPluginId) => {
     setInstallingId(id);
     setErrorText(null);
     try {
@@ -63,7 +73,7 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
     }
   };
 
-  const handleImportOffline = async (id: "sql" | "kafka") => {
+  const handleImportOffline = async (id: ManagedPluginId) => {
     setErrorText(null);
     try {
       const selected = await openFileDialog({
@@ -104,7 +114,7 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
   };
 
   const renderManagedRow = (
-    id: "sql" | "kafka",
+    id: ManagedPluginId,
     title: string,
     detail: string,
     icon: React.ReactNode,
@@ -354,6 +364,14 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
                 sqlPlugin
               )}
               {rule}
+              {renderManagedRow(
+                "mongo",
+                mongoTitle,
+                mongoDesc,
+                <Database size={15} />,
+                mongoPlugin
+              )}
+              {rule}
               {renderBuiltInRow(
                 "SQLite",
                 t("wb.plugin.sqliteDesc"),
@@ -398,6 +416,8 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
                 "wb.plugin.installing",
                 installingId === "sql"
                   ? t("wb.plugin.sqlTitle")
+                  : installingId === "mongo"
+                  ? mongoTitle
                   : t("wb.plugin.kafkaTitle")
               )}
             </div>
@@ -429,6 +449,10 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
               ? t(
                   "卸载关系型数据库插件后，已保存的数据库连接配置和凭据均会保留，之后可随时重新安装。"
                 )
+              : confirmRemove === "mongo"
+              ? lang === "en"
+                ? "Uninstalling the MongoDB plugin keeps your saved MongoDB connections and credentials intact. You can reinstall it anytime."
+                : "卸载 MongoDB 插件后，已保存的 MongoDB 连接配置和凭据均会保留，之后可随时重新安装。"
               : t(
                   "卸载 Kafka 消息插件后，已保存的连接配置会保留，之后可随时重新安装。"
                 )

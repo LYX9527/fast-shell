@@ -371,15 +371,19 @@ pub fn detect_and_preview_migration(
         for g in grps {
             if !all_groups.iter().any(|eg| eg.id == g.id) { all_groups.push(g); }
         }
-        for p in profs {
+        for mut p in profs {
             if all_profiles.iter().any(|ep| ep.id == p.id) { continue; }
+            let has_pw = pw_ids.contains(&p.id) || p.options.get("ncxHasPassword").is_some_and(|v| v == "true");
+            if has_pw {
+                p.options.insert("migHasPassword".into(), "true".into());
+            }
             let duplicate_of_id = existing_profiles
                 .iter()
                 .find(|ep| ep.id == p.id || (ep.kind == p.kind && ep.engine == p.engine && ep.host.eq_ignore_ascii_case(&p.host) && ep.port == p.port && ep.user == p.user))
                 .map(|ep| ep.id.clone());
             items.push(MigrationDetectedItem {
                 id: p.id.clone(), source_kind: kind.to_string(), source_file: path_str.clone(),
-                profile: p.clone(), duplicate_of_id, has_password: pw_ids.contains(&p.id),
+                profile: p.clone(), duplicate_of_id, has_password: has_pw,
             });
             all_profiles.push(p);
         }
@@ -387,6 +391,7 @@ pub fn detect_and_preview_migration(
         all_forwards.extend(fwds);
     }
 
+    let has_passwords = !all_secrets.is_empty() || items.iter().any(|i| i.has_password);
     let token = next_preview_token();
     {
         let mut cache = preview_cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -399,6 +404,7 @@ pub fn detect_and_preview_migration(
     Ok(serde_json::json!({
         "previewToken": token, "detectedSources": detected_sources, "items": items,
         "profiles": all_profiles, "groups": all_groups, "warnings": warnings,
+        "hasPasswords": has_passwords,
     }))
 }
 
@@ -407,6 +413,7 @@ pub fn commit_migration_preview(
     preview_token: String,
     selected_profile_ids: Vec<String>,
     destination_group_id: Option<String>,
+    save_passwords: bool,
 ) -> Result<serde_json::Value, String> {
     let cached = {
         let mut cache = preview_cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -491,14 +498,23 @@ pub fn commit_migration_preview(
         }
     }
 
-    for (acc, secret) in cached.secrets {
-        if acc
-            .strip_prefix("profile:")
-            .and_then(|r| r.split_once(':'))
-            .is_some_and(|(pid, _)| wanted.contains(pid))
-            && !secret.is_empty()
-        {
-            let _ = SecretVault::set(&acc, &secret);
+    for p in &mut selected_profiles {
+        p.options.remove("migHasPassword");
+        if !save_passwords {
+            p.options.remove("ncxHasPassword");
+        }
+    }
+
+    if save_passwords {
+        for (acc, secret) in cached.secrets {
+            if acc
+                .strip_prefix("profile:")
+                .and_then(|r| r.split_once(':'))
+                .is_some_and(|(pid, _)| wanted.contains(pid))
+                && !secret.is_empty()
+            {
+                let _ = SecretVault::set(&acc, &secret);
+            }
         }
     }
 
@@ -528,4 +544,55 @@ pub fn commit_migration_preview(
         "groups": saved_groups,
         "importedCount": imported_count,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_migration_preview_respects_save_passwords_false() {
+        let _env_guard = crate::vault::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp_root = std::env::temp_dir().join(format!(
+            "fastshell-mig-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let test_vault = tmp_root.join("vault");
+        std::env::set_var("FASTSHELL_APP_DATA_DIR", &tmp_root);
+        std::env::set_var("FASTSHELL_TEST_VAULT_DIR", &test_vault);
+
+        let store = WorkbenchStore::new();
+        // Navicat 12+ AES-128-CBC ciphertext for "test" ("15057D7BA390475A1DF35147F88D738B" or FinalShell JSON)
+        let fs_file = tmp_root.join("demo_connect_config.json");
+        fs::create_dir_all(&tmp_root).unwrap();
+        // Use Navicat NCX with valid AES-128-CBC hex for "123456": 7EA2850583256B7787D0CE430F9DF302
+        let ncx_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Connections Ver="1.1">
+  <Connection ConnectionName="ProdMySQL" ConnType="MYSQL" Host="10.0.0.5" Port="3306" UserName="root" Password="7EA2850583256B7787D0CE430F9DF302"/>
+</Connections>"#;
+        let ncx_path = tmp_root.join("export.ncx");
+        fs::write(&ncx_path, ncx_xml).unwrap();
+        let _ = fs_file;
+
+        let prev = detect_and_preview_migration(&store, vec![ncx_path.to_string_lossy().into_owned()])
+            .expect("preview ncx");
+        assert_eq!(prev.get("hasPasswords").and_then(|v| v.as_bool()), Some(true));
+        let token = prev["previewToken"].as_str().unwrap().to_string();
+        let pid = prev["profiles"][0]["id"].as_str().unwrap().to_string();
+
+        commit_migration_preview(&store, token, vec![pid.clone()], None, false)
+            .expect("commit without saving passwords");
+        assert_eq!(
+            SecretVault::get(&format!("profile:{pid}:password")).unwrap(),
+            None,
+            "Password MUST NOT be written when save_passwords is false"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
 }

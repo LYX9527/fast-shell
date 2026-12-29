@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SSH_KEY_VAULT_KV_KEY: &str = "ssh_key_vault";
+pub const VAULT_SSH_KEY_URI_PREFIX: &str = "vault://ssh_key_vault/";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,22 +53,73 @@ pub fn keys_dir(store: &WorkbenchStore) -> PathBuf {
     store.root_dir().join("keys")
 }
 
-fn write_restricted_key_file(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create keys directory: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+pub fn vault_ssh_key_uri(id: &str) -> String {
+    format!("{VAULT_SSH_KEY_URI_PREFIX}{}", id.trim())
+}
+
+fn extract_managed_key_id_from_ref(raw_path_or_uri: &str) -> Option<String> {
+    let trimmed = raw_path_or_uri.trim();
+    if let Some(id) = trimmed.strip_prefix(VAULT_SSH_KEY_URI_PREFIX) {
+        let clean = id.trim();
+        if !clean.is_empty() {
+            return Some(clean.to_string());
         }
     }
-    fs::write(path, content.as_bytes()).map_err(|e| format!("Failed to write private key: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    let p = Path::new(trimmed);
+    let stem = p.file_stem()?.to_str()?.trim();
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let parent_name = p
+        .parent()
+        .and_then(| d| d.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if ext.eq_ignore_ascii_case("key") && parent_name == "keys" && stem.starts_with("sshkey-") {
+        return Some(stem.to_string());
     }
-    Ok(())
+    None
+}
+
+/// Resolves private key bytes from either an encrypted `SecretVault` URI (`vault://ssh_key_vault/<id>`),
+/// a legacy `<app_data_root>/keys/<id>.key` managed file (auto-migrating it into `SecretVault` and deleting
+/// the plaintext file on disk), or a user-selected external private key file path (`~/.ssh/id_ed25519`, `.ppk`, etc.).
+pub(crate) fn load_private_key_bytes_from_path_or_vault(path_or_uri: &str) -> Result<Vec<u8>, String> {
+    let trimmed = path_or_uri.trim();
+    if trimmed.is_empty() {
+        return Err("Private key path is empty".into());
+    }
+    if let Some(managed_id) = extract_managed_key_id_from_ref(trimmed) {
+        let vault_acc = format!("ssh_key_vault:{managed_id}:private_key");
+        if let Ok(Some(pem)) = SecretVault::get(&vault_acc) {
+            if !pem.trim().is_empty() {
+                // Clean up any leftover legacy plaintext `.key` file on disk
+                if !trimmed.starts_with(VAULT_SSH_KEY_URI_PREFIX) {
+                    let legacy_path = PathBuf::from(trimmed);
+                    if legacy_path.is_file() {
+                        let _ = fs::remove_file(&legacy_path);
+                    }
+                }
+                return Ok(pem.into_bytes());
+            }
+        }
+        // Migrate legacy plaintext `.key` file on disk into encrypted `SecretVault`
+        if !trimmed.starts_with(VAULT_SSH_KEY_URI_PREFIX) {
+            let legacy_path = PathBuf::from(trimmed);
+            if legacy_path.is_file() {
+                let bytes = fs::read(&legacy_path)
+                    .map_err(|e| format!("Cannot read legacy managed key '{}': {e}", legacy_path.display()))?;
+                if let Ok(pem_str) = std::str::from_utf8(&bytes) {
+                    if SecretVault::set(&vault_acc, pem_str).is_ok() {
+                        let _ = fs::remove_file(&legacy_path);
+                    }
+                }
+                return Ok(bytes);
+            }
+        }
+        return Err(format!("Managed SSH key '{managed_id}' not found in encrypted SecretVault"));
+    }
+
+    let expanded = expand_path_tilde(trimmed);
+    fs::read(&expanded).map_err(|e| format!("Cannot read private key file '{}': {e}", expanded.display()))
 }
 
 fn load_vault_items(store: &WorkbenchStore) -> Result<Vec<SshVaultKeyItem>, String> {
@@ -88,28 +140,51 @@ pub fn vault_list_keys(store: &WorkbenchStore) -> Result<Vec<SshVaultKeyItem>, S
     let kdir = keys_dir(store);
     let mut updated = false;
     for item in &mut items {
-        let expected_path = kdir.join(format!("{}.key", item.id));
+        let vault_acc = format!("ssh_key_vault:{}:private_key", item.id);
+        let expected_legacy = kdir.join(format!("{}.key", item.id));
         let cur_path = PathBuf::from(&item.private_key_path);
-        let target = if cur_path.is_file() {
-            cur_path
+
+        // Migrate any legacy plaintext `.key` file on disk into encrypted `SecretVault` and delete the plaintext file.
+        let has_in_vault = SecretVault::get(&vault_acc)
+            .ok()
+            .flatten()
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_in_vault {
+            let legacy_candidate = if !item.private_key_path.starts_with(VAULT_SSH_KEY_URI_PREFIX)
+                && cur_path.is_file()
+            {
+                Some(cur_path.clone())
+            } else if expected_legacy.is_file() {
+                Some(expected_legacy.clone())
+            } else {
+                None
+            };
+            if let Some(lp) = legacy_candidate {
+                if let Ok(pem) = fs::read_to_string(&lp) {
+                    if !pem.trim().is_empty() && SecretVault::set(&vault_acc, &pem).is_ok() {
+                        let _ = fs::remove_file(&lp);
+                    }
+                }
+            }
         } else {
-            if !expected_path.is_file() {
-                if let Ok(Some(backed_up)) =
-                    SecretVault::get(&format!("ssh_key_vault:{}:private_key", item.id))
-                {
-                    let _ = write_restricted_key_file(&expected_path, &backed_up);
-                }
+            if !item.private_key_path.starts_with(VAULT_SSH_KEY_URI_PREFIX) && cur_path.is_file() {
+                let _ = fs::remove_file(&cur_path);
             }
-            if expected_path.is_file() {
-                let new_p = expected_path.to_string_lossy().into_owned();
-                if item.private_key_path != new_p {
-                    item.private_key_path = new_p;
-                    updated = true;
-                }
+            if expected_legacy.is_file() {
+                let _ = fs::remove_file(&expected_legacy);
             }
-            expected_path
-        };
-        let _ = target;
+        }
+
+        let target_uri = vault_ssh_key_uri(&item.id);
+        if item.private_key_path != target_uri
+            && SecretVault::get(&vault_acc)
+                .ok()
+                .flatten()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            item.private_key_path = target_uri;
+            updated = true;
+        }
     }
     if updated {
         let _ = save_vault_items(store, &items);
@@ -125,7 +200,9 @@ pub fn vault_delete_key(store: &WorkbenchStore, id: &str) -> Result<(), String> 
     let mut items = load_vault_items(store)?;
     if let Some(pos) = items.iter().position(|k| k.id == trimmed) {
         let removed = items.remove(pos);
-        if !removed.private_key_path.is_empty() {
+        if !removed.private_key_path.is_empty()
+            && !removed.private_key_path.starts_with(VAULT_SSH_KEY_URI_PREFIX)
+        {
             let _ = fs::remove_file(&removed.private_key_path);
         }
     }
@@ -192,12 +269,11 @@ fn persist_private_key_into_vault(
         .map_err(|e| format!("Failed to serialize OpenSSH private key: {e}"))?;
 
     let id = next_vault_key_id();
-    let key_path = keys_dir(store).join(format!("{id}.key"));
-    write_restricted_key_file(&key_path, openssh_pem.as_str())?;
-    let _ = SecretVault::set(
+    SecretVault::set(
         &format!("ssh_key_vault:{id}:private_key"),
         openssh_pem.as_str(),
-    );
+    )?;
+    let vault_uri = vault_ssh_key_uri(&id);
 
     let item = SshVaultKeyItem {
         id,
@@ -205,7 +281,7 @@ fn persist_private_key_into_vault(
         algorithm: algo_label,
         fingerprint,
         public_key: pub_openssh,
-        private_key_path: key_path.to_string_lossy().into_owned(),
+        private_key_path: vault_uri,
         created_at: now_secs(),
     };
 
@@ -477,10 +553,79 @@ pub async fn vault_import_key(
             name.trim().to_string()
         };
 
-        // Imported keys are normalized to unencrypted 0600 OpenSSH format inside the managed vault
-        // (matching standard SSH Key Vault UX so profiles using privateKeyPath connect seamlessly).
-        persist_private_key_into_vault(&store, &final_name, decoded, None)
+        // Preserve passphrase protection when importing passphrase-encrypted private keys,
+        // and store exclusively inside the encrypted SecretVault (no plaintext `.key` file on disk).
+        persist_private_key_into_vault(&store, &final_name, decoded, passphrase.as_deref())
     })
     .await
     .map_err(|e| format!("Key import worker panicked: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn imported_encrypted_ssh_key_preserves_passphrase_and_writes_no_plaintext_file() {
+        let _env_guard = crate::vault::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp_root = std::env::temp_dir().join(format!(
+            "fastshell-sshvault-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let test_vault = tmp_root.join("vault");
+        std::env::set_var("FASTSHELL_APP_DATA_DIR", &tmp_root);
+        std::env::set_var("FASTSHELL_TEST_VAULT_DIR", &test_vault);
+
+        let store = Arc::new(WorkbenchStore::new());
+        let generated = vault_generate_key(
+            Arc::clone(&store),
+            "enc_ed25519".into(),
+            "ed25519".into(),
+            Some("S3cr3tPass!".into()),
+            None,
+        )
+        .await
+        .expect("generate encrypted key");
+
+        assert!(generated.private_key_path.starts_with(VAULT_SSH_KEY_URI_PREFIX));
+        assert!(!keys_dir(&store).join(format!("{}.key", generated.id)).exists());
+
+        let stored_pem = String::from_utf8(
+            load_private_key_bytes_from_path_or_vault(&generated.private_key_path)
+                .expect("load from vault"),
+        )
+        .unwrap();
+        let parsed_gen = PrivateKey::from_openssh(stored_pem.as_bytes()).unwrap();
+        assert!(parsed_gen.is_encrypted(), "Generated key must remain encrypted");
+
+        // Now import that encrypted key with its passphrase and verify passphrase protection is preserved!
+        let imported = vault_import_key(
+            Arc::clone(&store),
+            "imported_enc".into(),
+            stored_pem,
+            Some("S3cr3tPass!".into()),
+        )
+        .await
+        .expect("import encrypted key");
+        assert!(imported.private_key_path.starts_with(VAULT_SSH_KEY_URI_PREFIX));
+        assert!(!keys_dir(&store).join(format!("{}.key", imported.id)).exists());
+
+        let imported_bytes =
+            load_private_key_bytes_from_path_or_vault(&imported.private_key_path).unwrap();
+        let parsed_imp = PrivateKey::from_openssh(&imported_bytes).unwrap();
+        assert!(
+            parsed_imp.is_encrypted(),
+            "Imported passphrase-protected SSH key must preserve passphrase encryption"
+        );
+        assert!(parsed_imp.decrypt(b"wrong").is_err());
+        assert!(parsed_imp.decrypt(b"S3cr3tPass!").is_ok());
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
 }

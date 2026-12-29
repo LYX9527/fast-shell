@@ -18,7 +18,6 @@ use fastshell_engine::{
 use parsers::{default_ssh_agent_path, format_failure, parse_keyboard_prompt_payload};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -65,6 +64,10 @@ pub struct SshChallengePayload {
     pub instructions: String,
     #[serde(default)]
     pub questions: Vec<KeyboardQuestion>,
+    #[serde(default)]
+    pub headless: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,6 +263,8 @@ impl Drop for Socks5ProxyLease {
 #[derive(Clone)]
 struct HopAutoAuth {
     host_port: String,
+    known_host_key: String,
+    display_label: String,
     password: Option<String>,
     private_key_path: Option<String>,
     passphrase: Option<String>,
@@ -360,6 +365,7 @@ pub struct TerminalManager {
     sessions: Mutex<HashMap<SessionId, SessionMeta>>,
     custom_sessions: Mutex<HashMap<SessionId, CustomTerminalHandle>>,
     socks5_pool: Mutex<HashMap<String, SharedSocks5Entry>>,
+    sftp_download_snapshots: Mutex<HashMap<(SessionId, String, String), String>>,
     next_custom_id: AtomicU64,
     tool_waiters: Mutex<HashMap<(SessionId, i32), oneshot::Sender<(i32, Vec<u8>)>>>,
     next_tool_id: AtomicI32,
@@ -375,6 +381,7 @@ impl TerminalManager {
             sessions: Mutex::new(HashMap::new()),
             custom_sessions: Mutex::new(HashMap::new()),
             socks5_pool: Mutex::new(HashMap::new()),
+            sftp_download_snapshots: Mutex::new(HashMap::new()),
             next_custom_id: AtomicU64::new(CUSTOM_SESSION_ID_BASE),
             tool_waiters: Mutex::new(HashMap::new()),
             next_tool_id: AtomicI32::new(1),
@@ -665,6 +672,10 @@ impl TerminalManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|_, entry| entry.ssh_session != session);
+        self.sftp_download_snapshots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(sid, _, _), _| *sid != session);
         let mut waiters = self.tool_waiters.lock().unwrap_or_else(|e| e.into_inner());
         let keys: Vec<(SessionId, i32)> = waiters
             .keys()
@@ -717,11 +728,11 @@ impl TerminalManager {
                 }
                 let known = self.store.load_known_hosts();
                 let matched = known
-                    .get(&hop_auth.host_port)
+                    .get(&hop_auth.known_host_key)
                     .or_else(|| {
                         known
                             .iter()
-                            .find(|(k, _)| k.eq_ignore_ascii_case(&hop_auth.host_port))
+                            .find(|(k, _)| k.eq_ignore_ascii_case(&hop_auth.known_host_key))
                             .map(|(_, v)| v)
                     })
                     .is_some_and(|pinned| pinned == fingerprint);
@@ -738,7 +749,9 @@ impl TerminalManager {
             }
             SshPrompt::PrivateKey => {
                 if let Some(path) = hop_auth.private_key_path.filter(|s| !s.is_empty()) {
-                    if let Ok(raw_bytes) = fs::read(&path) {
+                    if let Ok(raw_bytes) =
+                        crate::ssh_ops_vault::load_private_key_bytes_from_path_or_vault(&path)
+                    {
                         let pass = hop_auth.passphrase;
                         if let Ok((key_bytes, pass_bytes)) =
                             crate::ssh_ops_vault::normalize_private_key_for_auth(
@@ -777,14 +790,22 @@ impl TerminalManager {
         prompt: SshPrompt,
         bytes: &[u8],
     ) -> SshChallengePayload {
-        let host_label = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&session)
-            .and_then(|m| m.hops.get(hop as usize))
-            .map(|h| h.host_port.clone())
-            .unwrap_or_else(|| format!("hop-{}", hop + 1));
+        let (host_label, known_host_key, headless, profile_id) = {
+            let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(meta) = guard.get(&session) {
+                let h_opt = meta.hops.get(hop as usize);
+                let lbl = h_opt
+                    .map(|h| h.display_label.clone())
+                    .unwrap_or_else(|| format!("hop-{}", hop + 1));
+                let khk = h_opt
+                    .map(|h| h.known_host_key.clone())
+                    .unwrap_or_else(|| lbl.clone());
+                (lbl, khk, meta.started_tx.is_some(), meta.profile_id.clone())
+            } else {
+                let fallback = format!("hop-{}", hop + 1);
+                (fallback.clone(), fallback, false, None)
+            }
+        };
 
         match prompt {
             SshPrompt::HostKey => {
@@ -792,7 +813,16 @@ impl TerminalManager {
                 let mut lines = text.lines();
                 let fp = lines.next().unwrap_or("").trim().to_string();
                 let pk = lines.next().unwrap_or("").trim().to_string();
-                let prev = self.store.load_known_hosts().get(&host_label).cloned();
+                let known = self.store.load_known_hosts();
+                let prev = known
+                    .get(&known_host_key)
+                    .or_else(|| {
+                        known
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(&known_host_key))
+                            .map(|(_, v)| v)
+                    })
+                    .cloned();
                 SshChallengePayload {
                     id,
                     hop,
@@ -803,6 +833,8 @@ impl TerminalManager {
                     previous_fingerprint: prev,
                     instructions: String::new(),
                     questions: Vec::new(),
+                    headless,
+                    profile_id,
                 }
             }
             SshPrompt::Password => SshChallengePayload {
@@ -815,6 +847,8 @@ impl TerminalManager {
                 previous_fingerprint: None,
                 instructions: String::new(),
                 questions: Vec::new(),
+                headless,
+                profile_id,
             },
             SshPrompt::PrivateKey => SshChallengePayload {
                 id,
@@ -826,6 +860,8 @@ impl TerminalManager {
                 previous_fingerprint: None,
                 instructions: String::new(),
                 questions: Vec::new(),
+                headless,
+                profile_id,
             },
             SshPrompt::Agent => SshChallengePayload {
                 id,
@@ -837,6 +873,8 @@ impl TerminalManager {
                 previous_fingerprint: None,
                 instructions: String::new(),
                 questions: Vec::new(),
+                headless,
+                profile_id,
             },
             SshPrompt::KeyboardInteractive => {
                 let (instructions, questions) = parse_keyboard_prompt_payload(bytes);
@@ -850,6 +888,8 @@ impl TerminalManager {
                     previous_fingerprint: None,
                     instructions,
                     questions,
+                    headless,
+                    profile_id,
                 }
             }
         }

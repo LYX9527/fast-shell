@@ -180,14 +180,19 @@ export const WorkbenchConnectionSidebar: React.FC<
   const [latencyEnabled, setLatencyEnabled] = useState(false);
   const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
 
+  const persistentProfiles = useMemo(
+    () => profiles.filter((p) => p.options?.ephemeral !== "true"),
+    [profiles]
+  );
+
   const { latencyById, probing, runProbe } = useSidebarTcpLatencyProbe(
-    profiles,
+    persistentProfiles,
     latencyEnabled && showSidebar && isWindowFocused
   );
 
   const { dragState, suppressClickRef, startPointerDrag } =
     useSidebarPointerDrag({
-      profiles,
+      profiles: persistentProfiles,
       groups,
       onSetProfiles,
       onSetGroups,
@@ -197,8 +202,8 @@ export const WorkbenchConnectionSidebar: React.FC<
     });
 
   const typeFilteredProfiles = useMemo(
-    () => filterConnectionProfiles(profiles, connectionFilters),
-    [profiles, connectionFilters]
+    () => filterConnectionProfiles(persistentProfiles, connectionFilters),
+    [persistentProfiles, connectionFilters]
   );
 
   const normalizedSearch = searchQuery.trim().toLowerCase();

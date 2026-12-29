@@ -188,6 +188,67 @@ export const RdpEmbeddedCanvas = forwardRef<
   RdpEmbeddedCanvasProps
 >(({ protocol, sessionId, waitingLabel, hasFrame }, ref) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const isComposingRef = useRef<boolean>(false);
+
+  const focusInteractiveTarget = () => {
+    if (imeInputRef.current) {
+      imeInputRef.current.focus({ preventScroll: true });
+    } else {
+      canvasRef.current?.focus({ preventScroll: true });
+    }
+  };
+
+  const notifyRdpFocus = (focused: boolean) => {
+    if (protocol !== "rdp") return;
+    void callBackend("rdp_clipboard_focus", {
+      sessionId,
+      focused,
+    }).catch(() => {});
+  };
+
+  const sendUnicodeText = (text: string) => {
+    if (!text) return;
+    if (protocol === "rdp") {
+      for (let i = 0; i < text.length; i++) {
+        const cu = text.charCodeAt(i);
+        void Backend.rdpInput({
+          sessionId,
+          kind: 5,
+          flags: 1,
+          code: cu,
+          x: 0,
+          y: 0,
+          delta: 0,
+        }).catch(() => {});
+        void Backend.rdpInput({
+          sessionId,
+          kind: 5,
+          flags: 0,
+          code: cu,
+          x: 0,
+          y: 0,
+          delta: 0,
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    for (const ch of text) {
+      const cp = ch.codePointAt(0) || 0;
+      const keysym = cp <= 0xff ? cp : 0x01000000 | cp;
+      void callBackend("vnc_key", {
+        sessionId,
+        down: true,
+        keysym,
+      }).catch(() => {});
+      void callBackend("vnc_key", {
+        sessionId,
+        down: false,
+        keysym,
+      }).catch(() => {});
+    }
+  };
 
   useImperativeHandle(ref, () => ({
     paintFrame: (patch: DesktopFramePatch) => {
@@ -259,7 +320,7 @@ export const RdpEmbeddedCanvas = forwardRef<
       }
     },
     focus: () => {
-      canvasRef.current?.focus();
+      focusInteractiveTarget();
     },
   }));
 
@@ -285,9 +346,19 @@ export const RdpEmbeddedCanvas = forwardRef<
   };
 
   const handleKeyEvent = (
-    e: React.KeyboardEvent<HTMLCanvasElement>,
+    e: React.KeyboardEvent<HTMLElement>,
     down: boolean
   ) => {
+    // Allow Chinese / CJK IME composition candidate window to process keys natively without sending broken scancodes
+    if (
+      isComposingRef.current ||
+      e.nativeEvent.isComposing ||
+      e.keyCode === 229 ||
+      e.key === "Process"
+    ) {
+      return;
+    }
+
     e.preventDefault();
     e.stopPropagation();
 
@@ -351,6 +422,70 @@ export const RdpEmbeddedCanvas = forwardRef<
         background: "#000000",
       }}
     >
+      {/* Hidden IME proxy `<textarea>` supporting Chinese / CJK compositionstart & compositionend */}
+      <textarea
+        ref={imeInputRef}
+        aria-label="Remote Desktop Input Proxy"
+        autoCapitalize="off"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        rows={1}
+        style={{
+          position: "absolute",
+          left: 0,
+          top: 0,
+          width: 1,
+          height: 1,
+          padding: 0,
+          border: "none",
+          opacity: 0,
+          resize: "none",
+          overflow: "hidden",
+          pointerEvents: "none",
+          zIndex: -1,
+        }}
+        onFocus={() => notifyRdpFocus(true)}
+        onBlur={() => {
+          isComposingRef.current = false;
+          if (protocol === "rdp") {
+            void Backend.rdpInput({
+              sessionId,
+              kind: 6,
+              flags: 0,
+              code: 0,
+              x: 0,
+              y: 0,
+              delta: 0,
+            }).catch(() => {});
+          }
+          notifyRdpFocus(false);
+        }}
+        onCompositionStart={() => {
+          isComposingRef.current = true;
+        }}
+        onCompositionEnd={(e) => {
+          isComposingRef.current = false;
+          const committed = e.data || "";
+          if (committed) {
+            sendUnicodeText(committed);
+          }
+          if (imeInputRef.current) {
+            imeInputRef.current.value = "";
+          }
+        }}
+        onInput={(e) => {
+          if (isComposingRef.current) return;
+          const el = e.currentTarget;
+          if (el.value) {
+            sendUnicodeText(el.value);
+            el.value = "";
+          }
+        }}
+        onKeyDown={(e) => handleKeyEvent(e, true)}
+        onKeyUp={(e) => handleKeyEvent(e, false)}
+      />
+
       <canvas
         ref={canvasRef}
         width={1280}
@@ -364,6 +499,7 @@ export const RdpEmbeddedCanvas = forwardRef<
           cursor: "default",
         }}
         onContextMenu={(e) => e.preventDefault()}
+        onFocus={() => notifyRdpFocus(true)}
         onBlur={() => {
           if (protocol === "rdp") {
             void Backend.rdpInput({
@@ -376,6 +512,7 @@ export const RdpEmbeddedCanvas = forwardRef<
               delta: 0,
             }).catch(() => {});
           }
+          notifyRdpFocus(false);
         }}
         onMouseMove={(e) => {
           const { x, y } = mapCoords(e);
@@ -399,7 +536,7 @@ export const RdpEmbeddedCanvas = forwardRef<
           }
         }}
         onMouseDown={(e) => {
-          e.currentTarget.focus();
+          focusInteractiveTarget();
           const { x, y } = mapCoords(e);
           if (protocol === "rdp") {
             const btnCode = domButtonToRdpCode(e.button);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
-import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { Backend, isTauriRuntime } from "../../api";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { Backend, callBackend, isTauriRuntime } from "../../api";
 
 const CONCEALED_CLIPBOARD_CLEAR_MS = 45_000;
 
@@ -23,37 +23,30 @@ async function writeConcealedSecretSafe(value: string): Promise<void> {
   }
 }
 
-async function clearClipboardSafe(): Promise<void> {
+async function clearClipboardIfUnchangedSafe(expected: string): Promise<void> {
   if (isTauriRuntime()) {
     try {
-      await Backend.copyConcealedSecret("");
+      // Checks macOS NSPasteboard.changeCount / Win32 GetClipboardSequenceNumber() in Rust
+      // without reading cross-app pasteboard contents (zero macOS Sonoma+ privacy prompt!)
+      await callBackend<void>("copy_concealed_secret", {
+        text: "",
+        checkUnchanged: true,
+      });
       return;
     } catch {
-      try {
-        await writeText("");
-        return;
-      } catch {
-        // fall through
-      }
+      // fall through
     }
   }
   if (typeof navigator !== "undefined" && navigator.clipboard) {
-    await navigator.clipboard.writeText("");
-  }
-}
-
-async function readClipboardSafe(): Promise<string | null> {
-  try {
-    if (isTauriRuntime()) {
-      return await readText();
+    try {
+      const cur = await navigator.clipboard.readText();
+      if (cur === expected) {
+        await navigator.clipboard.writeText("");
+      }
+    } catch {
+      // Ignore browser clipboard read permission error
     }
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      return await navigator.clipboard.readText();
-    }
-  } catch {
-    // Ignore clipboard read permission error
   }
-  return null;
 }
 
 /**
@@ -95,10 +88,7 @@ export function useConcealedClipboard(params: {
         const expected = lastSecretRef.current;
         timerRef.current = null;
         if (!expected) return;
-        void readClipboardSafe().then((current) => {
-          if (current === expected) {
-            void clearClipboardSafe();
-          }
+        void clearClipboardIfUnchangedSafe(expected).finally(() => {
           if (lastSecretRef.current === expected) {
             lastSecretRef.current = null;
           }

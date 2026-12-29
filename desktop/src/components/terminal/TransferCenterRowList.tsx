@@ -60,7 +60,7 @@ export const TransferSummaryCard: React.FC<{
   onTogglePause,
   onRequestCancelAll,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   return (
     <div style={{ padding: "0 18px 14px" }}>
       <div
@@ -183,7 +183,7 @@ export const TransferCenterRowList: React.FC<{
   onRevealRow,
   onRemoveRow,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
 
   const phaseOrder: {
     id: TransferPhaseKey;
@@ -558,7 +558,15 @@ export const TransferCenterRowList: React.FC<{
                           onClick={() => onRetryRow(job)}
                         >
                           <RotateCcw size={11} />
-                          <span>{t("重试")}</span>
+                          <span>
+                            {job.direction === "download" &&
+                            !job.isDirectory &&
+                            (job.copiedBytes ?? 0) > 0
+                              ? lang === "en"
+                                ? "Resume"
+                                : "断点续传"
+                              : t("重试")}
+                          </span>
                         </button>
                       )}
                       {job.state !== "running" && job.state !== "queued" && (

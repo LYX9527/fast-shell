@@ -79,8 +79,15 @@ pub fn commit_migration_preview(
     preview_token: String,
     selected_profile_ids: Vec<String>,
     destination_group_id: Option<String>,
+    save_passwords: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    commit_mig(&state.store, preview_token, selected_profile_ids, destination_group_id)
+    commit_mig(
+        &state.store,
+        preview_token,
+        selected_profile_ids,
+        destination_group_id,
+        save_passwords.unwrap_or(true),
+    )
 }
 
 #[tauri::command]

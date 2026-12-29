@@ -337,21 +337,28 @@ export function buildSavedWorkspaceLayout(
     splitTree?: import("../../types").SplitNode;
   }
 ): SavedWorkspaceLayout {
-  const entries: SavedWorkspaceEntry[] = tabs
-    .filter(
-      (tb): tb is WorkspaceTab & { kind: SavedWorkspaceEntry["kind"] } =>
-        tb.kind !== "dockerExec" &&
-        tb.kind !== "logStream" &&
-        tb.kind !== "fileSql"
-    )
-    .map((tb) => ({
-      pane: mode === "single" ? "left" : tb.pane,
-      kind: tb.kind,
-      title: tb.title,
-      profileId: tb.profileId,
-      remoteDirectory: tb.lastRemoteDirectory,
-      apiRequest: tb.kind === "api" && tb.apiRequest ? { ...tb.apiRequest } : undefined,
-    }));
+  const entries = tabs.map((tb) => ({
+    pane: mode === "single" ? "left" : tb.pane,
+    kind: tb.kind,
+    title: tb.title,
+    profileId: tb.profileId,
+    remoteDirectory: tb.lastRemoteDirectory,
+    apiRequest:
+      tb.kind === "api" && tb.apiRequest ? { ...tb.apiRequest } : undefined,
+    logStreamSource:
+      tb.kind === "logStream" && tb.logStreamSource
+        ? { ...tb.logStreamSource }
+        : undefined,
+    initialFilePaths:
+      tb.kind === "fileSql" && tb.initialFilePaths
+        ? [...tb.initialFilePaths]
+        : undefined,
+    dockerContainerId:
+      tb.kind === "dockerExec" ? tb.dockerContainerId : undefined,
+    dockerSocket: tb.kind === "dockerExec" ? tb.dockerSocket : undefined,
+    shellOverride: tb.shellOverride,
+    driverCategory: tb.driverCategory,
+  })) as unknown as SavedWorkspaceEntry[];
   return {
     id: `ws-${Date.now()}`,
     name,

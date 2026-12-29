@@ -57,7 +57,7 @@ export const RemoteDesktopPane: React.FC<{
   profile: ConnectionProfile;
   onStatusMessage: (msg: string) => void;
 }> = ({ profile, onStatusMessage }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const isVnc = profile.kind === "vnc";
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -434,7 +434,11 @@ export const RemoteDesktopPane: React.FC<{
     phase === "authenticating";
 
   const requiresVncTls =
-    profile.tlsMode === "verify" || profile.tlsMode === "encryptOnly";
+    profile.tlsMode === "verify" ||
+    profile.tlsMode === "encryptOnly" ||
+    profile.options?.vncRequiresTLS === "true" ||
+    profile.options?.vncRequiresTLS === "1";
+  const hasVncSshTunnel = Boolean(profile.sshTunnelProfileId?.trim());
 
   return (
     <div
@@ -483,16 +487,27 @@ export const RemoteDesktopPane: React.FC<{
             gap: 6,
             padding: "5px 12px",
             fontSize: 11,
-            color: requiresVncTls ? "var(--fs-muted)" : "var(--fs-warning)",
+            color:
+              requiresVncTls || hasVncSshTunnel
+                ? "var(--fs-muted)"
+                : "var(--fs-warning)",
             borderBottom: "1px solid var(--fs-track)",
           }}
         >
-          {requiresVncTls ? <Lock size={12} /> : <LockOpen size={12} />}
+          {requiresVncTls || hasVncSshTunnel ? (
+            <Lock size={12} />
+          ) : (
+            <LockOpen size={12} />
+          )}
           <span>
             {requiresVncTls
               ? isConnectedActive
                 ? t("VNC 已使用经验证的 TLS 加密。")
                 : t("VNC 要求 TLS 并验证服务器证书。")
+              : hasVncSshTunnel
+              ? lang === "en"
+                ? "VNC traffic is encrypted through the configured SSH jump tunnel (standard VNC Auth allowed)."
+                : "VNC 已通过 SSH 加密隧道承载（默认允许标准 VNC Auth 免强制 TLS）。"
               : t("VNC 连接未加密。请仅通过可信网络或加密隧道使用。")}
           </span>
         </div>

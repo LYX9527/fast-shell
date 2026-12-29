@@ -1,4 +1,5 @@
 import type { AgentExecOutput } from "../../types";
+import { redactSensitiveText } from "../workbench/envContextHelpers";
 
 export type AiApprovalMode = "suggest" | "ask" | "auto";
 
@@ -67,7 +68,66 @@ const MUTATING_SUBCOMMANDS = new Set([
   "enable",
   "reload",
   "mask",
+  "set",
+  "add",
+  "del",
+  "flush",
+  "down",
+  "up",
+  "change",
+  "replace",
 ]);
+
+const IFCONFIG_MUTATING_ARGS = new Set([
+  "up",
+  "down",
+  "add",
+  "del",
+  "delete",
+  "netmask",
+  "broadcast",
+  "mtu",
+  "hw",
+  "ether",
+  "promisc",
+  "-promisc",
+  "arp",
+  "-arp",
+  "alias",
+  "-alias",
+  "inet",
+  "inet6",
+]);
+
+/**
+ * Redacts CLI passwords, tokens, URL credentials, and environment secrets from
+ * interactive & broadcast shell commands before persisting to `TerminalAuditRecord`.
+ */
+export function redactShellAuditCommand(raw: string): string {
+  if (!raw) return "";
+  const base = redactSensitiveText(raw.trim());
+  return base
+    .replace(
+      /\b([A-Za-z_][A-Za-z0-9_]*(?:PASS|PASSWORD|PWD|SECRET|TOKEN|KEY|AUTH)[A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|]+)/gi,
+      "$1=[REDACTED]"
+    )
+    .replace(
+      /(--(?:password|passwd|passphrase|token|api-key|secret|auth-token))(?:=|\s+)("[^"]*"|'[^']*'|[^\s;&|]+)/gi,
+      "$1=[REDACTED]"
+    )
+    .replace(
+      /(\b(?:mysql|mysqldump|mariadb|redis-cli|sshpass)\b[^\r\n;|]*?\s-p)(\S+)/gi,
+      "$1[REDACTED]"
+    )
+    .replace(
+      /(\bcurl\b[^\r\n;|]*?\s(?:-u|--user)\s+)("[^":]+:[^"]*"|'[^':]+:[^']*'|[^\s:]+:[^\s;&|]+)/gi,
+      "$1[REDACTED]"
+    )
+    .replace(
+      /\b([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^@\s/]+)(@)/gi,
+      "$1[REDACTED]$3"
+    );
+}
 
 export function splitCommandToArgv(cmd: string): string[] {
   const out: string[] = [];
@@ -99,12 +159,27 @@ export function classifyDiagRisk(argv: string[]): "low" | "elevated" {
   if (/[|;&><`$()]/.test(joined)) return "elevated";
   const bin = argv[0].split(/[\\/]/).pop()?.toLowerCase() || "";
   if (!SAFE_READONLY_BINS.has(bin)) return "elevated";
-  if (
-    (bin === "docker" || bin === "systemctl") &&
-    argv[1] &&
-    MUTATING_SUBCOMMANDS.has(argv[1].toLowerCase())
-  ) {
-    return "elevated";
+  const restLower = argv.slice(1).map((a) => a.toLowerCase());
+  if (bin === "docker" || bin === "systemctl" || bin === "ip") {
+    if (restLower.some((tok) => MUTATING_SUBCOMMANDS.has(tok))) {
+      return "elevated";
+    }
+  }
+  if (bin === "ifconfig") {
+    if (
+      restLower.some(
+        (tok) =>
+          MUTATING_SUBCOMMANDS.has(tok) ||
+          IFCONFIG_MUTATING_ARGS.has(tok) ||
+          /^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d+)?$/.test(tok)
+      )
+    ) {
+      return "elevated";
+    }
+    const positional = restLower.filter((t) => !t.startsWith("-"));
+    if (positional.length > 1) {
+      return "elevated";
+    }
   }
   if (bin === "tail" && argv.some((a) => a === "-f" || a === "--follow")) {
     return "elevated";

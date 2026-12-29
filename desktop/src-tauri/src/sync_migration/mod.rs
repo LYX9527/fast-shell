@@ -17,7 +17,7 @@ pub use fsbk_sync::{export_encrypted_backup_file, import_encrypted_backup_file};
 #[allow(unused_imports)]
 pub use fsbk_sync::{FsBackupSshVaultKey, Fsbk1Envelope, DEFAULT_SYNC_FILENAME, FSBK1_MAGIC};
 
-use crate::vault::{ConnectionGroup, ConnectionProfile, WorkbenchStore};
+use crate::vault::{ConnectionGroup, ConnectionProfile, SecretVault, WorkbenchStore};
 use db_redis_importers::{parse_ardm_import, parse_dbeaver_import};
 use fsbk_sync::{build_encrypted_fsbackup_bytes, decrypt_and_restore_fsbackup_bytes};
 use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
@@ -328,12 +328,25 @@ fn apply_webdav_auth(
     req: reqwest::RequestBuilder,
     config: &serde_json::Value,
 ) -> reqwest::RequestBuilder {
-    if let Some(token) =
-        json_str(config, &["bearerToken", "token"]).filter(|s| !s.is_empty())
+    if let Some(token) = json_str(config, &["bearerToken", "token"])
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            SecretVault::get("api_secret:sync_webdav_token")
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty())
+        })
     {
         req.bearer_auth(token)
     } else if let Some(user) = json_str(config, &["username", "user"]).filter(|s| !s.is_empty()) {
-        let pw = json_str(config, &["password"]).filter(|s| !s.is_empty());
+        let pw = json_str(config, &["password"])
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                SecretVault::get("api_secret:sync_webdav_password")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+            });
         req.basic_auth(user, pw)
     } else {
         req
@@ -417,7 +430,13 @@ fn build_signed_s3_request(
         .ok_or_else(|| "S3 accessKeyId ('config.accessKeyId') is required".to_string())?;
     let secret_key = json_str(config, &["secretAccessKey", "secretKey"])
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "S3 secretAccessKey ('config.secretAccessKey') is required".to_string())?;
+        .or_else(|| {
+            SecretVault::get("api_secret:sync_s3_secret_key")
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or_else(|| "S3 secretAccessKey ('config.secretKey' or SecretVault) is required".to_string())?;
     let session_token = json_str(config, &["sessionToken", "securityToken"]).unwrap_or_default();
 
     let raw_endpoint = json_str(config, &["endpoint", "endpointUrl"]).unwrap_or_default();

@@ -68,6 +68,11 @@ export interface DatabaseSqlQueryViewProps {
   >;
   queryRunning: boolean;
   setQueryRunning: (v: boolean) => void;
+  inTransaction: boolean;
+  setInTransaction: React.Dispatch<React.SetStateAction<boolean>>;
+  manualTxMode: boolean;
+  setManualTxMode: React.Dispatch<React.SetStateAction<boolean>>;
+  onRefreshTransactionState?: () => Promise<boolean>;
   showValueInspector: boolean;
   onToggleValueInspector: () => void;
   onInspectCell: (target: InspectedCellTarget) => void;
@@ -93,6 +98,11 @@ export const DatabaseSqlQueryView: React.FC<DatabaseSqlQueryViewProps> = ({
   setQueryResultByDoc,
   queryRunning,
   setQueryRunning,
+  inTransaction,
+  setInTransaction,
+  manualTxMode,
+  setManualTxMode,
+  onRefreshTransactionState,
   showValueInspector,
   onToggleValueInspector,
   onInspectCell,
@@ -137,20 +147,12 @@ export const DatabaseSqlQueryView: React.FC<DatabaseSqlQueryViewProps> = ({
     Record<string, MultiStatementRunState>
   >({});
 
-  // Manual Transaction Control state (`db_tx_control`)
-  const [manualTxMode, setManualTxMode] = useState(false);
-  const [inTransaction, setInTransaction] = useState(false);
+  // Manual Transaction Control state (`db_tx_control`), shared with DatabaseHeaderAndTabs
   const [txBusy, setTxBusy] = useState(false);
 
   useEffect(() => {
     setColumnsByHandle({});
     inflightHandlesRef.current.clear();
-    void Backend.dbTxControl(session.sessionId, "status")
-      .then((st) => {
-        setInTransaction(st.inTransaction);
-        if (st.inTransaction) setManualTxMode(true);
-      })
-      .catch(() => {});
   }, [session.sessionId, session.database]);
 
   const cacheColumns = useCallback((handle: number, cols: DbColumnInfo[]) => {
@@ -354,6 +356,9 @@ export const DatabaseSqlQueryView: React.FC<DatabaseSqlQueryViewProps> = ({
         },
       }));
     } finally {
+      if (engine !== "clickhouse") {
+        void onRefreshTransactionState?.();
+      }
       setQueryRunning(false);
     }
   };

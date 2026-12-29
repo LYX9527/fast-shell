@@ -3,6 +3,7 @@ import { Loader2, Search, Table as TableIcon } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type { DbColumnInfo, DbObjectEntry } from "../../types";
 import { WorkbenchCheckbox } from "../WorkbenchChrome";
+import { isWriteOrDdlSqlBatch } from "./sqlStatementSplitter";
 
 export function inferProviderFromEndpoint(endpoint: string): string {
   const lower = endpoint.toLowerCase();
@@ -22,13 +23,7 @@ export function extractSqlFromModelOutput(raw: string): string {
 }
 
 export function containsWriteDmlOrDdl(sql: string): boolean {
-  const stripped = sql
-    .replace(/--[^\n]*/g, " ")
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/'(?:''|[^'])*'/g, "''");
-  return /\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|REPLACE|MERGE)\b/i.test(
-    stripped
-  );
+  return isWriteOrDdlSqlBatch(sql);
 }
 
 export function formatAiSchemaContextLines(

@@ -28,6 +28,7 @@ import {
   VectorDbEmbeddingModal,
 } from "./VectorDbEmbeddingModal";
 import {
+  extractSafePointVector,
   generateUnitNormalizedVector,
   inspectJsonVectorDimensions,
   type VectorPointRecord,
@@ -44,12 +45,16 @@ export const VectorDbResultsGrid: React.FC<{
   onSwitchSearchCollection: (col: string) => void;
   vectorInput: string;
   setVectorInput: (val: string) => void;
+  vectorName?: string;
+  setVectorName?: (val: string) => void;
+  namedVectors?: string[];
   expectedSearchDim?: number;
   filterJson: string;
   setFilterJson: (val: string) => void;
   topK: string;
   setTopK: (val: string) => void;
-  onRunSearch: (customVectorJson?: string) => void;
+  onRunSearch: (customVectorJson?: string, customVectorName?: string) => void;
+  onFindSimilar?: (pt: VectorPointRecord) => void;
   onOpenInsertModal: () => void;
   onMilvusMemory: (action: "load" | "release") => void;
   points: VectorPointRecord[];
@@ -71,12 +76,16 @@ export const VectorDbResultsGrid: React.FC<{
   onSwitchSearchCollection,
   vectorInput,
   setVectorInput,
+  vectorName = "",
+  setVectorName,
+  namedVectors,
   expectedSearchDim,
   filterJson,
   setFilterJson,
   topK,
   setTopK,
   onRunSearch,
+  onFindSimilar,
   onOpenInsertModal,
   onMilvusMemory,
   points,
@@ -197,7 +206,13 @@ export const VectorDbResultsGrid: React.FC<{
               onClick={async () => {
                 const cnt = await exportVectorPointsJsonl(
                   activeCollection,
-                  points
+                  points,
+                  {
+                    profileId,
+                    filterJson,
+                    topK: Number(topK) || 100,
+                    vectorName,
+                  }
                 );
                 if (cnt > 0) onStatusMessage(`Exported ${cnt} JSONL records`);
               }}
@@ -256,6 +271,30 @@ export const VectorDbResultsGrid: React.FC<{
             }))}
           />
         )}
+
+        {engineKey === "qdrant" &&
+          setVectorName &&
+          (namedVectors && namedVectors.length > 0 ? (
+            <WorkbenchDropdown
+              ariaLabel={t("命名向量")}
+              compact
+              width={132}
+              value={vectorName}
+              onChange={(vn) => setVectorName(vn)}
+              choices={[
+                { value: "", label: t("默认向量") },
+                ...namedVectors.map((nv) => ({ value: nv, label: nv })),
+              ]}
+            />
+          ) : (
+            <input
+              className="fs-input fs-mono"
+              style={{ width: 122 }}
+              placeholder={t("命名向量 (选填)")}
+              value={vectorName}
+              onChange={(e) => setVectorName(e.target.value)}
+            />
+          ))}
 
         <input
           className="fs-input fs-mono"
@@ -472,15 +511,24 @@ export const VectorDbResultsGrid: React.FC<{
                         >
                           {pt.vectorPreview || "—"}
                         </span>
-                        {pt.vectorPreview && pt.vectorPreview.startsWith("[") && (
+                        {((Array.isArray(pt.vector) && pt.vector.length > 0) ||
+                          Boolean(pt.vectorPreview)) && (
                           <button
                             type="button"
                             className="fs-btn compact"
                             style={{ height: 19, fontSize: 10 }}
                             onClick={(e) => {
                               e.stopPropagation();
-                              setVectorInput(pt.vectorPreview!);
-                              onRunSearch(pt.vectorPreview!);
+                              if (onFindSimilar) {
+                                onFindSimilar(pt);
+                                return;
+                              }
+                              const safeVec = extractSafePointVector(pt);
+                              if (safeVec) {
+                                const vecJson = `[${safeVec.join(", ")}]`;
+                                setVectorInput(vecJson);
+                                onRunSearch(vecJson);
+                              }
                             }}
                           >
                             {t("vdb.findSimilar")}

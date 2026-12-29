@@ -173,6 +173,8 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     Record<string, DbQueryResult>
   >({});
   const [queryRunning, setQueryRunning] = useState(false);
+  const [inTransaction, setInTransaction] = useState(false);
+  const [manualTxMode, setManualTxMode] = useState(false);
 
   // User & Privilege Management
   const [users, setUsers] = useState<DbUserAccount[]>([]);
@@ -190,6 +192,45 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     [docs, activeDocId]
   );
 
+  const refreshTransactionState = useCallback(
+    async (sid?: number): Promise<boolean> => {
+      const targetSid = sid ?? session?.sessionId;
+      if (!targetSid || engine === "clickhouse") {
+        setInTransaction(false);
+        setManualTxMode(false);
+        return false;
+      }
+      try {
+        const active = await Backend.dbHasActiveTransaction({
+          sessionId: targetSid,
+          profileId: profile.id,
+        });
+        setInTransaction(active);
+        if (active) setManualTxMode(true);
+        return active;
+      } catch {
+        try {
+          const st = await Backend.dbTxControl(targetSid, "status");
+          setInTransaction(st.inTransaction);
+          if (st.inTransaction) setManualTxMode(true);
+          return st.inTransaction;
+        } catch {
+          return false;
+        }
+      }
+    },
+    [session?.sessionId, engine, profile.id]
+  );
+
+  useEffect(() => {
+    if (!session) {
+      setInTransaction(false);
+      setManualTxMode(false);
+      return;
+    }
+    void refreshTransactionState(session.sessionId);
+  }, [session?.sessionId, session?.database, refreshTransactionState]);
+
   const reportDbError = useCallback(
     (err: unknown) => {
       const { message, disconnected } = parseDatabaseError(err);
@@ -198,6 +239,8 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
           void Backend.dbDisconnect(session.sessionId).catch(() => {});
         }
         setSession(null);
+        setInTransaction(false);
+        setManualTxMode(false);
         setDatabases([]);
         setObjects([]);
         setTablePage(null);
@@ -322,6 +365,10 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     externalAction,
     onSessionChanged,
     onSelectObjectForInspector,
+    onTransactionReset: () => {
+      setInTransaction(false);
+      setManualTxMode(false);
+    },
     onDbError: reportDbError,
     onStatusMessage,
   });
@@ -612,6 +659,10 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
         sqlBusy={queryRunning || pageLoading}
         clientReadOnly={clientReadOnly}
         onToggleClientReadOnly={handleToggleClientReadOnly}
+        inTransaction={inTransaction}
+        setInTransaction={setInTransaction}
+        manualTxMode={manualTxMode}
+        setManualTxMode={setManualTxMode}
         onOpenSavedQueries={() => setShowSavedQueriesModal(true)}
         onOpenQueryHistory={() => setShowQueryHistoryModal(true)}
         onOpenProcessMonitor={() => setShowProcessMonitorModal(true)}
@@ -632,6 +683,8 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
 
       <DatabaseErrorBanner
         message={activeError}
+        host={engine !== "sqlite" ? profile.host : undefined}
+        port={engine !== "sqlite" ? profile.port : undefined}
         onDismiss={() => setActiveError(null)}
         onStatusMessage={onStatusMessage}
       />
@@ -776,6 +829,11 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
               setQueryResultByDoc={setQueryResultByDoc}
               queryRunning={queryRunning}
               setQueryRunning={setQueryRunning}
+              inTransaction={inTransaction}
+              setInTransaction={setInTransaction}
+              manualTxMode={manualTxMode}
+              setManualTxMode={setManualTxMode}
+              onRefreshTransactionState={refreshTransactionState}
               showValueInspector={showValueInspector}
               onToggleValueInspector={() =>
                 setShowValueInspector((prev) => !prev)

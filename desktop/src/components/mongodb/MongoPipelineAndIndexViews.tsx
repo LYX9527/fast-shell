@@ -77,7 +77,7 @@ export const MongoAggregationPipelineView: React.FC<{
           profileId,
           op: "aggregate",
           params: {
-            database,
+            db: database,
             collection,
             pipeline: prefixPipeline,
           },
@@ -289,7 +289,7 @@ export const MongoIndexManagerView: React.FC<{
       >({
         profileId,
         op: "listIndexes",
-        params: { database, collection },
+        params: { db: database, collection },
       });
       setIndexes(Array.isArray(res) ? res : res?.indexes || []);
     } catch (e) {
@@ -331,7 +331,7 @@ export const MongoIndexManagerView: React.FC<{
               await Backend.mongoExecute({
                 profileId,
                 op: "createIndex",
-                params: { database, collection, keys, unique },
+                params: { db: database, collection, keys, unique },
               });
               onToast(t("mongo.createIndexBtn"));
               void loadIndexes();
@@ -391,12 +391,16 @@ export const MongoIndexManagerView: React.FC<{
           onConfirm={async () => {
             const target = dropTarget;
             setDropTarget(null);
-            await Backend.mongoExecute({
-              profileId,
-              op: "dropIndex",
-              params: { database, collection, indexName: target },
-            });
-            void loadIndexes();
+            try {
+              await Backend.mongoExecute({
+                profileId,
+                op: "dropIndex",
+                params: { db: database, collection, name: target },
+              });
+              void loadIndexes();
+            } catch (e) {
+              setErr(String(e));
+            }
           }}
         />
       )}

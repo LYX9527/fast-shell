@@ -86,14 +86,29 @@ export const VectorDbRightInspectorSection: React.FC<{
                 {inspectedVdb.status || "READY"}
               </span>
             </div>
-            {inspectedVdb.count != null && (
-              <div
-                className="fs-mono"
-                style={{ fontSize: 11, color: "var(--fs-muted)" }}
-              >
-                {inspectedVdb.count} {t("条")}
-              </div>
-            )}
+            <div
+              className="fs-mono"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                flexWrap: "wrap",
+                fontSize: 11,
+                color: "var(--fs-muted)",
+              }}
+            >
+              {inspectedVdb.count != null && (
+                <span>
+                  {inspectedVdb.count} {t("条")}
+                </span>
+              )}
+              {inspectedVdb.dimension != null && (
+                <span style={{ color: "var(--fs-accent)" }}>
+                  {inspectedVdb.dimension}D
+                </span>
+              )}
+              {inspectedVdb.distance && <span>{inspectedVdb.distance}</span>}
+            </div>
             <div style={{ display: "flex", gap: 4 }}>
               {(
                 [
@@ -125,130 +140,161 @@ export const VectorDbRightInspectorSection: React.FC<{
             }}
           >
             {vdbInspectorTab === "schema" &&
-              [
-                {
-                  name: inspectedVdb.primaryField,
-                  type: "Int64 / VarChar",
-                  pk: true,
-                  dim: undefined,
-                },
-                {
-                  name: inspectedVdb.vectorField,
-                  type: "FloatVector",
-                  pk: false,
-                  dim: inspectedVdb.dimension,
-                },
-                {
-                  name: "payload / metadata",
-                  type: "JSON",
-                  pk: false,
-                  dim: undefined,
-                },
-              ].map((fld, idx) => (
-                <div
-                  key={fld.name}
-                  style={{
-                    padding: "7px 9px",
-                    background:
-                      idx % 2 === 0 ? "var(--fs-listing)" : "var(--fs-surface)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 4,
-                  }}
-                >
+              (() => {
+                const realFields =
+                  inspectedVdb.fields && inspectedVdb.fields.length > 0
+                    ? inspectedVdb.fields
+                    : [
+                        {
+                          name: inspectedVdb.primaryField || "id",
+                          type: "PrimaryKey",
+                          pk: true,
+                        },
+                        ...(inspectedVdb.vectorField
+                          ? [
+                              {
+                                name: inspectedVdb.vectorField,
+                                type: "Vector",
+                                pk: false,
+                                dimension: inspectedVdb.dimension,
+                              },
+                            ]
+                          : []),
+                      ];
+                return realFields.map((fld, idx) => (
                   <div
+                    key={`${fld.name}-${idx}`}
                     style={{
+                      padding: "7px 9px",
+                      background:
+                        idx % 2 === 0
+                          ? "var(--fs-listing)"
+                          : "var(--fs-surface)",
                       display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
+                      flexDirection: "column",
+                      gap: 4,
                     }}
                   >
-                    <span
-                      className="fs-mono"
-                      style={{ fontSize: 11, fontWeight: 500 }}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                      }}
                     >
-                      {fld.name}
-                    </span>
-                    {fld.pk && (
                       <span
                         className="fs-mono"
-                        style={{
-                          fontSize: 9,
-                          color: "var(--fs-good)",
-                          padding: "2px 4px",
-                          borderRadius: 3,
-                          background: "rgba(115, 209, 138, 0.14)",
-                        }}
+                        style={{ fontSize: 11, fontWeight: 500 }}
                       >
-                        PK · AUTO
+                        {fld.name}
                       </span>
-                    )}
-                    {fld.dim && (
-                      <span
-                        className="fs-mono"
-                        style={{
-                          fontSize: 9,
-                          color: "var(--fs-accent)",
-                          padding: "2px 4px",
-                          borderRadius: 3,
-                          background: "rgba(189, 147, 249, 0.14)",
-                        }}
-                      >
-                        {fld.dim}D
-                      </span>
-                    )}
-                  </div>
-                  <span
-                    className="fs-mono"
-                    style={{
-                      fontSize: 10,
-                      color: fld.dim ? "var(--fs-accent)" : "var(--fs-muted)",
-                    }}
-                  >
-                    {fld.type}
-                  </span>
-                </div>
-              ))}
-
-            {vdbInspectorTab === "indexes" && (
-              <div style={{ padding: 9 }}>
-                <div
-                  style={{
-                    padding: 8,
-                    borderRadius: 5,
-                    background: "var(--fs-surface)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 4,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                    }}
-                  >
-                    <strong className="fs-mono">
-                      {inspectedVdb.vectorField}
-                    </strong>
+                      <div style={{ display: "flex", gap: 4 }}>
+                        {fld.pk && (
+                          <span
+                            className="fs-mono"
+                            style={{
+                              fontSize: 9,
+                              color: "var(--fs-good)",
+                              padding: "2px 4px",
+                              borderRadius: 3,
+                              background: "rgba(115, 209, 138, 0.14)",
+                            }}
+                          >
+                            {fld.autoId ? "PK · AUTO" : "PK"}
+                          </span>
+                        )}
+                        {fld.dimension != null && (
+                          <span
+                            className="fs-mono"
+                            style={{
+                              fontSize: 9,
+                              color: "var(--fs-accent)",
+                              padding: "2px 4px",
+                              borderRadius: 3,
+                              background: "rgba(189, 147, 249, 0.14)",
+                            }}
+                          >
+                            {fld.dimension}D
+                          </span>
+                        )}
+                      </div>
+                    </div>
                     <span
                       className="fs-mono"
                       style={{
-                        fontSize: 9,
-                        color: "var(--fs-accent)",
-                        padding: "2px 4px",
-                        borderRadius: 3,
-                        background: "rgba(189, 147, 249, 0.14)",
+                        fontSize: 10,
+                        color:
+                          fld.dimension != null
+                            ? "var(--fs-accent)"
+                            : "var(--fs-muted)",
                       }}
                     >
-                      {inspectedVdb.distance}
+                      {fld.type}
                     </span>
                   </div>
-                  <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
-                    {t("索引类型")}：HNSW / AUTOINDEX
+                ));
+              })()}
+
+            {vdbInspectorTab === "indexes" && (
+              <div
+                style={{
+                  padding: 9,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 7,
+                }}
+              >
+                {(inspectedVdb.indexes && inspectedVdb.indexes.length > 0
+                  ? inspectedVdb.indexes
+                  : [
+                      {
+                        field: inspectedVdb.vectorField,
+                        indexType: inspectedVdb.status || "DEFAULT",
+                        metricType: inspectedVdb.distance,
+                      },
+                    ]
+                ).map((ix, idx) => (
+                  <div
+                    key={`${ix.field}-${ix.indexType}-${idx}`}
+                    style={{
+                      padding: 8,
+                      borderRadius: 5,
+                      background: "var(--fs-surface)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <strong className="fs-mono">{ix.field}</strong>
+                      {ix.metricType && (
+                        <span
+                          className="fs-mono"
+                          style={{
+                            fontSize: 9,
+                            color: "var(--fs-accent)",
+                            padding: "2px 4px",
+                            borderRadius: 3,
+                            background: "rgba(189, 147, 249, 0.14)",
+                          }}
+                        >
+                          {ix.metricType}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--fs-muted)" }}>
+                      {t("索引类型")}：{ix.indexType}
+                    </div>
                   </div>
-                </div>
+                ))}
               </div>
             )}
 
@@ -258,11 +304,24 @@ export const VectorDbRightInspectorSection: React.FC<{
                   <div
                     style={{ display: "flex", flexDirection: "column", gap: 8 }}
                   >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 11,
+                      }}
+                    >
+                      <span style={{ color: "var(--fs-muted)" }}>ID</span>
+                      <strong className="fs-mono">
+                        {inspectedVdb.selectedPoint.id}
+                      </strong>
+                    </div>
                     {inspectedVdb.selectedPoint.score != null && (
                       <div
                         style={{
                           display: "flex",
                           justifyContent: "space-between",
+                          fontSize: 11,
                         }}
                       >
                         <span style={{ color: "var(--fs-muted)" }}>
@@ -279,6 +338,31 @@ export const VectorDbRightInspectorSection: React.FC<{
                     <pre className="fs-mono" style={CODE_PRE_STYLE}>
                       {inspectedVdb.selectedPoint.payloadJson}
                     </pre>
+                    {(Array.isArray(inspectedVdb.selectedPoint.vector) ||
+                      inspectedVdb.selectedPoint.vectorPreview) && (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 4,
+                        }}
+                      >
+                        <div
+                          className="fs-mono"
+                          style={{ fontSize: 10.5, color: "var(--fs-muted)" }}
+                        >
+                          Vector
+                          {Array.isArray(inspectedVdb.selectedPoint.vector)
+                            ? ` (${inspectedVdb.selectedPoint.vector.length}D)`
+                            : ""}
+                        </div>
+                        <pre className="fs-mono" style={CODE_PRE_STYLE}>
+                          {Array.isArray(inspectedVdb.selectedPoint.vector)
+                            ? `[${inspectedVdb.selectedPoint.vector.join(", ")}]`
+                            : inspectedVdb.selectedPoint.vectorPreview}
+                        </pre>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div style={{ color: "var(--fs-muted)" }}>
@@ -293,12 +377,14 @@ export const VectorDbRightInspectorSection: React.FC<{
             {vdbInspectorTab === "json" && (
               <pre className="fs-mono" style={CODE_PRE_STYLE}>
                 {JSON.stringify(
-                  {
+                  inspectedVdb.rawDescribe ?? {
                     name: inspectedVdb.name,
                     dimension: inspectedVdb.dimension,
                     distance: inspectedVdb.distance,
                     count: inspectedVdb.count,
                     status: inspectedVdb.status,
+                    fields: inspectedVdb.fields,
+                    indexes: inspectedVdb.indexes,
                   },
                   null,
                   2

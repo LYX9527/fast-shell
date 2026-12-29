@@ -63,11 +63,14 @@ export const SyntaxCodeEditor: React.FC<SyntaxCodeEditorProps> = ({
   const [collapsedLines, setCollapsedLines] = useState<Set<number>>(
     () => new Set()
   );
+  const [viewerScrollTop, setViewerScrollTop] = useState<number>(0);
+  const [viewerClientHeight, setViewerClientHeight] = useState<number>(480);
+  const [virtualSelectAll, setVirtualSelectAll] = useState<boolean>(false);
 
   const lines = useMemo(() => value.split("\n"), [value]);
   const lineCount = Math.max(1, lines.length);
 
-  // Highlight up to 5,000 lines for instant responsiveness on large payloads
+  // Highlight full doc up to 5,000 lines; above 5,000 lines in read-only mode we highlight visible virtual slices!
   const tokenizedLines = useMemo(() => {
     if (language === "plain" || lines.length > 5000) {
       return null;
@@ -80,7 +83,7 @@ export const SyntaxCodeEditor: React.FC<SyntaxCodeEditorProps> = ({
       !enableFolding ||
       !readOnly ||
       (language !== "json" && language !== "jsonc") ||
-      lines.length > 5000
+      lines.length > 250_000
     ) {
       return new Map();
     }
@@ -89,7 +92,26 @@ export const SyntaxCodeEditor: React.FC<SyntaxCodeEditorProps> = ({
 
   useEffect(() => {
     setCollapsedLines(new Set());
+    setViewerScrollTop(0);
+    setVirtualSelectAll(false);
+    if (viewerRef.current) viewerRef.current.scrollTop = 0;
+    if (gutterRef.current) gutterRef.current.scrollTop = 0;
   }, [value]);
+
+  useEffect(() => {
+    const el = viewerRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      if (el.clientHeight > 0) setViewerClientHeight(el.clientHeight);
+    };
+    syncHeight();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(syncHeight);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, [readOnly, enableFolding, lineCount]);
 
   useEffect(() => {
     if (!foldCommand) return;
@@ -128,72 +150,149 @@ export const SyntaxCodeEditor: React.FC<SyntaxCodeEditorProps> = ({
     });
   };
 
-  // Read-Only Foldable Viewer Mode (used by JSON Response Viewer & Kafka Payload Viewer)
-  if (readOnly && enableFolding && foldRanges.size > 0) {
+  // Read-Only Foldable or Large-Payload Virtualized Viewer Mode
+  const useReadOnlyCustomViewer =
+    readOnly && ((enableFolding && foldRanges.size > 0) || lines.length > 600);
+
+  if (useReadOnlyCustomViewer) {
+    const hasFoldableGutter = enableFolding && foldRanges.size > 0;
     const visibleRows: {
       lineIdx: number;
       folded?: { endLine: number; kind: "object" | "array"; count: number };
     }[] = [];
-    for (let idx = 0; idx < lines.length; idx++) {
-      const fold = foldRanges.get(idx);
-      if (fold && collapsedLines.has(idx)) {
-        visibleRows.push({ lineIdx: idx, folded: fold });
-        idx = fold.endLine;
-      } else {
+    if (hasFoldableGutter) {
+      for (let idx = 0; idx < lines.length; idx++) {
+        const fold = foldRanges.get(idx);
+        if (fold && collapsedLines.has(idx)) {
+          visibleRows.push({ lineIdx: idx, folded: fold });
+          idx = fold.endLine;
+        } else {
+          visibleRows.push({ lineIdx: idx });
+        }
+      }
+    } else {
+      for (let idx = 0; idx < lines.length; idx++) {
         visibleRows.push({ lineIdx: idx });
       }
     }
 
+    const ROW_HEIGHT = 19;
+    const isVirtualized = visibleRows.length > 600;
+    const startIdx = isVirtualized
+      ? Math.max(0, Math.floor(viewerScrollTop / ROW_HEIGHT) - 35)
+      : 0;
+    const endIdx = isVirtualized
+      ? Math.min(
+          visibleRows.length,
+          Math.ceil((viewerScrollTop + viewerClientHeight) / ROW_HEIGHT) + 35
+        )
+      : visibleRows.length;
+    const renderedSlice = isVirtualized
+      ? visibleRows.slice(startIdx, endIdx)
+      : visibleRows;
+    const topSpacerPx = startIdx * ROW_HEIGHT;
+    const bottomSpacerPx = Math.max(0, (visibleRows.length - endIdx) * ROW_HEIGHT);
+
+    const sliceTokens =
+      !tokenizedLines && language !== "plain" && renderedSlice.length > 0
+        ? tokenizeSyntaxDocument(
+            renderedSlice.map((r) => lines[r.lineIdx] ?? "").join("\n"),
+            language,
+            { kafkaJsonLiterals }
+          )
+        : null;
+
     return (
       <div
-        className="fs-code-editor is-readonly-foldable"
+        className={`fs-code-editor ${
+          hasFoldableGutter ? "is-readonly-foldable" : ""
+        }`}
         style={{ minHeight, maxHeight, ...style }}
+        tabIndex={0}
         onContextMenu={onContextMenu}
+        onMouseDown={() => {
+          if (virtualSelectAll) setVirtualSelectAll(false);
+        }}
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+            if (isVirtualized) {
+              e.preventDefault();
+              setVirtualSelectAll(true);
+            }
+          }
+        }}
+        onCopy={(e) => {
+          if (isVirtualized && virtualSelectAll) {
+            e.preventDefault();
+            e.clipboardData.setData("text/plain", value);
+          }
+        }}
       >
-        <div ref={gutterRef} className="fs-code-gutter is-foldable">
-          {visibleRows.map(({ lineIdx }) => {
-            const hasFold = foldRanges.has(lineIdx);
-            const isCollapsed = collapsedLines.has(lineIdx);
+        <div
+          ref={gutterRef}
+          className={`fs-code-gutter ${hasFoldableGutter ? "is-foldable" : ""}`}
+        >
+          {topSpacerPx > 0 && <div style={{ height: topSpacerPx }} />}
+          {renderedSlice.map(({ lineIdx }) => {
+            const hasFold = hasFoldableGutter && foldRanges.has(lineIdx);
+            const isCollapsed = hasFold && collapsedLines.has(lineIdx);
             return (
               <div key={lineIdx} className="fs-code-gutter-row">
                 <span>{lineIdx + 1}</span>
-                <span className="fs-code-fold-slot">
-                  {hasFold ? (
-                    <button
-                      type="button"
-                      className="fs-code-fold-btn"
-                      onClick={() =>
-                        setCollapsedLines((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(lineIdx)) next.delete(lineIdx);
-                          else next.add(lineIdx);
-                          return next;
-                        })
-                      }
-                    >
-                      {isCollapsed ? (
-                        <ChevronRight size={10} />
-                      ) : (
-                        <ChevronDown size={10} />
-                      )}
-                    </button>
-                  ) : null}
-                </span>
+                {hasFoldableGutter && (
+                  <span className="fs-code-fold-slot">
+                    {hasFold ? (
+                      <button
+                        type="button"
+                        className="fs-code-fold-btn"
+                        onClick={() =>
+                          setCollapsedLines((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(lineIdx)) next.delete(lineIdx);
+                            else next.add(lineIdx);
+                            return next;
+                          })
+                        }
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight size={10} />
+                        ) : (
+                          <ChevronDown size={10} />
+                        )}
+                      </button>
+                    ) : null}
+                  </span>
+                )}
               </div>
             );
           })}
+          {bottomSpacerPx > 0 && <div style={{ height: bottomSpacerPx }} />}
         </div>
         <div
           ref={viewerRef}
           className="fs-code-viewer"
+          style={
+            virtualSelectAll
+              ? { background: "rgba(184, 167, 217, 0.16)" }
+              : undefined
+          }
           onScroll={(e) => {
+            const top = e.currentTarget.scrollTop;
             if (gutterRef.current) {
-              gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+              gutterRef.current.scrollTop = top;
+            }
+            if (isVirtualized) {
+              setViewerScrollTop(top);
             }
           }}
         >
-          {visibleRows.map(({ lineIdx, folded }) => {
-            const toks = tokenizedLines ? tokenizedLines[lineIdx] : null;
+          {topSpacerPx > 0 && <div style={{ height: topSpacerPx }} />}
+          {renderedSlice.map(({ lineIdx, folded }, sliceOffset) => {
+            const toks = tokenizedLines
+              ? tokenizedLines[lineIdx]
+              : sliceTokens
+              ? sliceTokens[sliceOffset]
+              : null;
             return (
               <div key={lineIdx} className="fs-code-viewer-line">
                 {toks && toks.length > 0
@@ -223,6 +322,7 @@ export const SyntaxCodeEditor: React.FC<SyntaxCodeEditorProps> = ({
               </div>
             );
           })}
+          {bottomSpacerPx > 0 && <div style={{ height: bottomSpacerPx }} />}
         </div>
       </div>
     );

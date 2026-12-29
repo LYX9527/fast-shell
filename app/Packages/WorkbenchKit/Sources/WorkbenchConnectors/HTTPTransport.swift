@@ -15,8 +15,8 @@ public struct APIProblem: LocalizedError, Sendable {
 }
 
 public enum HTTPTransport {
-    public static let maxDownloadBytes = 16 * 1024 * 1024
-    public static let maxPreviewBytes = 256 * 1024
+    public static let maxDownloadBytes = 256 * 1024 * 1024
+    public static let maxPreviewBytes = maxDownloadBytes
 
     /// Reuse explicitly to keep cookies between requests. Each instance has a separate in-memory jar.
     public final class CookieSession: Sendable {
@@ -80,8 +80,8 @@ public enum HTTPTransport {
 
         /// Number of decoded bytes retained, not the size of the response on the wire.
         public var receivedBytes: Int { body.count }
-        public var previewData: Data { Data(body.prefix(HTTPTransport.maxPreviewBytes)) }
-        public var previewIsTruncated: Bool { reachedDownloadLimit || receivedBytes > HTTPTransport.maxPreviewBytes }
+        public var previewData: Data { body }
+        public var previewIsTruncated: Bool { reachedDownloadLimit }
     }
 
     public static func decodeCAPEMToDERCertificates(_ pem: String) throws -> [Data] {
@@ -151,10 +151,33 @@ public enum HTTPTransport {
         var request = operation.urlRequest
         request.httpShouldHandleCookies = storage != nil
 
-        if let localPort = operation.tunnelLocalPort, localPort > 0 {
+        let explicitBodyData = Self.extractBodyDataIfNeeded(from: request)
+        let methodUpper = (request.httpMethod ?? "GET").uppercased()
+        let needsDirectWireForBody = (explicitBodyData?.isEmpty == false) && methodUpper == "GET"
+        let hasTunnelPort = (operation.tunnelLocalPort ?? 0) > 0
+        let usesCustomWireProtocol = hasTunnelPort || needsDirectWireForBody
+
+        if usesCustomWireProtocol {
             config.protocolClasses = [HTTPTunnelURLProtocol.self]
             let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
-            URLProtocol.setProperty(NSNumber(value: localPort), forKey: HTTPTunnelURLProtocol.tunnelPortProperty, in: mutable)
+            if let localPort = operation.tunnelLocalPort, localPort > 0 {
+                URLProtocol.setProperty(NSNumber(value: localPort), forKey: HTTPTunnelURLProtocol.tunnelPortProperty, in: mutable)
+            } else {
+                URLProtocol.setProperty(true, forKey: HTTPTunnelURLProtocol.directWireExecutionProperty, in: mutable)
+            }
+            if let explicitBodyData, !explicitBodyData.isEmpty {
+                URLProtocol.setProperty(explicitBodyData, forKey: HTTPTunnelURLProtocol.explicitBodyDataProperty, in: mutable)
+                mutable.httpBody = nil
+                mutable.httpBodyStream = nil
+            }
+            if let storage, let cookies = storage.cookies(for: url), !cookies.isEmpty,
+               let jarCookie = HTTPCookie.requestHeaderFields(with: cookies)["Cookie"], !jarCookie.isEmpty {
+                if let existing = mutable.value(forHTTPHeaderField: "Cookie"), !existing.isEmpty {
+                    mutable.setValue(existing + "; " + jarCookie, forHTTPHeaderField: "Cookie")
+                } else {
+                    mutable.setValue(jarCookie, forHTTPHeaderField: "Cookie")
+                }
+            }
             if operation.insecureSkipTLSVerify {
                 URLProtocol.setProperty(true, forKey: HTTPTunnelURLProtocol.insecureTLSProperty, in: mutable)
             }
@@ -170,11 +193,13 @@ public enum HTTPTransport {
         let (results, completion) = AsyncThrowingStream<Response, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let receiver = Receiver(
             request: request,
+            hasOriginalBody: explicitBodyData?.isEmpty == false,
             followsRedirects: operation.followsRedirects,
             clientIdentity: clientIdentity,
             insecureSkipTLSVerify: operation.insecureSkipTLSVerify,
             customCADERs: customCADERs,
-            routedViaSSHTunnel: operation.tunnelLocalPort != nil,
+            cookieStorage: usesCustomWireProtocol ? storage : nil,
+            routedViaSSHTunnel: hasTunnelPort,
             completion: completion
         )
         // nil creates a serial delegate queue. Each session owns exactly one request.
@@ -216,13 +241,31 @@ public enum HTTPTransport {
         }
     }
 
+    private static func extractBodyDataIfNeeded(from request: URLRequest) -> Data? {
+        if let body = request.httpBody {
+            return body.isEmpty ? nil : body
+        }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var out = Data()
+        var buf = [UInt8](repeating: 0, count: 16_384)
+        while stream.hasBytesAvailable {
+            let n = stream.read(&buf, maxLength: buf.count)
+            if n > 0 { out.append(buf, count: n) } else { break }
+        }
+        return out.isEmpty ? nil : out
+    }
+
     // Mutable state is accessed only on the session's serial delegate queue.
     private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         let original: URLRequest
+        let hasOriginalBody: Bool
         let followsRedirects: Bool
         let clientIdentity: ClientIdentity?
         let insecureSkipTLSVerify: Bool
         let customCADERs: [Data]?
+        let cookieStorage: HTTPCookieStorage?
         let routedViaSSHTunnel: Bool
         let completion: AsyncThrowingStream<Response, Error>.Continuation
         let started = ProcessInfo.processInfo.systemUptime
@@ -236,14 +279,17 @@ public enum HTTPTransport {
         var redirectWasBlocked = false
         var redirects = 0
 
-        init(request: URLRequest, followsRedirects: Bool, clientIdentity: ClientIdentity?,
-             insecureSkipTLSVerify: Bool, customCADERs: [Data]?, routedViaSSHTunnel: Bool,
+        init(request: URLRequest, hasOriginalBody: Bool, followsRedirects: Bool, clientIdentity: ClientIdentity?,
+             insecureSkipTLSVerify: Bool, customCADERs: [Data]?, cookieStorage: HTTPCookieStorage?,
+             routedViaSSHTunnel: Bool,
              completion: AsyncThrowingStream<Response, Error>.Continuation) {
             self.original = request
+            self.hasOriginalBody = hasOriginalBody
             self.followsRedirects = followsRedirects
             self.clientIdentity = clientIdentity
             self.insecureSkipTLSVerify = insecureSkipTLSVerify
             self.customCADERs = customCADERs
+            self.cookieStorage = cookieStorage
             self.routedViaSSHTunnel = routedViaSSHTunnel
             self.completion = completion
             self.origin = request.url.flatMap(Origin.init)
@@ -256,7 +302,7 @@ public enum HTTPTransport {
             case 307, 308:
                 canReplay = true
             case 301, 302, 303:
-                canReplay = original.httpBody == nil && (original.httpMethod == "GET" || original.httpMethod == "HEAD")
+                canReplay = !hasOriginalBody && (original.httpMethod == "GET" || original.httpMethod == "HEAD")
             default:
                 canReplay = false
             }
@@ -319,6 +365,16 @@ public enum HTTPTransport {
                         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
             if firstByteTime == nil { firstByteTime = ProcessInfo.processInfo.systemUptime }
             self.response = response as? HTTPURLResponse
+            if let httpResponse = self.response, let cookieStorage, let responseURL = httpResponse.url {
+                var stringHeaders: [String: String] = [:]
+                for (key, value) in httpResponse.allHeaderFields {
+                    stringHeaders[String(describing: key)] = String(describing: value)
+                }
+                let cookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: responseURL)
+                if !cookies.isEmpty {
+                    cookieStorage.setCookies(cookies, for: responseURL, mainDocumentURL: nil)
+                }
+            }
             rejectedResponse = self.response == nil
             completionHandler(rejectedResponse ? .cancel : .allow)
         }
@@ -411,5 +467,242 @@ public enum HTTPTransport {
             default: return APIProblem(localized: "HTTP 请求未能完成。")
             }
         }
+    }
+}
+
+/// Shared URL <-> Query Table bidirectional synchronization engine (preserving `{{env_var}}` readability,
+/// disabled rows, secret rows, and `id`/`note` metadata with zero duplicate query concatenation).
+public enum HTTPQueryURLSync {
+    public struct QueryRow: Equatable, Sendable {
+        public var id: UUID
+        public var enabled: Bool
+        public var key: String
+        public var value: String
+        public var secret: Bool
+        public var hasFile: Bool
+        public var note: String?
+
+        public var isEmpty: Bool { key.isEmpty && value.isEmpty && !hasFile }
+
+        public init(id: UUID = UUID(), enabled: Bool = true, key: String = "", value: String = "",
+                    secret: Bool = false, hasFile: Bool = false, note: String? = nil) {
+            self.id = id
+            self.enabled = enabled
+            self.key = key
+            self.value = value
+            self.secret = secret
+            self.hasFile = hasFile
+            self.note = note
+        }
+    }
+
+    public struct SplitURL: Equatable, Sendable {
+        public let base: String
+        public let query: String?
+        public let fragment: String
+    }
+
+    public static func splitURL(_ rawURL: String) -> SplitURL {
+        let hashIdx = rawURL.firstIndex(of: "#")
+        let beforeFragment = rawURL[..<(hashIdx ?? rawURL.endIndex)]
+        let fragment = hashIdx.map { String(rawURL[$0...]) } ?? ""
+        if let qIdx = beforeFragment.firstIndex(of: "?") {
+            let base = String(beforeFragment[..<qIdx])
+            let query = String(beforeFragment[beforeFragment.index(after: qIdx)...])
+            return SplitURL(base: base, query: query, fragment: fragment)
+        }
+        return SplitURL(base: String(beforeFragment), query: nil, fragment: fragment)
+    }
+
+    public static func baseURLIsBlank(_ rawURL: String) -> Bool {
+        splitURL(rawURL.trimmingCharacters(in: .whitespacesAndNewlines)).base
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public static func applyQueryToURL(currentURL: String, query: [QueryRow]) -> String {
+        let parts = splitURL(currentURL)
+        let active = query.filter { $0.enabled && !$0.isEmpty && !$0.secret }
+        guard !active.isEmpty else {
+            return parts.base + parts.fragment
+        }
+        let rendered = active.map { row -> String in
+            let k = encodeDisplayQueryPart(row.key, isKey: true)
+            let v = encodeDisplayQueryPart(row.value, isKey: false)
+            return "\(k)=\(v)"
+        }.joined(separator: "&")
+        return parts.base + "?" + rendered + parts.fragment
+    }
+
+    public static func mergeURLIntoQuery(url: String, existingQuery: [QueryRow]) -> [QueryRow] {
+        let parts = splitURL(url)
+        let parsedPairs: [(key: String, value: String)]
+        if let rawQ = parts.query, !rawQ.isEmpty {
+            parsedPairs = rawQ.split(separator: "&", omittingEmptySubsequences: true).compactMap { seg in
+                if let eq = seg.firstIndex(of: "=") {
+                    let k = decodeQueryPartForgiving(seg[..<eq])
+                    let v = decodeQueryPartForgiving(seg[seg.index(after: eq)...])
+                    if k.isEmpty && v.isEmpty { return nil }
+                    return (k, v)
+                } else {
+                    let k = decodeQueryPartForgiving(seg)
+                    return k.isEmpty ? nil : (k, "")
+                }
+            }
+        } else {
+            parsedPairs = []
+        }
+
+        let oldActive = existingQuery.filter { $0.enabled && !$0.secret && !$0.isEmpty }
+        var usedActiveIndices = Set<Int>()
+        var nextActive: [QueryRow] = []
+        nextActive.reserveCapacity(parsedPairs.count)
+
+        if parsedPairs.count == oldActive.count {
+            for (idx, pair) in parsedPairs.enumerated() {
+                var row = oldActive[idx]
+                row.enabled = true
+                row.key = pair.key
+                row.value = pair.value
+                nextActive.append(row)
+            }
+        } else {
+            for pair in parsedPairs {
+                if let hitIdx = oldActive.indices.first(where: { !usedActiveIndices.contains($0) && oldActive[$0].key == pair.key }) {
+                    usedActiveIndices.insert(hitIdx)
+                    var row = oldActive[hitIdx]
+                    row.enabled = true
+                    row.key = pair.key
+                    row.value = pair.value
+                    nextActive.append(row)
+                } else {
+                    nextActive.append(QueryRow(enabled: true, key: pair.key, value: pair.value))
+                }
+            }
+        }
+
+        var merged: [QueryRow] = []
+        merged.reserveCapacity(max(existingQuery.count, nextActive.count))
+        var activeCursor = 0
+        for row in existingQuery {
+            if !row.enabled || row.secret {
+                merged.append(row)
+            } else if !row.isEmpty {
+                if activeCursor < nextActive.count {
+                    merged.append(nextActive[activeCursor])
+                    activeCursor += 1
+                }
+            }
+        }
+        while activeCursor < nextActive.count {
+            merged.append(nextActive[activeCursor])
+            activeCursor += 1
+        }
+        return merged
+    }
+
+    /// Builds the final wire URL from a synced `(url, query)` pair, guaranteeing zero duplicate `?a=1&a=1`.
+    public static func buildSingleWireURL(syncedURL: String, query: [QueryRow]) -> URL? {
+        let trimmed = syncedURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let split = splitURL(trimmed)
+        let baseStr = query.isEmpty ? trimmed : split.base
+        guard var comps = URLComponents(string: baseStr) else { return nil }
+        comps.fragment = nil
+        if !query.isEmpty {
+            comps.percentEncodedQuery = nil
+            let active = query.filter { $0.enabled && !$0.isEmpty }
+            if !active.isEmpty {
+                comps.percentEncodedQuery = active.map {
+                    "\(rfc3986Encode($0.key))=\(rfc3986Encode($0.value))"
+                }.joined(separator: "&")
+            }
+        }
+        return comps.url
+    }
+
+    private static func rfc3986Encode(_ text: String) -> String {
+        let hex = Array("0123456789ABCDEF".utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(text.utf8.count)
+        for b in text.utf8 {
+            let unreserved = (48...57).contains(b) || (65...90).contains(b) || (97...122).contains(b)
+                || b == 45 || b == 46 || b == 95 || b == 126
+            if unreserved {
+                out.append(b)
+            } else {
+                out.append(37)
+                out.append(hex[Int(b >> 4)])
+                out.append(hex[Int(b & 15)])
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    public static func encodeDisplayQueryPart(_ raw: String, isKey: Bool) -> String {
+        guard !raw.isEmpty else { return "" }
+        var out = ""
+        out.reserveCapacity(raw.count)
+        var remainder = raw[...]
+        while let open = remainder.range(of: "{{", options: .literal),
+              let close = remainder[open.upperBound...].range(of: "}}", options: .literal) {
+            out += encodeLiteralChunk(remainder[..<open.lowerBound], isKey: isKey)
+            out += remainder[open.lowerBound..<close.upperBound]
+            remainder = remainder[close.upperBound...]
+        }
+        out += encodeLiteralChunk(remainder, isKey: isKey)
+        return out
+    }
+
+    private static func encodeLiteralChunk(_ slice: Substring, isKey: Bool) -> String {
+        let hex = Array("0123456789ABCDEF".utf8)
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(slice.utf8.count)
+        for scalar in slice.unicodeScalars {
+            let v = scalar.value
+            if v < 0x80 {
+                let b = UInt8(v)
+                let mustEncode = b <= 0x20 || b == 0x7F
+                    || b == 35 || b == 37 || b == 38 || b == 43
+                    || b == 34 || b == 60 || b == 62 || b == 91 || b == 92 || b == 93 || b == 94 || b == 96 || b == 124
+                    || (isKey && b == 61)
+                if mustEncode {
+                    bytes.append(37)
+                    bytes.append(hex[Int(b >> 4)])
+                    bytes.append(hex[Int(b & 15)])
+                } else {
+                    bytes.append(b)
+                }
+            } else {
+                for u8 in String(scalar).utf8 {
+                    bytes.append(u8)
+                }
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    public static func decodeQueryPartForgiving(_ slice: Substring) -> String {
+        let src = Array(slice.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(src.count)
+        var i = 0
+        func hexVal(_ b: UInt8) -> UInt8? {
+            switch b {
+            case 48...57: return b - 48
+            case 65...70: return b - 55
+            case 97...102: return b - 87
+            default: return nil
+            }
+        }
+        while i < src.count {
+            if src[i] == 37, i + 2 < src.count,
+               let hi = hexVal(src[i + 1]), let lo = hexVal(src[i + 2]) {
+                out.append((hi << 4) | lo)
+                i += 3
+            } else {
+                out.append(src[i])
+                i += 1
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 }

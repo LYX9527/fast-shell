@@ -49,8 +49,9 @@ final class APISession {
     }
 
     func replaceBaselineAndRequest(_ updated: APIRequest) {
-        request = updated
-        baselineRequest = updated
+        let synced = APIQueryURLSync.normalizeRequest(updated)
+        request = synced
+        baselineRequest = synced
     }
 
     var environmentID: UUID? {
@@ -94,9 +95,10 @@ final class APISession {
     @ObservationIgnored private var task: Task<Void, Never>?
     private var generation = UUID()
     init(_ request: APIRequest, fallbackEnvironmentID: UUID? = nil) {
-        self.request = request
-        self.baselineRequest = request
-        environmentID = request.environmentID ?? fallbackEnvironmentID
+        let synced = APIQueryURLSync.normalizeRequest(request)
+        self.request = synced
+        self.baselineRequest = synced
+        environmentID = synced.environmentID ?? fallbackEnvironmentID
     }
 
     func cancel() {
@@ -132,7 +134,14 @@ final class APISession {
                 try Task.checkCancellation()
                 guard generation == id else { return }
                 response = result
-                let previewText = APIResponseBodyPreview(data: result.previewData, truncated: result.previewIsTruncated, formatsJSON: true).text
+                let historySnapshotLimit = 8 * 1024 * 1024
+                let snapshotBody = result.body
+                let snapshotTruncated = result.reachedDownloadLimit || snapshotBody.count > historySnapshotLimit
+                let snapshotData = snapshotBody.count > historySnapshotLimit ? Data(snapshotBody.prefix(historySnapshotLimit)) : snapshotBody
+                let previewText = await Task.detached(priority: .utility) {
+                    APIResponseBodyPreview(data: snapshotData, truncated: snapshotTruncated, formatsJSON: true).text
+                }.value
+                guard generation == id else { return }
                 let snapshot = APIResponseHistorySnapshot(
                     timestamp: Date(),
                     statusCode: result.statusCode,

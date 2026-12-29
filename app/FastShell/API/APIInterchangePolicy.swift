@@ -81,7 +81,8 @@ enum APIInterchangePolicy {
         let (url, inlineQuery) = try unpackURL(value.url, path: path, notes: &notes)
         request.url = url
         request.auth = APIAuth()
-        request.query = try cleanFields(inlineQuery + value.query, kind: .query, keys: keys, path: path, notes: &notes)
+        let sourceQuery = value.query.isEmpty ? inlineQuery : value.query
+        request.query = try cleanFields(sourceQuery, kind: .query, keys: keys, path: path, notes: &notes)
         if preservingHeaders {
             guard value.headers.filter(\.enabled).allSatisfy({
                 !$0.secret && $0.filePath == nil && APITransport.isToken($0.key) && APITransport.isHeaderValue($0.value)
@@ -239,7 +240,8 @@ enum APIInterchangePolicy {
                 base.removeSubrange(start..<end)
                 notes.add(path, "已丢弃 URL 内嵌凭据。")
             }
-            guard let parts = URLComponents(string: base), let host = parts.host,
+            let validationBase = base.replacingOccurrences(of: #"\{\{[^{}]+\}\}"#, with: "placeholder", options: .regularExpression)
+            guard let parts = URLComponents(string: validationBase), let host = parts.host,
                   !host.isEmpty, !host.contains("@"), !host.contains(where: { $0.isWhitespace || $0.isNewline }),
                   parts.user == nil, parts.password == nil else { throw APIProblem(localized: "无效的 HTTP 请求地址。") }
         } else if base.hasPrefix("{{"), let end = base.range(of: "}}"), end.lowerBound > base.index(base.startIndex, offsetBy: 2),

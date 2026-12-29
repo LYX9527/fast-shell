@@ -204,17 +204,29 @@ enum APICurlAdapter {
             let line = field.value.isEmpty && field.suppressesHeader != true ? "\(field.key);" : "\(field.key):\(field.value)"
             parts += ["--header", shellQuote(line)]
         }
-        switch request.bodyKind {
-        case .json:
-            if APIInterchangePolicy.contentType(request.headers) == nil { parts += ["--header", shellQuote("Content-Type: application/json")] }
-            parts += ["--data-raw", shellQuote(request.body)]
-        case .form:
-            parts += ["--data-raw", shellQuote(APIInterchangePolicy.renderQuery(request.form.filter(\.enabled)))]
-        case .multipart:
-            for field in request.form where field.enabled && validMultipartName(field.key) {
-                parts += ["--form-string", shellQuote("\(field.key)=\(field.value)")]
+        if request.method.uppercased() != "HEAD" {
+            switch request.bodyKind {
+            case .json:
+                if !request.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if APIInterchangePolicy.contentType(request.headers) == nil { parts += ["--header", shellQuote("Content-Type: application/json")] }
+                    parts += ["--data-raw", shellQuote(request.body)]
+                }
+            case .text:
+                if !request.body.isEmpty {
+                    if APIInterchangePolicy.contentType(request.headers) == nil { parts += ["--header", shellQuote("Content-Type: text/plain; charset=utf-8")] }
+                    parts += ["--data-raw", shellQuote(request.body)]
+                }
+            case .form:
+                let activeForm = request.form.filter { $0.enabled && !$0.isEmpty }
+                if !activeForm.isEmpty {
+                    parts += ["--data-raw", shellQuote(APIInterchangePolicy.renderQuery(activeForm))]
+                }
+            case .multipart:
+                for field in request.form where field.enabled && validMultipartName(field.key) {
+                    parts += ["--form-string", shellQuote("\(field.key)=\(field.value)")]
+                }
+            case .none, .graphQL: break
             }
-        case .none, .text, .graphQL: break
         }
         let command = parts.joined(separator: " ")
         try APIInterchangePolicy.checkSize(command.utf8.count)

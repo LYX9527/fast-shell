@@ -1,23 +1,211 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, Copy } from "lucide-react";
 import { useI18n } from "../../i18n";
-import {
-  type JsonOutlineNode,
-  parseLosslessJsonOutline,
-  WorkbenchFloatingContextMenu,
-} from "../WorkbenchChrome";
+import { WorkbenchFloatingContextMenu } from "../WorkbenchChrome";
 import { SmartEntityLensFloatingItems } from "../workbench/smartEntityLens";
 
 export interface ApiJsonOutlineTreeProps {
   source: string;
   searchQuery?: string;
   onToast: (msg: string) => void;
+}
+
+type LazyJsonValueKind =
+  | "object"
+  | "array"
+  | "string"
+  | "number"
+  | "boolean"
+  | "null";
+
+interface LazyJsonSliceEntry {
+  keyLabel: string | null;
+  kind: LazyJsonValueKind;
+  start: number;
+  end: number;
+  countHint?: number;
+}
+
+interface ParsedContainerChildren {
+  entries: LazyJsonSliceEntry[];
+}
+
+const DEFAULT_PAGE_SIZE = 200;
+const LOAD_MORE_STEP = 500;
+
+function skipWs(src: string, idx: number): number {
+  const len = src.length;
+  while (idx < len) {
+    const c = src.charCodeAt(idx);
+    if (c === 32 || c === 9 || c === 10 || c === 13) idx++;
+    else break;
+  }
+  return idx;
+}
+
+function scanStringEnd(src: string, quotePos: number): number {
+  const len = src.length;
+  let i = quotePos + 1;
+  while (i < len) {
+    const c = src.charCodeAt(i);
+    if (c === 92) {
+      i += 2;
+      continue;
+    }
+    if (c === 34) {
+      return i + 1;
+    }
+    i++;
+  }
+  return len;
+}
+
+function scanValueSpan(
+  src: string,
+  pos: number
+): { kind: LazyJsonValueKind; start: number; end: number; topCount?: number } | null {
+  const i = skipWs(src, pos);
+  if (i >= src.length) return null;
+  const ch = src[i];
+  if (ch === '"') {
+    const end = scanStringEnd(src, i);
+    return { kind: "string", start: i, end };
+  }
+  if (ch === "{" || ch === "[") {
+    const isObj = ch === "{";
+    const len = src.length;
+    let cur = i + 1;
+    let depth = 1;
+    let topCommas = 0;
+    let sawTopContent = false;
+    while (cur < len && depth > 0) {
+      const c = src[cur];
+      if (c === '"') {
+        if (depth === 1) sawTopContent = true;
+        cur = scanStringEnd(src, cur);
+        continue;
+      }
+      if (c === "{" || c === "[") {
+        if (depth === 1) sawTopContent = true;
+        depth++;
+        cur++;
+        continue;
+      }
+      if (c === "}" || c === "]") {
+        depth--;
+        cur++;
+        continue;
+      }
+      if (depth === 1) {
+        if (c === ",") topCommas++;
+        else if (c !== " " && c !== "\t" && c !== "\r" && c !== "\n") {
+          sawTopContent = true;
+        }
+      }
+      cur++;
+    }
+    return {
+      kind: isObj ? "object" : "array",
+      start: i,
+      end: cur,
+      topCount: sawTopContent ? topCommas + 1 : 0,
+    };
+  }
+  let end = i;
+  while (end < src.length) {
+    const c = src[end];
+    if (
+      c === " " ||
+      c === "\t" ||
+      c === "\r" ||
+      c === "\n" ||
+      c === "," ||
+      c === "}" ||
+      c === "]"
+    ) {
+      break;
+    }
+    end++;
+  }
+  const lit = src.slice(i, end);
+  if (!lit) return null;
+  const kind: LazyJsonValueKind =
+    lit === "null"
+      ? "null"
+      : lit === "true" || lit === "false"
+      ? "boolean"
+      : "number";
+  return { kind, start: i, end };
+}
+
+function decodeJsonKeyString(rawQuoted: string): string {
+  try {
+    return String(JSON.parse(rawQuoted));
+  } catch {
+    return rawQuoted.slice(1, -1);
+  }
+}
+
+function parseDirectChildren(
+  src: string,
+  containerStart: number,
+  containerEnd: number,
+  kind: "object" | "array"
+): ParsedContainerChildren {
+  const entries: LazyJsonSliceEntry[] = [];
+  let cur = skipWs(src, containerStart + 1);
+  const limit = Math.min(src.length, containerEnd);
+
+  if (kind === "object") {
+    while (cur < limit) {
+      cur = skipWs(src, cur);
+      if (cur >= limit || src[cur] === "}") break;
+      if (src[cur] !== '"') break;
+      const keyEnd = scanStringEnd(src, cur);
+      const keyLabel = decodeJsonKeyString(src.slice(cur, keyEnd));
+      cur = skipWs(src, keyEnd);
+      if (src[cur] !== ":") break;
+      cur = skipWs(src, cur + 1);
+      const span = scanValueSpan(src, cur);
+      if (!span) break;
+      entries.push({
+        keyLabel,
+        kind: span.kind,
+        start: span.start,
+        end: span.end,
+        countHint: span.topCount,
+      });
+      cur = skipWs(src, span.end);
+      if (src[cur] === ",") {
+        cur++;
+        continue;
+      }
+      break;
+    }
+  } else {
+    let elemIdx = 0;
+    while (cur < limit) {
+      cur = skipWs(src, cur);
+      if (cur >= limit || src[cur] === "]") break;
+      const span = scanValueSpan(src, cur);
+      if (!span) break;
+      entries.push({
+        keyLabel: `[${elemIdx++}]`,
+        kind: span.kind,
+        start: span.start,
+        end: span.end,
+        countHint: span.topCount,
+      });
+      cur = skipWs(src, span.end);
+      if (src[cur] === ",") {
+        cur++;
+        continue;
+      }
+      break;
+    }
+  }
+  return { entries };
 }
 
 function buildJsonDotPath(parentPath: string, keyLabel: string | null): string {
@@ -29,7 +217,7 @@ function buildJsonDotPath(parentPath: string, keyLabel: string | null): string {
   return parentPath === "$" ? `$.${keyLabel}` : `${parentPath}.${keyLabel}`;
 }
 
-function nodeColorForKind(kind: JsonOutlineNode["valueKind"]): string {
+function nodeColorForKind(kind: LazyJsonValueKind): string {
   switch (kind) {
     case "string":
       return "var(--fs-good)";
@@ -51,11 +239,40 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
   onToast,
 }) => {
   const { t } = useI18n();
-  const parsed = useMemo(
-    () => parseLosslessJsonOutline(source, 1000),
-    [source]
+
+  const rootEntry = useMemo<{
+    ok: true;
+    entry: LazyJsonSliceEntry;
+  } | { ok: false; error: string }>(() => {
+    try {
+      JSON.parse(source);
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+    const span = scanValueSpan(source, 0);
+    if (!span) return { ok: false, error: "Empty JSON input" };
+    return {
+      ok: true,
+      entry: {
+        keyLabel: null,
+        kind: span.kind,
+        start: span.start,
+        end: span.end,
+        countHint: span.topCount,
+      },
+    };
+  }, [source]);
+
+  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
+    () => new Set(["$"])
   );
-  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  const [pageLimits, setPageLimits] = useState<Record<string, number>>({});
+  const [childrenCache] = useState<Map<number, ParsedContainerChildren>>(
+    () => new Map()
+  );
   const [nodeCtxMenu, setNodeCtxMenu] = useState<{
     x: number;
     y: number;
@@ -65,20 +282,30 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
     isScalar: boolean;
   } | null>(null);
 
-  const allContainerIds = useMemo(() => {
-    if (!parsed.ok) return [] as string[];
-    const ids: string[] = [];
-    const walk = (n: JsonOutlineNode) => {
-      if (n.children && n.children.length > 0) {
-        ids.push(n.id);
-        for (const c of n.children) walk(c);
+  useEffect(() => {
+    childrenCache.clear();
+    setPageLimits({});
+    if (!rootEntry.ok) {
+      setExpandedPaths(new Set(["$"]));
+      return;
+    }
+    const initial = new Set<string>(["$"]);
+    const r = rootEntry.entry;
+    if (
+      r.kind === "object" &&
+      (r.countHint ?? 0) > 0 &&
+      (r.countHint ?? 0) <= 24
+    ) {
+      const parsed = parseDirectChildren(source, r.start, r.end, "object");
+      childrenCache.set(r.start, parsed);
+      for (const child of parsed.entries) {
+        initial.add(buildJsonDotPath("$", child.keyLabel));
       }
-    };
-    walk(parsed.root);
-    return ids;
-  }, [parsed]);
+    }
+    setExpandedPaths(initial);
+  }, [source, rootEntry, childrenCache]);
 
-  if (!parsed.ok) {
+  if (!rootEntry.ok) {
     return (
       <div
         style={{
@@ -87,50 +314,85 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
           color: "var(--fs-warning)",
         }}
       >
-        {t("JSON 格式错误")}：{parsed.error}
+        {t("JSON 格式错误")}：{rootEntry.error}
       </div>
     );
   }
 
-  const queryLower = searchQuery.trim().toLowerCase();
-
-  const matchesSearch = (node: JsonOutlineNode): boolean => {
-    if (!queryLower) return true;
-    const selfHit =
-      (node.keyLabel && node.keyLabel.toLowerCase().includes(queryLower)) ||
-      node.valuePreview.toLowerCase().includes(queryLower);
-    if (selfHit) return true;
-    return Boolean(node.children?.some(matchesSearch));
+  const getContainerChildren = (
+    entry: LazyJsonSliceEntry
+  ): ParsedContainerChildren => {
+    const cached = childrenCache.get(entry.start);
+    if (cached) return cached;
+    const parsed = parseDirectChildren(
+      source,
+      entry.start,
+      entry.end,
+      entry.kind === "object" ? "object" : "array"
+    );
+    childrenCache.set(entry.start, parsed);
+    return parsed;
   };
 
-  const renderNode = (
-    node: JsonOutlineNode,
+  const queryLower = searchQuery.trim().toLowerCase();
+
+  const renderEntry = (
+    entry: LazyJsonSliceEntry,
     depth: number,
     path: string,
     parentKeyHint?: string
   ): React.ReactNode => {
-    if (!matchesSearch(node)) return null;
-    const hasChildren = Boolean(node.children && node.children.length > 0);
-    const isCollapsed = !queryLower && collapsedIds.has(node.id);
+    const isContainer = entry.kind === "object" || entry.kind === "array";
+    const totalCount = entry.countHint ?? 0;
+    const hasChildren = isContainer && totalCount > 0;
+
+    if (queryLower) {
+      const rawSlice = source.slice(entry.start, entry.end);
+      const keyHit = Boolean(
+        entry.keyLabel && entry.keyLabel.toLowerCase().includes(queryLower)
+      );
+      const sliceHit = rawSlice.toLowerCase().includes(queryLower);
+      if (!keyHit && !sliceHit) return null;
+    }
+
+    const isExpanded = queryLower ? depth < 4 : expandedPaths.has(path);
+    const rawLiteral = isContainer
+      ? source.slice(entry.start, entry.end)
+      : source.slice(entry.start, entry.end);
+    const valuePreview =
+      entry.kind === "object"
+        ? `{ ${totalCount} }`
+        : entry.kind === "array"
+        ? `[ ${totalCount} ]`
+        : rawLiteral.length > 420
+        ? `${rawLiteral.slice(0, 420)}…`
+        : rawLiteral;
+
     const copyableValue =
-      node.valueKind === "string"
-        ? (() => {
-            try {
-              return String(JSON.parse(node.valuePreview));
-            } catch {
-              return node.valuePreview;
-            }
-          })()
-        : node.valuePreview;
+      entry.kind === "string"
+        ? decodeJsonKeyString(rawLiteral)
+        : rawLiteral;
+
     const isArrayIndexKey = Boolean(
-      node.keyLabel && node.keyLabel.startsWith("[") && node.keyLabel.endsWith("]")
+      entry.keyLabel &&
+        entry.keyLabel.startsWith("[") &&
+        entry.keyLabel.endsWith("]")
     );
     const effectiveFieldHint = !isArrayIndexKey
-      ? node.keyLabel || parentKeyHint
+      ? entry.keyLabel || parentKeyHint
       : parentKeyHint;
 
+    let visibleChildren: LazyJsonSliceEntry[] = [];
+    let hiddenRemaining = 0;
+    if (hasChildren && isExpanded) {
+      const allChildren = getContainerChildren(entry).entries;
+      const limit = pageLimits[path] ?? DEFAULT_PAGE_SIZE;
+      visibleChildren = allChildren.slice(0, limit);
+      hiddenRemaining = Math.max(0, allChildren.length - visibleChildren.length);
+    }
+
     return (
-      <React.Fragment key={node.id}>
+      <React.Fragment key={path}>
         <div
           className="fs-mono"
           onContextMenu={(e) => {
@@ -142,10 +404,7 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
               path,
               value: copyableValue,
               fieldHint: effectiveFieldHint || undefined,
-              isScalar:
-                node.valueKind !== "object" &&
-                node.valueKind !== "array" &&
-                node.valueKind !== "null",
+              isScalar: !isContainer && entry.kind !== "null",
             });
           }}
           style={{
@@ -164,25 +423,25 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
               className="fs-btn-icon sm"
               style={{ width: 16, height: 16 }}
               onClick={() =>
-                setCollapsedIds((prev) => {
+                setExpandedPaths((prev) => {
                   const next = new Set(prev);
-                  if (next.has(node.id)) next.delete(node.id);
-                  else next.add(node.id);
+                  if (next.has(path)) next.delete(path);
+                  else next.add(path);
                   return next;
                 })
               }
             >
-              {isCollapsed ? (
-                <ChevronRight size={11} />
-              ) : (
+              {isExpanded ? (
                 <ChevronDown size={11} />
+              ) : (
+                <ChevronRight size={11} />
               )}
             </button>
           ) : (
             <span style={{ width: 16, flexShrink: 0 }} />
           )}
 
-          {node.keyLabel !== null ? (
+          {entry.keyLabel !== null ? (
             <>
               <span
                 title={t("点击复制 JSON 路径")}
@@ -196,7 +455,7 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
                   cursor: "pointer",
                 }}
               >
-                {node.keyLabel}
+                {entry.keyLabel}
               </span>
               <span style={{ color: "var(--fs-muted)" }}>:</span>
             </>
@@ -205,13 +464,26 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
           )}
 
           <span
-            title={t("点击复制节点值")}
+            title={
+              isContainer
+                ? t("点击展开或折叠节点")
+                : t("点击复制节点值")
+            }
             onClick={async () => {
-              await writeText(copyableValue);
-              onToast(t("common.copied"));
+              if (hasChildren) {
+                setExpandedPaths((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(path)) next.delete(path);
+                  else next.add(path);
+                  return next;
+                });
+              } else {
+                await writeText(copyableValue);
+                onToast(t("common.copied"));
+              }
             }}
             style={{
-              color: nodeColorForKind(node.valueKind),
+              color: nodeColorForKind(entry.kind),
               cursor: "pointer",
               overflow: "hidden",
               textOverflow: "ellipsis",
@@ -219,7 +491,7 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
               flex: 1,
             }}
           >
-            {node.valuePreview}
+            {valuePreview}
           </span>
 
           <button
@@ -237,15 +509,56 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
         </div>
 
         {hasChildren &&
-          !isCollapsed &&
-          node.children!.map((child) =>
-            renderNode(
+          isExpanded &&
+          visibleChildren.map((child) =>
+            renderEntry(
               child,
               depth + 1,
               buildJsonDotPath(path, child.keyLabel),
               effectiveFieldHint
             )
           )}
+
+        {hasChildren && isExpanded && hiddenRemaining > 0 && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              padding: `3px 8px 3px ${24 + (depth + 1) * 14}px`,
+            }}
+          >
+            <button
+              type="button"
+              className="fs-btn compact"
+              onClick={() =>
+                setPageLimits((prev) => ({
+                  ...prev,
+                  [path]:
+                    (prev[path] ?? DEFAULT_PAGE_SIZE) + LOAD_MORE_STEP,
+                }))
+              }
+            >
+              {`加载更多条目（已显示 ${visibleChildren.length} / ${
+                visibleChildren.length + hiddenRemaining
+              }）`}
+            </button>
+            {hiddenRemaining > LOAD_MORE_STEP && (
+              <button
+                type="button"
+                className="fs-btn compact"
+                onClick={() =>
+                  setPageLimits((prev) => ({
+                    ...prev,
+                    [path]: visibleChildren.length + hiddenRemaining,
+                  }))
+                }
+              >
+                {`显示全部 (${visibleChildren.length + hiddenRemaining})`}
+              </button>
+            )}
+          </div>
+        )}
       </React.Fragment>
     );
   };
@@ -279,48 +592,35 @@ export const ApiJsonOutlineTree: React.FC<ApiJsonOutlineTreeProps> = ({
         <button
           type="button"
           className="fs-btn compact"
-          onClick={() => setCollapsedIds(new Set())}
+          onClick={() => {
+            const next = new Set<string>(["$"]);
+            const r = rootEntry.entry;
+            if (r.kind === "object" || r.kind === "array") {
+              const top = getContainerChildren(r).entries;
+              const limit = pageLimits["$"] ?? DEFAULT_PAGE_SIZE;
+              for (const child of top.slice(0, limit)) {
+                next.add(buildJsonDotPath("$", child.keyLabel));
+              }
+            }
+            setExpandedPaths(next);
+          }}
         >
-          {t("展开全部")}
+          {t("展开顶层")}
         </button>
         <button
           type="button"
           className="fs-btn compact"
-          onClick={() =>
-            setCollapsedIds(
-              new Set(allContainerIds.filter((id) => id !== "root"))
-            )
-          }
+          onClick={() => setExpandedPaths(new Set(["$"]))}
         >
           {t("折叠全部")}
         </button>
       </div>
 
-      {parsed.truncated && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "5px 8px",
-            background: "var(--fs-listing)",
-            borderBottom: "1px solid var(--fs-track)",
-            fontSize: 11,
-            color: "var(--fs-warning)",
-          }}
-        >
-          <AlertTriangle size={12} />
-          <span>
-            {t("节点超过 1,000 个预览上限，其余条目请在正文中查看")}
-          </span>
-        </div>
-      )}
-
       <div
         style={{ flex: 1, overflowY: "auto", padding: "4px 0" }}
         onClick={() => setNodeCtxMenu(null)}
       >
-        {renderNode(parsed.root, 0, "$")}
+        {renderEntry(rootEntry.entry, 0, "$")}
       </div>
 
       {nodeCtxMenu && (

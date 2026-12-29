@@ -113,9 +113,15 @@ enum APIMultiLanguageCodeGen {
         }
 
         let resolvedReq = (try? request.asHTTP()) ?? request
-        let fullURL = buildURLString(request: resolvedReq, variables: variables)
-        let headers = buildHeaders(request: resolvedReq, inheritedAuth: inheritedAuth, variables: variables, preserveSensitive: preserveSensitiveHeaders)
         let bodyStr = buildBodyString(request: resolvedReq, variables: variables)
+        let fullURL = buildURLString(request: resolvedReq, inheritedAuth: inheritedAuth, variables: variables)
+        let headers = buildHeaders(
+            request: resolvedReq,
+            inheritedAuth: inheritedAuth,
+            variables: variables,
+            preserveSensitive: preserveSensitiveHeaders,
+            hasNonEmptyBody: bodyStr != nil
+        )
 
         switch language {
         case .go:
@@ -133,28 +139,67 @@ enum APIMultiLanguageCodeGen {
         }
     }
 
-    private static func buildURLString(request: APIRequest, variables: [String: String]) -> String {
-        let base = (try? APITransport.expandTemplate(request.url, environment: variables, limit: 4096)) ?? request.url
-        let activeQuery = request.query.filter { $0.enabled && !$0.key.isEmpty }
-        guard !activeQuery.isEmpty else { return base.isEmpty ? "https://example.com" : base }
-        var comps = URLComponents(string: base)
-        var items = comps?.queryItems ?? []
-        for q in activeQuery {
-            let v = (try? APITransport.expandTemplate(q.value, environment: variables, limit: 2048)) ?? q.value
-            items.append(URLQueryItem(name: q.key, value: v))
+    private static func buildURLString(request: APIRequest, inheritedAuth: APIAuth?, variables: [String: String]) -> String {
+        let splitRaw = APIQueryURLSync.splitURL(request.url.trimmingCharacters(in: .whitespacesAndNewlines))
+        let baseTemplate = request.query.isEmpty ? request.url.trimmingCharacters(in: .whitespacesAndNewlines) : splitRaw.base
+        let expandedBase = (try? APITransport.expandTemplate(baseTemplate, environment: variables, limit: 4096)) ?? baseTemplate
+        let effAuth = request.auth.kind == .inherit ? (inheritedAuth ?? APIAuth()) : request.auth
+
+        var pairs: [(String, String)] = []
+        if request.query.isEmpty {
+            let splitExp = APIQueryURLSync.splitURL(expandedBase)
+            if let inlineQ = splitExp.query, !inlineQ.isEmpty {
+                for seg in inlineQ.split(separator: "&", omittingEmptySubsequences: true) {
+                    if let eq = seg.firstIndex(of: "=") {
+                        pairs.append((
+                            APIQueryURLSync.decodeQueryPartForgiving(seg[..<eq]),
+                            APIQueryURLSync.decodeQueryPartForgiving(seg[seg.index(after: eq)...])
+                        ))
+                    } else {
+                        pairs.append((APIQueryURLSync.decodeQueryPartForgiving(seg), ""))
+                    }
+                }
+            }
+        } else {
+            for q in request.query where q.enabled && !q.isEmpty {
+                let k = (try? APITransport.expandTemplate(q.key, environment: variables, limit: 1024)) ?? q.key
+                let v = q.secret
+                    ? "<YOUR_SECRET>"
+                    : ((try? APITransport.expandTemplate(q.value, environment: variables, limit: 2048)) ?? q.value)
+                pairs.append((k, v))
+            }
         }
-        comps?.queryItems = items
-        return comps?.url?.absoluteString ?? base
+        if effAuth.kind == .apiKey, effAuth.inQuery, !effAuth.key.isEmpty {
+            let k = (try? APITransport.expandTemplate(effAuth.key, environment: variables, limit: 1024)) ?? effAuth.key
+            pairs.append((k, "<YOUR_API_KEY>"))
+        }
+
+        let cleanBase = APIQueryURLSync.splitURL(expandedBase).base
+        let safeBase = cleanBase.isEmpty ? "https://example.com" : cleanBase
+        guard !pairs.isEmpty else { return safeBase }
+
+        if var comps = URLComponents(string: safeBase), !pairs.contains(where: { $0.0.contains("{{") || $0.1.contains("{{") }) {
+            comps.queryItems = pairs.map { URLQueryItem(name: $0.0, value: $0.1) }
+            if let built = comps.url?.absoluteString {
+                return built
+            }
+        }
+        let qs = pairs.map {
+            "\(APIQueryURLSync.encodeDisplayQueryPart($0.0, isKey: true))=\(APIQueryURLSync.encodeDisplayQueryPart($0.1, isKey: false))"
+        }.joined(separator: "&")
+        return "\(safeBase)?\(qs)"
     }
 
     private static func buildHeaders(
         request: APIRequest,
         inheritedAuth: APIAuth?,
         variables: [String: String],
-        preserveSensitive: Bool
+        preserveSensitive: Bool,
+        hasNonEmptyBody: Bool
     ) -> [(String, String)] {
         var out: [(String, String)] = []
-        if let ct = APITransport.bodyMediaType(for: request.bodyKind),
+        if hasNonEmptyBody,
+           let ct = APITransport.bodyMediaType(for: request.bodyKind),
            !request.headers.contains(where: { $0.enabled && $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }) {
             out.append(("Content-Type", ct))
         }
@@ -190,15 +235,21 @@ enum APIMultiLanguageCodeGen {
     }
 
     private static func buildBodyString(request: APIRequest, variables: [String: String]) -> String? {
+        if request.method.uppercased() == "HEAD" { return nil }
         switch request.bodyKind {
         case .none:
             return nil
-        case .json, .text, .graphQL:
+        case .json:
+            let expanded = (try? APITransport.expandTemplate(request.body, environment: variables, limit: 65_536)) ?? request.body
+            return expanded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : expanded
+        case .text, .graphQL:
             let expanded = (try? APITransport.expandTemplate(request.body, environment: variables, limit: 65_536)) ?? request.body
             return expanded.isEmpty ? nil : expanded
         case .form, .multipart:
+            let active = request.form.filter { $0.enabled && !$0.isEmpty }
+            guard !active.isEmpty else { return nil }
             var comps = URLComponents()
-            comps.queryItems = request.form.filter { $0.enabled && !$0.key.isEmpty }.map {
+            comps.queryItems = active.map {
                 URLQueryItem(name: $0.key, value: $0.value)
             }
             return comps.percentEncodedQuery

@@ -69,7 +69,8 @@ export function generateApiCodeSnippet(
     req.bodyKind === "graphql"
       ? "POST"
       : (substituteApiVars(req.method || "GET", vars) || "GET").toUpperCase();
-  let url = buildFinalApiUrl(req, vars);
+  const isHead = method === "HEAD";
+  let url = buildFinalApiUrl(req, vars, { preserveTemplates: true });
   const hdrs: [string, string][] = req.headers
     .filter((h) => h.enabled && h.key.trim())
     .map((h) => [
@@ -108,53 +109,73 @@ export function generateApiCodeSnippet(
     }
   }
 
-  const activeForm = req.form
-    .filter((f) => f.enabled && f.key.trim())
-    .map((f) => ({
-      key: substituteApiVars(f.key.trim(), vars),
-      value: substituteApiVars(f.value, vars),
-      filePath: f.filePath ? substituteApiVars(f.filePath, vars) : undefined,
-    }));
+  const activeForm = isHead
+    ? []
+    : req.form
+        .filter((f) => f.enabled && (f.key.trim() || Boolean(f.filePath)))
+        .map((f) => ({
+          key: substituteApiVars(f.key.trim(), vars),
+          value: substituteApiVars(f.value, vars),
+          filePath: f.filePath
+            ? substituteApiVars(f.filePath, vars)
+            : undefined,
+        }));
 
   let rawBody = "";
-  if (req.bodyKind === "json") {
-    if (!hasHeader("Content-Type")) {
-      hdrs.push(["Content-Type", "application/json"]);
+  if (!isHead) {
+    if (req.bodyKind === "json") {
+      const expanded = substituteApiVars(req.body, vars);
+      if (expanded.trim().length > 0) {
+        if (!hasHeader("Content-Type")) {
+          hdrs.push(["Content-Type", "application/json"]);
+        }
+        rawBody = expanded;
+      }
+    } else if (req.bodyKind === "text") {
+      const expanded = substituteApiVars(req.body, vars);
+      if (expanded.length > 0) {
+        if (!hasHeader("Content-Type")) {
+          const isXml = expanded.trimStart().startsWith("<");
+          hdrs.push([
+            "Content-Type",
+            isXml
+              ? "application/xml; charset=utf-8"
+              : "text/plain; charset=utf-8",
+          ]);
+        }
+        rawBody = expanded;
+      }
+    } else if (req.bodyKind === "graphql") {
+      const expanded = substituteApiVars(req.body, vars);
+      if (expanded.trim().length > 0) {
+        if (!hasHeader("Content-Type")) {
+          hdrs.push(["Content-Type", "application/json"]);
+        }
+        let parsedVars: unknown = {};
+        try {
+          const vRaw = substituteApiVars(
+            req.graphQLVariables || "",
+            vars
+          ).trim();
+          parsedVars = vRaw ? JSON.parse(vRaw) : {};
+        } catch {
+          parsedVars = {};
+        }
+        rawBody = JSON.stringify({
+          query: expanded,
+          variables: parsedVars,
+        });
+      }
+    } else if (req.bodyKind === "form" && activeForm.length > 0) {
+      if (!hasHeader("Content-Type")) {
+        hdrs.push(["Content-Type", "application/x-www-form-urlencoded"]);
+      }
+      rawBody = activeForm
+        .map(
+          (f) => `${encodeURIComponent(f.key)}=${encodeURIComponent(f.value)}`
+        )
+        .join("&");
     }
-    rawBody = substituteApiVars(req.body, vars);
-  } else if (req.bodyKind === "text") {
-    if (!hasHeader("Content-Type")) {
-      const isXml = req.body.trimStart().startsWith("<");
-      hdrs.push([
-        "Content-Type",
-        isXml ? "application/xml; charset=utf-8" : "text/plain; charset=utf-8",
-      ]);
-    }
-    rawBody = substituteApiVars(req.body, vars);
-  } else if (req.bodyKind === "graphql") {
-    if (!hasHeader("Content-Type")) {
-      hdrs.push(["Content-Type", "application/json"]);
-    }
-    let parsedVars: unknown = {};
-    try {
-      const vRaw = substituteApiVars(req.graphQLVariables || "", vars).trim();
-      parsedVars = vRaw ? JSON.parse(vRaw) : {};
-    } catch {
-      parsedVars = {};
-    }
-    rawBody = JSON.stringify({
-      query: substituteApiVars(req.body, vars),
-      variables: parsedVars,
-    });
-  } else if (req.bodyKind === "form") {
-    if (!hasHeader("Content-Type")) {
-      hdrs.push(["Content-Type", "application/x-www-form-urlencoded"]);
-    }
-    rawBody = activeForm
-      .map(
-        (f) => `${encodeURIComponent(f.key)}=${encodeURIComponent(f.value)}`
-      )
-      .join("&");
   }
 
   const filteredMultipartHdrs =

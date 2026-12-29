@@ -1,5 +1,8 @@
 import type { ApiBodyKind, ApiFieldRow, ApiRequestModel } from "../../types";
-import { createEmptyApiRequest } from "./apiModels";
+import {
+  createEmptyApiRequest,
+  normalizeApiRequestUrlAndQuery,
+} from "./apiModels";
 
 export {
   isOpenApiOrSwaggerJson,
@@ -212,7 +215,7 @@ export function parseCurlCommandEnhanced(rawCurl: string): ApiRequestModel {
 
   const effectiveMethod = method || (bodyKind !== "none" ? "POST" : "GET");
 
-  return {
+  return normalizeApiRequestUrlAndQuery({
     ...createEmptyApiRequest(url),
     auth: {
       kind: "none",
@@ -229,5 +232,5 @@ export function parseCurlCommandEnhanced(rawCurl: string): ApiRequestModel {
     body,
     insecureSkipVerify,
     followsRedirects: followsRedirects || true,
-  };
+  });
 }

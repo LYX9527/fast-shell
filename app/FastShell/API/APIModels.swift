@@ -5,22 +5,33 @@ import WorkbenchConnectors
 
 enum APIJSONFormatting {
     /// Validate first, then change only whitespace outside strings. Key order, escaping and number precision are preserved.
-    static func pretty(_ source: String) throws -> String {
-        guard source.utf8.count <= 512 * 1024 else { throw APIProblem(localized: "格式化仅支持 512 KiB 内的正文。") }
+    static func pretty(_ source: String, maxInputBytes: Int = 64 * 1024 * 1024,
+                       maxOutputBytes: Int = 256 * 1024 * 1024) throws -> String {
+        guard source.utf8.count <= maxInputBytes else {
+            throw APIProblem(localized: "格式化仅支持 64 MiB 内的正文。")
+        }
         guard (try? JSONSerialization.jsonObject(with: Data(source.utf8), options: .fragmentsAllowed)) != nil else {
             throw APIProblem(localized: "当前正文不是有效的 JSON，未修改原文。")
         }
         var output: [UInt8] = []
+        output.reserveCapacity(min(maxOutputBytes, source.utf8.count + source.utf8.count / 3 + 64))
         var depth = 0
         var quoted = false
         var escaped = false
         var previous: UInt8 = 0
+        var scanned = 0
         func newline(_ depth: Int) {
             output.append(10)
             output.append(contentsOf: repeatElement(32, count: depth * 2))
         }
         for byte in source.utf8 {
-            guard output.count <= 2 * 1024 * 1024, depth <= 128 else { throw APIProblem(localized: "格式化后的内容超出大小或层级限制。") }
+            scanned &+= 1
+            if (scanned & 0xFFFF) == 0, Task.isCancelled {
+                throw CancellationError()
+            }
+            guard output.count <= maxOutputBytes, depth <= 256 else {
+                throw APIProblem(localized: "格式化后的内容超出大小或层级限制。")
+            }
             if quoted {
                 output.append(byte)
                 if escaped { escaped = false }
@@ -47,7 +58,7 @@ enum APIJSONFormatting {
     }
 }
 
-struct APIResponseBodyPreview {
+struct APIResponseBodyPreview: Sendable {
     var text = ""
     var isFormattedJSON = false
 
@@ -60,14 +71,14 @@ struct APIResponseBodyPreview {
             isFormattedJSON = true
         } else if !data.contains(0) {
             // A truncated UTF-8 response may end partway through one scalar.
-            text = utf8 ?? (truncated ? String(decoding: data, as: UTF8.self) : "")
+            text = utf8 ?? String(decoding: data, as: UTF8.self)
         }
     }
 }
 
 /// Indexes the lines of an already formatted JSON document without reserializing its values.
-struct APIJSONFoldDocument {
-    struct Block {
+struct APIJSONFoldDocument: Sendable {
+    struct Block: Sendable {
         let endLine: Int
         let count: Int
         let isArray: Bool
@@ -76,7 +87,7 @@ struct APIJSONFoldDocument {
         }
     }
 
-    struct Projection {
+    struct Projection: Sendable {
         let text: String
         /// Zero-based source line for each displayed line; nil represents the identity mapping.
         let sourceLines: [Int]?
@@ -102,7 +113,12 @@ struct APIJSONFoldDocument {
         var inString = false
         var escaped = false
         var previous: UInt8 = 0
+        var scanned = 0
         for byte in source.utf8 {
+            scanned &+= 1
+            if (scanned & 0xFFFF) == 0, Task.isCancelled {
+                break
+            }
             if inString {
                 if escaped { escaped = false }
                 else if byte == 92 { escaped = true }
@@ -124,7 +140,7 @@ struct APIJSONFoldDocument {
             }
             if byte != 9 && byte != 10 && byte != 13 && byte != 32 { previous = byte }
         }
-        self.blocks = blocks
+        self.blocks = Task.isCancelled ? [:] : blocks
     }
 
     func project(_ folded: Set<Int>, locale: Locale = .current) -> Projection {
@@ -145,6 +161,69 @@ struct APIJSONFoldDocument {
             } else { line += 1 }
         }
         return Projection(text: text, sourceLines: sourceLines)
+    }
+}
+
+/// Real-time bidirectional sync between the URL address bar (`APIRequest.url`) and Query Parameters table (`APIRequest.query`).
+enum APIQueryURLSync {
+    static func splitURL(_ rawURL: String) -> HTTPQueryURLSync.SplitURL {
+        HTTPQueryURLSync.splitURL(rawURL)
+    }
+
+    static func baseURLIsBlank(_ rawURL: String) -> Bool {
+        HTTPQueryURLSync.baseURLIsBlank(rawURL)
+    }
+
+    private static func toSyncRow(_ field: APIField) -> HTTPQueryURLSync.QueryRow {
+        HTTPQueryURLSync.QueryRow(
+            id: field.id,
+            enabled: field.enabled,
+            key: field.key,
+            value: field.value,
+            secret: field.secret,
+            hasFile: field.filePath != nil,
+            note: field.note
+        )
+    }
+
+    static func applyQueryToURL(currentURL: String, query: [APIField]) -> String {
+        HTTPQueryURLSync.applyQueryToURL(currentURL: currentURL, query: query.map(toSyncRow))
+    }
+
+    static func mergeURLIntoQuery(url: String, existingQuery: [APIField]) -> [APIField] {
+        let byID = Dictionary(uniqueKeysWithValues: existingQuery.map { ($0.id, $0) })
+        let merged = HTTPQueryURLSync.mergeURLIntoQuery(url: url, existingQuery: existingQuery.map(toSyncRow))
+        return merged.map { row in
+            if var existing = byID[row.id] {
+                existing.enabled = row.enabled
+                existing.key = row.key
+                existing.value = row.value
+                return existing
+            }
+            return APIField(id: row.id, enabled: row.enabled, key: row.key, value: row.value,
+                            secret: row.secret, note: row.note)
+        }
+    }
+
+    static func normalizeRequest(_ request: APIRequest) -> APIRequest {
+        var next = request
+        if !next.query.isEmpty {
+            let syncedURL = applyQueryToURL(currentURL: next.url, query: next.query)
+            if next.url != syncedURL {
+                next.url = syncedURL
+            }
+        } else if let q = splitURL(next.url).query, !q.isEmpty {
+            next.query = mergeURLIntoQuery(url: next.url, existingQuery: [])
+        }
+        return next
+    }
+
+    static func encodeDisplayQueryPart(_ raw: String, isKey: Bool) -> String {
+        HTTPQueryURLSync.encodeDisplayQueryPart(raw, isKey: isKey)
+    }
+
+    static func decodeQueryPartForgiving(_ slice: Substring) -> String {
+        HTTPQueryURLSync.decodeQueryPartForgiving(slice)
     }
 }
 

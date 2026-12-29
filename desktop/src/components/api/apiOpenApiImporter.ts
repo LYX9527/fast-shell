@@ -5,7 +5,12 @@ import type {
   ApiFieldRow,
   ApiRequestModel,
 } from "../../types";
-import { createEmptyApiRequest, isSensitiveHeaderName } from "./apiModels";
+import {
+  applyQueryRowsToUrl,
+  createEmptyApiRequest,
+  isSensitiveHeaderName,
+  normalizeApiRequestUrlAndQuery,
+} from "./apiModels";
 
 /* ============================================================================
    1. OPENAPI v3 & SWAGGER v2 IMPORTER (Tags -> Nested Folders, Schema Examples)
@@ -201,17 +206,20 @@ export function parseOpenApiOrSwaggerJson(doc: Record<string, unknown>): {
       const reqTitle = String(
         op.summary || op.operationId || `${m.toUpperCase()} ${rawPath}`
       );
-      const reqModel: ApiRequestModel = {
+      const baseReqUrl = `{{base_url}}${
+        normalizedPath.startsWith("/") ? "" : "/"
+      }${normalizedPath}`;
+      const reqModel: ApiRequestModel = normalizeApiRequestUrlAndQuery({
         ...createEmptyApiRequest(reqTitle),
         id: `req-oas-${Date.now()}-${seq}`,
         method: m.toUpperCase(),
-        url: `{{base_url}}${normalizedPath.startsWith("/") ? "" : "/"}${normalizedPath}`,
+        url: baseReqUrl,
         query,
         headers,
         bodyKind,
         body,
         environmentId: envId,
-      };
+      });
       allRequests.push(reqModel);
 
       const tags = Array.isArray(op.tags) ? op.tags : [];
@@ -267,7 +275,17 @@ interface PostmanNode {
   item?: PostmanNode[];
   request?: {
     method?: string;
-    url?: string | { raw?: string };
+    url?:
+      | string
+      | {
+          raw?: string;
+          query?: Array<{
+            key?: string;
+            value?: string;
+            description?: string;
+            disabled?: boolean;
+          }>;
+        };
     header?: Array<{ key?: string; value?: string; disabled?: boolean }>;
     body?: {
       mode?: string;
@@ -305,6 +323,16 @@ export function parseNestedPostmanCollection(doc: {
         seq += 1;
         const r = node.request;
         const rawUrl = typeof r.url === "string" ? r.url : r.url?.raw || "";
+        const pmQueryRows: ApiFieldRow[] =
+          typeof r.url === "object" && Array.isArray(r.url?.query)
+            ? r.url.query.map((q, qi) => ({
+                id: `pm-q-${seq}-${qi}`,
+                enabled: !q.disabled,
+                key: q.key || "",
+                value: q.value || "",
+                note: q.description || "",
+              }))
+            : [];
         const bMode = r.body?.mode || "";
         let bodyKind: ApiBodyKind = "none";
         let body = "";
@@ -344,11 +372,12 @@ export function parseNestedPostmanCollection(doc: {
               : "text";
         }
 
-        const model: ApiRequestModel = {
+        const model: ApiRequestModel = normalizeApiRequestUrlAndQuery({
           ...createEmptyApiRequest(node.name || `Request ${seq}`),
           id: `req-pm-${Date.now()}-${seq}`,
           method: (r.method || "GET").toUpperCase(),
           url: rawUrl,
+          query: pmQueryRows,
           headers: (r.header || []).map((h, hi) => ({
             id: `pm-h-${seq}-${hi}`,
             enabled: !h.disabled,
@@ -359,7 +388,7 @@ export function parseNestedPostmanCollection(doc: {
           body,
           form,
           graphQLVariables,
-        };
+        });
         reqs.push(model);
         allRequests.push(model);
       } else if (Array.isArray(node.item)) {
@@ -406,7 +435,15 @@ export function serializeNestedPostmanCollection(
             key: h.key,
             value: isSensitiveHeaderName(h.key) ? "<REDACTED>" : h.value,
           })),
-        url: { raw: r.url },
+        url: {
+          raw: applyQueryRowsToUrl(r.url, r.query),
+          query: r.query.map((q) => ({
+            key: q.key,
+            value: q.value,
+            description: q.note || undefined,
+            disabled: !q.enabled,
+          })),
+        },
         body:
           r.bodyKind === "form"
             ? {

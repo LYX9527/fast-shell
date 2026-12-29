@@ -8,6 +8,7 @@ import type {
   ApiCollectionModel,
   ApiEnvironmentModel,
   ApiExtractionRule,
+  ApiFieldRow,
   ApiLibraryState,
   ApiRequestModel,
   ConnectionProfile,
@@ -15,6 +16,9 @@ import type {
 } from "../../types";
 
 declare module "../../types" {
+  interface ApiFieldRow {
+    secret?: boolean;
+  }
   interface ApiHistoryEntry {
     responseBody?: string;
     responseStatus?: number;
@@ -395,26 +399,322 @@ export function substituteSqlApiVars(
   );
 }
 
+export interface SplitApiUrlParts {
+  base: string;
+  query: string | null;
+  fragment: string;
+}
+
+export function splitApiUrlParts(rawUrl: string): SplitApiUrlParts {
+  const hashIdx = rawUrl.indexOf("#");
+  const beforeFrag = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+  const fragment = hashIdx >= 0 ? rawUrl.slice(hashIdx) : "";
+  const qIdx = beforeFrag.indexOf("?");
+  if (qIdx >= 0) {
+    return {
+      base: beforeFrag.slice(0, qIdx),
+      query: beforeFrag.slice(qIdx + 1),
+      fragment,
+    };
+  }
+  return { base: beforeFrag, query: null, fragment };
+}
+
+export function baseApiUrlIsBlank(rawUrl: string): boolean {
+  return splitApiUrlParts(rawUrl.trim()).base.trim().length === 0;
+}
+
+function isApiQueryRowEmpty(row: ApiFieldRow): boolean {
+  return !row.key && !row.value && !row.filePath;
+}
+
+export function encodeDisplayQueryPart(raw: string, isKey: boolean): string {
+  if (!raw) return "";
+  const encodeLiteralChunk = (chunk: string): string => {
+    let out = "";
+    for (const ch of chunk) {
+      const cp = ch.codePointAt(0) ?? 0;
+      if (cp < 0x80) {
+        const mustEncode =
+          cp <= 0x20 ||
+          cp === 0x7f ||
+          ch === "#" ||
+          ch === "%" ||
+          ch === "&" ||
+          ch === "+" ||
+          ch === '"' ||
+          ch === "<" ||
+          ch === ">" ||
+          ch === "[" ||
+          ch === "\\" ||
+          ch === "]" ||
+          ch === "^" ||
+          ch === "`" ||
+          ch === "|" ||
+          (isKey && ch === "=");
+        if (mustEncode) {
+          out += `%${cp.toString(16).toUpperCase().padStart(2, "0")}`;
+        } else {
+          out += ch;
+        }
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  };
+
+  let out = "";
+  let cursor = 0;
+  while (cursor < raw.length) {
+    const open = raw.indexOf("{{", cursor);
+    if (open < 0) {
+      out += encodeLiteralChunk(raw.slice(cursor));
+      break;
+    }
+    const close = raw.indexOf("}}", open + 2);
+    if (close < 0) {
+      out += encodeLiteralChunk(raw.slice(cursor));
+      break;
+    }
+    out += encodeLiteralChunk(raw.slice(cursor, open));
+    out += raw.slice(open, close + 2);
+    cursor = close + 2;
+  }
+  return out;
+}
+
+export function decodeQueryPartForgiving(raw: string): string {
+  if (!raw || !raw.includes("%")) return raw;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const bytes: number[] = [];
+  let i = 0;
+  const hexVal = (code: number): number => {
+    if (code >= 48 && code <= 57) return code - 48;
+    if (code >= 65 && code <= 70) return code - 55;
+    if (code >= 97 && code <= 102) return code - 87;
+    return -1;
+  };
+  while (i < raw.length) {
+    if (raw.charCodeAt(i) === 37 && i + 2 < raw.length) {
+      const hi = hexVal(raw.charCodeAt(i + 1));
+      const lo = hexVal(raw.charCodeAt(i + 2));
+      if (hi >= 0 && lo >= 0) {
+        bytes.push((hi << 4) | lo);
+        i += 3;
+        continue;
+      }
+    }
+    const cp = raw.codePointAt(i) ?? 0;
+    const ch = String.fromCodePoint(cp);
+    for (const b of encoder.encode(ch)) bytes.push(b);
+    i += ch.length;
+  }
+  return decoder.decode(new Uint8Array(bytes));
+}
+
+export function applyQueryRowsToUrl(
+  currentUrl: string,
+  queryRows: ApiFieldRow[]
+): string {
+  const parts = splitApiUrlParts(currentUrl);
+  const active = queryRows.filter(
+    (q) => q.enabled && !q.secret && !isApiQueryRowEmpty(q)
+  );
+  if (active.length === 0) {
+    return `${parts.base}${parts.fragment}`;
+  }
+  const qs = active
+    .map(
+      (q) =>
+        `${encodeDisplayQueryPart(q.key, true)}=${encodeDisplayQueryPart(
+          q.value,
+          false
+        )}`
+    )
+    .join("&");
+  return `${parts.base}?${qs}${parts.fragment}`;
+}
+
+export function mergeUrlIntoQueryRows(
+  newUrl: string,
+  existingRows: ApiFieldRow[]
+): ApiFieldRow[] {
+  const parts = splitApiUrlParts(newUrl);
+  const parsedPairs: { key: string; value: string }[] = [];
+  if (parts.query && parts.query.length > 0) {
+    for (const seg of parts.query.split("&")) {
+      if (!seg) continue;
+      const eq = seg.indexOf("=");
+      if (eq >= 0) {
+        const key = decodeQueryPartForgiving(seg.slice(0, eq));
+        const value = decodeQueryPartForgiving(seg.slice(eq + 1));
+        if (key || value) parsedPairs.push({ key, value });
+      } else {
+        const key = decodeQueryPartForgiving(seg);
+        if (key) parsedPairs.push({ key, value: "" });
+      }
+    }
+  }
+
+  const oldActive = existingRows.filter(
+    (r) => r.enabled && !r.secret && !isApiQueryRowEmpty(r)
+  );
+  const nextActive: ApiFieldRow[] = [];
+
+  if (parsedPairs.length === oldActive.length) {
+    for (let idx = 0; idx < parsedPairs.length; idx++) {
+      nextActive.push({
+        ...oldActive[idx],
+        enabled: true,
+        key: parsedPairs[idx].key,
+        value: parsedPairs[idx].value,
+      });
+    }
+  } else {
+    const used = new Set<number>();
+    let seq = 0;
+    for (const pair of parsedPairs) {
+      const hitIdx = oldActive.findIndex(
+        (r, i) => !used.has(i) && r.key === pair.key
+      );
+      if (hitIdx >= 0) {
+        used.add(hitIdx);
+        nextActive.push({
+          ...oldActive[hitIdx],
+          enabled: true,
+          key: pair.key,
+          value: pair.value,
+        });
+      } else {
+        nextActive.push({
+          id: `qry-${Date.now()}-${seq++}-${Math.random()
+            .toString(36)
+            .slice(2, 6)}`,
+          enabled: true,
+          key: pair.key,
+          value: pair.value,
+        });
+      }
+    }
+  }
+
+  const merged: ApiFieldRow[] = [];
+  let activeCursor = 0;
+  for (const row of existingRows) {
+    if (!row.enabled || row.secret) {
+      merged.push(row);
+    } else if (!isApiQueryRowEmpty(row)) {
+      if (activeCursor < nextActive.length) {
+        merged.push(nextActive[activeCursor++]);
+      }
+    }
+  }
+  while (activeCursor < nextActive.length) {
+    merged.push(nextActive[activeCursor++]);
+  }
+  return merged;
+}
+
+export function normalizeApiRequestUrlAndQuery(
+  request: ApiRequestModel
+): ApiRequestModel {
+  if (request.query.length > 0) {
+    const syncedUrl = applyQueryRowsToUrl(request.url, request.query);
+    if (syncedUrl !== request.url) {
+      return { ...request, url: syncedUrl };
+    }
+    return request;
+  }
+  const parts = splitApiUrlParts(request.url);
+  if (parts.query && parts.query.length > 0) {
+    const syncedQuery = mergeUrlIntoQueryRows(request.url, []);
+    if (syncedQuery.length > 0) {
+      return { ...request, query: syncedQuery };
+    }
+  }
+  return request;
+}
+
+function encodeWireQueryComponent(
+  raw: string,
+  preserveTemplates: boolean
+): string {
+  if (!preserveTemplates || !raw.includes("{{")) {
+    return encodeURIComponent(raw);
+  }
+  let out = "";
+  let cursor = 0;
+  while (cursor < raw.length) {
+    const open = raw.indexOf("{{", cursor);
+    if (open < 0) {
+      out += encodeURIComponent(raw.slice(cursor));
+      break;
+    }
+    const close = raw.indexOf("}}", open + 2);
+    if (close < 0) {
+      out += encodeURIComponent(raw.slice(cursor));
+      break;
+    }
+    out += encodeURIComponent(raw.slice(cursor, open));
+    out += raw.slice(open, close + 2);
+    cursor = close + 2;
+  }
+  return out;
+}
+
 export function buildFinalApiUrl(
   request: ApiRequestModel,
-  vars: Record<string, string>
+  vars: Record<string, string>,
+  options?: { preserveTemplates?: boolean }
 ): string {
-  let base = substituteApiVars(request.url.trim(), vars);
-  const activeQuery = request.query.filter(
-    (q) => q.enabled && q.key.trim().length > 0
-  );
-  if (activeQuery.length > 0) {
-    const qs = activeQuery
-      .map(
-        (q) =>
-          `${encodeURIComponent(substituteApiVars(q.key.trim(), vars))}=${encodeURIComponent(
-            substituteApiVars(q.value, vars)
-          )}`
-      )
-      .join("&");
-    base += (base.includes("?") ? "&" : "?") + qs;
+  const preserveTemplates = Boolean(options?.preserveTemplates);
+  const trimmed = request.url.trim();
+  if (request.query.length === 0) {
+    return substituteApiVars(trimmed, vars);
   }
-  return base;
+  const parts = splitApiUrlParts(trimmed);
+  const base = substituteApiVars(parts.base, vars);
+  const activeQuery = request.query.filter(
+    (q) => q.enabled && !isApiQueryRowEmpty(q)
+  );
+  if (activeQuery.length === 0) {
+    return base;
+  }
+  const qs = activeQuery
+    .map(
+      (q) =>
+        `${encodeWireQueryComponent(
+          substituteApiVars(q.key.trim(), vars),
+          preserveTemplates
+        )}=${encodeWireQueryComponent(
+          substituteApiVars(q.value, vars),
+          preserveTemplates
+        )}`
+    )
+    .join("&");
+  return `${base}?${qs}`;
+}
+
+export function hasEffectiveApiRequestBody(request: ApiRequestModel): boolean {
+  const effectiveMethod = (
+    request.bodyKind === "graphql" ? "POST" : request.method || "GET"
+  )
+    .trim()
+    .toUpperCase();
+  if (effectiveMethod === "HEAD") return false;
+  if (request.bodyKind === "none") return false;
+  if (request.bodyKind === "json") return request.body.trim().length > 0;
+  if (request.bodyKind === "text" || request.bodyKind === "graphql") {
+    return request.body.length > 0;
+  }
+  if (request.bodyKind === "form" || request.bodyKind === "multipart") {
+    return request.form.some(
+      (f) => f.enabled && (f.key.trim().length > 0 || Boolean(f.filePath))
+    );
+  }
+  return false;
 }
 
 export function buildApiCurlString(
@@ -431,8 +731,9 @@ export function buildApiCurlString(
     request.bodyKind === "graphql"
       ? "POST"
       : substituteApiVars(request.method, vars) || "GET";
+  const isHead = method.trim().toUpperCase() === "HEAD";
   const parts = [`curl -X ${method}`];
-  let urlStr = buildFinalApiUrl(request, vars);
+  let urlStr = buildFinalApiUrl(request, vars, { preserveTemplates: true });
   if (request.insecureSkipVerify) parts.push("-k");
 
   const auth = options?.resolvedAuth || request.auth;
@@ -479,56 +780,64 @@ export function buildApiCurlString(
     parts.push(`-H '${`${k}: ${val}`.replace(/'/g, "'\\''")}'`);
   }
 
-  if (request.bodyKind === "form") {
-    for (const f of request.form) {
-      if (!f.enabled || !f.key.trim()) continue;
-      const fk = substituteApiVars(f.key.trim(), vars);
-      const fv = substituteApiVars(f.value, vars);
-      parts.push(
-        `--data-urlencode '${`${fk}=${fv}`.replace(/'/g, "'\\''")}'`
-      );
-    }
-  } else if (request.bodyKind === "multipart") {
-    for (const f of request.form) {
-      if (!f.enabled || !f.key.trim()) continue;
-      const fk = substituteApiVars(f.key.trim(), vars);
-      if (f.filePath) {
-        const fp = substituteApiVars(f.filePath, vars);
-        parts.push(`-F '${`${fk}=@${fp}`.replace(/'/g, "'\\''")}'`);
-      } else {
+  if (!isHead) {
+    if (request.bodyKind === "form") {
+      for (const f of request.form) {
+        if (!f.enabled || !f.key.trim()) continue;
+        const fk = substituteApiVars(f.key.trim(), vars);
         const fv = substituteApiVars(f.value, vars);
-        parts.push(`-F '${`${fk}=${fv}`.replace(/'/g, "'\\''")}'`);
+        parts.push(
+          `--data-urlencode '${`${fk}=${fv}`.replace(/'/g, "'\\''")}'`
+        );
       }
+    } else if (request.bodyKind === "multipart") {
+      for (const f of request.form) {
+        if (!f.enabled || !f.key.trim()) continue;
+        const fk = substituteApiVars(f.key.trim(), vars);
+        if (f.filePath) {
+          const fp = substituteApiVars(f.filePath, vars);
+          parts.push(`-F '${`${fk}=@${fp}`.replace(/'/g, "'\\''")}'`);
+        } else {
+          const fv = substituteApiVars(f.value, vars);
+          parts.push(`-F '${`${fk}=${fv}`.replace(/'/g, "'\\''")}'`);
+        }
+      }
+    } else if (request.bodyKind === "graphql") {
+      if (request.body.trim()) {
+        if (!hasContentType) {
+          parts.push("-H 'Content-Type: application/json'");
+        }
+        let parsedVars: unknown = {};
+        try {
+          const rawVars = substituteApiVars(
+            request.graphQLVariables || "",
+            vars
+          ).trim();
+          parsedVars = rawVars ? JSON.parse(rawVars) : {};
+        } catch {
+          parsedVars = {};
+        }
+        const gqlPayload = JSON.stringify({
+          query: substituteApiVars(request.body, vars),
+          variables: parsedVars,
+        });
+        parts.push(`-d '${gqlPayload.replace(/'/g, "'\\''")}'`);
+      }
+    } else if (request.bodyKind !== "none" && request.body.trim()) {
+      if (!hasContentType && request.bodyKind === "json") {
+        parts.push("-H 'Content-Type: application/json'");
+      }
+      const expandedBody = substituteApiVars(request.body, vars);
+      parts.push(`-d '${expandedBody.replace(/'/g, "'\\''")}'`);
     }
-  } else if (request.bodyKind === "graphql") {
-    if (!hasContentType) {
-      parts.push("-H 'Content-Type: application/json'");
-    }
-    let parsedVars: unknown = {};
-    try {
-      const rawVars = substituteApiVars(request.graphQLVariables || "", vars).trim();
-      parsedVars = rawVars ? JSON.parse(rawVars) : {};
-    } catch {
-      parsedVars = {};
-    }
-    const gqlPayload = JSON.stringify({
-      query: substituteApiVars(request.body, vars),
-      variables: parsedVars,
-    });
-    parts.push(`-d '${gqlPayload.replace(/'/g, "'\\''")}'`);
-  } else if (request.bodyKind !== "none" && request.body.trim()) {
-    if (!hasContentType && request.bodyKind === "json") {
-      parts.push("-H 'Content-Type: application/json'");
-    }
-    const expandedBody = substituteApiVars(request.body, vars);
-    parts.push(`-d '${expandedBody.replace(/'/g, "'\\''")}'`);
   }
   return parts.join(" \\\n  ");
 }
 
 export function buildAutomaticHeaders(
   bodyKind: ApiBodyKind,
-  t: TranslateFn
+  t: TranslateFn,
+  hasEffectiveBody = true
 ): [string, string][] {
   const out: [string, string][] = [
     ["Host", t("从请求地址计算")],
@@ -537,14 +846,16 @@ export function buildAutomaticHeaders(
     ["Accept-Encoding", "gzip, deflate, br"],
     ["Connection", "keep-alive"],
   ];
-  if (bodyKind === "json" || bodyKind === "graphql") {
-    out.push(["Content-Type", "application/json"]);
-  } else if (bodyKind === "form") {
-    out.push(["Content-Type", "application/x-www-form-urlencoded"]);
-  } else if (bodyKind === "multipart") {
-    out.push(["Content-Type", "multipart/form-data"]);
-  } else if (bodyKind === "text") {
-    out.push(["Content-Type", "text/plain; charset=utf-8"]);
+  if (hasEffectiveBody) {
+    if (bodyKind === "json" || bodyKind === "graphql") {
+      out.push(["Content-Type", "application/json"]);
+    } else if (bodyKind === "form") {
+      out.push(["Content-Type", "application/x-www-form-urlencoded"]);
+    } else if (bodyKind === "multipart") {
+      out.push(["Content-Type", "multipart/form-data"]);
+    } else if (bodyKind === "text") {
+      out.push(["Content-Type", "text/plain; charset=utf-8"]);
+    }
   }
   return out;
 }
@@ -1093,60 +1404,88 @@ export async function executeApiRequest(
       }[]
     | undefined;
 
+  const effectiveMethod = (
+    request.bodyKind === "graphql" ? "POST" : request.method || "GET"
+  ).trim();
+  const isHead = effectiveMethod.toUpperCase() === "HEAD";
   const hasCt = hdrs.some(([k]) => k.toLowerCase() === "content-type");
-  if (request.bodyKind === "json") {
-    if (!hasCt) hdrs.push(["Content-Type", "application/json"]);
-    bodyPayload = substituteApiVars(request.body, vars);
-  } else if (request.bodyKind === "text") {
-    if (!hasCt) {
-      const isXml = request.body.trimStart().startsWith("<");
-      hdrs.push([
-        "Content-Type",
-        isXml ? "application/xml; charset=utf-8" : "text/plain; charset=utf-8",
-      ]);
-    }
-    bodyPayload = substituteApiVars(request.body, vars);
-  } else if (request.bodyKind === "form") {
-    if (!hasCt) hdrs.push(["Content-Type", "application/x-www-form-urlencoded"]);
-    bodyPayload = request.form
-      .filter((f) => f.enabled && f.key.trim())
-      .map(
-        (f) =>
-          `${encodeURIComponent(substituteApiVars(f.key.trim(), vars))}=${encodeURIComponent(
-            substituteApiVars(f.value, vars)
-          )}`
-      )
-      .join("&");
-  } else if (request.bodyKind === "multipart") {
-    multipartFields = [];
-    multipartFiles = [];
-    for (const f of request.form.filter((x) => x.enabled && x.key.trim())) {
-      const fieldName = substituteApiVars(f.key.trim(), vars);
-      if (f.filePath) {
-        const fileName = f.filePath.split(/[\\/]/).pop() || undefined;
-        multipartFiles.push({
-          name: fieldName,
-          filePath: f.filePath,
-          fileName,
+  if (!isHead) {
+    if (request.bodyKind === "json") {
+      const expanded = substituteApiVars(request.body, vars);
+      if (expanded.trim().length > 0) {
+        if (!hasCt) hdrs.push(["Content-Type", "application/json"]);
+        bodyPayload = expanded;
+      }
+    } else if (request.bodyKind === "text") {
+      const expanded = substituteApiVars(request.body, vars);
+      if (expanded.length > 0) {
+        if (!hasCt) {
+          const isXml = expanded.trimStart().startsWith("<");
+          hdrs.push([
+            "Content-Type",
+            isXml
+              ? "application/xml; charset=utf-8"
+              : "text/plain; charset=utf-8",
+          ]);
+        }
+        bodyPayload = expanded;
+      }
+    } else if (request.bodyKind === "form") {
+      const activeForm = request.form.filter(
+        (f) => f.enabled && f.key.trim().length > 0
+      );
+      if (activeForm.length > 0) {
+        if (!hasCt) {
+          hdrs.push(["Content-Type", "application/x-www-form-urlencoded"]);
+        }
+        bodyPayload = activeForm
+          .map(
+            (f) =>
+              `${encodeURIComponent(
+                substituteApiVars(f.key.trim(), vars)
+              )}=${encodeURIComponent(substituteApiVars(f.value, vars))}`
+          )
+          .join("&");
+      }
+    } else if (request.bodyKind === "multipart") {
+      const activeForm = request.form.filter(
+        (x) => x.enabled && (x.key.trim().length > 0 || Boolean(x.filePath))
+      );
+      if (activeForm.length > 0) {
+        multipartFields = [];
+        multipartFiles = [];
+        for (const f of activeForm) {
+          const fieldName = substituteApiVars(f.key.trim(), vars);
+          if (f.filePath) {
+            const fileName = f.filePath.split(/[\\/]/).pop() || undefined;
+            multipartFiles.push({
+              name: fieldName,
+              filePath: f.filePath,
+              fileName,
+            });
+          } else {
+            multipartFields.push([fieldName, substituteApiVars(f.value, vars)]);
+          }
+        }
+      }
+    } else if (request.bodyKind === "graphql") {
+      const expandedQuery = substituteApiVars(request.body, vars);
+      if (expandedQuery.trim().length > 0) {
+        if (!hasCt) hdrs.push(["Content-Type", "application/json"]);
+        let parsedVars: unknown = {};
+        try {
+          parsedVars = request.graphQLVariables.trim()
+            ? JSON.parse(substituteApiVars(request.graphQLVariables, vars))
+            : {};
+        } catch {
+          parsedVars = {};
+        }
+        bodyPayload = JSON.stringify({
+          query: expandedQuery,
+          variables: parsedVars,
         });
-      } else {
-        multipartFields.push([fieldName, substituteApiVars(f.value, vars)]);
       }
     }
-  } else if (request.bodyKind === "graphql") {
-    if (!hasCt) hdrs.push(["Content-Type", "application/json"]);
-    let parsedVars: unknown = {};
-    try {
-      parsedVars = request.graphQLVariables.trim()
-        ? JSON.parse(substituteApiVars(request.graphQLVariables, vars))
-        : {};
-    } catch {
-      parsedVars = {};
-    }
-    bodyPayload = JSON.stringify({
-      query: substituteApiVars(request.body, vars),
-      variables: parsedVars,
-    });
   }
 
   const res = await Backend.apiExecuteRequest<{

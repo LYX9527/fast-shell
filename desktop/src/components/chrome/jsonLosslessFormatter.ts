@@ -157,10 +157,144 @@ function scanJsonTokens(
   return { ok: true, tokens };
 }
 
+function fastFormatValidatedJsonLossless(
+  source: string,
+  indentSize: number
+): string {
+  const unit = " ".repeat(indentSize);
+  const padCache: string[] = [""];
+  const getPad = (d: number): string => {
+    while (padCache.length <= d) {
+      padCache.push(padCache[padCache.length - 1] + unit);
+    }
+    return padCache[d];
+  };
+
+  const chunks: string[] = [];
+  const len = source.length;
+  let depth = 0;
+  let inString = false;
+  let prev = "";
+  let i = 0;
+
+  while (i < len) {
+    const ch = source[i];
+    if (inString) {
+      const strStart = i;
+      while (i < len) {
+        const c = source[i];
+        if (c === "\\") {
+          i += 2;
+          continue;
+        }
+        if (c === '"') {
+          i++;
+          inString = false;
+          prev = '"';
+          break;
+        }
+        i++;
+      }
+      chunks.push(source.slice(strStart, i));
+      continue;
+    }
+
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i++;
+      continue;
+    }
+
+    if (ch === "}" || ch === "]") {
+      depth = Math.max(0, depth - 1);
+      if (prev !== "{" && prev !== "[") {
+        chunks.push("\n", getPad(depth));
+      }
+      chunks.push(ch);
+      prev = ch;
+      i++;
+      continue;
+    }
+
+    if (prev === "{" || prev === "[" || prev === ",") {
+      chunks.push("\n", getPad(depth));
+    }
+
+    if (ch === '"') {
+      chunks.push('"');
+      inString = true;
+      i++;
+      continue;
+    }
+
+    if (ch === "{" || ch === "[") {
+      chunks.push(ch);
+      depth++;
+      prev = ch;
+      i++;
+      continue;
+    }
+
+    if (ch === ":") {
+      chunks.push(indentSize > 0 ? ": " : ":");
+      prev = ":";
+      i++;
+      continue;
+    }
+
+    if (ch === ",") {
+      chunks.push(",");
+      prev = ",";
+      i++;
+      continue;
+    }
+
+    // Number or boolean/null literal run
+    const litStart = i;
+    while (i < len) {
+      const c = source[i];
+      if (
+        c === " " ||
+        c === "\t" ||
+        c === "\r" ||
+        c === "\n" ||
+        c === "," ||
+        c === "}" ||
+        c === "]" ||
+        c === ":"
+      ) {
+        break;
+      }
+      i++;
+    }
+    const lit = source.slice(litStart, i);
+    chunks.push(lit);
+    prev = lit;
+  }
+
+  return chunks.join("");
+}
+
 export function formatJsonLossless(
   source: string,
   indentSize = 2
 ): { ok: true; formatted: string } | { ok: false; error: string } {
+  if (source.length > 256 * 1024) {
+    try {
+      JSON.parse(source);
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+    return {
+      ok: true,
+      formatted:
+        indentSize <= 0
+          ? fastFormatValidatedJsonLossless(source, 0).replace(/\n/g, "")
+          : fastFormatValidatedJsonLossless(source, indentSize),
+    };
+  }
   const scanned = scanJsonTokens(source);
   if (!scanned.ok) return scanned;
   const { tokens } = scanned;

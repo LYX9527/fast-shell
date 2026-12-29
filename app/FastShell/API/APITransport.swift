@@ -76,24 +76,47 @@ enum APITransport {
         let method = try expand(model.method, environment, limit: maxHeaderBytes)
         guard isToken(method) else { throw APIProblem(localized: "HTTP 方法无效。") }
 
-        let address = try expand(model.url.trimmingCharacters(in: .whitespacesAndNewlines),
-                                 environment, limit: maxURLBytes)
-        guard !address.contains("\\"), address.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
-              var components = URLComponents(string: address), let baseURL = components.url,
+        let rawTrimmedURL = model.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let splitRawURL = APIQueryURLSync.splitURL(rawTrimmedURL)
+        // When `model.query` is populated, it is synced with `model.url` and serves as the single source of truth
+        // (including secret query fields excluded from plaintext `model.url`), preventing duplicate `?a=1&a=1`.
+        let baseTemplate = model.query.isEmpty ? rawTrimmedURL : splitRawURL.base
+        let address = try expand(baseTemplate, environment, limit: maxURLBytes)
+        let splitExpanded = APIQueryURLSync.splitURL(address)
+        let expandedBaseOnly = model.query.isEmpty ? splitExpanded.base : address
+        guard !expandedBaseOnly.contains("\\"),
+              address.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
+              var components = URLComponents(string: expandedBaseOnly),
+              let baseURL = components.url,
               Origin(baseURL) != nil else {
             throw APIProblem(localized: "请输入有效的 HTTP 或 HTTPS 地址，且地址不能包含用户名或密码。")
         }
         components.fragment = nil
-        var query = components.percentEncodedQuery
+        components.percentEncodedQuery = nil
+        var query: String? = nil
         func addQuery(_ name: String, _ value: String) throws {
             let pair = "\(encode(name))=\(encode(value))"
             let count = query?.utf8.count ?? 0
             guard count + pair.utf8.count + 1 <= maxURLBytes else { throw APIProblem(localized: "请求地址超过大小限制。") }
             query = count == 0 ? pair : (query ?? "") + "&" + pair
         }
-        for field in model.query where field.enabled && !field.isEmpty {
-            try addQuery(expand(field.key, environment, limit: maxURLBytes),
-                         fieldValue(field, environment, limit: maxURLBytes))
+        if model.query.isEmpty {
+            if let inlineQ = splitExpanded.query, !inlineQ.isEmpty {
+                for seg in inlineQ.split(separator: "&", omittingEmptySubsequences: true) {
+                    if let eq = seg.firstIndex(of: "=") {
+                        let k = APIQueryURLSync.decodeQueryPartForgiving(seg[..<eq])
+                        let v = APIQueryURLSync.decodeQueryPartForgiving(seg[seg.index(after: eq)...])
+                        try addQuery(k, v)
+                    } else {
+                        try addQuery(APIQueryURLSync.decodeQueryPartForgiving(seg), "")
+                    }
+                }
+            }
+        } else {
+            for field in model.query where field.enabled && !field.isEmpty {
+                try addQuery(expand(field.key, environment, limit: maxURLBytes),
+                             fieldValue(field, environment, limit: maxURLBytes))
+            }
         }
 
         var headers: [Header] = []
@@ -158,7 +181,7 @@ enum APITransport {
             throw APIProblem(localized: "请求地址无效或超过大小限制。")
         }
         let hasContentType = headers.contains { $0.name.caseInsensitiveCompare("Content-Type") == .orderedSame }
-        let payload = try makeBody(model, environment, hasContentType: hasContentType)
+        let payload = try makeBody(model, environment, method: method, hasContentType: hasContentType)
         if let type = payload.contentType, !hasContentType { try addHeader("Content-Type", type) }
         for header in defaultHeaders where !headers.contains(where: { $0.name.caseInsensitiveCompare(header.name) == .orderedSame }) {
             try addHeader(header.name, header.value)
@@ -167,10 +190,7 @@ enum APITransport {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: model.timeout)
         request.httpMethod = method
         request.httpShouldHandleCookies = false
-        if let data = payload.data {
-            guard !["GET", "HEAD"].contains(method.uppercased()) else {
-                throw APIProblem(localized: "URLSession 不支持为 GET 或 HEAD 请求发送请求体。")
-            }
+        if let data = payload.data, !data.isEmpty {
             request.httpBody = data
         }
         // URLRequest combines repeated fields with commas. Cookie is the exception: use semicolons.
@@ -318,22 +338,38 @@ enum APITransport {
     }
 
     private static func makeBody(_ model: APIRequest, _ environment: [String: String],
+                                 method: String,
                                  hasContentType: Bool) throws -> (data: Data?, contentType: String?) {
+        // RFC 9110: HEAD requests never carry a request body; ignore residual body configuration cleanly.
+        if method.uppercased() == "HEAD" {
+            return (nil, nil)
+        }
         switch model.bodyKind {
         case .none:
             return (nil, nil)
         case .graphQL:
             throw APIProblem(localized: "请先把 GraphQL 请求转换为 HTTP 请求。")
         case .json, .text:
-            let body = Data(try expand(model.body, environment, limit: maxRequestBodyBytes).utf8)
+            let expanded = try expand(model.body, environment, limit: maxRequestBodyBytes)
             if case .json = model.bodyKind {
+                if expanded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return (nil, nil)
+                }
+                let body = Data(expanded.utf8)
                 guard (try? JSONSerialization.jsonObject(with: body, options: .fragmentsAllowed)) != nil else {
                     throw APIProblem(localized: "请求体不是有效的 JSON。")
                 }
                 return (body, "application/json")
             }
-            return (body, "text/plain; charset=utf-8")
+            if expanded.isEmpty {
+                return (nil, nil)
+            }
+            return (Data(expanded.utf8), "text/plain; charset=utf-8")
         case .form, .multipart:
+            let activeForm = model.form.filter { $0.enabled && !$0.isEmpty }
+            if activeForm.isEmpty {
+                return (nil, nil)
+            }
             let multipart: Bool
             if case .multipart = model.bodyKind { multipart = true } else { multipart = false }
             guard !multipart || !hasContentType else {
@@ -345,7 +381,7 @@ enum APITransport {
                 guard text.utf8.count <= maxRequestBodyBytes - body.count else { throw APIProblem(localized: "请求体超过大小限制。") }
                 body.append(contentsOf: text.utf8)
             }
-            for field in model.form where field.enabled && !field.isEmpty {
+            for field in activeForm {
                 try Task.checkCancellation()
                 let name = try expand(field.key, environment, limit: maxRequestBodyBytes)
                 let path = field.filePath.flatMap { $0.isEmpty ? nil : $0 }

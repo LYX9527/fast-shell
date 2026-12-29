@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
@@ -41,6 +41,7 @@ import {
   type ApiRequestSection,
   type ApiResponseData,
   type ApiWorkbenchPaneProps,
+  baseApiUrlIsBlank,
   buildApiCurlString,
   buildAutomaticHeaders,
   type CollectionModalState,
@@ -48,7 +49,10 @@ import {
   type CredentialModalState,
   dispatchOpenNetDiag,
   executeApiRequest,
+  hasEffectiveApiRequestBody,
   isSensitiveHeaderName,
+  mergeUrlIntoQueryRows,
+  normalizeApiRequestUrlAndQuery,
   parseApiPasteText,
   parseDiagTargetFromUrl,
   type PastePreviewModel,
@@ -146,10 +150,27 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
     () => inferApiEnvTier(activeEnv) === "prod",
     [activeEnv]
   );
-  const automaticHeaders = useMemo(
-    () => buildAutomaticHeaders(request.bodyKind, t),
-    [request.bodyKind, t]
+  const hasEffectiveBody = useMemo(
+    () => hasEffectiveApiRequestBody(request),
+    [request]
   );
+  const automaticHeaders = useMemo(
+    () => buildAutomaticHeaders(request.bodyKind, t, hasEffectiveBody),
+    [request.bodyKind, t, hasEffectiveBody]
+  );
+
+  // When opening or switching to an existing request whose `query` rows are not yet reflected in `url`
+  // (or vice versa), normalize synchronously without marking the tab dirty.
+  useEffect(() => {
+    const normalized = normalizeApiRequestUrlAndQuery(request);
+    if (
+      normalized.url !== request.url ||
+      normalized.query !== request.query
+    ) {
+      rawOnUpdateRequest(normalized);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request.id]);
 
   const applyExtractedVariablesToLibrary = (
     baseLib: ApiLibraryState,
@@ -194,7 +215,7 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
       setNotice(t("已取消请求"));
       return;
     }
-    if (!request.url.trim()) return;
+    if (baseApiUrlIsBlank(request.url)) return;
     const effectiveMethod =
       request.bodyKind === "graphql" ? "POST" : request.method;
     if (isProdEnv && !prodVerified && isProdApiWriteMethod(effectiveMethod)) {
@@ -322,18 +343,26 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
   };
 
   const applySinglePastedRequest = (r: ApiRequestModel) => {
+    const normalized = normalizeApiRequestUrlAndQuery(r);
     const merged: ApiRequestModel = {
       ...request,
-      method: r.method,
-      url: r.url,
-      headers: r.headers,
-      form: r.form,
-      bodyKind: r.bodyKind,
-      body: r.body,
-      timeoutSec: r.timeoutSec,
+      method: normalized.method,
+      url: normalized.url,
+      query: normalized.query,
+      headers: normalized.headers,
+      form: normalized.form,
+      bodyKind: normalized.bodyKind,
+      body: normalized.body,
+      timeoutSec: normalized.timeoutSec,
     };
     onUpdateRequest(merged);
-    setSection(merged.bodyKind !== "none" ? "body" : "headers");
+    setSection(
+      merged.bodyKind !== "none"
+        ? "body"
+        : merged.query.length > 0
+        ? "query"
+        : "headers"
+    );
     onToast(t("已导入 API 请求"));
   };
 
@@ -693,7 +722,14 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
                 style={{ flex: 1 }}
                 placeholder="https://api.example.com/v1/items"
                 value={request.url}
-                onChange={(e) => onUpdateRequest({ ...request, url: e.target.value })}
+                onChange={(e) => {
+                  const nextUrl = e.target.value;
+                  onUpdateRequest({
+                    ...request,
+                    url: nextUrl,
+                    query: mergeUrlIntoQueryRows(nextUrl, request.query),
+                  });
+                }}
                 onKeyDown={(e) => {
                   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") void sendRequest();
                 }}
@@ -731,7 +767,7 @@ export const ApiWorkbenchPane: React.FC<ApiWorkbenchPaneProps> = ({
               </button>
               <button
                 className={`fs-btn compact ${running ? "fs-btn-danger" : "fs-btn-primary"}`}
-                disabled={!running && !request.url.trim()}
+                disabled={!running && baseApiUrlIsBlank(request.url)}
                 onClick={() => void sendRequest()}
               >
                 {running ? t("取消") : t("发送")}

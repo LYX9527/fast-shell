@@ -11,6 +11,8 @@ import zlib
 /// and preserving the original `Host` header, cookies, redirects, custom CA, and insecure dev TLS!
 final class HTTPTunnelURLProtocol: URLProtocol, @unchecked Sendable {
     static let tunnelPortProperty = "com.fastshell.http.tunnelLocalPort"
+    static let directWireExecutionProperty = "com.fastshell.http.directWireExecution"
+    static let explicitBodyDataProperty = "com.fastshell.http.explicitBodyData"
     static let insecureTLSProperty = "com.fastshell.http.insecureSkipTLS"
     static let customCADERProperty = "com.fastshell.http.customCADER"
     static let customCADERsProperty = "com.fastshell.http.customCADERs"
@@ -23,20 +25,42 @@ final class HTTPTunnelURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool {
         guard let scheme = request.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
         return URLProtocol.property(forKey: tunnelPortProperty, in: request) != nil
+            || (URLProtocol.property(forKey: directWireExecutionProperty, in: request) as? Bool) == true
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         guard let url = request.url,
-              let host = url.host(percentEncoded: true), !host.isEmpty,
-              let portNum = URLProtocol.property(forKey: Self.tunnelPortProperty, in: request) as? NSNumber,
-              let localPort = NWEndpoint.Port(rawValue: portNum.uint16Value) else {
+              let host = url.host(percentEncoded: true), !host.isEmpty else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
 
         let isHTTPS = url.scheme?.lowercased() == "https"
+        let connectHost: NWEndpoint.Host
+        let connectPort: NWEndpoint.Port
+        if let portNum = URLProtocol.property(forKey: Self.tunnelPortProperty, in: request) as? NSNumber,
+           portNum.uint16Value > 0,
+           let localPort = NWEndpoint.Port(rawValue: portNum.uint16Value) {
+            connectHost = .ipv4(.loopback)
+            connectPort = localPort
+        } else if (URLProtocol.property(forKey: Self.directWireExecutionProperty, in: request) as? Bool) == true {
+            let rawPort = url.port ?? (isHTTPS ? 443 : 80)
+            guard (1...65535).contains(rawPort),
+                  let targetPort = NWEndpoint.Port(rawValue: UInt16(rawPort)) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            let unbracketed = host.hasPrefix("[") && host.hasSuffix("]")
+                ? String(host.dropFirst().dropLast())
+                : (url.host(percentEncoded: false) ?? host)
+            connectHost = NWEndpoint.Host(unbracketed)
+            connectPort = targetPort
+        } else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
         let insecure = (URLProtocol.property(forKey: Self.insecureTLSProperty, in: request) as? Bool) == true
         let customCADERs: [Data]? = if let multi = URLProtocol.property(forKey: Self.customCADERsProperty, in: request) as? [Data], !multi.isEmpty {
             multi
@@ -85,7 +109,7 @@ final class HTTPTunnelURLProtocol: URLProtocol, @unchecked Sendable {
             params = NWParameters(tls: nil, tcp: tcp)
         }
 
-        let conn = NWConnection(host: .ipv4(.loopback), port: localPort, using: params)
+        let conn = NWConnection(host: connectHost, port: connectPort, using: params)
         self.connection = conn
 
         conn.stateUpdateHandler = { [weak self] state in
@@ -144,8 +168,10 @@ final class HTTPTunnelURLProtocol: URLProtocol, @unchecked Sendable {
     private func sendHTTPRequest(over conn: NWConnection, url: URL, originalHost: String, isHTTPS: Bool) {
         guard !isStopped() else { return }
         let method = request.httpMethod ?? "GET"
-        var pathAndQuery = url.path.isEmpty ? "/" : url.path
-        if let query = url.query, !query.isEmpty {
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let encodedPath = comps?.percentEncodedPath ?? ""
+        var pathAndQuery = encodedPath.isEmpty ? "/" : encodedPath
+        if let query = comps?.percentEncodedQuery, !query.isEmpty {
             pathAndQuery += "?" + query
         }
         let defaultPort = isHTTPS ? 443 : 80
@@ -160,6 +186,9 @@ final class HTTPTunnelURLProtocol: URLProtocol, @unchecked Sendable {
         var headers = request.allHTTPHeaderFields ?? [:]
         if !headers.keys.contains(where: { $0.caseInsensitiveCompare("Host") == .orderedSame }) {
             head += "Host: \(hostHeaderValue)\r\n"
+        }
+        if !headers.keys.contains(where: { $0.caseInsensitiveCompare("Accept-Encoding") == .orderedSame }) {
+            head += "Accept-Encoding: gzip, deflate\r\n"
         }
         headers.removeValue(forKey: "Connection")
         headers.removeValue(forKey: "connection")
@@ -358,6 +387,9 @@ final class HTTPTunnelURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     private static func readBody(from request: URLRequest) -> Data? {
+        if let explicit = URLProtocol.property(forKey: explicitBodyDataProperty, in: request) as? Data {
+            return explicit
+        }
         if let body = request.httpBody { return body }
         guard let stream = request.httpBodyStream else { return nil }
         stream.open()

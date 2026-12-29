@@ -10,7 +10,11 @@ import type {
   ConnectionProfile,
 } from "../../types";
 import { WorkbenchCheckbox, WorkbenchDropdown } from "../WorkbenchChrome";
-import { type ApiRequestSection, resolveInheritedAuth } from "./apiModels";
+import {
+  type ApiRequestSection,
+  applyQueryRowsToUrl,
+  resolveInheritedAuth,
+} from "./apiModels";
 import { ApiRulesAndBodyEditors } from "./ApiRulesAndBodyEditors";
 
 const CELL_BORDER_STYLE: React.CSSProperties = {
@@ -380,7 +384,13 @@ export const ApiRequestSectionEditors: React.FC<{
       <ApiFieldTable
         title={t("查询参数")}
         rows={request.query}
-        onChangeRows={(query) => onUpdateRequest({ ...request, query })}
+        onChangeRows={(query) =>
+          onUpdateRequest({
+            ...request,
+            query,
+            url: applyQueryRowsToUrl(request.url, query),
+          })
+        }
       />
     );
   }

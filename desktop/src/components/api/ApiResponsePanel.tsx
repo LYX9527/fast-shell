@@ -127,11 +127,61 @@ export const ApiResponsePanel: React.FC<{
     }
   }, [response]);
 
-  const losslessJson = useMemo(() => {
+  const [asyncFormatted, setAsyncFormatted] = useState<{
+    source: string;
+    formatted: string | null;
+    pending: boolean;
+  }>({ source: "", formatted: null, pending: false });
+
+  const isLargeResponse = Boolean(
+    response && !response.isBinary && response.body.length > 256 * 1024
+  );
+
+  const syncLosslessJson = useMemo(() => {
     if (!response || response.isBinary || !response.body.trim()) return null;
+    if (response.body.length > 256 * 1024) return null;
     const res = formatJsonLossless(response.body);
     return res.ok ? res.formatted : null;
   }, [response]);
+
+  useEffect(() => {
+    if (!response || response.isBinary || !response.body.trim()) {
+      setAsyncFormatted({ source: "", formatted: null, pending: false });
+      return;
+    }
+    const raw = response.body;
+    if (raw.length <= 256 * 1024) {
+      setAsyncFormatted({ source: raw, formatted: null, pending: false });
+      return;
+    }
+    setAsyncFormatted({ source: raw, formatted: null, pending: true });
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const res = formatJsonLossless(raw);
+      if (!cancelled) {
+        setAsyncFormatted({
+          source: raw,
+          formatted: res.ok ? res.formatted : null,
+          pending: false,
+        });
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [response]);
+
+  const formattingPending =
+    isLargeResponse &&
+    (asyncFormatted.pending || asyncFormatted.source !== response?.body);
+
+  const losslessJson = isLargeResponse
+    ? asyncFormatted.source === response?.body
+      ? asyncFormatted.formatted
+      : null
+    : syncLosslessJson;
 
   const detectedSyntax = useMemo<SyntaxLanguage>(() => {
     if (!response || response.isBinary) return "plain";
@@ -578,9 +628,12 @@ export const ApiResponsePanel: React.FC<{
                     )}
                   <button
                     className="fs-btn compact"
-                    disabled={response.isBinary || !displayedText}
+                    disabled={
+                      response.isBinary ||
+                      (!displayedText && !response.body)
+                    }
                     onClick={async () => {
-                      await writeText(displayedText);
+                      await writeText(displayedText || response.body);
                       onToast(t("common.copied"));
                     }}
                   >
@@ -647,7 +700,7 @@ export const ApiResponsePanel: React.FC<{
                   </div>
                 )}
 
-                {response.truncatedPreview && (
+                {response.reachedDownloadLimit && (
                   <div
                     style={{
                       display: "flex",
@@ -663,15 +716,27 @@ export const ApiResponsePanel: React.FC<{
                   >
                     <AlertTriangle size={12} />
                     <span>
-                      {response.reachedDownloadLimit
-                        ? t("响应达到 16 MiB 下载上限，无法另存为完整文件。")
-                        : t("响应超过预览上限，已截断显示；另存可导出完整内容")}
+                      {t("响应达到 256 MiB 下载上限，无法另存为完整文件。")}
                     </span>
                   </div>
                 )}
 
                 {!response.isBinary &&
-                  (effectivePreviewStyle === "tree" && losslessJson !== null ? (
+                  (formattingPending && effectivePreviewStyle !== "raw" ? (
+                    <div
+                      style={{
+                        flex: 1,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        color: "var(--fs-muted)",
+                        fontSize: 11.5,
+                      }}
+                    >
+                      {t("正在解析完整响应正文…")}
+                    </div>
+                  ) : effectivePreviewStyle === "tree" &&
+                    losslessJson !== null ? (
                     <ApiJsonOutlineTree
                       source={response.body}
                       searchQuery={responseSearch}

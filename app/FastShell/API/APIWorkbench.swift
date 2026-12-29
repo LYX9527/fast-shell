@@ -34,7 +34,7 @@ struct APIWorkbench: View {
     @State private var sheet: Sheet?
     @State private var failure: String?
     @State private var previewStyle = PreviewStyle.formatted
-    @State private var jsonTree: APIJSONNode?
+    @State private var jsonTreeBox: APIImmutableJSONBox?
     @State private var search = ""
     @State private var runTarget: APICollection?
     @State private var confirmRawCurl = false
@@ -47,6 +47,8 @@ struct APIWorkbench: View {
     @State private var foldDocument: APIJSONFoldDocument?
     @State private var foldProjection: APIJSONFoldDocument.Projection?
     @State private var foldedLines: Set<Int> = []
+    @State private var previewTask: Task<Void, Never>?
+    @State private var formattingPreview = false
     @Environment(\.locale) private var locale
     @Environment(\.workbenchToast) private var toasts
 
@@ -213,7 +215,7 @@ struct APIWorkbench: View {
                     confirmTitle: localized("覆盖当前标签"),
                     destructive: true,
                     onConfirm: {
-                        var copyReq = incoming
+                        var copyReq = APIQueryURLSync.normalizeRequest(incoming)
                         copyReq.id = session.request.id
                         session.request = copyReq
                         section = incoming.bodyKind == .none ? .query : .body
@@ -229,12 +231,27 @@ struct APIWorkbench: View {
         .onChange(of: protocolMode) { _, mode in
             session.request.protocolModeRaw = mode == .http ? nil : mode.rawValue
         }
+        .onChange(of: session.request.id, initial: true) {
+            let normalized = APIQueryURLSync.normalizeRequest(session.request)
+            if normalized != session.request {
+                if !session.isDirty {
+                    session.replaceBaselineAndRequest(normalized)
+                } else {
+                    session.request = normalized
+                }
+            }
+        }
         .onChange(of: session.response?.id, initial: true) {
             foldedLines = []
+            bodyPreview = APIResponseBodyPreview()
             refreshPreview()
         }
         .onChange(of: previewStyle) { refreshPreview() }
         .onChange(of: locale) { refreshPreview() }
+        .onDisappear {
+            previewTask?.cancel()
+            previewTask = nil
+        }
     }
 
     private var libraryView: some View {
@@ -329,12 +346,40 @@ struct APIWorkbench: View {
         }
     }
 
+    private var urlInputBinding: Binding<String> {
+        Binding(
+            get: { session.request.url },
+            set: { nextURL in
+                guard session.request.url != nextURL else { return }
+                session.request.url = nextURL
+                session.request.query = APIQueryURLSync.mergeURLIntoQuery(
+                    url: nextURL,
+                    existingQuery: session.request.query
+                )
+            }
+        )
+    }
+
+    private var queryRowsBinding: Binding<[APIField]> {
+        Binding(
+            get: { session.request.query },
+            set: { nextQuery in
+                guard session.request.query != nextQuery else { return }
+                session.request.query = nextQuery
+                session.request.url = APIQueryURLSync.applyQueryToURL(
+                    currentURL: session.request.url,
+                    query: nextQuery
+                )
+            }
+        )
+    }
+
     private var requestBar: some View {
         HStack(spacing: 6) {
             WorkbenchDropdown(localized("HTTP 方法"), selection: $session.request.method,
                 choices: Array(Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", session.request.method])).sorted().map { ($0, $0) })
                 .frame(width: 80).disabled(session.request.bodyKind == .graphQL)
-            WorkbenchField(label: localized("请求地址"), text: $session.request.url, placeholder: "https://{{host}}/api/…")
+            WorkbenchField(label: localized("请求地址"), text: urlInputBinding, placeholder: "https://{{host}}/api/…")
                 .font(.system(size: 12, design: .monospaced)).frame(minWidth: 40)
             if session.request.url.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("http://") {
                 Image(systemName: "lock.open").foregroundStyle(PanelPalette.warning)
@@ -352,7 +397,7 @@ struct APIWorkbench: View {
                 } else {
                     session.send(in: library)
                 }
-            }.keyboardShortcut(.return, modifiers: [.command]).disabled(!session.running && session.request.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.keyboardShortcut(.return, modifiers: [.command]).disabled(!session.running && APIQueryURLSync.baseURLIsBlank(session.request.url))
         }.padding(8)
     }
 
@@ -365,7 +410,7 @@ struct APIWorkbench: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         switch section {
-                        case .query: APIFieldRows(label: "查询参数", items: $session.request.query)
+                        case .query: APIFieldRows(label: "查询参数", items: queryRowsBinding)
                         case .headers: APIFieldRows(label: "请求头", items: $session.request.headers, automatic: automaticHeaders)
                         case .authentication: authEditor
                         case .rules: APIRulesEditor(assertions: $session.request.assertions, extractions: $session.request.extractions, crossStackAssertions: $session.request.crossStackAssertions)
@@ -466,13 +511,27 @@ struct APIWorkbench: View {
         }.onChange(of: text.wrappedValue) { bodyFormatError = nil }
     }
 
+    private var hasEffectiveRequestBody: Bool {
+        guard session.request.method.uppercased() != "HEAD" else { return false }
+        switch session.request.bodyKind {
+        case .none:
+            return false
+        case .json:
+            return !session.request.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .text, .graphQL:
+            return !session.request.body.isEmpty
+        case .form, .multipart:
+            return session.request.form.contains { $0.enabled && !$0.isEmpty }
+        }
+    }
+
     private var automaticHeaders: [APITransport.Header] {
         let names = Set(session.request.headers.filter(\.enabled).map { $0.key.trimmingCharacters(in: .whitespaces).lowercased() })
         var values: [APITransport.Header] = [.init(name: "Host", value: localized("从请求地址计算"))]
         values += APITransport.defaultHeaders.filter { !names.contains($0.name.lowercased()) }
         values += [.init(name: "Accept-Encoding", value: localized("由系统按支持的压缩格式协商")),
                    .init(name: "Connection", value: localized("由系统按 HTTP 协议管理"))]
-        if !names.contains("content-type"), let type = APITransport.bodyMediaType(for: session.request.bodyKind) {
+        if hasEffectiveRequestBody, !names.contains("content-type"), let type = APITransport.bodyMediaType(for: session.request.bodyKind) {
             values.append(.init(name: "Content-Type", value: type))
         }
         return values
@@ -607,6 +666,14 @@ struct APIWorkbench: View {
         }.background(PanelPalette.listing)
     }
 
+    private func fullCopyableResponseText(_ response: APITransport.Response) -> String {
+        if !bodyPreview.text.isEmpty {
+            return bodyPreview.text
+        }
+        guard !response.body.isEmpty, !response.body.contains(0) else { return "" }
+        return String(data: response.body, encoding: .utf8) ?? String(decoding: response.body, as: UTF8.self)
+    }
+
     private func responseBody(_ response: APITransport.Response) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
@@ -621,7 +688,10 @@ struct APIWorkbench: View {
                             .frame(width: 26, height: 23).background(PanelPalette.track, in: RoundedRectangle(cornerRadius: 5))
                     }.buttonStyle(.plain).help("折叠或展开全部 JSON 块")
                 }
-                WorkbenchAction("复制", compact: true) { attempt { try copy(bodyPreview.text) } }.disabled(bodyPreview.text.isEmpty)
+                let canCopyFullText = !response.body.isEmpty && (!bodyPreview.text.isEmpty || !response.body.contains(0))
+                WorkbenchAction("复制", compact: true) {
+                    attempt { try copy(fullCopyableResponseText(response)) }
+                }.disabled(!canCopyFullText)
                 WorkbenchAction("另存…", compact: true) { attempt { try saveFile(response.body, name: "response.bin") } }.disabled(response.reachedDownloadLimit)
                 WorkbenchAction("挂载至联邦 SQL (DuckDB)", systemImage: "cylinder.split.1x2", compact: true) {
                     FederatedFileSQLCoordinator.shared.mountAPIResponse(
@@ -631,21 +701,30 @@ struct APIWorkbench: View {
                         bodyData: response.body
                     )
                 }.disabled(response.body.isEmpty)
+                if formattingPreview {
+                    ProgressView().controlSize(.small)
+                }
                 Spacer(minLength: 0)
             }.padding(.horizontal, 7).padding(.top, 4)
-            if response.previewIsTruncated || response.reachedDownloadLimit {
-                Text(response.reachedDownloadLimit ? "响应达到 16 MiB 下载上限，无法另存为完整文件。" : "仅预览前 256 KiB，另存可获取完整响应。")
+            if response.reachedDownloadLimit {
+                Text("响应达到 256 MiB 下载上限，无法另存为完整文件。")
                     .foregroundStyle(PanelPalette.muted).padding(.horizontal, 9)
             }
-            if previewStyle == .tree, search.isEmpty, let jsonTree {
-                ScrollView {
-                    VStack(alignment: .leading) { OutlineGroup([jsonTree], children: \.children) { node in
-                        Text(verbatim: node.label).textSelection(.enabled)
-                            .workbenchContextMenu(node.rawScalar ?? node.label) {
-                                entityActions?(node.rawScalar ?? node.label) ?? []
-                            }
-                    } }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                }.font(.system(size: 11, design: .monospaced))
+            if formattingPreview && bodyPreview.text.isEmpty && jsonTreeBox == nil {
+                VStack(spacing: 8) {
+                    Spacer()
+                    ProgressView().controlSize(.small)
+                    Text("正在解析完整响应正文…").foregroundStyle(PanelPalette.muted)
+                    Spacer()
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if previewStyle == .tree, let jsonTreeBox {
+                APIJSONLazyTreeView(
+                    rootBox: jsonTreeBox,
+                    searchQuery: search,
+                    locale: locale,
+                    entityActions: entityActions
+                )
+                .id(response.id)
             } else if bodyPreview.isFormattedJSON && search.isEmpty {
                 APICodeEditor(text: .constant(foldProjection?.text ?? bodyPreview.text), syntax: .json,
                               label: "格式化 JSON 响应", readOnly: true, folding: foldControls,
@@ -851,21 +930,55 @@ struct APIWorkbench: View {
     }
 
     private func refreshPreview() {
-        jsonTree = nil
+        previewTask?.cancel()
+        previewTask = nil
+        jsonTreeBox = nil
         foldDocument = nil
         foldProjection = nil
-        guard let result = session.response else { bodyPreview = APIResponseBodyPreview(); return }
+        guard let result = session.response else {
+            formattingPreview = false
+            bodyPreview = APIResponseBodyPreview()
+            return
+        }
+        let targetID = result.id
         let data = result.previewData
-        let preview = APIResponseBodyPreview(data: data, truncated: result.previewIsTruncated, formatsJSON: previewStyle != .raw)
-        bodyPreview = preview
-        if previewStyle == .formatted, preview.isFormattedJSON {
-            let document = APIJSONFoldDocument(preview.text)
-            foldDocument = document
-            foldProjection = document.project(foldedLines, locale: locale)
-        } else if previewStyle == .tree, preview.isFormattedJSON,
-                  let json = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
-            var budget = 1_000
-            jsonTree = APIJSONNode.build(json, name: localized("根"), depth: 0, budget: &budget, locale: locale)
+        let truncated = result.previewIsTruncated
+        let style = previewStyle
+        let currentLocale = locale
+        let currentFolded = foldedLines
+        formattingPreview = true
+
+        previewTask = Task { @MainActor in
+            let computed = await Task.detached(priority: .userInitiated) {
+                () -> (APIResponseBodyPreview, APIJSONFoldDocument?, APIJSONFoldDocument.Projection?, APIImmutableJSONBox?)? in
+                guard !Task.isCancelled else { return nil }
+                let preview = APIResponseBodyPreview(data: data, truncated: truncated, formatsJSON: style != .raw)
+                guard !Task.isCancelled else { return nil }
+                var doc: APIJSONFoldDocument? = nil
+                var proj: APIJSONFoldDocument.Projection? = nil
+                var treeBox: APIImmutableJSONBox? = nil
+                if style == .formatted, preview.isFormattedJSON {
+                    let built = APIJSONFoldDocument(preview.text)
+                    guard !Task.isCancelled else { return nil }
+                    doc = built
+                    proj = built.project(currentFolded, locale: currentLocale)
+                } else if style == .tree,
+                          let json = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
+                    guard !Task.isCancelled else { return nil }
+                    treeBox = APIImmutableJSONBox(json)
+                }
+                return (preview, doc, proj, treeBox)
+            }.value
+
+            guard !Task.isCancelled,
+                  let computed,
+                  session.response?.id == targetID,
+                  previewStyle == style else { return }
+            bodyPreview = computed.0
+            foldDocument = computed.1
+            foldProjection = computed.2
+            jsonTreeBox = computed.3
+            formattingPreview = false
         }
     }
     private func localized(_ resource: LocalizedStringResource) -> String {
@@ -884,41 +997,272 @@ struct APIWorkbench: View {
     }
 }
 
-private struct APIJSONNode: Identifiable {
-    let id = UUID()
-    let label: String
-    let rawScalar: String?
-    let children: [Self]?
-    static func build(_ value: Any, name: String, depth: Int, budget: inout Int, locale: Locale) -> Self? {
-        guard budget > 0 else { return nil }
-        budget -= 1
-        let name = String(name.prefix(180))
-        if let map = value as? [String: Any] {
-            var children: [Self] = []
-            if depth < 20 {
-                for key in map.keys.sorted() {
-                    guard let value = map[key], let node = build(value, name: key, depth: depth + 1, budget: &budget, locale: locale) else { break }
-                    children.append(node)
+/// Thread-safe immutable wrapper for `JSONSerialization.jsonObject` output transferred from `Task.detached`.
+private final class APIImmutableJSONBox: @unchecked Sendable {
+    let value: Any
+    init(_ value: Any) {
+        self.value = value
+    }
+}
+
+/// Lazy, paginated JSON tree viewer using `LazyVStack` so multi-megabyte JSON responses (1.8 MB ~ 50 MB+)
+/// expand and scroll smoothly without any `budget = 1_000` node truncation.
+private struct APIJSONLazyTreeView: View {
+    let rootBox: APIImmutableJSONBox
+    let searchQuery: String
+    let locale: Locale
+    let entityActions: ((String) -> [WorkbenchPopupItem])?
+
+    private static let defaultPageSize = 200
+    private static let loadMoreStep = 500
+
+    @State private var expandedPaths: Set<String> = ["$"]
+    @State private var pageLimits: [String: Int] = [:]
+
+    private enum FlatRowKind {
+        case container(path: String, label: String, countSummary: String, expanded: Bool)
+        case scalar(id: String, keyLabel: String, valueText: String, rawScalar: String?)
+        case loadMore(parentPath: String, shown: Int, total: Int)
+    }
+
+    private struct FlatRow: Identifiable {
+        let id: String
+        let depth: Int
+        let kind: FlatRowKind
+    }
+
+    var body: some View {
+        let rows = buildVisibleRows()
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 3) {
+                if rows.isEmpty {
+                    Text(WorkbenchLocalization.string("没有匹配的节点。", locale: locale))
+                        .foregroundStyle(PanelPalette.muted)
+                        .padding(8)
+                } else {
+                    ForEach(rows) { row in
+                        rowView(row)
+                    }
                 }
             }
-            if children.count < map.count { children.append(.init(label: WorkbenchLocalization.string("其余条目请在正文中查看", locale: locale), rawScalar: nil, children: nil)) }
-            return .init(label: "\(name)  {\(map.count)}", rawScalar: nil, children: children.isEmpty ? nil : children)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
         }
-        if let array = value as? [Any] {
-            var children: [Self] = []
-            if depth < 20 {
-                for (index, value) in array.enumerated() {
-                    guard let node = build(value, name: "[\(index)]", depth: depth + 1, budget: &budget, locale: locale) else { break }
-                    children.append(node)
+        .font(.system(size: 11, design: .monospaced))
+        .onAppear {
+            initializeDefaultExpansion()
+        }
+    }
+
+    private func initializeDefaultExpansion() {
+        var initial: Set<String> = ["$"]
+        if let dict = rootBox.value as? [String: Any], dict.count <= 24 {
+            for key in dict.keys {
+                initial.insert("$.\(key)")
+            }
+        }
+        expandedPaths = initial
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: FlatRow) -> some View {
+        let indent = CGFloat(row.depth) * 14
+        switch row.kind {
+        case let .container(path, label, countSummary, expanded):
+            Button {
+                if expandedPaths.contains(path) {
+                    expandedPaths.remove(path)
+                } else {
+                    expandedPaths.insert(path)
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(PanelPalette.muted)
+                        .frame(width: 12)
+                    Text(verbatim: label)
+                        .foregroundStyle(PanelPalette.accent)
+                    Text(verbatim: countSummary)
+                        .foregroundStyle(PanelPalette.muted)
+                }
+                .padding(.leading, indent)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+        case let .scalar(_, keyLabel, valueText, rawScalar):
+            HStack(spacing: 4) {
+                Spacer().frame(width: 12)
+                Text(verbatim: "\(keyLabel): \(valueText)")
+                    .textSelection(.enabled)
+                    .workbenchContextMenu(rawScalar ?? valueText) {
+                        entityActions?(rawScalar ?? valueText) ?? []
+                    }
+            }
+            .padding(.leading, indent)
+
+        case let .loadMore(parentPath, shown, total):
+            HStack(spacing: 8) {
+                Spacer().frame(width: 12)
+                WorkbenchAction("加载更多条目（已显示 \(shown) / \(total)）", compact: true) {
+                    pageLimits[parentPath] = min(total, shown + Self.loadMoreStep)
+                }
+                if total - shown > Self.loadMoreStep {
+                    WorkbenchAction("显示全部 (\(total))", compact: true) {
+                        pageLimits[parentPath] = total
+                    }
                 }
             }
-            if children.count < array.count { children.append(.init(label: WorkbenchLocalization.string("其余条目请在正文中查看", locale: locale), rawScalar: nil, children: nil)) }
-            return .init(label: "\(name)  [\(array.count)]", rawScalar: nil, children: children.isEmpty ? nil : children)
+            .padding(.leading, indent)
+            .padding(.vertical, 2)
         }
-        let scalarText: String? = if let str = value as? String { str }
-        else if let num = value as? NSNumber { num.stringValue }
-        else { nil }
+    }
+
+    private func buildVisibleRows() -> [FlatRow] {
+        var rows: [FlatRow] = []
+        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rootName = WorkbenchLocalization.string("根", locale: locale)
+        appendNode(
+            value: rootBox.value,
+            name: rootName,
+            path: "$",
+            depth: 0,
+            query: trimmedQuery,
+            into: &rows
+        )
+        return rows
+    }
+
+    private func appendNode(
+        value: Any,
+        name: String,
+        path: String,
+        depth: Int,
+        query: String,
+        into rows: inout [FlatRow]
+    ) {
+        let displayKey = String(name.prefix(240))
+        if let dict = value as? [String: Any] {
+            let sortedKeys = dict.keys.sorted()
+            if !query.isEmpty {
+                var matchedChildren: [FlatRow] = []
+                for key in sortedKeys where depth < 48 {
+                    if let child = dict[key] {
+                        appendNode(value: child, name: key, path: "\(path).\(key)", depth: depth + 1, query: query, into: &matchedChildren)
+                    }
+                }
+                let selfMatches = displayKey.localizedStandardContains(query)
+                guard selfMatches || !matchedChildren.isEmpty else { return }
+                rows.append(FlatRow(
+                    id: path,
+                    depth: depth,
+                    kind: .container(path: path, label: displayKey, countSummary: "{\(dict.count)}", expanded: true)
+                ))
+                rows.append(contentsOf: matchedChildren)
+                return
+            }
+
+            let isExpanded = expandedPaths.contains(path)
+            rows.append(FlatRow(
+                id: path,
+                depth: depth,
+                kind: .container(path: path, label: displayKey, countSummary: "{\(dict.count)}", expanded: isExpanded)
+            ))
+            guard isExpanded, depth < 64 else { return }
+            let limit = pageLimits[path] ?? Self.defaultPageSize
+            let sliceCount = min(sortedKeys.count, limit)
+            for idx in 0..<sliceCount {
+                let key = sortedKeys[idx]
+                if let child = dict[key] {
+                    appendNode(value: child, name: key, path: "\(path).\(key)", depth: depth + 1, query: "", into: &rows)
+                }
+            }
+            if sliceCount < sortedKeys.count {
+                rows.append(FlatRow(
+                    id: "\(path)#more",
+                    depth: depth + 1,
+                    kind: .loadMore(parentPath: path, shown: sliceCount, total: sortedKeys.count)
+                ))
+            }
+            return
+        }
+
+        if let arr = value as? [Any] {
+            if !query.isEmpty {
+                let scanCap = min(arr.count, 5_000)
+                var matchedChildren: [FlatRow] = []
+                for idx in 0..<scanCap where depth < 48 {
+                    appendNode(value: arr[idx], name: "[\(idx)]", path: "\(path)[\(idx)]", depth: depth + 1, query: query, into: &matchedChildren)
+                }
+                let selfMatches = displayKey.localizedStandardContains(query)
+                guard selfMatches || !matchedChildren.isEmpty else { return }
+                rows.append(FlatRow(
+                    id: path,
+                    depth: depth,
+                    kind: .container(path: path, label: displayKey, countSummary: "[\(arr.count)]", expanded: true)
+                ))
+                rows.append(contentsOf: matchedChildren)
+                return
+            }
+
+            let isExpanded = expandedPaths.contains(path)
+            rows.append(FlatRow(
+                id: path,
+                depth: depth,
+                kind: .container(path: path, label: displayKey, countSummary: "[\(arr.count)]", expanded: isExpanded)
+            ))
+            guard isExpanded, depth < 64 else { return }
+            let limit = pageLimits[path] ?? Self.defaultPageSize
+            let sliceCount = min(arr.count, limit)
+            for idx in 0..<sliceCount {
+                appendNode(value: arr[idx], name: "[\(idx)]", path: "\(path)[\(idx)]", depth: depth + 1, query: "", into: &rows)
+            }
+            if sliceCount < arr.count {
+                rows.append(FlatRow(
+                    id: "\(path)#more",
+                    depth: depth + 1,
+                    kind: .loadMore(parentPath: path, shown: sliceCount, total: arr.count)
+                ))
+            }
+            return
+        }
+
+        let (formattedScalar, rawScalar) = Self.formatScalar(value)
+        if !query.isEmpty {
+            guard displayKey.localizedStandardContains(query) || formattedScalar.localizedStandardContains(query) else {
+                return
+            }
+        }
+        rows.append(FlatRow(
+            id: path,
+            depth: depth,
+            kind: .scalar(id: path, keyLabel: displayKey, valueText: formattedScalar, rawScalar: rawScalar)
+        ))
+    }
+
+    private static func formatScalar(_ value: Any) -> (display: String, raw: String?) {
+        if let str = value as? String {
+            let escaped = str
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\n", with: "\\n")
+                .replacingOccurrences(of: "\r", with: "\\r")
+                .replacingOccurrences(of: "\t", with: "\\t")
+            return ("\"\(escaped)\"", str)
+        }
+        if value is NSNull {
+            return ("null", nil)
+        }
+        if let num = value as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                let b = num.boolValue ? "true" : "false"
+                return (b, b)
+            }
+            let s = num.stringValue
+            return (s, s)
+        }
         let data = (try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])) ?? Data()
-        return .init(label: "\(name): \(String(String(decoding: data, as: UTF8.self).prefix(360)))", rawScalar: scalarText, children: nil)
+        return (String(decoding: data, as: UTF8.self), nil)
     }
 }

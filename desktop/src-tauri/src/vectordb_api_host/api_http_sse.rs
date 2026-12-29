@@ -397,8 +397,9 @@ async fn execute_api_request_inner(
     let client = builder.build().map_err(|e| e.to_string())?;
     let method = reqwest::Method::from_bytes(req.method.trim().to_ascii_uppercase().as_bytes())
         .map_err(|_| format!("Invalid HTTP method: {}", req.method))?;
+    let is_head = method == reqwest::Method::HEAD;
 
-    let is_multipart = !req.multipart_files.is_empty() || !req.multipart_fields.is_empty();
+    let is_multipart = !is_head && (!req.multipart_files.is_empty() || !req.multipart_fields.is_empty());
     let multipart_payload = if is_multipart {
         Some(build_multipart_body(&req.multipart_fields, &req.multipart_files)?)
     } else {
@@ -419,6 +420,9 @@ async fn execute_api_request_inner(
         if is_multipart && kt.eq_ignore_ascii_case("content-type") {
             continue;
         }
+        if is_head && kt.eq_ignore_ascii_case("content-type") && req.body.is_empty() {
+            continue;
+        }
         http_req = http_req.header(kt, v);
     }
     if !has_user_host {
@@ -427,10 +431,12 @@ async fn execute_api_request_inner(
         }
     }
 
-    if let Some((ct, bin_body)) = multipart_payload {
-        http_req = http_req.header("Content-Type", ct).body(bin_body);
-    } else if !req.body.is_empty() {
-        http_req = http_req.body(req.body.clone());
+    if !is_head {
+        if let Some((ct, bin_body)) = multipart_payload {
+            http_req = http_req.header("Content-Type", ct).body(bin_body);
+        } else if !req.body.is_empty() {
+            http_req = http_req.body(req.body.clone());
+        }
     }
 
     // Skip raw local OS-DNS TcpStream pre-probe whenever SSH or K8s tunnel is active (0ms ghost stall!)
@@ -474,8 +480,8 @@ async fn execute_api_request_inner(
         ));
     }
 
-    const MAX_DOWNLOAD: usize = 16 * 1024 * 1024;
-    const PREVIEW_CAP: usize = 256 * 1024;
+    const MAX_DOWNLOAD: usize = 256 * 1024 * 1024;
+    const MAX_BINARY_RING_ITEM: usize = 64 * 1024 * 1024;
     let dl_started = Instant::now();
     let mut buf = Vec::new();
     let mut reached_limit = false;
@@ -497,23 +503,36 @@ async fn execute_api_request_inner(
     let ttfb_ms = headers_elapsed_ms.saturating_sub(connect_ms);
     let total_ms = elapsed_ms.max(connect_ms + ttfb_ms + download_ms);
     let size_bytes = buf.len();
-    let preview_slice = &buf[..buf.len().min(PREVIEW_CAP)];
-    let is_binary = std::str::from_utf8(preview_slice).is_err() || preview_slice.contains(&0);
-    // Preserve exact untouched raw wire UTF-8 body so Raw vs Pretty vs Tree views are 100% accurate!
-    let raw_body = if is_binary {
-        String::new()
+    let nul_sample_len = buf.len().min(64 * 1024);
+    let has_nul = buf[..nul_sample_len].contains(&0);
+    let valid_utf8_len = if has_nul {
+        None
     } else {
-        String::from_utf8_lossy(preview_slice).into_owned()
+        match std::str::from_utf8(&buf) {
+            Ok(_) => Some(buf.len()),
+            Err(e) if reached_limit && e.error_len().is_none() => Some(e.valid_up_to()),
+            Err(_) => None,
+        }
     };
-    let raw_base64 = if !reached_limit && buf.len() <= 4 * 1024 * 1024 {
+    let is_binary = valid_utf8_len.is_none();
+    let raw_base64 = if is_binary && !reached_limit && buf.len() <= 4 * 1024 * 1024 {
         Some(base64::engine::general_purpose::STANDARD.encode(&buf))
     } else {
         None
     };
-    let cached_binary_id = if !reached_limit && !buf.is_empty() && buf.len() <= MAX_DOWNLOAD {
-        Some(store_cached_api_binary(buf))
+    let cached_binary_id = if !reached_limit && !buf.is_empty() && buf.len() <= MAX_BINARY_RING_ITEM {
+        Some(store_cached_api_binary(buf.clone()))
     } else {
         None
+    };
+    // Preserve exact untouched full wire UTF-8 body with zero preview truncation!
+    let raw_body = match valid_utf8_len {
+        Some(n) if n == buf.len() => String::from_utf8(buf).unwrap_or_default(),
+        Some(n) => {
+            buf.truncate(n);
+            String::from_utf8(buf).unwrap_or_default()
+        }
+        None => String::new(),
     };
 
     let mut assertions = Vec::new();
@@ -535,7 +554,7 @@ async fn execute_api_request_inner(
         headers: resp_headers,
         body: raw_body,
         is_binary,
-        truncated_preview: size_bytes > PREVIEW_CAP,
+        truncated_preview: reached_limit,
         reached_download_limit: reached_limit,
         raw_base64,
         cached_binary_id,
@@ -752,8 +771,8 @@ pub fn start_api_sse_stream(
                 req = req.header("Host", h);
             }
         }
-        if let Some(body_payload) = body.filter(|s| !s.is_empty()) {
-            if !matches!(http_method, reqwest::Method::GET | reqwest::Method::HEAD) {
+        if let Some(body_payload) = body.filter(|s| !s.trim().is_empty()) {
+            if http_method != reqwest::Method::HEAD {
                 if !has_content_type {
                     req = req.header("Content-Type", "application/json");
                 }
@@ -907,6 +926,131 @@ pub fn stop_api_sse_stream(stream_id: &str) {
         .remove(stream_id)
     {
         h.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn test_get_with_json_body_and_over_2mb_untruncated_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+        let addr = listener.local_addr().expect("local_addr");
+
+        let server_task = tokio::spawn(async move {
+            let (mut sock, mut raw, header_end) = loop {
+                let (mut candidate, _) = listener.accept().await.expect("accept");
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut found_end = None;
+                loop {
+                    let n = candidate.read(&mut tmp).await.expect("read req");
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        found_end = Some(pos + 4);
+                        break;
+                    }
+                }
+                if let Some(end) = found_end {
+                    break (candidate, buf, end);
+                }
+                // Ignore empty TCP latency pre-probe connection from `execute_api_request_inner`
+            };
+            let mut tmp = [0u8; 4096];
+            let head_str = String::from_utf8_lossy(&raw[..header_end]).to_string();
+            let first_line = head_str.lines().next().unwrap_or("");
+            assert_eq!(
+                first_line,
+                "GET /water?start=2026-07-01&sids=30038013 HTTP/1.1"
+            );
+            let mut content_len = 0usize;
+            let mut saw_json_ct = false;
+            for line in head_str.lines().skip(1) {
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                    if k.trim().eq_ignore_ascii_case("content-type")
+                        && v.to_ascii_lowercase().contains("application/json")
+                    {
+                        saw_json_ct = true;
+                    }
+                }
+            }
+            assert!(saw_json_ct, "expected Content-Type: application/json on GET");
+            while raw.len() < header_end + content_len {
+                let n = sock.read(&mut tmp).await.expect("read body");
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&tmp[..n]);
+            }
+            let body_str =
+                String::from_utf8_lossy(&raw[header_end..header_end + content_len]).to_string();
+            assert_eq!(body_str, r#"{"filter":"FiveMinutes"}"#);
+
+            let mut resp_json = String::with_capacity(2_700_000);
+            resp_json.push_str(r#"{"ok":true,"filter":"FiveMinutes","records":["#);
+            for i in 0..30_000 {
+                if i > 0 {
+                    resp_json.push(',');
+                }
+                resp_json.push_str(&format!(
+                    r#"{{"idx":{i},"sid":"30038013","waterLevel":12.345,"remark":"padding-0123456789abcdef"}}"#
+                ));
+            }
+            resp_json.push_str("]}");
+            assert!(resp_json.len() > 2 * 1024 * 1024);
+
+            let resp_head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                resp_json.len()
+            );
+            sock.write_all(resp_head.as_bytes()).await.expect("write head");
+            sock.write_all(resp_json.as_bytes()).await.expect("write body");
+            let _ = sock.shutdown().await;
+            resp_json.len()
+        });
+
+        let req = ApiExecutionRequest {
+            request_id: Some("test-get-json-2mb".into()),
+            method: "GET".into(),
+            url: format!("http://{addr}/water?start=2026-07-01&sids=30038013"),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: r#"{"filter":"FiveMinutes"}"#.into(),
+            multipart_fields: vec![],
+            multipart_files: vec![],
+            cookie_session_id: None,
+            ca_pem: String::new(),
+            insecure_skip_verify: false,
+            ssh_tunnel_profile_id: None,
+            k8s_tunnel_profile_id: None,
+            k8s_tunnel_spec: None,
+            timeout_ms: Some(15_000),
+            expected_status: Some(200),
+            expected_contains: r#""idx":29999"#.into(),
+            follows_redirects: Some(false),
+        };
+
+        let res = execute_api_request_with_k8s(req, None, None, None)
+            .await
+            .expect("execute GET with JSON body");
+        let expected_len = server_task.await.expect("server join");
+
+        assert_eq!(res.status, 200);
+        assert!(!res.is_binary);
+        assert!(!res.truncated_preview);
+        assert!(!res.reached_download_limit);
+        assert_eq!(res.size_bytes, expected_len);
+        assert_eq!(res.body.len(), expected_len);
+        assert!(res.body.ends_with(r#""remark":"padding-0123456789abcdef"}]}"#));
+        assert!(res.assertions.iter().all(|(_, passed)| *passed));
     }
 }
 

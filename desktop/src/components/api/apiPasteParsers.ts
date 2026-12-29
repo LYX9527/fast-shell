@@ -3,6 +3,7 @@ import type { ApiBodyKind, ApiFieldRow, ApiRequestModel } from "../../types";
 import {
   createEmptyApiRequest,
   isSensitiveHeaderName,
+  normalizeApiRequestUrlAndQuery,
   type PastePreviewModel,
   type TranslateFn,
 } from "./apiModels";
@@ -252,7 +253,7 @@ export function parsePowerShellRequest(raw: string): {
     ? "form"
     : "text";
 
-  const req: ApiRequestModel = {
+  const req: ApiRequestModel = normalizeApiRequestUrlAndQuery({
     ...createEmptyApiRequest(url),
     auth: { kind: "none", username: "", key: "X-API-Key", inQuery: false, secretId: null },
     method: effectiveMethod,
@@ -273,7 +274,7 @@ export function parsePowerShellRequest(raw: string): {
           })
         : [],
     timeoutSec,
-  };
+  });
   return { request: req, warnings };
 }
 
@@ -410,7 +411,7 @@ export async function parseApiPasteText(
       headers: [string, string][];
       body: string;
     }>("api_parse_curl", { curl: trimmed });
-    nextReq = {
+    nextReq = normalizeApiRequestUrlAndQuery({
       ...createEmptyApiRequest(parsed.url),
       auth: { kind: "none", username: "", key: "X-API-Key", inQuery: false, secretId: null },
       method: parsed.method,
@@ -427,7 +428,7 @@ export async function parseApiPasteText(
           : "text"
         : "none",
       body: parsed.body,
-    };
+    });
   }
   return {
     collectionName: t("导入的请求"),

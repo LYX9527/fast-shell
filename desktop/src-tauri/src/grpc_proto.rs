@@ -285,11 +285,146 @@ impl ProtoSchemaRegistry {
         }
     }
 
+    pub fn inject_well_known_types(&mut self) {
+        let field = |name: &str, number: u32, repeated: bool, kind: ProtoFieldKind| ProtoFieldDef {
+            name: name.to_string(),
+            json_name: to_lower_camel(name),
+            number,
+            repeated,
+            kind,
+        };
+        let mut add_msg = |full_name: &str, fields: Vec<ProtoFieldDef>, is_map_entry: bool| {
+            self.messages
+                .entry(full_name.to_string())
+                .or_insert_with(|| ProtoMessageDef {
+                    full_name: full_name.to_string(),
+                    fields,
+                    is_map_entry,
+                });
+        };
+
+        self.enums
+            .entry("google.protobuf.NullValue".to_string())
+            .or_insert_with(|| ProtoEnumDef {
+                values: vec![("NULL_VALUE".to_string(), 0)],
+            });
+
+        add_msg("google.protobuf.Empty", Vec::new(), false);
+        add_msg(
+            "google.protobuf.Timestamp",
+            vec![
+                field("seconds", 1, false, ProtoFieldKind::Int64),
+                field("nanos", 2, false, ProtoFieldKind::Int32),
+            ],
+            false,
+        );
+        add_msg(
+            "google.protobuf.Duration",
+            vec![
+                field("seconds", 1, false, ProtoFieldKind::Int64),
+                field("nanos", 2, false, ProtoFieldKind::Int32),
+            ],
+            false,
+        );
+        add_msg(
+            "google.protobuf.Any",
+            vec![
+                field("type_url", 1, false, ProtoFieldKind::String),
+                field("value", 2, false, ProtoFieldKind::Bytes),
+            ],
+            false,
+        );
+        add_msg(
+            "google.protobuf.FieldMask",
+            vec![field("paths", 1, true, ProtoFieldKind::String)],
+            false,
+        );
+        add_msg(
+            "google.protobuf.Struct.fieldsEntry",
+            vec![
+                field("key", 1, false, ProtoFieldKind::String),
+                field(
+                    "value",
+                    2,
+                    false,
+                    ProtoFieldKind::Message("google.protobuf.Value".to_string()),
+                ),
+            ],
+            true,
+        );
+        add_msg(
+            "google.protobuf.Struct",
+            vec![field(
+                "fields",
+                1,
+                true,
+                ProtoFieldKind::Message("google.protobuf.Struct.fieldsEntry".to_string()),
+            )],
+            false,
+        );
+        add_msg(
+            "google.protobuf.Value",
+            vec![
+                field(
+                    "null_value",
+                    1,
+                    false,
+                    ProtoFieldKind::Enum("google.protobuf.NullValue".to_string()),
+                ),
+                field("number_value", 2, false, ProtoFieldKind::Double),
+                field("string_value", 3, false, ProtoFieldKind::String),
+                field("bool_value", 4, false, ProtoFieldKind::Bool),
+                field(
+                    "struct_value",
+                    5,
+                    false,
+                    ProtoFieldKind::Message("google.protobuf.Struct".to_string()),
+                ),
+                field(
+                    "list_value",
+                    6,
+                    false,
+                    ProtoFieldKind::Message("google.protobuf.ListValue".to_string()),
+                ),
+            ],
+            false,
+        );
+        add_msg(
+            "google.protobuf.ListValue",
+            vec![field(
+                "values",
+                1,
+                true,
+                ProtoFieldKind::Message("google.protobuf.Value".to_string()),
+            )],
+            false,
+        );
+
+        // google/protobuf/wrappers.proto
+        for (wname, wkind) in [
+            ("google.protobuf.DoubleValue", ProtoFieldKind::Double),
+            ("google.protobuf.FloatValue", ProtoFieldKind::Float),
+            ("google.protobuf.Int64Value", ProtoFieldKind::Int64),
+            ("google.protobuf.UInt64Value", ProtoFieldKind::Uint64),
+            ("google.protobuf.Int32Value", ProtoFieldKind::Int32),
+            ("google.protobuf.UInt32Value", ProtoFieldKind::Uint32),
+            ("google.protobuf.BoolValue", ProtoFieldKind::Bool),
+            ("google.protobuf.StringValue", ProtoFieldKind::String),
+            ("google.protobuf.BytesValue", ProtoFieldKind::Bytes),
+        ] {
+            add_msg(wname, vec![field("value", 1, false, wkind)], false);
+        }
+    }
+
     pub fn parse_proto_text(text: &str) -> Result<Self, String> {
         let tokens = tokenize_proto(&strip_proto_comments(text));
         let (mut reg, mut pkg, mut i) = (Self::default(), String::new(), 0usize);
         while i < tokens.len() {
             match tokens[i].as_str() {
+                "syntax" | "import" | "option" => {
+                    skip_to_proto_semicolon(&tokens, &mut i);
+                    continue;
+                }
                 "package" => {
                     i += 1;
                     pkg.clear();
@@ -302,6 +437,7 @@ impl ProtoSchemaRegistry {
             }
             i += 1;
         }
+        reg.inject_well_known_types();
         let enum_keys: HashSet<String> = reg.enums.keys().cloned().collect();
         let msg_keys: HashSet<String> = reg.messages.keys().cloned().collect();
         for msg in reg.messages.values_mut() {
@@ -329,14 +465,16 @@ impl ProtoSchemaRegistry {
         let mut vals = Vec::new();
         while *i < toks.len() && toks[*i] != "}" {
             if matches!(toks[*i].as_str(), "option" | "reserved") {
-                while *i < toks.len() && toks[*i] != ";" { *i += 1; }
+                skip_to_proto_semicolon(toks, i);
+                continue;
             } else if toks.get(*i + 1).map(String::as_str) == Some("=") {
                 vals.push((toks[*i].clone(), toks.get(*i + 2).and_then(|s| s.parse().ok()).unwrap_or(0)));
-                while *i < toks.len() && toks[*i] != ";" { *i += 1; }
+                skip_to_proto_semicolon(toks, i);
+                continue;
             }
             *i += 1;
         }
-        *i += 1;
+        if *i < toks.len() { *i += 1; }
         self.enums.insert(Self::qualify(scope, &name), ProtoEnumDef { values: vals });
         Ok(())
     }
@@ -345,28 +483,58 @@ impl ProtoSchemaRegistry {
         let name = toks.get(*i).cloned().ok_or("Expected message name")?;
         let full = Self::qualify(scope, &name);
         while *i < toks.len() && toks[*i] != "{" { *i += 1; }
-        *i += 1;
+        if *i < toks.len() { *i += 1; }
         let mut fields = Vec::new();
-        while *i < toks.len() && toks[*i] != "}" {
+        let mut oneof_depth = 0usize;
+        while *i < toks.len() {
+            if toks[*i] == "}" {
+                if oneof_depth > 0 {
+                    oneof_depth -= 1;
+                    *i += 1;
+                    continue;
+                }
+                break;
+            }
             match toks[*i].as_str() {
                 "message" => { *i += 1; self.parse_text_message(&full, toks, i)?; continue; }
                 "enum" => { *i += 1; self.parse_text_enum(&full, toks, i)?; continue; }
                 "option" | "reserved" | "extensions" => {
-                    while *i < toks.len() && toks[*i] != ";" { *i += 1; }
-                    *i += 1;
+                    skip_to_proto_semicolon(toks, i);
                     continue;
                 }
                 "oneof" => {
                     while *i < toks.len() && toks[*i] != "{" { *i += 1; }
-                    *i += 1;
+                    if *i < toks.len() && toks[*i] == "{" {
+                        oneof_depth += 1;
+                        *i += 1;
+                    }
                     continue;
                 }
                 "map" if toks.get(*i + 1).map(String::as_str) == Some("<") => {
-                    let (kt, vt) = (toks.get(*i + 2).cloned().unwrap_or_default(), toks.get(*i + 4).cloned().unwrap_or_default());
-                    *i += 6;
+                    *i += 2; // consume "map" and "<"
+                    let mut kt = String::new();
+                    while *i < toks.len() && toks[*i] != "," && toks[*i] != ">" {
+                        kt.push_str(&toks[*i]);
+                        *i += 1;
+                    }
+                    if toks.get(*i).map(String::as_str) == Some(",") {
+                        *i += 1;
+                    }
+                    let mut vt = String::new();
+                    while *i < toks.len() && toks[*i] != ">" {
+                        vt.push_str(&toks[*i]);
+                        *i += 1;
+                    }
+                    if toks.get(*i).map(String::as_str) == Some(">") {
+                        *i += 1;
+                    }
                     let fname = toks.get(*i).cloned().unwrap_or_default();
-                    while *i < toks.len() && toks[*i] != "=" { *i += 1; }
-                    let fnum = toks.get(*i + 1).and_then(|s| s.parse().ok()).unwrap_or(1);
+                    while *i < toks.len() && !matches!(toks[*i].as_str(), "=" | ";" | "}") { *i += 1; }
+                    let fnum = if toks.get(*i).map(String::as_str) == Some("=") {
+                        toks.get(*i + 1).and_then(|s| s.parse().ok()).unwrap_or(1)
+                    } else {
+                        1
+                    };
                     let entry_name = format!("{full}.{}Entry", to_lower_camel(&fname));
                     self.messages.insert(entry_name.clone(), ProtoMessageDef {
                         full_name: entry_name.clone(),
@@ -377,8 +545,7 @@ impl ProtoSchemaRegistry {
                         ],
                     });
                     fields.push(ProtoFieldDef { json_name: to_lower_camel(&fname), name: fname, number: fnum, repeated: true, kind: ProtoFieldKind::Message(entry_name) });
-                    while *i < toks.len() && toks[*i] != ";" { *i += 1; }
-                    *i += 1;
+                    skip_to_proto_semicolon(toks, i);
                     continue;
                 }
                 ";" => { *i += 1; continue; }
@@ -389,9 +556,16 @@ impl ProtoSchemaRegistry {
                 repeated = toks[*i] == "repeated";
                 *i += 1;
             }
-            if *i + 3 >= toks.len() || toks[*i] == "}" { continue; }
-            let mut ftype = toks[*i].clone();
-            *i += 1;
+            if *i + 2 >= toks.len() || toks[*i] == "}" { continue; }
+            let mut ftype = String::new();
+            if toks[*i] == "." {
+                ftype.push('.');
+                *i += 1;
+            }
+            if *i < toks.len() {
+                ftype.push_str(&toks[*i]);
+                *i += 1;
+            }
             while *i + 1 < toks.len() && toks[*i] == "." {
                 ftype.push('.');
                 ftype.push_str(&toks[*i + 1]);
@@ -404,10 +578,9 @@ impl ProtoSchemaRegistry {
                     fields.push(ProtoFieldDef { json_name: to_lower_camel(&fname), name: fname, number: fnum, repeated, kind: parse_scalar_or_msg_kind(&ftype) });
                 }
             }
-            while *i < toks.len() && !matches!(toks[*i].as_str(), ";" | "}") { *i += 1; }
-            if toks.get(*i).map(String::as_str) == Some(";") { *i += 1; }
+            skip_to_proto_semicolon(toks, i);
         }
-        *i += 1;
+        if *i < toks.len() { *i += 1; }
         self.messages.insert(full.clone(), ProtoMessageDef { full_name: full, fields, is_map_entry: false });
         Ok(())
     }
@@ -510,6 +683,30 @@ fn strip_proto_comments(s: &str) -> String {
     out
 }
 
+fn skip_to_proto_semicolon(toks: &[String], i: &mut usize) {
+    let mut brace_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    while *i < toks.len() {
+        match toks[*i].as_str() {
+            "{" => brace_depth += 1,
+            "}" => {
+                if brace_depth == 0 && bracket_depth == 0 {
+                    return;
+                }
+                brace_depth = brace_depth.saturating_sub(1);
+            }
+            "[" => bracket_depth += 1,
+            "]" => bracket_depth = bracket_depth.saturating_sub(1),
+            ";" if brace_depth == 0 && bracket_depth == 0 => {
+                *i += 1;
+                return;
+            }
+            _ => {}
+        }
+        *i += 1;
+    }
+}
+
 fn tokenize_proto(s: &str) -> Vec<String> {
     let (mut toks, mut cur, mut in_str) = (Vec::new(), String::new(), false);
     for ch in s.chars() {
@@ -528,4 +725,127 @@ fn tokenize_proto(s: &str) -> Vec<String> {
     }
     if !cur.is_empty() { toks.push(cur); }
     toks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_oneof_without_losing_trailing_fields_and_supports_field_options() {
+        let proto = r#"
+            syntax = "proto3";
+            package shop.v1;
+
+            message CardInfo { string last4 = 1; }
+            message WalletInfo { string provider = 1; }
+
+            message CreateOrderRequest {
+                string order_id = 1;
+                oneof payment_method {
+                    CardInfo card = 2;
+                    shop.v1.WalletInfo wallet = 3 [(validate.rules) = { required: true }];
+                }
+                int64 amount_cents = 4;
+                repeated string tags = 5;
+                bool urgent = 6;
+            }
+        "#;
+
+        let reg = ProtoSchemaRegistry::parse_proto_text(proto).expect("parse proto");
+        let msg = reg
+            .messages
+            .get("shop.v1.CreateOrderRequest")
+            .expect("CreateOrderRequest message present");
+        let names: Vec<&str> = msg.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["order_id", "card", "wallet", "amount_cents", "tags", "urgent"]
+        );
+        let nums: Vec<u32> = msg.fields.iter().map(|f| f.number).collect();
+        assert_eq!(nums, vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn parses_map_with_qualified_package_value_type_and_wkt_imports() {
+        let proto = r#"
+            syntax = "proto3";
+            package demo.api;
+            import "google/protobuf/empty.proto";
+            import "google/protobuf/timestamp.proto";
+            import "google/protobuf/duration.proto";
+            import "google/protobuf/wrappers.proto";
+            import "google/protobuf/struct.proto";
+            import "google/protobuf/field_mask.proto";
+            import "google/protobuf/any.proto";
+
+            message SubItem {
+                string title = 1;
+            }
+
+            message ComplexEnvelope {
+                map<string, demo.api.SubItem> items = 1;
+                map<string, google.protobuf.Timestamp> checkpoints = 2;
+                google.protobuf.Timestamp created_at = 3;
+                google.protobuf.Duration ttl = 4;
+                google.protobuf.StringValue note = 5;
+                google.protobuf.Struct extra = 6;
+                google.protobuf.FieldMask update_mask = 7;
+                google.protobuf.Any payload = 8;
+                string after_maps = 9;
+            }
+
+            service DemoService {
+                rpc Ping(google.protobuf.Empty) returns (ComplexEnvelope);
+            }
+        "#;
+
+        let reg = ProtoSchemaRegistry::parse_proto_text(proto).expect("parse proto");
+        let env = reg
+            .messages
+            .get("demo.api.ComplexEnvelope")
+            .expect("ComplexEnvelope exists");
+        assert_eq!(env.fields.len(), 9);
+        assert_eq!(env.fields[8].name, "after_maps");
+
+        let items_entry = reg
+            .messages
+            .get("demo.api.ComplexEnvelope.itemsEntry")
+            .expect("itemsEntry map message exists");
+        assert!(items_entry.is_map_entry);
+        assert_eq!(
+            items_entry.fields[1].kind,
+            ProtoFieldKind::Message("demo.api.SubItem".to_string())
+        );
+
+        let cp_entry = reg
+            .messages
+            .get("demo.api.ComplexEnvelope.checkpointsEntry")
+            .expect("checkpointsEntry map message exists");
+        assert_eq!(
+            cp_entry.fields[1].kind,
+            ProtoFieldKind::Message("google.protobuf.Timestamp".to_string())
+        );
+
+        // Verify round-trip wire encoding & decoding with map + WKT fields
+        let input_json = serde_json::json!({
+            "items": { "k1": { "title": "first" } },
+            "createdAt": { "seconds": 1700000000, "nanos": 500 },
+            "ttl": { "seconds": 30, "nanos": 0 },
+            "note": { "value": "hello wkt" },
+            "updateMask": { "paths": ["title", "note"] },
+            "afterMaps": "preserved"
+        });
+        let wire = reg
+            .encode_json_message("demo.api.ComplexEnvelope", &input_json)
+            .expect("encode json");
+        assert!(!wire.is_empty());
+        let decoded = reg
+            .decode_wire_to_json("demo.api.ComplexEnvelope", &wire)
+            .expect("decode wire");
+        assert_eq!(decoded["items"]["k1"]["title"], "first");
+        assert_eq!(decoded["createdAt"]["seconds"], 1700000000);
+        assert_eq!(decoded["note"]["value"], "hello wkt");
+        assert_eq!(decoded["afterMaps"], "preserved");
+    }
 }

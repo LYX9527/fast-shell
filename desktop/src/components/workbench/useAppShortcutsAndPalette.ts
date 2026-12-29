@@ -13,9 +13,14 @@ import type {
   WorkspaceTab,
 } from "../../types";
 import type { SettingsSectionId } from "../WorkbenchChrome";
-import { inferApiEnvTier } from "./envContextHelpers";
+import {
+  inferApiEnvTier,
+  resolveProfileLinkedApiEnvId,
+} from "./envContextHelpers";
 import {
   computeProjectEnvSwitchProposal,
+  isApiTabEligibleForEnvAutoSwitch,
+  resolvePreferredLinkedApiEnvForTier,
   type ProjectEnvSwitchProposal,
 } from "./ProjectEnvSwitchBanner";
 import {
@@ -124,41 +129,70 @@ export function useAppShortcutsAndPalette({
     },
   });
 
-  // CRITICAL FIX: Topbar Global ENV Switcher NEVER mutates profile.options.envTier on disk!
-  // Instead it filters Sidebar, syncs linked API Environment, and checks Project Environment Matrix counterparts.
+  // CRITICAL FIX (B-02): Topbar Global ENV Switcher NEVER mutates profile.options.envTier on disk!
+  // It prioritizes `resolveProfileLinkedApiEnvId(profile, groups)` for the active project/group,
+  // protects unrelated custom API environments from blind overwrite, and builds Project Matrix proposals.
   const handleChangeGlobalEnvFilter = useCallback(
     (tier: EnvTierKind) => {
       setGlobalEnvFilter(tier);
-      if (tier && apiLibrary.environments.length > 0) {
-        const matchedApiEnv = apiLibrary.environments.find(
-          (env) => inferApiEnvTier(env) === tier
-        );
-        if (matchedApiEnv) {
-          setTabs((prev) =>
-            prev.map((tb) =>
-              tb.kind === "api" && tb.apiRequest
-                ? {
-                    ...tb,
-                    apiRequest: {
-                      ...tb.apiRequest,
-                      environmentId: matchedApiEnv.id,
-                    },
-                  }
-                : tb
-            )
-          );
-        }
-      }
       const proposal = computeProjectEnvSwitchProposal({
         targetEnv: tier,
         tabs,
         profiles,
         groups,
+        apiEnvironments: apiLibrary.environments,
       });
-      setEnvSwitchProposal(proposal);
+
+      if (tier && apiLibrary.environments.length > 0) {
+        const linkedCtx = resolvePreferredLinkedApiEnvForTier({
+          targetEnv: tier,
+          focusedTab,
+          tabs,
+          profiles,
+          groups,
+          apiEnvironments: apiLibrary.environments,
+          candidateTargetProfiles: proposal?.pairs.map((p) => p.toProfile) || [],
+        });
+        const targetApiEnvId =
+          linkedCtx.targetApiEnvId ||
+          apiLibrary.environments.find((env) => inferApiEnvTier(env) === tier)
+            ?.id ||
+          null;
+
+        // If no DB/SSH profile tabs require reconnect confirmation (`pairs.length === 0`),
+        // immediately switch eligible API tabs without showing a redundant confirmation banner.
+        if (targetApiEnvId && (!proposal || proposal.pairs.length === 0)) {
+          setTabs((prev) =>
+            prev.map((tb) =>
+              tb.kind === "api" &&
+              tb.apiRequest &&
+              isApiTabEligibleForEnvAutoSwitch({
+                currentEnvId: tb.apiRequest.environmentId,
+                targetEnvId: targetApiEnvId,
+                sameProjectLinkedIds: linkedCtx.sameProjectLinkedIds,
+                allLinkedIds: linkedCtx.allLinkedIds,
+                apiEnvironments: apiLibrary.environments,
+              })
+                ? {
+                    ...tb,
+                    apiRequest: {
+                      ...tb.apiRequest,
+                      environmentId: targetApiEnvId,
+                    },
+                  }
+                : tb
+            )
+          );
+          setEnvSwitchProposal(null);
+          return;
+        }
+      }
+
+      setEnvSwitchProposal(proposal && proposal.pairs.length > 0 ? proposal : proposal);
     },
     [
       apiLibrary.environments,
+      focusedTab,
       tabs,
       profiles,
       groups,
@@ -173,32 +207,82 @@ export function useAppShortcutsAndPalette({
       const mapByTab = new Map(
         proposal.pairs.map((p) => [p.tabId, p.toProfile])
       );
+      const apiEnvByTab = new Map(
+        (proposal.apiTabReplacements || []).map((r) => [
+          r.tabId,
+          r.toEnvironmentId,
+        ])
+      );
+      // Fallback: if `proposal.pairs` resolved a `linkedApiEnvId` on any `toProfile`, use it for eligible API tabs
+      const fallbackLinkedEnvId =
+        proposal.pairs
+          .map((p) => resolveProfileLinkedApiEnvId(p.toProfile, groups))
+          .find((id): id is string =>
+            Boolean(
+              id &&
+                (apiLibrary.environments.length === 0 ||
+                  apiLibrary.environments.some((e) => e.id === id))
+            )
+          ) || null;
+
       setTabs((prev) =>
         prev.map((tb) => {
           const nextProf = mapByTab.get(tb.id);
-          if (!nextProf) return tb;
-          return {
-            ...tb,
-            profileId: nextProf.id,
-            title: nextProf.name,
-            icon: nextProf.icon,
-            connected: false,
-            terminalSessionId: undefined,
-            dbSession: undefined,
-            reconnectNonce: (tb.reconnectNonce || 0) + 1,
-          };
+          if (nextProf) {
+            return {
+              ...tb,
+              profileId: nextProf.id,
+              title: nextProf.name,
+              icon: nextProf.icon,
+              connected: false,
+              terminalSessionId: undefined,
+              dbSession: undefined,
+              reconnectNonce: (tb.reconnectNonce || 0) + 1,
+            };
+          }
+          if (tb.kind === "api" && tb.apiRequest) {
+            const explicitApiEnv = apiEnvByTab.get(tb.id);
+            if (explicitApiEnv) {
+              return {
+                ...tb,
+                apiRequest: {
+                  ...tb.apiRequest,
+                  environmentId: explicitApiEnv,
+                },
+              };
+            }
+            if (fallbackLinkedEnvId && !tb.apiRequest.environmentId) {
+              return {
+                ...tb,
+                apiRequest: {
+                  ...tb.apiRequest,
+                  environmentId: fallbackLinkedEnvId,
+                },
+              };
+            }
+          }
+          return tb;
         })
       );
       setEnvSwitchProposal(null);
+      const switchedTotal =
+        proposal.pairs.length + (proposal.apiTabReplacements?.length || 0);
       showToast(
         t(
           "env.matrixSwitchedToast",
-          proposal.pairs.length,
+          switchedTotal,
           proposal.targetEnv.toUpperCase()
         )
       );
     },
-    [setTabs, setEnvSwitchProposal, showToast, t]
+    [
+      groups,
+      apiLibrary.environments,
+      setTabs,
+      setEnvSwitchProposal,
+      showToast,
+      t,
+    ]
   );
 
   const handleQuickChangeApiEnv = useCallback(

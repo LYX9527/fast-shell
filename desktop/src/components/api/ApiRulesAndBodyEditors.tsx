@@ -48,7 +48,8 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
   onToast,
   renderFormTable,
 }) => {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
+  const isGrpcMode = request.protocolMode === "grpc";
   const [gqlVarsFormatErr, setGqlVarsFormatErr] = useState<string | null>(null);
   const [caDisclosureOpen, setCaDisclosureOpen] = useState<boolean>(
     Boolean(request.caPem?.trim())
@@ -287,7 +288,7 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
                     enabled: true,
                     kind: "status",
                     target: "",
-                    expected: "200",
+                    expected: isGrpcMode ? "0" : "200",
                   },
                 ],
               })
@@ -343,14 +344,21 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
                       profileId: defaultProfId,
                       expected:
                         k === "status"
-                          ? "200"
+                          ? isGrpcMode
+                            ? "0"
+                            : "200"
                           : k === "maxDurationMs"
                           ? "1000"
                           : rule.expected,
                     });
                   }}
                   choices={[
-                    { value: "status", label: t("状态码等于") },
+                    {
+                      value: "status",
+                      label: isGrpcMode
+                        ? `gRPC ${t("状态码等于")}`
+                        : t("状态码等于"),
+                    },
                     { value: "maxDurationMs", label: t("响应耗时 (ms) <") },
                     { value: "bodyContains", label: t("正文包含") },
                     { value: "jsonPathEquals", label: t("JSON 路径等于") },
@@ -411,7 +419,9 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
                         rule.kind === "maxDurationMs"
                           ? "1000"
                           : rule.kind === "status"
-                          ? "200"
+                          ? isGrpcMode
+                            ? "0"
+                            : "200"
                           : t("期望值")
                       }
                       value={rule.expected}
@@ -420,6 +430,46 @@ export const ApiRulesAndBodyEditors: React.FC<ApiRulesAndBodyEditorsProps> = ({
                       }
                     />
                   )}
+                {(isSqlAssert || isRedisAssert) && (
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      fontSize: 11,
+                      color: "var(--fs-muted)",
+                    }}
+                    title={
+                      lang === "en"
+                        ? "Retry timeout (0-10000 ms, polls every ~250ms until matched)"
+                        : "重试超时 (0~10000 ms，未命中时按 ~250ms 间隔退避轮询)"
+                    }
+                  >
+                    <span>{lang === "en" ? "Retry" : "重试"}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10000}
+                      step={250}
+                      className="fs-input fs-mono"
+                      style={{ width: 68 }}
+                      placeholder="0"
+                      value={rule.retryMs ?? 0}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const clamped =
+                          raw === ""
+                            ? 0
+                            : Math.max(
+                                0,
+                                Math.min(10000, Math.floor(Number(raw) || 0))
+                              );
+                        patchRule(idx, { retryMs: clamped });
+                      }}
+                    />
+                    <span>ms</span>
+                  </label>
+                )}
                 <button
                   className="fs-btn-icon sm"
                   onClick={() =>

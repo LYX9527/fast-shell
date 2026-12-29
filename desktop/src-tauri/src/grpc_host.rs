@@ -9,9 +9,124 @@ use crate::k8s_ws::parse_k8s_tunnel_spec_str;
 use crate::terminal_ssh::{EphemeralTunnel, TerminalManager};
 use crate::vault::WorkbenchStore;
 use serde::Serialize;
-use std::collections::VecDeque;
-use std::sync::Arc;
-use std::time::Instant;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const REFLECTION_CACHE_TTL: Duration = Duration::from_secs(120);
+const REFLECTION_CACHE_MAX_ENTRIES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ReflectionCacheKey {
+    host: String,
+    port: u16,
+    use_tls: bool,
+    skip_verify: bool,
+    ca_pem: String,
+    ssh_tunnel_id: String,
+    k8s_tunnel_spec: String,
+    proto_text: String,
+    service_scope: String,
+}
+
+#[derive(Clone)]
+struct CachedReflectionSchema {
+    registry: ProtoSchemaRegistry,
+    cached_at: Instant,
+}
+
+static REFLECTION_SCHEMA_CACHE: OnceLock<Mutex<HashMap<ReflectionCacheKey, CachedReflectionSchema>>> =
+    OnceLock::new();
+
+fn reflection_cache_map() -> &'static Mutex<HashMap<ReflectionCacheKey, CachedReflectionSchema>> {
+    REFLECTION_SCHEMA_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn build_reflection_cache_key(
+    target: &ParsedGrpcTarget,
+    ca_pem: &str,
+    ssh_tunnel_id: Option<&str>,
+    k8s_tunnel_spec: Option<&serde_json::Value>,
+    proto_text: &str,
+    service_scope: &str,
+) -> ReflectionCacheKey {
+    let k8s_s = k8s_tunnel_spec
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_str()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| v.to_string())
+        })
+        .unwrap_or_default();
+    ReflectionCacheKey {
+        host: target.orig_host.to_ascii_lowercase(),
+        port: target.orig_port,
+        use_tls: target.use_tls,
+        skip_verify: target.skip_verify,
+        ca_pem: ca_pem.trim().to_string(),
+        ssh_tunnel_id: ssh_tunnel_id.unwrap_or("").trim().to_string(),
+        k8s_tunnel_spec: k8s_s,
+        proto_text: proto_text.trim().to_string(),
+        service_scope: service_scope.trim().to_string(),
+    }
+}
+
+fn lookup_cached_reflection(
+    full_key: &ReflectionCacheKey,
+    scoped_key: Option<&ReflectionCacheKey>,
+    required_service: Option<&str>,
+) -> Option<ProtoSchemaRegistry> {
+    let mut guard = reflection_cache_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, entry| entry.cached_at.elapsed() <= REFLECTION_CACHE_TTL);
+
+    let matches_svc = |reg: &ProtoSchemaRegistry| -> bool {
+        let Some(svc) = required_service.filter(|s| !s.is_empty()) else {
+            return true;
+        };
+        reg.services
+            .iter()
+            .any(|s| s.full_name == svc || s.full_name.ends_with(&format!(".{svc}")))
+    };
+
+    if let Some(hit) = guard.get(full_key) {
+        if matches_svc(&hit.registry) {
+            return Some(hit.registry.clone());
+        }
+    }
+    if let Some(sk) = scoped_key {
+        if let Some(hit) = guard.get(sk) {
+            if matches_svc(&hit.registry) {
+                return Some(hit.registry.clone());
+            }
+        }
+    }
+    None
+}
+
+fn store_cached_reflection(key: ReflectionCacheKey, registry: ProtoSchemaRegistry) {
+    let mut guard = reflection_cache_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, entry| entry.cached_at.elapsed() <= REFLECTION_CACHE_TTL);
+    if guard.len() >= REFLECTION_CACHE_MAX_ENTRIES {
+        if let Some(oldest_k) = guard
+            .iter()
+            .min_by_key(|(_, v)| v.cached_at)
+            .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest_k);
+        }
+    }
+    guard.insert(
+        key,
+        CachedReflectionSchema {
+            registry,
+            cached_at: Instant::now(),
+        },
+    );
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -362,14 +477,36 @@ pub async fn reflect_grpc_services(
     k8s: &Arc<K8sHost>,
 ) -> Result<Vec<GrpcServiceDescriptor>, String> {
     if let Some(pt) = proto_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let reg = ProtoSchemaRegistry::parse_proto_text(pt)?;
+        let dummy_target = ParsedGrpcTarget {
+            orig_host: "local-proto".into(),
+            orig_port: 0,
+            use_tls: false,
+            skip_verify: false,
+        };
+        let pkey = build_reflection_cache_key(&dummy_target, "", None, None, pt, "*");
+        let reg = if let Some(cached) = lookup_cached_reflection(&pkey, None, None) {
+            cached
+        } else {
+            let parsed = ProtoSchemaRegistry::parse_proto_text(pt)?;
+            store_cached_reflection(pkey, parsed.clone());
+            parsed
+        };
         return Ok(registry_to_descriptors(&reg));
     }
     let target = parse_grpc_endpoint(&endpoint, tls_mode.as_deref())?;
+    let ca_s = ca_pem.as_deref().unwrap_or("");
+    let full_key = build_reflection_cache_key(
+        &target,
+        ca_s,
+        ssh_tunnel_profile_id.as_deref(),
+        k8s_tunnel_spec.as_ref(),
+        "",
+        "*",
+    );
     let meta = normalize_grpc_metadata(metadata.as_ref());
     let (mut conn, _tun) = dial_grpc_h2(
         &target,
-        ca_pem.as_deref().unwrap_or(""),
+        ca_s,
         ssh_tunnel_profile_id.as_deref(),
         k8s_tunnel_spec.as_ref(),
         store,
@@ -378,6 +515,9 @@ pub async fn reflect_grpc_services(
     )
     .await?;
     let reg = fetch_reflection_registry(&mut conn, &meta, None).await?;
+    if !reg.services.is_empty() {
+        store_cached_reflection(full_key, reg.clone());
+    }
     Ok(registry_to_descriptors(&reg))
 }
 
@@ -421,11 +561,31 @@ pub async fn invoke_grpc_method(
     let (mut conn, _tun) = dial_grpc_h2(&target, ca_pem, ssh_tid, k8s_spec, store, term_mgr, k8s).await?;
 
     let reg = if !proto_text.is_empty() {
-        ProtoSchemaRegistry::parse_proto_text(proto_text)?
+        let pkey = build_reflection_cache_key(&target, ca_pem, ssh_tid, k8s_spec, proto_text, "*");
+        if let Some(cached) = lookup_cached_reflection(&pkey, None, None) {
+            cached
+        } else {
+            let parsed = ProtoSchemaRegistry::parse_proto_text(proto_text)?;
+            store_cached_reflection(pkey, parsed.clone());
+            parsed
+        }
     } else {
-        fetch_reflection_registry(&mut conn, &meta, Some(&svc_name))
-            .await
-            .unwrap_or_default()
+        let full_key = build_reflection_cache_key(&target, ca_pem, ssh_tid, k8s_spec, "", "*");
+        let scoped_key =
+            build_reflection_cache_key(&target, ca_pem, ssh_tid, k8s_spec, "", &svc_name);
+        if let Some(cached) = lookup_cached_reflection(&full_key, Some(&scoped_key), Some(&svc_name)) {
+            cached
+        } else {
+            match fetch_reflection_registry(&mut conn, &meta, Some(&svc_name)).await {
+                Ok(fetched) => {
+                    if !fetched.services.is_empty() {
+                        store_cached_reflection(scoped_key, fetched.clone());
+                    }
+                    fetched
+                }
+                Err(_) => ProtoSchemaRegistry::default(),
+            }
+        }
     };
 
     let mdef = reg
@@ -468,4 +628,35 @@ pub async fn invoke_grpc_method(
         response_headers: wire.headers,
         response_trailers: wire.trailers,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reflection_cache_reuses_full_or_scoped_registry_within_ttl() {
+        let proto = r#"
+            syntax = "proto3";
+            package cache.test;
+            message PingReq {}
+            message PingResp {}
+            service OrderSvc { rpc Ping(PingReq) returns (PingResp); }
+        "#;
+        let reg = ProtoSchemaRegistry::parse_proto_text(proto).unwrap();
+        let target = ParsedGrpcTarget {
+            orig_host: "10.0.0.9".into(),
+            orig_port: 50051,
+            use_tls: false,
+            skip_verify: false,
+        };
+        let full_k = build_reflection_cache_key(&target, "", Some("ssh-1"), None, "", "*");
+        let scoped_k =
+            build_reflection_cache_key(&target, "", Some("ssh-1"), None, "", "cache.test.OrderSvc");
+        store_cached_reflection(full_k.clone(), reg);
+
+        assert!(lookup_cached_reflection(&full_k, Some(&scoped_k), Some("cache.test.OrderSvc")).is_some());
+        assert!(lookup_cached_reflection(&full_k, Some(&scoped_k), Some("OrderSvc")).is_some());
+        assert!(lookup_cached_reflection(&full_k, Some(&scoped_k), Some("OtherSvc")).is_none());
+    }
 }

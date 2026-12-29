@@ -11,7 +11,26 @@ import type {
   ApiLibraryState,
   ApiRequestModel,
   ConnectionProfile,
+  NetworkDiagMode,
 } from "../../types";
+
+declare module "../../types" {
+  interface ApiHistoryEntry {
+    responseBody?: string;
+    responseStatus?: number;
+    responseStatusText?: string;
+    responseTruncated?: boolean;
+  }
+  interface ApiAssertionRule {
+    retryMs?: number;
+  }
+}
+
+declare module "../../types/tier3CloudAndIncidentTypes" {
+  interface ApiPreRequestOAuthConfig {
+    secretId?: string | null;
+  }
+}
 import {
   compareLosslessJsonExpected,
   resolveLosslessJsonDotPath,
@@ -116,10 +135,121 @@ export type ConfirmRemovalState =
   | { kind: "group"; col: ApiCollectionModel };
 
 export const SENSITIVE_HEADER_RE =
-  /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|token)$/i;
+  /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token)$/i;
+
+export const SENSITIVE_HEADER_SUBSTR_RE =
+  /(token|secret|password|passwd|key)/i;
 
 export function isSensitiveHeaderName(name: string): boolean {
-  return SENSITIVE_HEADER_RE.test(name.trim());
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  return (
+    SENSITIVE_HEADER_RE.test(trimmed) ||
+    SENSITIVE_HEADER_SUBSTR_RE.test(trimmed)
+  );
+}
+
+export function preOauthSecretKey(requestId: string): string {
+  return `pre_oauth:${requestId || "default"}`;
+}
+
+interface PreOAuthCachedTokenEntry {
+  accessToken: string;
+  expiresAtMs: number;
+}
+
+const preOauthTokenCache = new Map<string, PreOAuthCachedTokenEntry>();
+
+export function invalidatePreOAuthTokenCache(requestId?: string): void {
+  if (!requestId) {
+    preOauthTokenCache.clear();
+    return;
+  }
+  const prefix = `${requestId}::`;
+  for (const k of Array.from(preOauthTokenCache.keys())) {
+    if (k.startsWith(prefix)) {
+      preOauthTokenCache.delete(k);
+    }
+  }
+}
+
+export function resolveSyncEnvVars(
+  activeEnv?: ApiEnvironmentModel | null,
+  extraVars?: Record<string, string>
+): Record<string, string> {
+  const vars: Record<string, string> = {};
+  if (activeEnv) {
+    for (const v of activeEnv.variables) {
+      if (v.enabled && v.key.trim() && !v.secret) {
+        vars[v.key.trim()] = v.value;
+      }
+    }
+  }
+  if (extraVars) Object.assign(vars, extraVars);
+  return vars;
+}
+
+export function parseDiagTargetFromUrl(
+  rawUrlOrEndpoint: string,
+  vars: Record<string, string> = {},
+  fallbackNoSchemePort = 443,
+  fallbackTls = false
+): { host: string; port: number | null } | null {
+  const expanded = substituteApiVars(rawUrlOrEndpoint.trim(), vars).trim();
+  if (!expanded || expanded.startsWith("{{")) return null;
+  try {
+    const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(expanded);
+    const normalized = hasScheme
+      ? expanded
+          .replace(/^grpcs:\/\//i, "https://")
+          .replace(/^(grpc|h2c):\/\//i, "http://")
+          .replace(/^wss:\/\//i, "https://")
+          .replace(/^ws:\/\//i, "http://")
+      : `${fallbackTls ? "https" : "http"}://${expanded}`;
+    const u = new URL(normalized);
+    const host = u.hostname.replace(/^\[|\]$/g, "").trim();
+    if (!host) return null;
+    const port = u.port
+      ? Number(u.port)
+      : hasScheme
+      ? u.protocol === "https:"
+        ? 443
+        : 80
+      : fallbackNoSchemePort;
+    return {
+      host,
+      port: Number.isFinite(port) && port > 0 ? port : null,
+    };
+  } catch {
+    const cleaned = expanded.split("/")[0]?.trim() || "";
+    if (!cleaned) return null;
+    const colonIdx = cleaned.lastIndexOf(":");
+    if (colonIdx > 0 && !cleaned.endsWith("]")) {
+      const h = cleaned.slice(0, colonIdx).replace(/^\[|\]$/g, "").trim();
+      const p = Number(cleaned.slice(colonIdx + 1));
+      if (h) {
+        return { host: h, port: Number.isFinite(p) && p > 0 ? p : fallbackNoSchemePort };
+      }
+    }
+    return { host: cleaned.replace(/^\[|\]$/g, ""), port: fallbackNoSchemePort };
+  }
+}
+
+export function dispatchOpenNetDiag(detail: {
+  host: string;
+  port?: number | null;
+  mode?: NetworkDiagMode;
+}): void {
+  if (typeof window === "undefined" || !detail.host.trim()) return;
+  window.dispatchEvent(
+    new CustomEvent("fastshell:open-netdiag", {
+      detail: {
+        host: detail.host.trim(),
+        port: detail.port ?? null,
+        mode: detail.mode || "tcpMatrix",
+      },
+    })
+  );
 }
 
 export function createEmptyApiRequest(name = ""): ApiRequestModel {
@@ -238,6 +368,33 @@ export function substituteApiVars(
   });
 }
 
+export function substituteSqlApiVars(
+  sqlTemplate: string,
+  vars: Record<string, string>
+): string {
+  return sqlTemplate.replace(
+    /\{\{\s*(\$?[A-Za-z0-9_.-]+)\s*\}\}/g,
+    (_m, k: string) => {
+      let resolved: string | null = null;
+      if (k === "$timestamp") resolved = String(Math.floor(Date.now() / 1000));
+      else if (k === "$isoTimestamp") resolved = new Date().toISOString();
+      else if (k === "$uuid") {
+        resolved =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+      } else if (k === "$randomInt") {
+        resolved = String(Math.floor(Math.random() * 1000));
+      } else if (k in vars) {
+        resolved = vars[k];
+      }
+      if (resolved === null) return `{{${k}}}`;
+      // Escape single quotes as '' (and strip NUL) to prevent syntax breakage or SQL literal breakout
+      return resolved.replace(/\0/g, "").replace(/'/g, "''");
+    }
+  );
+}
+
 export function buildFinalApiUrl(
   request: ApiRequestModel,
   vars: Record<string, string>
@@ -262,56 +419,109 @@ export function buildFinalApiUrl(
 
 export function buildApiCurlString(
   request: ApiRequestModel,
-  preserveRawHeaders: boolean
+  preserveRawHeaders: boolean,
+  options?: {
+    envVars?: Record<string, string>;
+    resolvedAuth?: ApiAuthConfig;
+    authSecret?: string | null;
+  }
 ): string {
-  const method = request.bodyKind === "graphql" ? "POST" : request.method;
+  const vars = options?.envVars || {};
+  const method =
+    request.bodyKind === "graphql"
+      ? "POST"
+      : substituteApiVars(request.method, vars) || "GET";
   const parts = [`curl -X ${method}`];
-  let urlStr = buildFinalApiUrl(request, {});
+  let urlStr = buildFinalApiUrl(request, vars);
   if (request.insecureSkipVerify) parts.push("-k");
 
-  // Export Auth configuration cleanly
-  if (request.auth.kind === "bearer") {
-    const tok = preserveRawHeaders ? "{{BEARER_TOKEN}}" : "<REDACTED>";
-    parts.push(`-H 'Authorization: Bearer ${tok}'`);
-  } else if (request.auth.kind === "basic") {
-    const pw = preserveRawHeaders ? "{{BASIC_PASSWORD}}" : "<REDACTED>";
-    parts.push(`-u '${request.auth.username}:${pw}'`);
-  } else if (request.auth.kind === "apiKey") {
-    const k = request.auth.key || "X-API-Key";
-    const v = preserveRawHeaders ? "{{API_KEY}}" : "<REDACTED>";
-    if (request.auth.inQuery) {
+  const auth = options?.resolvedAuth || request.auth;
+  const resolvedSecret = options?.authSecret
+    ? substituteApiVars(options.authSecret, vars)
+    : null;
+
+  if (auth.kind === "bearer") {
+    const tok = preserveRawHeaders
+      ? resolvedSecret || "{{BEARER_TOKEN}}"
+      : "<REDACTED>";
+    parts.push(`-H 'Authorization: Bearer ${tok.replace(/'/g, "'\\''")}'`);
+  } else if (auth.kind === "basic") {
+    const user = substituteApiVars(auth.username || "", vars);
+    const pw = preserveRawHeaders
+      ? resolvedSecret || "{{BASIC_PASSWORD}}"
+      : "<REDACTED>";
+    parts.push(`-u '${`${user}:${pw}`.replace(/'/g, "'\\''")}'`);
+  } else if (auth.kind === "apiKey") {
+    const k = substituteApiVars(auth.key || "X-API-Key", vars);
+    const v = preserveRawHeaders
+      ? resolvedSecret || "{{API_KEY}}"
+      : "<REDACTED>";
+    if (auth.inQuery) {
       urlStr +=
-        (urlStr.includes("?") ? "&" : "?") + `${encodeURIComponent(k)}=${v}`;
+        (urlStr.includes("?") ? "&" : "?") +
+        `${encodeURIComponent(k)}=${preserveRawHeaders && resolvedSecret ? encodeURIComponent(v) : v}`;
     } else {
-      parts.push(`-H '${k}: ${v}'`);
+      parts.push(`-H '${`${k}: ${v}`.replace(/'/g, "'\\''")}'`);
     }
   }
 
   parts.push(`'${urlStr.replace(/'/g, "'\\''")}'`);
+  let hasContentType = false;
   for (const h of request.headers) {
     if (!h.enabled || !h.key.trim()) continue;
-    const isSensitive = isSensitiveHeaderName(h.key);
-    const val = !preserveRawHeaders && isSensitive ? "<REDACTED>" : h.value;
-    parts.push(`-H '${h.key.trim()}: ${val}'`);
+    const k = substituteApiVars(h.key.trim(), vars);
+    if (k.toLowerCase() === "content-type") hasContentType = true;
+    const isSensitive = isSensitiveHeaderName(k);
+    const val =
+      !preserveRawHeaders && isSensitive
+        ? "<REDACTED>"
+        : substituteApiVars(h.value, vars);
+    parts.push(`-H '${`${k}: ${val}`.replace(/'/g, "'\\''")}'`);
   }
+
   if (request.bodyKind === "form") {
     for (const f of request.form) {
       if (!f.enabled || !f.key.trim()) continue;
+      const fk = substituteApiVars(f.key.trim(), vars);
+      const fv = substituteApiVars(f.value, vars);
       parts.push(
-        `--data-urlencode '${f.key.trim()}=${f.value.replace(/'/g, "'\\''")}'`
+        `--data-urlencode '${`${fk}=${fv}`.replace(/'/g, "'\\''")}'`
       );
     }
   } else if (request.bodyKind === "multipart") {
     for (const f of request.form) {
       if (!f.enabled || !f.key.trim()) continue;
+      const fk = substituteApiVars(f.key.trim(), vars);
       if (f.filePath) {
-        parts.push(`-F '${f.key.trim()}=@${f.filePath.replace(/'/g, "'\\''")}'`);
+        const fp = substituteApiVars(f.filePath, vars);
+        parts.push(`-F '${`${fk}=@${fp}`.replace(/'/g, "'\\''")}'`);
       } else {
-        parts.push(`-F '${f.key.trim()}=${f.value.replace(/'/g, "'\\''")}'`);
+        const fv = substituteApiVars(f.value, vars);
+        parts.push(`-F '${`${fk}=${fv}`.replace(/'/g, "'\\''")}'`);
       }
     }
+  } else if (request.bodyKind === "graphql") {
+    if (!hasContentType) {
+      parts.push("-H 'Content-Type: application/json'");
+    }
+    let parsedVars: unknown = {};
+    try {
+      const rawVars = substituteApiVars(request.graphQLVariables || "", vars).trim();
+      parsedVars = rawVars ? JSON.parse(rawVars) : {};
+    } catch {
+      parsedVars = {};
+    }
+    const gqlPayload = JSON.stringify({
+      query: substituteApiVars(request.body, vars),
+      variables: parsedVars,
+    });
+    parts.push(`-d '${gqlPayload.replace(/'/g, "'\\''")}'`);
   } else if (request.bodyKind !== "none" && request.body.trim()) {
-    parts.push(`-d '${request.body.replace(/'/g, "'\\''")}'`);
+    if (!hasContentType && request.bodyKind === "json") {
+      parts.push("-H 'Content-Type: application/json'");
+    }
+    const expandedBody = substituteApiVars(request.body, vars);
+    parts.push(`-d '${expandedBody.replace(/'/g, "'\\''")}'`);
   }
   return parts.join(" \\\n  ");
 }
@@ -507,12 +717,22 @@ export async function runPostResponseExtractionsAndAssertions(params: {
   body: string;
   vars: Record<string, string>;
   t: TranslateFn;
+  protocol?: "http" | "grpc";
 }): Promise<{
   extractedVars: Record<string, string>;
   verdicts: { label: string; passed: boolean }[];
 }> {
-  const { assertions, extractions, status, elapsedMs, headers, body, vars, t } =
-    params;
+  const {
+    assertions,
+    extractions,
+    status,
+    elapsedMs,
+    headers,
+    body,
+    vars,
+    t,
+    protocol = "http",
+  } = params;
 
   // STEP 1: Run Variable Extractions FIRST!
   const extractedVars: Record<string, string> = {};
@@ -548,8 +768,10 @@ export async function runPostResponseExtractionsAndAssertions(params: {
     }
     const expSub = substituteApiVars(rule.expected.trim(), liveVars);
     if (rule.kind === "status") {
+      const statusLabel =
+        protocol === "grpc" ? `gRPC ${t("状态码")}` : t("状态码");
       verdicts.push({
-        label: `${t("状态码")} == ${expSub}`,
+        label: `${statusLabel} == ${expSub}`,
         passed: String(status) === expSub,
       });
     } else if (rule.kind === "maxDurationMs") {
@@ -597,55 +819,98 @@ export async function runPostResponseExtractionsAndAssertions(params: {
     }
   }
 
-  // STEP 3: Run SQL & Redis Cross-Stack Assertions (with newly extracted `{{order_id}}` in `liveVars`!)
+  // STEP 3: Run SQL & Redis Cross-Stack Assertions (with safe SQL quote escaping + retry backoff polling!)
+  const sleepMs = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+
   for (const rule of activeRules) {
+    const maxRetryMs = Math.max(
+      0,
+      Math.min(10000, Math.floor(Number(rule.retryMs) || 0))
+    );
+
     if (
       (rule.kind === "sqlEquals" || rule.kind === "sqlContains") &&
       rule.profileId
     ) {
-      const sqlText = substituteApiVars(rule.target.trim(), liveVars);
+      const sqlText = substituteSqlApiVars(rule.target.trim(), liveVars);
       const exp = substituteApiVars(rule.expected.trim(), liveVars);
-      try {
-        const actual = await Backend.apiE2eAssertSql(rule.profileId, sqlText);
-        const passed =
-          rule.kind === "sqlEquals"
-            ? actual.trim() === exp
-            : actual.includes(exp);
-        verdicts.push({
-          label: `SQL (${sqlText}) → "${actual.trim()}"`,
-          passed,
-        });
-      } catch (err) {
-        verdicts.push({
-          label: `SQL (${sqlText}) → ${String(err)}`,
-          passed: false,
-        });
+      const startedAt = Date.now();
+      let delayMs = 250;
+      let attempts = 0;
+      let finalPassed = false;
+      let finalLabel = `SQL (${sqlText})`;
+
+      while (true) {
+        attempts += 1;
+        let nonRetryableErr = false;
+        try {
+          const actual = await Backend.apiE2eAssertSql(rule.profileId, sqlText);
+          finalPassed =
+            rule.kind === "sqlEquals"
+              ? actual.trim() === exp
+              : actual.includes(exp);
+          finalLabel = `SQL (${sqlText}) → "${actual.trim()}"`;
+        } catch (err) {
+          const errMsg = String(err);
+          finalPassed = false;
+          finalLabel = `SQL (${sqlText}) → ${errMsg}`;
+          if (/E2E SQL assertion|cannot be empty|Unterminated/i.test(errMsg)) {
+            nonRetryableErr = true;
+          }
+        }
+        const elapsed = Date.now() - startedAt;
+        if (finalPassed || nonRetryableErr || maxRetryMs <= 0 || elapsed >= maxRetryMs) {
+          if (attempts > 1) {
+            finalLabel += ` (${attempts} tries, ${elapsed} ms)`;
+          }
+          break;
+        }
+        await sleepMs(Math.min(delayMs, maxRetryMs - elapsed));
+        delayMs = Math.min(400, Math.round(delayMs * 1.15));
       }
+      verdicts.push({ label: finalLabel, passed: finalPassed });
     } else if (
       (rule.kind === "redisExists" || rule.kind === "redisEquals") &&
       rule.profileId
     ) {
       const redisKey = substituteApiVars(rule.target.trim(), liveVars);
       const exp = substituteApiVars(rule.expected, liveVars);
-      try {
-        const r = await Backend.apiE2eAssertRedis(rule.profileId, redisKey);
-        const passed =
-          rule.kind === "redisExists"
-            ? r.exists
-            : r.exists && (r.value ?? "") === exp;
-        verdicts.push({
-          label:
+      const startedAt = Date.now();
+      let delayMs = 250;
+      let attempts = 0;
+      let finalPassed = false;
+      let finalLabel = `Redis "${redisKey}"`;
+
+      while (true) {
+        attempts += 1;
+        try {
+          const r = await Backend.apiE2eAssertRedis(rule.profileId, redisKey);
+          finalPassed =
+            rule.kind === "redisExists"
+              ? r.exists
+              : r.exists && (r.value ?? "") === exp;
+          finalLabel =
             rule.kind === "redisExists"
               ? `Redis EXISTS "${redisKey}"`
-              : `Redis "${redisKey}" == "${exp}"`,
-          passed,
-        });
-      } catch (err) {
-        verdicts.push({
-          label: `Redis "${redisKey}" → ${String(err)}`,
-          passed: false,
-        });
+              : `Redis "${redisKey}" == "${exp}" (actual: ${
+                  r.exists ? `"${r.value ?? ""}"` : "nil"
+                })`;
+        } catch (err) {
+          finalPassed = false;
+          finalLabel = `Redis "${redisKey}" → ${String(err)}`;
+        }
+        const elapsed = Date.now() - startedAt;
+        if (finalPassed || maxRetryMs <= 0 || elapsed >= maxRetryMs) {
+          if (attempts > 1) {
+            finalLabel += ` (${attempts} tries, ${elapsed} ms)`;
+          }
+          break;
+        }
+        await sleepMs(Math.min(delayMs, maxRetryMs - elapsed));
+        delayMs = Math.min(400, Math.round(delayMs * 1.15));
       }
+      verdicts.push({ label: finalLabel, passed: finalPassed });
     }
   }
 
@@ -672,52 +937,120 @@ export async function executeApiRequest(
       substituteApiVars(h.value, vars),
     ]);
 
-  // Optional Pre-Request OAuth2 `client_credentials` Auto-Refresh
+  // Optional Pre-Request OAuth2 `client_credentials` Auto-Refresh (Vault-backed + expires_in memory cache)
   if (
     request.preRequestAuth?.enabled &&
     request.preRequestAuth.tokenUrl.trim()
   ) {
     const pre = request.preRequestAuth;
-    const formBody = [
-      "grant_type=client_credentials",
-      pre.clientId ? `client_id=${encodeURIComponent(substituteApiVars(pre.clientId, vars))}` : "",
-      pre.clientSecret
-        ? `client_secret=${encodeURIComponent(substituteApiVars(pre.clientSecret, vars))}`
-        : "",
-      pre.scope ? `scope=${encodeURIComponent(pre.scope)}` : "",
-    ]
-      .filter(Boolean)
-      .join("&");
-    try {
-      const tokRes = await Backend.apiExecuteRequest<{
-        status: number;
-        body: string;
-      }>({
-        method: "POST",
-        url: substituteApiVars(pre.tokenUrl.trim(), vars),
-        headers: [["Content-Type", "application/x-www-form-urlencoded"]],
-        body: formBody,
-        insecureSkipVerify: Boolean(request.insecureSkipVerify),
-        sshTunnelProfileId: request.sshTunnelProfileId || undefined,
-        timeoutMs: 15000,
-        followsRedirects: true,
-      });
-      const hit = resolveLosslessJsonDotPath(
-        tokRes.body,
-        pre.tokenJsonPath || "access_token"
-      );
-      if (hit.found && hit.textValue) {
-        const hdrName = pre.targetHeader || "Authorization";
-        const hdrVal =
-          hdrName.toLowerCase() === "authorization"
-            ? `Bearer ${hit.textValue}`
-            : hit.textValue;
-        hdrs.push([hdrName, hdrVal]);
-        vars.access_token = hit.textValue;
-      }
-    } catch {
-      // continue to main request
+    const resolvedTokenUrl = substituteApiVars(pre.tokenUrl.trim(), vars);
+    const resolvedClientId = pre.clientId
+      ? substituteApiVars(pre.clientId, vars)
+      : "";
+    const resolvedScope = pre.scope ? substituteApiVars(pre.scope, vars) : "";
+
+    const vaultKey = pre.secretId || preOauthSecretKey(request.id);
+    let rawSecret = await Backend.getApiSecret(vaultKey);
+    if ((!rawSecret || !rawSecret.length) && pre.clientSecret) {
+      // Backward compatibility for legacy JSON plaintext clientSecret -> opportunistically migrate to SecretVault
+      rawSecret = pre.clientSecret;
+      void Backend.setApiSecret(vaultKey, pre.clientSecret).catch(() => {});
     }
+    const resolvedClientSecret = rawSecret
+      ? substituteApiVars(rawSecret, vars)
+      : "";
+
+    const cacheKey = `${request.id}::${resolvedTokenUrl}::${resolvedClientId}::${resolvedScope}`;
+    const cached = preOauthTokenCache.get(cacheKey);
+    let accessToken = "";
+
+    if (cached && Date.now() < cached.expiresAtMs) {
+      accessToken = cached.accessToken;
+    } else {
+      const formBody = [
+        "grant_type=client_credentials",
+        resolvedClientId
+          ? `client_id=${encodeURIComponent(resolvedClientId)}`
+          : "",
+        resolvedClientSecret
+          ? `client_secret=${encodeURIComponent(resolvedClientSecret)}`
+          : "",
+        resolvedScope ? `scope=${encodeURIComponent(resolvedScope)}` : "",
+      ]
+        .filter(Boolean)
+        .join("&");
+
+      let tokRes: { status: number; statusText?: string; body: string };
+      try {
+        tokRes = await Backend.apiExecuteRequest<{
+          status: number;
+          statusText?: string;
+          body: string;
+        }>({
+          method: "POST",
+          url: resolvedTokenUrl,
+          headers: [["Content-Type", "application/x-www-form-urlencoded"]],
+          body: formBody,
+          caPem: request.caPem || "",
+          insecureSkipVerify: Boolean(request.insecureSkipVerify),
+          sshTunnelProfileId: request.sshTunnelProfileId || undefined,
+          k8sTunnelSpec: request.k8sTunnelSpec || undefined,
+          timeoutMs: 15000,
+          followsRedirects: true,
+        });
+      } catch (err) {
+        throw new Error(
+          `Pre-Request OAuth2 token fetch failed (${resolvedTokenUrl}): ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
+
+      if (tokRes.status < 200 || tokRes.status >= 300) {
+        throw new Error(
+          `Pre-Request OAuth2 token endpoint returned HTTP ${tokRes.status}${
+            tokRes.statusText ? ` ${tokRes.statusText}` : ""
+          }: ${(tokRes.body || "").slice(0, 320)}`
+        );
+      }
+
+      const tokenPath = pre.tokenJsonPath || "access_token";
+      const hit = resolveLosslessJsonDotPath(tokRes.body, tokenPath);
+      if (!hit.found || !hit.textValue) {
+        throw new Error(
+          `Pre-Request OAuth2 token missing at JSON path "${tokenPath}": ${(
+            tokRes.body || ""
+          ).slice(0, 320)}`
+        );
+      }
+      accessToken = hit.textValue;
+
+      const expHit = resolveLosslessJsonDotPath(tokRes.body, "expires_in");
+      const expiresInSec = expHit.found ? Number(expHit.textValue) : NaN;
+      if (Number.isFinite(expiresInSec) && expiresInSec > 30) {
+        preOauthTokenCache.set(cacheKey, {
+          accessToken,
+          expiresAtMs: Date.now() + (expiresInSec - 30) * 1000,
+        });
+      } else {
+        preOauthTokenCache.delete(cacheKey);
+      }
+    }
+
+    const hdrName = (pre.targetHeader || "Authorization").trim() || "Authorization";
+    const hdrVal =
+      hdrName.toLowerCase() === "authorization"
+        ? `Bearer ${accessToken}`
+        : accessToken;
+    const existIdx = hdrs.findIndex(
+      ([k]) => k.toLowerCase() === hdrName.toLowerCase()
+    );
+    if (existIdx >= 0) {
+      hdrs[existIdx] = [hdrName, hdrVal];
+    } else {
+      hdrs.push([hdrName, hdrVal]);
+    }
+    vars.access_token = accessToken;
   }
 
   const effectiveAuth =

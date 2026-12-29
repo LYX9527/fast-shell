@@ -1,9 +1,13 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Copy, KeyRound, X } from "lucide-react";
+import { Backend, isTauriRuntime, utf8ToBase64 } from "../../api";
 import { useI18n } from "../../i18n";
 import type {
+  ApiAuthConfig,
+  ApiCollectionModel,
+  ApiEnvironmentModel,
   ApiPreRequestOAuthConfig,
   ApiRequestModel,
 } from "../../types";
@@ -12,7 +16,16 @@ import {
   WorkbenchSegmented,
   WorkbenchSwitch,
 } from "../common/WorkbenchControls";
-import { buildApiCurlString, buildFinalApiUrl } from "./apiModels";
+import {
+  buildApiCurlString,
+  buildFinalApiUrl,
+  invalidatePreOAuthTokenCache,
+  preOauthSecretKey,
+  resolveEnvironmentVariables,
+  resolveInheritedAuth,
+  resolveSyncEnvVars,
+  substituteApiVars,
+} from "./apiModels";
 
 export {
   ApiResponseDiffAndAiModal,
@@ -27,75 +40,396 @@ export type CodeSnippetLang =
   | "rust"
   | "java";
 
+export interface CodeSnippetGenerateOptions {
+  envVars?: Record<string, string>;
+  resolvedAuth?: ApiAuthConfig;
+  authSecret?: string | null;
+}
+
 export function generateApiCodeSnippet(
   req: ApiRequestModel,
-  lang: CodeSnippetLang
+  lang: CodeSnippetLang,
+  options?: CodeSnippetGenerateOptions
 ): string {
-  if (lang === "curl") return buildApiCurlString(req, true);
-  const url = buildFinalApiUrl(req, {});
-  const hdrs = req.headers.filter((h) => h.enabled && h.key.trim());
-  const body = req.bodyKind !== "none" ? req.body : "";
+  const vars = options?.envVars || {};
+  const auth = options?.resolvedAuth || req.auth;
+  const resolvedSecret = options?.authSecret
+    ? substituteApiVars(options.authSecret, vars)
+    : null;
+
+  if (lang === "curl") {
+    return buildApiCurlString(req, true, {
+      envVars: vars,
+      resolvedAuth: auth,
+      authSecret: resolvedSecret,
+    });
+  }
+
+  const method =
+    req.bodyKind === "graphql"
+      ? "POST"
+      : (substituteApiVars(req.method || "GET", vars) || "GET").toUpperCase();
+  let url = buildFinalApiUrl(req, vars);
+  const hdrs: [string, string][] = req.headers
+    .filter((h) => h.enabled && h.key.trim())
+    .map((h) => [
+      substituteApiVars(h.key.trim(), vars),
+      substituteApiVars(h.value, vars),
+    ]);
+
+  const hasHeader = (name: string) =>
+    hdrs.some(([k]) => k.toLowerCase() === name.toLowerCase());
+
+  let basicAuthPair: { user: string; pass: string } | null = null;
+  if (auth.kind === "bearer") {
+    const tok = resolvedSecret || "{{BEARER_TOKEN}}";
+    if (!hasHeader("Authorization")) {
+      hdrs.push(["Authorization", `Bearer ${tok}`]);
+    }
+  } else if (auth.kind === "basic") {
+    const user = substituteApiVars(auth.username || "", vars);
+    const pass = resolvedSecret || "{{BASIC_PASSWORD}}";
+    basicAuthPair = { user, pass };
+    if (
+      !hasHeader("Authorization") &&
+      (lang === "typescript" || lang === "java")
+    ) {
+      hdrs.push(["Authorization", `Basic ${utf8ToBase64(`${user}:${pass}`)}`]);
+    }
+  } else if (auth.kind === "apiKey") {
+    const kName = substituteApiVars(auth.key || "X-API-Key", vars);
+    const kVal = resolvedSecret || "{{API_KEY}}";
+    if (auth.inQuery) {
+      url +=
+        (url.includes("?") ? "&" : "?") +
+        `${encodeURIComponent(kName)}=${encodeURIComponent(kVal)}`;
+    } else if (!hasHeader(kName)) {
+      hdrs.push([kName, kVal]);
+    }
+  }
+
+  const activeForm = req.form
+    .filter((f) => f.enabled && f.key.trim())
+    .map((f) => ({
+      key: substituteApiVars(f.key.trim(), vars),
+      value: substituteApiVars(f.value, vars),
+      filePath: f.filePath ? substituteApiVars(f.filePath, vars) : undefined,
+    }));
+
+  let rawBody = "";
+  if (req.bodyKind === "json") {
+    if (!hasHeader("Content-Type")) {
+      hdrs.push(["Content-Type", "application/json"]);
+    }
+    rawBody = substituteApiVars(req.body, vars);
+  } else if (req.bodyKind === "text") {
+    if (!hasHeader("Content-Type")) {
+      const isXml = req.body.trimStart().startsWith("<");
+      hdrs.push([
+        "Content-Type",
+        isXml ? "application/xml; charset=utf-8" : "text/plain; charset=utf-8",
+      ]);
+    }
+    rawBody = substituteApiVars(req.body, vars);
+  } else if (req.bodyKind === "graphql") {
+    if (!hasHeader("Content-Type")) {
+      hdrs.push(["Content-Type", "application/json"]);
+    }
+    let parsedVars: unknown = {};
+    try {
+      const vRaw = substituteApiVars(req.graphQLVariables || "", vars).trim();
+      parsedVars = vRaw ? JSON.parse(vRaw) : {};
+    } catch {
+      parsedVars = {};
+    }
+    rawBody = JSON.stringify({
+      query: substituteApiVars(req.body, vars),
+      variables: parsedVars,
+    });
+  } else if (req.bodyKind === "form") {
+    if (!hasHeader("Content-Type")) {
+      hdrs.push(["Content-Type", "application/x-www-form-urlencoded"]);
+    }
+    rawBody = activeForm
+      .map(
+        (f) => `${encodeURIComponent(f.key)}=${encodeURIComponent(f.value)}`
+      )
+      .join("&");
+  }
+
+  const filteredMultipartHdrs =
+    req.bodyKind === "multipart"
+      ? hdrs.filter(([k]) => k.toLowerCase() !== "content-type")
+      : hdrs;
 
   if (lang === "typescript") {
-    const hdrObj = Object.fromEntries(hdrs.map((h) => [h.key.trim(), h.value]));
+    const hdrObj = Object.fromEntries(filteredMultipartHdrs);
+    if (req.bodyKind === "multipart") {
+      const hasFiles = activeForm.some((f) => Boolean(f.filePath));
+      const importLine = hasFiles
+        ? 'import { openAsBlob } from "node:fs";\nimport { basename } from "node:path";\n\n'
+        : "";
+      const formLines = activeForm
+        .map((f) =>
+          f.filePath
+            ? `form.append(${JSON.stringify(f.key)}, await openAsBlob(${JSON.stringify(
+                f.filePath
+              )}), basename(${JSON.stringify(f.filePath)}));`
+            : `form.append(${JSON.stringify(f.key)}, ${JSON.stringify(f.value)});`
+        )
+        .join("\n");
+      return `${importLine}const form = new FormData();\n${formLines}\n\nconst response = await fetch(${JSON.stringify(
+        url
+      )}, {\n  method: ${JSON.stringify(method)},\n  headers: ${JSON.stringify(
+        hdrObj,
+        null,
+        4
+      )},\n  body: form,\n});\nconst data = await response.text();\nconsole.log(response.status, data);`;
+    }
+    if (req.bodyKind === "form") {
+      const pairsJson = JSON.stringify(
+        activeForm.map((f) => [f.key, f.value]),
+        null,
+        2
+      );
+      return `const body = new URLSearchParams(${pairsJson});\nconst response = await fetch(${JSON.stringify(
+        url
+      )}, {\n  method: ${JSON.stringify(method)},\n  headers: ${JSON.stringify(
+        hdrObj,
+        null,
+        4
+      )},\n  body,\n});\nconst data = await response.text();\nconsole.log(response.status, data);`;
+    }
     return `const response = await fetch(${JSON.stringify(url)}, {\n  method: ${JSON.stringify(
-      req.method
+      method
     )},\n  headers: ${JSON.stringify(hdrObj, null, 4)},\n${
-      body ? `  body: ${JSON.stringify(body)},\n` : ""
+      rawBody ? `  body: ${JSON.stringify(rawBody)},\n` : ""
     }});\nconst data = await response.json();\nconsole.log(response.status, data);`;
   }
+
   if (lang === "python") {
-    const hdrObj = Object.fromEntries(hdrs.map((h) => [h.key.trim(), h.value]));
+    const pyHeaders =
+      req.bodyKind === "form"
+        ? filteredMultipartHdrs.filter(
+            ([k]) => k.toLowerCase() !== "content-type"
+          )
+        : filteredMultipartHdrs;
+    const hdrObj = Object.fromEntries(pyHeaders);
+    const authLine = basicAuthPair
+      ? `\n    auth=(${JSON.stringify(basicAuthPair.user)}, ${JSON.stringify(
+          basicAuthPair.pass
+        )}),`
+      : "";
+    if (req.bodyKind === "multipart") {
+      const textFields = activeForm.filter((f) => !f.filePath);
+      const fileFields = activeForm.filter((f) => Boolean(f.filePath));
+      const dataArg =
+        textFields.length > 0
+          ? `\n    data=[${textFields
+              .map((f) => `(${JSON.stringify(f.key)}, ${JSON.stringify(f.value)})`)
+              .join(", ")}],`
+          : "";
+      const filesArg =
+        fileFields.length > 0
+          ? `\n    files=[${fileFields
+              .map(
+                (f) =>
+                  `(${JSON.stringify(f.key)}, open(${JSON.stringify(
+                    f.filePath
+                  )}, "rb"))`
+              )
+              .join(", ")}],`
+          : "";
+      return `import requests\n\nresp = requests.request(\n    ${JSON.stringify(
+        method
+      )},\n    ${JSON.stringify(url)},\n    headers=${JSON.stringify(
+        hdrObj,
+        null,
+        4
+      )},${authLine}${dataArg}${filesArg}\n    timeout=${
+        req.timeoutSec || 30
+      },\n)\nprint(resp.status_code, resp.text)`;
+    }
+    if (req.bodyKind === "form") {
+      const dataTuples = activeForm
+        .map((f) => `(${JSON.stringify(f.key)}, ${JSON.stringify(f.value)})`)
+        .join(", ");
+      return `import requests\n\nresp = requests.request(\n    ${JSON.stringify(
+        method
+      )},\n    ${JSON.stringify(url)},\n    headers=${JSON.stringify(
+        hdrObj,
+        null,
+        4
+      )},${authLine}\n    data=[${dataTuples}],\n    timeout=${
+        req.timeoutSec || 30
+      },\n)\nprint(resp.status_code, resp.text)`;
+    }
     return `import requests\n\nresp = requests.request(\n    ${JSON.stringify(
-      req.method
-    )},\n    ${JSON.stringify(url)},\n    headers=${JSON.stringify(hdrObj, null, 4)},${
-      body ? `\n    data=${JSON.stringify(body)},` : ""
+      method
+    )},\n    ${JSON.stringify(url)},\n    headers=${JSON.stringify(
+      hdrObj,
+      null,
+      4
+    )},${authLine}${
+      rawBody ? `\n    data=${JSON.stringify(rawBody)},` : ""
     }\n    timeout=${req.timeoutSec || 30},\n)\nprint(resp.status_code, resp.text)`;
   }
+
   if (lang === "go") {
-    const hLines = hdrs
+    const hLines = filteredMultipartHdrs
       .map(
-        (h) =>
-          `\treq.Header.Set(${JSON.stringify(h.key.trim())}, ${JSON.stringify(
-            h.value
-          )})`
+        ([k, v]) =>
+          `\treq.Header.Set(${JSON.stringify(k)}, ${JSON.stringify(v)})`
       )
       .join("\n");
+    const basicLine = basicAuthPair
+      ? `\n\treq.SetBasicAuth(${JSON.stringify(
+          basicAuthPair.user
+        )}, ${JSON.stringify(basicAuthPair.pass)})`
+      : "";
+    if (req.bodyKind === "multipart") {
+      const hasFiles = activeForm.some((f) => Boolean(f.filePath));
+      const extraImports = hasFiles
+        ? '\t"mime/multipart"\n\t"os"\n\t"path/filepath"'
+        : '\t"mime/multipart"';
+      const fieldLines = activeForm
+        .map((f, idx) =>
+          f.filePath
+            ? `\tf${idx}, err := os.Open(${JSON.stringify(
+                f.filePath
+              )})\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\tdefer f${idx}.Close()\n\tfw${idx}, _ := mw.CreateFormFile(${JSON.stringify(
+                f.key
+              )}, filepath.Base(${JSON.stringify(
+                f.filePath
+              )}))\n\t_, _ = io.Copy(fw${idx}, f${idx})`
+            : `\t_ = mw.WriteField(${JSON.stringify(f.key)}, ${JSON.stringify(
+                f.value
+              )})`
+        )
+        .join("\n");
+      return `package main\n\nimport (\n\t"bytes"\n\t"fmt"\n\t"io"\n${extraImports}\n\t"net/http"\n)\n\nfunc main() {\n\tvar buf bytes.Buffer\n\tmw := multipart.NewWriter(&buf)\n${fieldLines}\n\t_ = mw.Close()\n\treq, _ := http.NewRequest(${JSON.stringify(
+        method
+      )}, ${JSON.stringify(
+        url
+      )}, &buf)\n\treq.Header.Set("Content-Type", mw.FormDataContentType())\n${hLines}${basicLine}\n\tresp, err := http.DefaultClient.Do(req)\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\tdefer resp.Body.Close()\n\traw, _ := io.ReadAll(resp.Body)\n\tfmt.Println(resp.StatusCode, string(raw))\n}`;
+    }
+    if (req.bodyKind === "form") {
+      const formAdds = activeForm
+        .map(
+          (f) =>
+            `\tform.Add(${JSON.stringify(f.key)}, ${JSON.stringify(f.value)})`
+        )
+        .join("\n");
+      return `package main\n\nimport (\n\t"fmt"\n\t"io"\n\t"net/http"\n\tneturl "net/url"\n\t"strings"\n)\n\nfunc main() {\n\tform := neturl.Values{}\n${formAdds}\n\treq, _ := http.NewRequest(${JSON.stringify(
+        method
+      )}, ${JSON.stringify(
+        url
+      )}, strings.NewReader(form.Encode()))\n${hLines}${basicLine}\n\tresp, err := http.DefaultClient.Do(req)\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\tdefer resp.Body.Close()\n\traw, _ := io.ReadAll(resp.Body)\n\tfmt.Println(resp.StatusCode, string(raw))\n}`;
+    }
     return `package main\n\nimport (\n\t"fmt"\n\t"io"\n\t"net/http"\n\t"strings"\n)\n\nfunc main() {\n\tbody := strings.NewReader(${JSON.stringify(
-      body
+      rawBody
     )})\n\treq, _ := http.NewRequest(${JSON.stringify(
-      req.method
-    )}, ${JSON.stringify(url)}, body)\n${hLines}\n\tresp, err := http.DefaultClient.Do(req)\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\tdefer resp.Body.Close()\n\traw, _ := io.ReadAll(resp.Body)\n\tfmt.Println(resp.StatusCode, string(raw))\n}`;
+      method
+    )}, ${JSON.stringify(url)}, body)\n${hLines}${basicLine}\n\tresp, err := http.DefaultClient.Do(req)\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\tdefer resp.Body.Close()\n\traw, _ := io.ReadAll(resp.Body)\n\tfmt.Println(resp.StatusCode, string(raw))\n}`;
   }
+
   if (lang === "rust") {
-    const hLines = hdrs
+    const rsHeaders =
+      req.bodyKind === "form"
+        ? filteredMultipartHdrs.filter(
+            ([k]) => k.toLowerCase() !== "content-type"
+          )
+        : filteredMultipartHdrs;
+    const hLines = rsHeaders
       .map(
-        (h) =>
-          `        .header(${JSON.stringify(h.key.trim())}, ${JSON.stringify(
-            h.value
-          )})`
+        ([k, v]) =>
+          `        .header(${JSON.stringify(k)}, ${JSON.stringify(v)})`
       )
       .join("\n");
-    return `#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let client = reqwest::Client::new();\n    let resp = client\n        .request(reqwest::Method::from_bytes(b"${req.method}")?, ${JSON.stringify(
+    const basicLine = basicAuthPair
+      ? `\n        .basic_auth(${JSON.stringify(
+          basicAuthPair.user
+        )}, Some(${JSON.stringify(basicAuthPair.pass)}))`
+      : "";
+    if (req.bodyKind === "multipart") {
+      const mpSetup = activeForm
+        .map((f, idx) => {
+          if (f.filePath) {
+            const fname = f.filePath.split(/[\\/]/).pop() || "upload.bin";
+            return `    let file_bytes_${idx} = tokio::fs::read(${JSON.stringify(
+              f.filePath
+            )}).await?;\n    let form = form.part(${JSON.stringify(
+              f.key
+            )}, reqwest::multipart::Part::bytes(file_bytes_${idx}).file_name(${JSON.stringify(
+              fname
+            )}));`;
+          }
+          return `    let form = form.text(${JSON.stringify(
+            f.key
+          )}, ${JSON.stringify(f.value)});`;
+        })
+        .join("\n");
+      return `#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let client = reqwest::Client::new();\n    let form = reqwest::multipart::Form::new();\n${mpSetup}\n    let resp = client\n        .request(reqwest::Method::from_bytes(b"${method}")?, ${JSON.stringify(
+        url
+      )})\n${hLines}${basicLine}\n        .multipart(form)\n        .send()\n        .await?;\n    println!("{} {}", resp.status(), resp.text().await?);\n    Ok(())\n}`;
+    }
+    if (req.bodyKind === "form") {
+      const formPairs = activeForm
+        .map((f) => `(${JSON.stringify(f.key)}, ${JSON.stringify(f.value)})`)
+        .join(", ");
+      return `#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let client = reqwest::Client::new();\n    let resp = client\n        .request(reqwest::Method::from_bytes(b"${method}")?, ${JSON.stringify(
+        url
+      )})\n${hLines}${basicLine}\n        .form(&[${formPairs}])\n        .send()\n        .await?;\n    println!("{} {}", resp.status(), resp.text().await?);\n    Ok(())\n}`;
+    }
+    return `#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let client = reqwest::Client::new();\n    let resp = client\n        .request(reqwest::Method::from_bytes(b"${method}")?, ${JSON.stringify(
       url
-    )})\n${hLines}${
-      body ? `\n        .body(${JSON.stringify(body)})` : ""
+    )})\n${hLines}${basicLine}${
+      rawBody ? `\n        .body(${JSON.stringify(rawBody)})` : ""
     }\n        .send()\n        .await?;\n    println!("{} {}", resp.status(), resp.text().await?);\n    Ok(())\n}`;
   }
+
   // Java 11+ HttpClient
-  const jHeaders = hdrs
+  const jHeaders = filteredMultipartHdrs
     .map(
-      (h) =>
-        `        .header(${JSON.stringify(h.key.trim())}, ${JSON.stringify(
-          h.value
-        )})`
+      ([k, v]) => `        .header(${JSON.stringify(k)}, ${JSON.stringify(v)})`
     )
     .join("\n");
+
+  if (req.bodyKind === "multipart") {
+    const boundary = "----FastShellJavaBoundary";
+    const partLines = activeForm
+      .map((f) => {
+        if (f.filePath) {
+          const fname = f.filePath.split(/[\\/]/).pop() || "upload.bin";
+          return `baos.write(${JSON.stringify(
+            `--${boundary}\r\nContent-Disposition: form-data; name="${f.key}"; filename="${fname}"\r\nContent-Type: application/octet-stream\r\n\r\n`
+          )}.getBytes(java.nio.charset.StandardCharsets.UTF_8));\nbaos.write(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(${JSON.stringify(
+            f.filePath
+          )})));\nbaos.write("\\r\\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));`;
+        }
+        return `baos.write(${JSON.stringify(
+          `--${boundary}\r\nContent-Disposition: form-data; name="${f.key}"\r\n\r\n${f.value}\r\n`
+        )}.getBytes(java.nio.charset.StandardCharsets.UTF_8));`;
+      })
+      .join("\n");
+    return `var baos = new java.io.ByteArrayOutputStream();\n${partLines}\nbaos.write(${JSON.stringify(
+      `--${boundary}--\r\n`
+    )}.getBytes(java.nio.charset.StandardCharsets.UTF_8));\nvar client = java.net.http.HttpClient.newHttpClient();\nvar req = java.net.http.HttpRequest.newBuilder()\n        .uri(java.net.URI.create(${JSON.stringify(
+      url
+    )}))\n        .header("Content-Type", ${JSON.stringify(
+      `multipart/form-data; boundary=${boundary}`
+    )})\n${jHeaders}\n        .method(${JSON.stringify(
+      method
+    )}, java.net.http.HttpRequest.BodyPublishers.ofByteArray(baos.toByteArray()))\n        .build();\nvar res = client.send(req, java.net.http.HttpResponse.BodyHandlers.ofString());\nSystem.out.println(res.statusCode() + " " + res.body());`;
+  }
+
   return `var client = java.net.http.HttpClient.newHttpClient();\nvar req = java.net.http.HttpRequest.newBuilder()\n        .uri(java.net.URI.create(${JSON.stringify(
     url
-  )}))\n${jHeaders}\n        .method(${JSON.stringify(req.method)}, ${
-    body
-      ? `java.net.http.HttpRequest.BodyPublishers.ofString(${JSON.stringify(body)})`
+  )}))\n${jHeaders}\n        .method(${JSON.stringify(method)}, ${
+    rawBody
+      ? `java.net.http.HttpRequest.BodyPublishers.ofString(${JSON.stringify(
+          rawBody
+        )})`
       : "java.net.http.HttpRequest.BodyPublishers.noBody()"
   })\n        .build();\nvar res = client.send(req, java.net.http.HttpResponse.BodyHandlers.ofString());\nSystem.out.println(res.statusCode() + " " + res.body());`;
 }
@@ -103,13 +437,77 @@ export function generateApiCodeSnippet(
 export const ApiCodeSnippetModal: React.FC<{
   open: boolean;
   request: ApiRequestModel;
+  activeEnv?: ApiEnvironmentModel | null;
+  collections?: ApiCollectionModel[];
+  sessionVars?: Record<string, string>;
   onClose: () => void;
   onToast: (msg: string) => void;
-}> = ({ open, request, onClose, onToast }) => {
+}> = ({
+  open,
+  request,
+  activeEnv = null,
+  collections = [],
+  sessionVars,
+  onClose,
+  onToast,
+}) => {
   const { t } = useI18n();
   const [lang, setLang] = useState<CodeSnippetLang>("curl");
+  const syncVars = useMemo(
+    () => resolveSyncEnvVars(activeEnv, sessionVars),
+    [activeEnv, sessionVars]
+  );
+  const [resolvedVars, setResolvedVars] =
+    useState<Record<string, string>>(syncVars);
+  const [authSecret, setAuthSecret] = useState<string | null>(null);
+
+  const effectiveAuth = useMemo<ApiAuthConfig>(
+    () =>
+      request.auth.kind === "inherit"
+        ? resolveInheritedAuth(request.id, collections).auth
+        : request.auth,
+    [request.id, request.auth, collections]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setResolvedVars(syncVars);
+    void resolveEnvironmentVariables(activeEnv, sessionVars)
+      .then((v) => {
+        if (!cancelled) setResolvedVars(v);
+      })
+      .catch(() => {
+        if (!cancelled) setResolvedVars(syncVars);
+      });
+
+    if (
+      effectiveAuth.kind !== "none" &&
+      effectiveAuth.kind !== "inherit" &&
+      effectiveAuth.secretId
+    ) {
+      void Backend.getApiSecret(effectiveAuth.secretId)
+        .then((sec) => {
+          if (!cancelled) setAuthSecret(sec || null);
+        })
+        .catch(() => {
+          if (!cancelled) setAuthSecret(null);
+        });
+    } else {
+      setAuthSecret(null);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeEnv, sessionVars, syncVars, effectiveAuth]);
+
   if (!open) return null;
-  const code = generateApiCodeSnippet(request, lang);
+  const code = generateApiCodeSnippet(request, lang, {
+    envVars: resolvedVars,
+    resolvedAuth: effectiveAuth,
+    authSecret,
+  });
 
   return createPortal(
     <div className="fs-modal-backdrop" onClick={onClose}>
@@ -168,11 +566,13 @@ export const ApiCodeSnippetModal: React.FC<{
 
 export const ApiPreRequestOAuthModal: React.FC<{
   open: boolean;
+  requestId?: string;
   config?: ApiPreRequestOAuthConfig | null;
   onSave: (cfg: ApiPreRequestOAuthConfig) => void;
   onClose: () => void;
-}> = ({ open, config, onSave, onClose }) => {
-  const { t } = useI18n();
+  onToast?: (msg: string) => void;
+}> = ({ open, requestId = "default", config, onSave, onClose, onToast }) => {
+  const { lang, t } = useI18n();
   const [draft, setDraft] = useState<ApiPreRequestOAuthConfig>(
     () =>
       config || {
@@ -186,7 +586,78 @@ export const ApiPreRequestOAuthModal: React.FC<{
         targetHeader: "Authorization",
       }
   );
+  const [secretInput, setSecretInput] = useState("");
+  const [hasVaultSecret, setHasVaultSecret] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const baseCfg: ApiPreRequestOAuthConfig = config || {
+      enabled: false,
+      grantType: "client_credentials",
+      tokenUrl: "",
+      clientId: "",
+      clientSecret: "",
+      scope: "",
+      tokenJsonPath: "access_token",
+      targetHeader: "Authorization",
+    };
+    setDraft(baseCfg);
+    setSaveError(null);
+    const vaultKey = baseCfg.secretId || preOauthSecretKey(requestId);
+    setSecretInput(baseCfg.clientSecret || "");
+    setHasVaultSecret(false);
+
+    if (isTauriRuntime()) {
+      void Backend.getApiSecret(vaultKey)
+        .then((sec) => {
+          if (cancelled) return;
+          if (sec && sec.length > 0) {
+            setSecretInput(sec);
+            setHasVaultSecret(true);
+          } else if (baseCfg.clientSecret) {
+            setSecretInput(baseCfg.clientSecret);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) setSaveError(String(err));
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [open, requestId, config]);
+
   if (!open) return null;
+
+  const handleSave = async () => {
+    setSaving(true);
+    setSaveError(null);
+    const vaultKey = draft.secretId || preOauthSecretKey(requestId);
+    try {
+      if (secretInput.length > 0 && isTauriRuntime()) {
+        await Backend.setApiSecret(vaultKey, secretInput);
+      }
+      invalidatePreOAuthTokenCache(requestId);
+      onSave({
+        ...draft,
+        secretId: vaultKey,
+        clientSecret: "",
+      });
+      onToast?.(
+        lang === "en"
+          ? "Saved Pre-Request OAuth2 configuration in SecretVault"
+          : "前置 OAuth2 配置已保存（密钥已加密存入凭据库）"
+      );
+      onClose();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return createPortal(
     <div className="fs-modal-backdrop" onClick={onClose}>
@@ -224,11 +695,11 @@ export const ApiPreRequestOAuthModal: React.FC<{
           <input
             type="password"
             className="fs-input fs-mono"
-            placeholder="client_secret"
-            value={draft.clientSecret}
-            onChange={(e) =>
-              setDraft({ ...draft, clientSecret: e.target.value })
+            placeholder={
+              hasVaultSecret ? "client_secret (Vault)" : "client_secret"
             }
+            value={secretInput}
+            onChange={(e) => setSecretInput(e.target.value)}
           />
         </div>
         <input
@@ -238,6 +709,12 @@ export const ApiPreRequestOAuthModal: React.FC<{
           onChange={(e) => setDraft({ ...draft, scope: e.target.value })}
         />
 
+        {saveError && (
+          <div style={{ fontSize: 11.5, color: "var(--fs-error)" }}>
+            {saveError}
+          </div>
+        )}
+
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button type="button" className="fs-btn" onClick={onClose}>
             {t("common.cancel")}
@@ -245,10 +722,8 @@ export const ApiPreRequestOAuthModal: React.FC<{
           <button
             type="button"
             className="fs-btn fs-btn-primary"
-            onClick={() => {
-              onSave(draft);
-              onClose();
-            }}
+            disabled={saving}
+            onClick={() => void handleSave()}
           >
             <KeyRound size={11} />
             <span>{t("common.save")}</span>

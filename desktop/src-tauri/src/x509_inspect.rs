@@ -188,7 +188,7 @@ pub fn inspect_pem_cert_chain(pem_bundle: &str) -> Vec<TlsCertificateHop> {
     }
 }
 
-fn parse_single_der_cert(der: &[u8], depth: usize, total: usize, now_secs: i64) -> Option<TlsCertificateHop> {
+fn parse_single_der_cert(der: &[u8], depth: usize, _total: usize, now_secs: i64) -> Option<TlsCertificateHop> {
     let fp_bytes = Sha256::digest(der);
     let sha256_fingerprint = fp_bytes
         .iter()
@@ -256,7 +256,7 @@ fn parse_single_der_cert(der: &[u8], depth: usize, total: usize, now_secs: i64) 
     let is_self_signed = !subject.is_empty() && subject == issuer;
     let role = if depth == 0 {
         "leaf"
-    } else if is_self_signed || depth + 1 == total {
+    } else if is_self_signed {
         "root"
     } else {
         "intermediate"
@@ -277,4 +277,91 @@ fn parse_single_der_cert(der: &[u8], depth: usize, total: usize, now_secs: i64) 
         pem: der_to_pem(der),
         is_self_signed,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode_der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let len = content.len();
+        if len < 0x80 {
+            out.push(len as u8);
+        } else if len <= 0xff {
+            out.push(0x81);
+            out.push(len as u8);
+        } else {
+            out.push(0x82);
+            out.push(((len >> 8) & 0xff) as u8);
+            out.push((len & 0xff) as u8);
+        }
+        out.extend_from_slice(content);
+        out
+    }
+
+    fn build_cn_name(cn: &str) -> Vec<u8> {
+        // OID 2.5.4.3 (CN) = [0x55, 0x04, 0x03]
+        let oid = encode_der_tlv(0x06, &[0x55, 0x04, 0x03]);
+        let val = encode_der_tlv(0x0c, cn.as_bytes());
+        let mut atv_inner = oid;
+        atv_inner.extend_from_slice(&val);
+        let atv = encode_der_tlv(0x30, &atv_inner);
+        let rdn = encode_der_tlv(0x31, &atv);
+        encode_der_tlv(0x30, &rdn)
+    }
+
+    fn build_minimal_der_cert(subject_cn: &str, issuer_cn: &str) -> Vec<u8> {
+        let mut tbs = Vec::new();
+        // serialNumber INTEGER 1
+        tbs.extend_from_slice(&encode_der_tlv(0x02, &[0x01]));
+        // signature AlgorithmIdentifier
+        tbs.extend_from_slice(&encode_der_tlv(0x30, &encode_der_tlv(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b])));
+        // issuer
+        tbs.extend_from_slice(&build_cn_name(issuer_cn));
+        // validity
+        let mut val = encode_der_tlv(0x17, b"250101000000Z");
+        val.extend_from_slice(&encode_der_tlv(0x17, b"350101000000Z"));
+        tbs.extend_from_slice(&encode_der_tlv(0x30, &val));
+        // subject
+        tbs.extend_from_slice(&build_cn_name(subject_cn));
+        // subjectPublicKeyInfo
+        tbs.extend_from_slice(&encode_der_tlv(0x30, &[0x05, 0x00]));
+
+        let mut cert = encode_der_tlv(0x30, &tbs);
+        cert.extend_from_slice(&encode_der_tlv(0x30, &[0x05, 0x00]));
+        cert.extend_from_slice(&encode_der_tlv(0x03, &[0x00, 0xaa]));
+        encode_der_tlv(0x30, &cert)
+    }
+
+    #[test]
+    fn non_self_signed_chain_tail_is_intermediate_not_root() {
+        let leaf = build_minimal_der_cert("api.example.com", "Example Issuing CA");
+        let inter = build_minimal_der_cert("Example Issuing CA", "Example Root CA");
+        let hops = inspect_der_cert_chain(&[leaf, inter]);
+        assert_eq!(hops.len(), 2);
+        assert_eq!(hops[0].role, "leaf");
+        assert!(!hops[0].is_self_signed);
+        assert_eq!(hops[1].role, "intermediate");
+        assert!(!hops[1].is_self_signed);
+    }
+
+    #[test]
+    fn self_signed_chain_tail_is_root_and_self_signed_leaf_is_leaf() {
+        let leaf = build_minimal_der_cert("api.example.com", "Example Issuing CA");
+        let inter = build_minimal_der_cert("Example Issuing CA", "Example Root CA");
+        let root = build_minimal_der_cert("Example Root CA", "Example Root CA");
+        let hops = inspect_der_cert_chain(&[leaf, inter, root]);
+        assert_eq!(hops.len(), 3);
+        assert_eq!(hops[0].role, "leaf");
+        assert_eq!(hops[1].role, "intermediate");
+        assert_eq!(hops[2].role, "root");
+        assert!(hops[2].is_self_signed);
+
+        let self_leaf = build_minimal_der_cert("localhost", "localhost");
+        let single = inspect_der_cert_chain(&[self_leaf]);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].role, "leaf");
+        assert!(single[0].is_self_signed);
+    }
 }

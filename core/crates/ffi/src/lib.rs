@@ -15,6 +15,11 @@ use std::{ptr, slice};
 
 mod events;
 pub use events::{fs_batch_at, fs_batch_count, fs_release_batch, fs_wait_batch, FsBatch, FsEvent};
+mod filesql_ffi;
+pub use filesql_ffi::{
+    fs_filesql_session_call, fs_filesql_session_close, fs_filesql_session_open,
+    fs_filesql_string_free, FsFileSqlSession,
+};
 
 const ABI_VERSION: u32 = 8;
 const OK: i32 = 0;

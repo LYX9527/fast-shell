@@ -2,7 +2,10 @@
 //! - Multi-window `open_detached_window`, Tombstone/Sync Status, Migration Preview/Commit,
 //!   SSH/SFTP Deep Ops (`op 23..=28`) + TCP Latency Probe, and Database `Op 38..=42` + Tx Guard + `FileSQL`.
 
-use crate::file_sql_host::{execute_filesql_query, export_sftp_for_filesql, FileSqlQueryResult};
+use crate::file_sql_host::{
+    execute_federated_op, execute_filesql_query, export_sftp_for_filesql, DesktopFederatedOp,
+    FileSqlQueryResult,
+};
 use crate::migration_preview::{commit_migration_preview as commit_mig, detect_and_preview_migration as preview_mig};
 use crate::terminal_ssh::RemoteTextSnapshot;
 use crate::vault::{CommandSnippet, SavedWorkspaceLayout};
@@ -395,4 +398,12 @@ pub async fn filesql_query(file_paths: Vec<String>, sql: String, limit: Option<u
 #[tauri::command]
 pub async fn filesql_export_sftp_and_open(state: State<'_, AppState>, ssh_session_id: u64, remote_path: String) -> Result<String, String> {
     export_sftp_for_filesql(&state.terminal, ssh_session_id, remote_path).await
+}
+
+#[tauri::command]
+pub async fn filesql_federated_op(
+    state: State<'_, AppState>,
+    req: DesktopFederatedOp,
+) -> Result<serde_json::Value, String> {
+    execute_federated_op(&state.store, &state.terminal, &state.k8s, req).await
 }

@@ -1,339 +1,755 @@
+import Combine
+import FastShellCore
 import Foundation
-import SQLite3
 import WorkbenchCore
 
-struct MountedFileSQLTable: Identifiable, Equatable, Sendable {
-    let id = UUID()
-    let tableName: String
-    let sourceURL: URL
-    let formatLabel: String
-    let columns: [String]
-    let rowCount: Int
+struct FileSQLColumnMeta: Codable, Equatable, Hashable, Sendable {
+    let name: String
+    let dataType: String
 }
 
-/// In-memory zero-import SQL analytics loader supporting Parquet, CSV, TSV, JSONL/NDJSON, and JSON array files.
+struct MountedFileSQLTable: Identifiable, Equatable, Sendable {
+    var id: String { "\(ordinal):\(tableName)" }
+    let ordinal: Int
+    let tableName: String
+    let fileAlias: String
+    let shortAlias: String
+    let aliases: [String]
+    let sourceKind: String
+    let filePath: String
+    let displaySource: String
+    let formatLabel: String
+    let columnsMeta: [FileSQLColumnMeta]
+    let rowCount: Int
+    let sheets: [String]
+    let activeSheet: String?
+
+    var columns: [String] { columnsMeta.map(\.name) }
+
+    var sourceURL: URL? {
+        guard sourceKind == "local" || sourceKind == "sftp" else { return nil }
+        return URL(fileURLWithPath: filePath)
+    }
+
+    var sourceBadgeLabel: String {
+        switch sourceKind.lowercased() {
+        case "s3": return "S3/OSS"
+        case "sftp": return "SFTP"
+        case "api": return "API"
+        case "db": return "DB"
+        default: return "LOCAL"
+        }
+    }
+}
+
+private struct WireTableMeta: Decodable, Sendable {
+    let ordinal: Int
+    let alias: String
+    let fileAlias: String
+    let shortAlias: String
+    let aliases: [String]
+    let sourceKind: String
+    let filePath: String
+    let displaySource: String
+    let format: String
+    let columns: [FileSQLColumnMeta]
+    let rowCountHint: Int?
+    let sheets: [String]?
+    let activeSheet: String?
+
+    func toModel() -> MountedFileSQLTable {
+        MountedFileSQLTable(
+            ordinal: ordinal,
+            tableName: alias,
+            fileAlias: fileAlias,
+            shortAlias: shortAlias,
+            aliases: aliases,
+            sourceKind: sourceKind,
+            filePath: filePath,
+            displaySource: displaySource,
+            formatLabel: format,
+            columnsMeta: columns,
+            rowCount: rowCountHint ?? 0,
+            sheets: sheets ?? [],
+            activeSheet: activeSheet
+        )
+    }
+}
+
+private enum WireJsonCell: Decodable, Sendable {
+    case null
+    case bool(Bool)
+    case int(Int64)
+    case double(Double)
+    case string(String)
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() {
+            self = .null
+        } else if let b = try? c.decode(Bool.self) {
+            self = .bool(b)
+        } else if let i = try? c.decode(Int64.self) {
+            self = .int(i)
+        } else if let d = try? c.decode(Double.self) {
+            self = .double(d)
+        } else if let s = try? c.decode(String.self) {
+            self = .string(s)
+        } else {
+            self = .string("")
+        }
+    }
+}
+
+private struct WireQueryPayload: Decodable, Sendable {
+    let columns: [String]
+    let columnTypes: [FileSQLColumnMeta]
+    let rows: [[WireJsonCell]]
+    let tables: [WireTableMeta]
+    let elapsedMs: UInt64
+    let truncated: Bool
+    let resultTruncated: Bool?
+}
+
+private struct WireEnvelope<T: Decodable & Sendable>: Decodable, Sendable {
+    let ok: Bool
+    let data: T?
+    let error: String?
+}
+
+struct FederatedQueryOutcome: Sendable {
+    let tabular: TabularResult
+    let columnTypes: [FileSQLColumnMeta]
+    let tables: [MountedFileSQLTable]
+    let elapsedMs: UInt64
+}
+
+/// Persistent session-scoped embedded DuckDB federated analytical engine bridged via `FastShellCore` C-FFI.
+/// Supports full Parquet (ZSTD/LZ4_RAW/SNAPPY/GZIP/DataPageV2/DELTA_BINARY_PACKED/Struct/List/Decimal/Timestamp),
+/// CSV/TSV, JSON/NDJSON, Excel (.xlsx/.xls via calamine), and cross-source S3 + API + Database `JOIN`s with zero load-time truncation.
 final class DatabaseFileSQLEngine: @unchecked Sendable {
-    struct EngineError: LocalizedError {
+    struct EngineError: LocalizedError, Sendable {
         let message: String
         var errorDescription: String? { message }
     }
 
-    private var db: OpaquePointer?
+    private let lock = NSLock()
+    private var handle: OpaquePointer?
 
     init() throws {
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(":memory:", &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
-              let handle else {
-            throw EngineError(message: WorkbenchLocalization.string("无法初始化内存 SQL 分析引擎。"))
+        var raw: OpaquePointer?
+        let rc = fs_filesql_session_open(&raw)
+        guard rc == FS_OK, let raw else {
+            throw EngineError(message: WorkbenchLocalization.string("无法初始化内嵌 DuckDB 联邦 SQL 分析引擎 (code \(rc))。"))
         }
-        self.db = handle
+        self.handle = raw
     }
 
     deinit {
-        if let db { sqlite3_close_v2(db) }
+        close()
     }
 
-    func mountFile(at url: URL, preferredTableName: String? = nil) throws -> MountedFileSQLTable {
-        guard let db else { throw EngineError(message: WorkbenchLocalization.string("内存引擎未就绪。")) }
+    func close() {
+        lock.lock()
+        let current = handle
+        handle = nil
+        lock.unlock()
+        if let current {
+            fs_filesql_session_close(current)
+        }
+    }
+
+    var isOpen: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return handle != nil
+    }
+
+    private func callRPC<T: Decodable & Sendable>(_ requestObject: [String: Any]) throws -> T {
+        let requestData = try JSONSerialization.data(withJSONObject: requestObject)
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle else {
+            throw EngineError(message: WorkbenchLocalization.string("内嵌 DuckDB 会话已关闭。"))
+        }
+
+        var outPtr: UnsafeMutablePointer<CChar>?
+        var outLen: Int = 0
+        let rc = requestData.withUnsafeBytes { rawBuf -> Int32 in
+            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return FS_INVALID }
+            return fs_filesql_session_call(handle, base, requestData.count, &outPtr, &outLen)
+        }
+        defer {
+            if let outPtr {
+                fs_filesql_string_free(outPtr)
+            }
+        }
+        guard rc == FS_OK, let outPtr else {
+            throw EngineError(message: WorkbenchLocalization.string("DuckDB FFI 调用失败 (status \(rc))。"))
+        }
+        let responseData = Data(bytes: outPtr, count: outLen)
+        let envelope = try JSONDecoder().decode(WireEnvelope<T>.self, from: responseData)
+        if !envelope.ok {
+            throw EngineError(message: envelope.error ?? WorkbenchLocalization.string("DuckDB 执行错误。"))
+        }
+        guard let payload = envelope.data else {
+            throw EngineError(message: WorkbenchLocalization.string("DuckDB 未返回有效数据载荷。"))
+        }
+        return payload
+    }
+
+    func mountFile(
+        at url: URL,
+        preferredTableName: String? = nil,
+        sourceKind: String = "local",
+        displaySource: String? = nil,
+        sheetName: String? = nil,
+        ownedTempFile: Bool = false
+    ) throws -> MountedFileSQLTable {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
-        let ext = url.pathExtension.lowercased()
-        let baseName = sanitizeTableName(preferredTableName ?? url.deletingPathExtension().lastPathComponent)
-        let (formatLabel, headers, rows) = try readDataset(url: url, ext: ext)
-        guard !headers.isEmpty else {
-            throw EngineError(message: WorkbenchLocalization.string("文件「\(url.lastPathComponent)」未包含可识别的列。"))
+        var payload: [String: Any] = [
+            "op": "mountFile",
+            "path": url.path,
+            "sourceKind": sourceKind,
+            "ownedTempFile": ownedTempFile
+        ]
+        if let preferredTableName, !preferredTableName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["preferredAlias"] = preferredTableName
         }
-
-        let cleanHeaders = deduplicateColumns(headers)
-        let colTypes = inferColumnTypes(columns: cleanHeaders.count, rows: rows)
-        _ = sqlite3_exec(db, "DROP TABLE IF EXISTS \(quote(baseName))", nil, nil, nil)
-
-        let colDefs = zip(cleanHeaders, colTypes).map { "\(quote($0)) \($1)" }.joined(separator: ", ")
-        let createSQL = "CREATE TABLE \(quote(baseName)) (\(colDefs))"
-        guard sqlite3_exec(db, createSQL, nil, nil, nil) == SQLITE_OK else {
-            throw EngineError(message: String(cString: sqlite3_errmsg(db)))
+        if let displaySource, !displaySource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["displaySource"] = displaySource
         }
+        if let sheetName, !sheetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["sheetName"] = sheetName
+        }
+        let meta: WireTableMeta = try callRPC(payload)
+        return meta.toModel()
+    }
 
-        if !rows.isEmpty {
-            let placeholders = (1...cleanHeaders.count).map { "?\($0)" }.joined(separator: ", ")
-            let insertSQL = "INSERT INTO \(quote(baseName)) VALUES (\(placeholders))"
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, insertSQL, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                throw EngineError(message: String(cString: sqlite3_errmsg(db)))
+    func mountAPIJSON(
+        name: String,
+        jsonBody: String,
+        displaySource: String? = nil
+    ) throws -> MountedFileSQLTable {
+        var payload: [String: Any] = [
+            "op": "mountApiJson",
+            "name": name,
+            "jsonBody": jsonBody
+        ]
+        if let displaySource, !displaySource.isEmpty {
+            payload["displaySource"] = displaySource
+        }
+        let meta: WireTableMeta = try callRPC(payload)
+        return meta.toModel()
+    }
+
+    func mountDBResult(
+        name: String,
+        columns: [(name: String, dataType: String?)],
+        rows: [[Any]],
+        displaySource: String? = nil
+    ) throws -> MountedFileSQLTable {
+        let wireCols: [[String: Any]] = columns.map { col in
+            var dict: [String: Any] = ["name": col.name]
+            if let dt = col.dataType, !dt.isEmpty {
+                dict["dataType"] = dt
             }
-            defer { sqlite3_finalize(stmt) }
-            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            _ = sqlite3_exec(db, "BEGIN", nil, nil, nil)
-            for row in rows {
-                sqlite3_reset(stmt)
-                sqlite3_clear_bindings(stmt)
-                for idx in 0..<cleanHeaders.count {
-                    let val = idx < row.count ? row[idx] : nil
-                    if let val {
-                        if colTypes[idx] == "INTEGER", let iv = Int64(val) {
-                            sqlite3_bind_int64(stmt, Int32(idx + 1), iv)
-                        } else if colTypes[idx] == "REAL", let dv = Double(val), dv.isFinite {
-                            sqlite3_bind_double(stmt, Int32(idx + 1), dv)
-                        } else {
-                            sqlite3_bind_text(stmt, Int32(idx + 1), val, -1, transient)
-                        }
+            return dict
+        }
+        var payload: [String: Any] = [
+            "op": "mountDbResult",
+            "name": name,
+            "columns": wireCols,
+            "rows": rows
+        ]
+        if let displaySource, !displaySource.isEmpty {
+            payload["displaySource"] = displaySource
+        }
+        let meta: WireTableMeta = try callRPC(payload)
+        return meta.toModel()
+    }
+
+    func unmount(alias: String) throws -> [MountedFileSQLTable] {
+        let list: [WireTableMeta] = try callRPC([
+            "op": "unmount",
+            "alias": alias
+        ])
+        return list.map { $0.toModel() }
+    }
+
+    func clear() throws {
+        let _: [WireTableMeta] = try callRPC(["op": "clear"])
+    }
+
+    func listTables() throws -> [MountedFileSQLTable] {
+        let list: [WireTableMeta] = try callRPC(["op": "listTables"])
+        return list.map { $0.toModel() }
+    }
+
+    func listExcelSheets(at url: URL) throws -> [String] {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try callRPC([
+            "op": "listExcelSheets",
+            "path": url.path
+        ])
+    }
+
+    func queryOutcome(_ sql: String, maxRows: Int = 5_000) throws -> FederatedQueryOutcome {
+        let trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw EngineError(message: WorkbenchLocalization.string("请输入 SQL 查询语句。"))
+        }
+        let wire: WireQueryPayload = try callRPC([
+            "op": "query",
+            "sql": trimmed,
+            "maxRows": max(1, min(maxRows, 50_000))
+        ])
+
+        let isNumericCol: [Bool] = wire.columnTypes.map { meta in
+            let upper = meta.dataType.uppercased()
+            return upper.contains("INT")
+                || upper == "DOUBLE"
+                || upper == "FLOAT"
+                || upper.hasPrefix("DECIMAL")
+                || upper == "NUMERIC"
+        }
+        let isBlobCol: [Bool] = wire.columnTypes.map { $0.dataType.uppercased() == "BLOB" }
+
+        let tabularRows: [[TabularCell]] = wire.rows.map { row in
+            row.enumerated().map { idx, cell in
+                let numHint = idx < isNumericCol.count && isNumericCol[idx]
+                let blobHint = idx < isBlobCol.count && isBlobCol[idx]
+                switch cell {
+                case .null:
+                    return TabularCell(kind: .null, value: "")
+                case let .bool(b):
+                    return TabularCell(kind: .text, value: b ? "true" : "false")
+                case let .int(i):
+                    return TabularCell(kind: .number, value: String(i))
+                case let .double(d):
+                    if d.rounded(.towardZero) == d, abs(d) < 9_007_199_254_740_991 {
+                        return TabularCell(kind: .number, value: String(format: "%.1f", d).hasSuffix(".0") ? String(d) : String(d))
+                    }
+                    return TabularCell(kind: .number, value: String(d))
+                case let .string(s):
+                    if blobHint {
+                        return TabularCell(kind: .blob, value: s)
+                    } else if numHint {
+                        return TabularCell(kind: .number, value: s)
                     } else {
-                        sqlite3_bind_null(stmt, Int32(idx + 1))
+                        return TabularCell(kind: .text, value: s)
                     }
                 }
-                _ = sqlite3_step(stmt)
             }
-            _ = sqlite3_exec(db, "COMMIT", nil, nil, nil)
         }
 
-        return MountedFileSQLTable(
-            tableName: baseName,
-            sourceURL: url,
-            formatLabel: formatLabel,
-            columns: cleanHeaders,
-            rowCount: rows.count
+        let isTrunc = wire.resultTruncated ?? wire.truncated
+        return FederatedQueryOutcome(
+            tabular: TabularResult(
+                columns: wire.columns,
+                rows: tabularRows,
+                truncated: isTrunc,
+                updates: -1
+            ),
+            columnTypes: wire.columnTypes,
+            tables: wire.tables.map { $0.toModel() },
+            elapsedMs: wire.elapsedMs
         )
     }
 
-    func query(_ sql: String, maxRows: Int = 2_000) throws -> TabularResult {
-        guard let db else { throw EngineError(message: WorkbenchLocalization.string("内存引擎未就绪。")) }
+    func query(_ sql: String, maxRows: Int = 5_000) throws -> TabularResult {
+        try queryOutcome(sql, maxRows: maxRows).tabular
+    }
+}
+
+/// App-wide persistent Federated DuckDB session coordinator enabling 1-click mounts from
+/// Local/SFTP files, S3/OSS Object Storage, API Workbench responses, and SQL/ClickHouse/MongoDB results
+/// into a single live DuckDB session for cross-source `JOIN` analytics.
+@MainActor
+final class FederatedFileSQLCoordinator: ObservableObject {
+    static let shared = FederatedFileSQLCoordinator()
+
+    @Published var isPresented = false
+    @Published private(set) var mountedTables: [MountedFileSQLTable] = []
+    @Published var sql: String = "SELECT * FROM file_1 LIMIT 100;"
+    @Published private(set) var result: TabularResult?
+    @Published private(set) var columnTypes: [FileSQLColumnMeta] = []
+    @Published private(set) var lastElapsedMs: UInt64?
+    @Published private(set) var running = false
+    @Published var errorMessage: String?
+    @Published var statusBanner: String?
+
+    private var engine: DatabaseFileSQLEngine?
+
+    private init() {}
+
+    func ensureEngine() throws -> DatabaseFileSQLEngine {
+        if let engine, engine.isOpen {
+            return engine
+        }
+        let fresh = try DatabaseFileSQLEngine()
+        self.engine = fresh
+        return fresh
+    }
+
+    func present() {
+        if engine == nil || engine?.isOpen != true {
+            do {
+                _ = try ensureEngine()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+        isPresented = true
+    }
+
+    /// Destroys the active DuckDB session and releases all in-memory tables & staged files.
+    func closeAndReleaseSession() {
+        engine?.close()
+        engine = nil
+        mountedTables = []
+        result = nil
+        columnTypes = []
+        lastElapsedMs = nil
+        errorMessage = nil
+        statusBanner = nil
+        sql = "SELECT * FROM file_1 LIMIT 100;"
+        isPresented = false
+    }
+
+    func mountLocalURLs(_ urls: [URL], sheetName: String? = nil) {
+        guard !urls.isEmpty else { return }
+        present()
+        running = true
+        errorMessage = nil
+        Task {
+            do {
+                let eng = try ensureEngine()
+                var lastMounted: MountedFileSQLTable?
+                for url in urls {
+                    let mounted = try await Task.detached(priority: .userInitiated) {
+                        try eng.mountFile(
+                            at: url,
+                            sourceKind: "local",
+                            sheetName: sheetName,
+                            ownedTempFile: false
+                        )
+                    }.value
+                    lastMounted = mounted
+                }
+                let all = try await Task.detached(priority: .userInitiated) { try eng.listTables() }.value
+                mountedTables = all
+                running = false
+                if let m = lastMounted {
+                    statusBanner = "已挂载表「\(m.tableName)」（别名 \(m.fileAlias) / \(m.shortAlias) · \(m.formatLabel) · \(m.rowCount) 行 · \(m.columns.count) 列）"
+                    autoPreviewIfReady(for: m)
+                }
+            } catch {
+                running = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func switchExcelSheet(for table: MountedFileSQLTable, to sheetName: String) {
+        guard let url = table.sourceURL ?? (FileManager.default.fileExists(atPath: table.filePath) ? URL(fileURLWithPath: table.filePath) : nil) else {
+            return
+        }
+        running = true
+        errorMessage = nil
+        Task {
+            do {
+                let eng = try ensureEngine()
+                let mounted = try await Task.detached(priority: .userInitiated) {
+                    try eng.mountFile(
+                        at: url,
+                        preferredTableName: table.tableName,
+                        sourceKind: table.sourceKind,
+                        displaySource: table.displaySource,
+                        sheetName: sheetName,
+                        ownedTempFile: false
+                    )
+                }.value
+                let all = try await Task.detached(priority: .userInitiated) { try eng.listTables() }.value
+                mountedTables = all
+                running = false
+                statusBanner = "已切换工作表至「\(sheetName)」→ 表「\(mounted.tableName)」（\(mounted.rowCount) 行）"
+                sql = "SELECT * FROM \"\(mounted.tableName)\" LIMIT 200;"
+                executeSQL()
+            } catch {
+                running = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func mountStagedRemoteFile(
+        stagedURL: URL,
+        preferredAlias: String,
+        sourceKind: String,
+        displaySource: String
+    ) {
+        present()
+        running = true
+        errorMessage = nil
+        Task {
+            do {
+                let eng = try ensureEngine()
+                let mounted = try await Task.detached(priority: .userInitiated) {
+                    try eng.mountFile(
+                        at: stagedURL,
+                        preferredTableName: preferredAlias,
+                        sourceKind: sourceKind,
+                        displaySource: displaySource,
+                        ownedTempFile: true
+                    )
+                }.value
+                let all = try await Task.detached(priority: .userInitiated) { try eng.listTables() }.value
+                mountedTables = all
+                running = false
+                statusBanner = "已挂载跨源表「\(mounted.tableName)」（\(mounted.sourceBadgeLabel) · 别名 \(mounted.fileAlias) / \(mounted.shortAlias) · \(mounted.rowCount) 行）"
+                sql = "SELECT * FROM \"\(mounted.tableName)\" LIMIT 200;"
+                executeSQL()
+            } catch {
+                running = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func mountAPIResponse(
+        requestName: String,
+        method: String,
+        urlString: String,
+        bodyData: Data
+    ) {
+        present()
+        guard let bodyText = String(data: bodyData, encoding: .utf8),
+              !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errorMessage = WorkbenchLocalization.string("当前 API 响应体为空或不是可解析的 UTF-8 JSON / NDJSON 文本。")
+            return
+        }
+        let derivedName = Self.deriveAPITableStem(requestName: requestName, urlString: urlString)
+        let display = "\(method) \(urlString.isEmpty ? requestName : String(urlString.prefix(72)))"
+        running = true
+        errorMessage = nil
+        Task {
+            do {
+                let eng = try ensureEngine()
+                let mounted = try await Task.detached(priority: .userInitiated) {
+                    try eng.mountAPIJSON(name: derivedName, jsonBody: bodyText, displaySource: display)
+                }.value
+                let all = try await Task.detached(priority: .userInitiated) { try eng.listTables() }.value
+                mountedTables = all
+                running = false
+                statusBanner = "已将 API 响应挂载为 DuckDB 表「\(mounted.tableName)」（别名 \(mounted.fileAlias) / \(mounted.shortAlias) · \(mounted.rowCount) 行 · \(mounted.columns.count) 列）"
+                sql = "SELECT * FROM \"\(mounted.tableName)\" LIMIT 200;"
+                executeSQL()
+            } catch {
+                running = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func mountDatabaseResult(
+        nameHint: String,
+        displaySource: String,
+        result: TabularResult,
+        declaredTypes: [String: String] = [:]
+    ) {
+        present()
+        guard !result.columns.isEmpty else {
+            errorMessage = WorkbenchLocalization.string("当前查询结果集没有可挂载的列。")
+            return
+        }
+        running = true
+        errorMessage = nil
+
+        Task {
+            do {
+                let eng = try ensureEngine()
+                let mounted = try await Task.detached(priority: .userInitiated) {
+                    let colsInput: [(name: String, dataType: String?)] = result.columns.enumerated().map { idx, colName in
+                        if let explicit = declaredTypes[colName], !explicit.isEmpty {
+                            return (colName, explicit)
+                        }
+                        var sawNonNull = false
+                        var allNumber = true
+                        for row in result.rows where idx < row.count {
+                            let cell = row[idx]
+                            if cell.kind == .null { continue }
+                            sawNonNull = true
+                            if cell.kind != .number { allNumber = false; break }
+                        }
+                        return (colName, (sawNonNull && allNumber) ? "NUMERIC" : nil)
+                    }
+
+                    let wireRows: [[Any]] = result.rows.map { row in
+                        result.columns.indices.map { idx -> Any in
+                            guard idx < row.count else { return NSNull() }
+                            let cell = row[idx]
+                            switch cell.kind {
+                            case .null:
+                                return NSNull()
+                            case .number:
+                                if let iv = Int64(cell.value) { return NSNumber(value: iv) }
+                                if let dv = Double(cell.value), dv.isFinite { return NSNumber(value: dv) }
+                                return cell.value
+                            default:
+                                let lower = cell.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                                if declaredTypes[result.columns[idx]]?.uppercased().contains("BOOL") == true {
+                                    if lower == "true" || lower == "t" || lower == "1" { return NSNumber(value: true) }
+                                    if lower == "false" || lower == "f" || lower == "0" { return NSNumber(value: false) }
+                                }
+                                return cell.value
+                            }
+                        }
+                    }
+
+                    return try eng.mountDBResult(
+                        name: nameHint,
+                        columns: colsInput,
+                        rows: wireRows,
+                        displaySource: displaySource
+                    )
+                }.value
+                let all = try await Task.detached(priority: .userInitiated) { try eng.listTables() }.value
+                mountedTables = all
+                running = false
+                statusBanner = "已将数据库结果集挂载为 DuckDB 表「\(mounted.tableName)」（别名 \(mounted.fileAlias) / \(mounted.shortAlias) · \(mounted.rowCount) 行）"
+                sql = "SELECT * FROM \"\(mounted.tableName)\" LIMIT 200;"
+                executeSQL()
+            } catch {
+                running = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func mountMongoJSONDocuments(
+        collectionName: String,
+        displaySource: String,
+        prettyJSONDocuments: [String]
+    ) {
+        present()
+        guard !prettyJSONDocuments.isEmpty else {
+            errorMessage = WorkbenchLocalization.string("当前 MongoDB 结果为空，无可挂载文档。")
+            return
+        }
+        let joinedArray = "[\n" + prettyJSONDocuments.joined(separator: ",\n") + "\n]"
+        let cleanStem = collectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "mongo_docs" : collectionName
+        let stagingDir = FileManager.default.temporaryDirectory.appendingPathComponent("fastshell-duckdb-mongo", isDirectory: true)
+        try? FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        let stagedFile = stagingDir.appendingPathComponent("\(UUID().uuidString).json")
+        do {
+            try Data(joinedArray.utf8).write(to: stagedFile, options: .atomic)
+            mountStagedRemoteFile(
+                stagedURL: stagedFile,
+                preferredAlias: "db_\(cleanStem)",
+                sourceKind: "db",
+                displaySource: displaySource
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func unmount(_ table: MountedFileSQLTable) {
+        guard let eng = engine, eng.isOpen else { return }
+        running = true
+        errorMessage = nil
+        Task {
+            do {
+                let remaining = try await Task.detached(priority: .userInitiated) {
+                    try eng.unmount(alias: table.tableName)
+                }.value
+                mountedTables = remaining
+                running = false
+                statusBanner = "已卸载表「\(table.tableName)」。"
+                if remaining.isEmpty {
+                    result = nil
+                    columnTypes = []
+                }
+            } catch {
+                running = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func insertCrossJoinTemplate() {
+        guard mountedTables.count >= 2 else { return }
+        let a = mountedTables[0]
+        let b = mountedTables[1]
+        let colA = a.columns.first ?? "id"
+        let shared = b.columns.first(where: { bCol in
+            a.columns.contains(where: { $0.caseInsensitiveCompare(bCol) == .orderedSame })
+        })
+        let joinLeft = shared ?? colA
+        let joinRight = shared ?? (b.columns.first ?? "id")
+
+        var lines = [
+            "SELECT a.*, b.*",
+            "FROM \"\(a.tableName)\" AS a",
+            "JOIN \"\(b.tableName)\" AS b ON a.\"\(joinLeft)\" = b.\"\(joinRight)\""
+        ]
+        if mountedTables.count >= 3 {
+            let c = mountedTables[2]
+            let cCol = c.columns.first(where: { cName in
+                a.columns.contains(where: { $0.caseInsensitiveCompare(cName) == .orderedSame })
+            }) ?? (c.columns.first ?? "id")
+            lines.append("LEFT JOIN \"\(c.tableName)\" AS c ON a.\"\(cCol)\" = c.\"\(cCol)\"")
+        }
+        lines.append("LIMIT 200;")
+        sql = lines.joined(separator: "\n")
+    }
+
+    func executeSQL(maxRows: Int = 5_000) {
+        guard !running else { return }
+        let queryText = sql.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !queryText.isEmpty else { return }
+        running = true
+        errorMessage = nil
+        Task {
+            do {
+                let eng = try ensureEngine()
+                let outcome = try await Task.detached(priority: .userInitiated) {
+                    try eng.queryOutcome(queryText, maxRows: maxRows)
+                }.value
+                result = outcome.tabular
+                columnTypes = outcome.columnTypes
+                mountedTables = outcome.tables
+                lastElapsedMs = outcome.elapsedMs
+                running = false
+                let truncNote = outcome.tabular.truncated ? "（UI 仅预览前 \(outcome.tabular.rows.count) 行，底层聚合零截断）" : ""
+                statusBanner = "返回 \(outcome.tabular.rows.count) 行 · \(outcome.elapsedMs) ms\(truncNote)"
+            } catch {
+                running = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func autoPreviewIfReady(for mounted: MountedFileSQLTable) {
         let trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw EngineError(message: WorkbenchLocalization.string("请输入 SQL 查询语句。")) }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, trimmed, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw EngineError(message: String(cString: sqlite3_errmsg(db)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        let colCount = Int(sqlite3_column_count(stmt))
-        if colCount == 0 {
-            let rc = sqlite3_step(stmt)
-            guard rc == SQLITE_DONE || rc == SQLITE_ROW else {
-                throw EngineError(message: String(cString: sqlite3_errmsg(db)))
-            }
-            return TabularResult(columns: [], rows: [], truncated: false, updates: Int64(sqlite3_changes(db)))
-        }
-        let cols = (0..<colCount).map {
-            sqlite3_column_name(stmt, Int32($0)).map { String(cString: $0) } ?? "col_\($0 + 1)"
-        }
-        var rows: [[TabularCell]] = []
-        var truncated = false
-        while true {
-            let rc = sqlite3_step(stmt)
-            if rc == SQLITE_DONE { break }
-            guard rc == SQLITE_ROW else {
-                throw EngineError(message: String(cString: sqlite3_errmsg(db)))
-            }
-            if rows.count >= maxRows {
-                truncated = true
-                break
-            }
-            let cells: [TabularCell] = (0..<colCount).map { idx in
-                let t = sqlite3_column_type(stmt, Int32(idx))
-                switch t {
-                case SQLITE_NULL:
-                    return TabularCell(kind: .null, value: "")
-                case SQLITE_INTEGER:
-                    return TabularCell(kind: .number, value: String(sqlite3_column_int64(stmt, Int32(idx))))
-                case SQLITE_FLOAT:
-                    return TabularCell(kind: .number, value: String(sqlite3_column_double(stmt, Int32(idx))))
-                default:
-                    let str = sqlite3_column_text(stmt, Int32(idx)).map { String(cString: $0) } ?? ""
-                    return TabularCell(kind: .text, value: str)
-                }
-            }
-            rows.append(cells)
-        }
-        return TabularResult(columns: cols, rows: rows, truncated: truncated, updates: -1)
-    }
-
-    // MARK: - Multi-Format Dataset Readers (Parquet / CSV / TSV / JSONL / JSON)
-
-    private func readDataset(url: URL, ext: String) throws -> (String, [String], [[String?]]) {
-        let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        if ext == "parquet" || (data.count >= 8 && data.prefix(4) == Data("PAR1".utf8) && data.suffix(4) == Data("PAR1".utf8)) {
-            let (cols, rows) = try readParquetFile(url: url, data: data)
-            return ("Parquet", cols, rows)
-        }
-        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
-            throw EngineError(message: WorkbenchLocalization.string("无法按文本或 Parquet 解码文件。"))
-        }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if ext == "json" || trimmed.hasPrefix("[") {
-            let (cols, rows) = try parseJSONObjects(data: Data(trimmed.utf8), isLines: false)
-            return ("JSON", cols, rows)
-        }
-        if ext == "jsonl" || ext == "ndjson" || trimmed.hasPrefix("{") {
-            let (cols, rows) = try parseJSONObjects(data: Data(trimmed.utf8), isLines: true)
-            return ("JSONL", cols, rows)
-        }
-        let delimiter: Character = (ext == "tsv" || (!trimmed.contains(",") && trimmed.contains("\t"))) ? "\t" : ","
-        let parsed = parseDelimited(text, delimiter: delimiter)
-        guard let header = parsed.first else { return (delimiter == "\t" ? "TSV" : "CSV", [], []) }
-        let rows: [[String?]] = parsed.dropFirst().map { r in
-            r.map { $0.isEmpty || $0 == "NULL" || $0 == "\\N" ? nil : $0 }
-        }
-        return (delimiter == "\t" ? "TSV" : "CSV", header, rows)
-    }
-
-    private func parseJSONObjects(data: Data, isLines: Bool) throws -> ([String], [[String?]]) {
-        var objects: [[String: Any]] = []
-        if !isLines, let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
-            objects = arr
-        } else if let text = String(data: data, encoding: .utf8) {
-            for line in text.split(whereSeparator: \.isNewline) {
-                let t = line.trimmingCharacters(in: .whitespaces)
-                if t.isEmpty { continue }
-                if let obj = (try? JSONSerialization.jsonObject(with: Data(t.utf8))) as? [String: Any] {
-                    objects.append(obj)
-                }
-            }
-        }
-        guard let first = objects.first else { return ([], []) }
-        var keys = Array(first.keys).sorted()
-        var seen = Set(keys)
-        for item in objects.dropFirst().prefix(500) {
-            for k in item.keys.sorted() where seen.insert(k).inserted { keys.append(k) }
-        }
-        let rows: [[String?]] = objects.map { obj in
-            keys.map { k -> String? in
-                guard let v = obj[k], !(v is NSNull) else { return nil }
-                if let s = v as? String { return s }
-                if let n = v as? NSNumber { return n.stringValue }
-                if JSONSerialization.isValidJSONObject(v), let d = try? JSONSerialization.data(withJSONObject: v) {
-                    return String(decoding: d, as: UTF8.self)
-                }
-                return "\(v)"
-            }
-        }
-        return (keys, rows)
-    }
-
-    private func readParquetFile(url: URL, data: Data) throws -> ([String], [[String?]]) {
-        guard data.count >= 12, data.prefix(4) == Data("PAR1".utf8), data.suffix(4) == Data("PAR1".utf8) else {
-            throw EngineError(message: WorkbenchLocalization.string("无效的 Apache Parquet 文件魔数 (PAR1)。"))
-        }
-        // Try local duckdb / python3 pyarrow/pandas/parquet converter first if installed for compressed ZSTD/Snappy blocks,
-        // and fall back to pure-Swift uncompressed PLAIN Parquet column decoder!
-        if let converted = tryExternalParquetToJSONL(url: url), !converted.0.isEmpty {
-            return converted
-        }
-        return try ParquetPlainDecoder.decode(data)
-    }
-
-    private func tryExternalParquetToJSONL(url: URL) -> ([String], [[String?]])? {
-        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/duckdb") || FileManager.default.isExecutableFile(atPath: "/usr/local/bin/duckdb") {
-            let bin = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/duckdb") ? "/opt/homebrew/bin/duckdb" : "/usr/local/bin/duckdb"
-            let escaped = url.path.replacingOccurrences(of: "'", with: "''")
-            if let out = runCLI(bin, args: ["-json", "-c", "SELECT * FROM read_parquet('\(escaped)') LIMIT 50000"]),
-               let res = try? parseJSONObjects(data: out, isLines: false), !res.0.isEmpty {
-                return res
-            }
-        }
-        if FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") {
-            let script = """
-            import sys, json
-            p = sys.argv[1]
-            try:
-                import pyarrow.parquet as pq
-                t = pq.read_table(p).slice(0, 50000)
-                for r in t.to_pylist(): print(json.dumps(r, default=str))
-            except Exception:
-                import duckdb
-                rel = duckdb.sql("SELECT * FROM read_parquet(" + repr(p) + ") LIMIT 50000")
-                cols = rel.columns
-                for row in rel.fetchall():
-                    print(json.dumps(dict(zip(cols, row)), default=str))
-            """
-            if let out = runCLI("/usr/bin/python3", args: ["-c", script, url.path]),
-               let res = try? parseJSONObjects(data: out, isLines: true), !res.0.isEmpty {
-                return res
-            }
-        }
-        return nil
-    }
-
-    private func runCLI(_ bin: String, args: [String]) -> Data? {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: bin)
-        p.arguments = args
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return p.terminationStatus == 0 && !data.isEmpty ? data : nil
-    }
-
-    private func parseDelimited(_ text: String, delimiter: Character) -> [[String]] {
-        var rows: [[String]] = []
-        var row: [String] = []
-        var field = ""
-        var inQuotes = false
-        let chars = Array(text)
-        var i = 0
-        while i < chars.count {
-            let c = chars[i]
-            if inQuotes {
-                if c == "\"" {
-                    if i + 1 < chars.count && chars[i + 1] == "\"" { field.append("\""); i += 2; continue }
-                    inQuotes = false
-                } else { field.append(c) }
-            } else if c == "\"" && field.isEmpty {
-                inQuotes = true
-            } else if c == delimiter {
-                row.append(field); field = ""
-            } else if c == "\r\n" || c == "\n" || c == "\r" {
-                row.append(field); field = ""
-                if !(row.count == 1 && row[0].isEmpty) { rows.append(row) }
-                row = []
-            } else {
-                field.append(c)
-            }
-            i += 1
-        }
-        if !field.isEmpty || !row.isEmpty { row.append(field); rows.append(row) }
-        return rows
-    }
-
-    private func sanitizeTableName(_ raw: String) -> String {
-        let cleaned = raw.map { ($0.isLetter || $0.isNumber || $0 == "_") ? $0 : Character("_") }
-        var name = String(cleaned)
-        if name.isEmpty || name.first?.isNumber == true { name = "t_" + name }
-        return String(name.prefix(64))
-    }
-
-    private func deduplicateColumns(_ cols: [String]) -> [String] {
-        var seen: [String: Int] = [:]
-        return cols.enumerated().map { idx, raw in
-            let base = raw.trimmingCharacters(in: .whitespaces).isEmpty ? "col_\(idx + 1)" : raw.trimmingCharacters(in: .whitespaces)
-            let count = seen[base.lowercased(), default: 0] + 1
-            seen[base.lowercased()] = count
-            return count == 1 ? base : "\(base)_\(count)"
+        if trimmed.isEmpty || trimmed == "SELECT * FROM file_1 LIMIT 100;" {
+            sql = "SELECT * FROM \"\(mounted.tableName)\" LIMIT 200;"
+            executeSQL()
         }
     }
 
-    private func inferColumnTypes(columns: Int, rows: [[String?]]) -> [String] {
-        let sample = rows.prefix(200)
-        return (0..<columns).map { col in
-            var sawValue = false
-            var allInt = true
-            var allReal = true
-            for row in sample where col < row.count {
-                guard let val = row[col], !val.isEmpty else { continue }
-                sawValue = true
-                if Int64(val) == nil { allInt = false }
-                if Double(val)?.isFinite != true { allReal = false }
+    private static func deriveAPITableStem(requestName: String, urlString: String) -> String {
+        if let url = URL(string: urlString) {
+            let segs = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+            if let last = segs.last(where: { !$0.allSatisfy(\.isNumber) && $0.count >= 2 }) {
+                return last
             }
-            guard sawValue else { return "TEXT" }
-            if allInt { return "INTEGER" }
-            if allReal { return "REAL" }
-            return "TEXT"
         }
-    }
-
-    private func quote(_ ident: String) -> String {
-        "\"" + ident.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        let cleanReq = requestName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleanReq.isEmpty ? "response" : cleanReq
     }
 }

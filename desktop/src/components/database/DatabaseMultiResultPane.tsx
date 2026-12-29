@@ -3,6 +3,7 @@ import {
   ArrowDownToLine,
   CheckCircle2,
   ChevronDown,
+  Database,
   Eye,
   MessageSquare,
   Table as TableIcon,
@@ -10,6 +11,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type { DbCell, DbQueryResult } from "../../types";
+import { mountDbCellsToFederatedSql } from "../filesql/federatedSqlBus";
 import { DatabaseSqlResultGrid } from "./DatabaseSqlResultGrid";
 import type { InspectedCellTarget } from "./DatabaseValueInspectorDrawer";
 
@@ -193,6 +195,27 @@ export const DatabaseMultiResultPane: React.FC<
               <ArrowDownToLine size={11} />
               <span>{t("db.exportDataBtn")}</span>
             </button>
+            {activeStmt.result.columns.length > 0 && (
+              <button
+                type="button"
+                className="fs-btn compact"
+                style={{ height: 23 }}
+                onClick={() =>
+                  void mountDbCellsToFederatedSql({
+                    name: database
+                      ? `${database}_res_${activeResultIdx + 1}`
+                      : `result_${activeResultIdx + 1}`,
+                    columns: activeStmt.result!.columns,
+                    rows: activeStmt.result!.rows,
+                    displaySource: `${engine.toUpperCase()} · ${database || "Query"}`,
+                    onToast: onStatusMessage,
+                  }).catch((e) => onStatusMessage(String(e)))
+                }
+              >
+                <Database size={11} />
+                <span>送入联邦 SQL (DuckDB)</span>
+              </button>
+            )}
           </>
         )}
 

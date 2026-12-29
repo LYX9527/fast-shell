@@ -445,6 +445,27 @@ void fs_rdp_frame_release(FS_RDPFrame *frame);
 void fs_rdp_cancel(const FS_RDPSession *session);
 void fs_rdp_destroy(FS_RDPSession *session);
 
+/* Embedded DuckDB Federated SQL Analytics Engine (`fastshell-filesql`). */
+typedef struct FsFileSqlSession FS_FileSQLSession;
+
+/* Opens a persistent session-scoped embedded DuckDB analytics instance. */
+int32_t fs_filesql_session_open(FS_FileSQLSession **out);
+
+/* Destroys the session and cleans up any session-owned staging files. */
+void fs_filesql_session_close(FS_FileSQLSession *session);
+
+/* Executes a JSON-encoded command against the persistent DuckDB session and writes a
+   newly allocated NUL-terminated UTF-8 JSON response string (`{"ok":true,"data":...}`
+   or `{"ok":false,"error":"..."}`) to *out_json (with optional byte length in *out_len).
+   Release *out_json via fs_filesql_string_free(). */
+int32_t fs_filesql_session_call(FS_FileSQLSession *session,
+                                const uint8_t *request_json,
+                                size_t request_len,
+                                char **out_json,
+                                size_t *out_len);
+
+void fs_filesql_string_free(char *ptr);
+
 #ifdef __cplusplus
 }
 #endif

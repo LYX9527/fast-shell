@@ -1,10 +1,14 @@
 import React from "react";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { Download, ExternalLink, Eye, Folder } from "lucide-react";
+import { Database, Download, ExternalLink, Eye, Folder } from "lucide-react";
 import { Backend } from "../../api";
 import { useI18n } from "../../i18n";
 import type { S3ObjectItem, S3ObjectPreviewResult } from "../../types";
 import { WorkbenchCheckbox } from "../common/WorkbenchControls";
+import {
+  isS3KeyFederatedQueryable,
+  mountS3ObjectToFederatedSql,
+} from "../filesql/federatedSqlBus";
 
 export const S3ObjectTable: React.FC<{
   profileId: string;
@@ -105,6 +109,24 @@ export const S3ObjectTable: React.FC<{
                   >
                     <Download size={11} />
                   </button>
+                  {isS3KeyFederatedQueryable(obj.key) && (
+                    <button
+                      type="button"
+                      className="fs-btn fs-btn-primary compact"
+                      title="用联邦 SQL (DuckDB) 查询此对象"
+                      onClick={() =>
+                        void mountS3ObjectToFederatedSql({
+                          profileId,
+                          bucket: activeBucket,
+                          key: obj.key,
+                          onToast,
+                        }).catch((e) => onToast(String(e)))
+                      }
+                    >
+                      <Database size={11} />
+                      <span>用联邦 SQL (DuckDB) 查询</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="fs-btn compact"

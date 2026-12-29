@@ -256,19 +256,29 @@ export interface DbSchemaDiffResult {
 }
 
 export interface FileSqlTableMeta {
+  ordinal?: number;
   alias: string;
+  fileAlias?: string;
+  shortAlias?: string;
+  aliases?: string[];
+  sourceKind?: "local" | "sftp" | "s3" | "api" | "db" | string;
   filePath: string;
+  displaySource?: string;
   format: string;
   columns: Array<{ name: string; dataType: string }>;
   rowCountHint?: number | null;
+  sheets?: string[];
+  activeSheet?: string | null;
 }
 
 export interface FileSqlQueryResult {
   columns: string[];
+  columnTypes?: Array<{ name: string; dataType: string }>;
   rows: Array<Array<string | number | boolean | null>>;
   tables: FileSqlTableMeta[];
   elapsedMs: number;
   truncated: boolean;
+  resultTruncated?: boolean;
 }
 
 export * from "./tier3CloudAndIncidentTypes";

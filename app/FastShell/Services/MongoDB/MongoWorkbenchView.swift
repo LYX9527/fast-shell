@@ -327,6 +327,16 @@ struct MongoWorkbenchView: View {
                 }
                 .disabled(session.selectedCollection == nil)
 
+                if !session.documents.isEmpty, let coll = session.selectedCollection {
+                    WorkbenchAction("送入联邦 SQL (DuckDB)", systemImage: "cylinder.split.1x2", compact: true) {
+                        FederatedFileSQLCoordinator.shared.mountMongoJSONDocuments(
+                            collectionName: coll,
+                            displaySource: "MongoDB · \(session.selectedDatabase).\(coll)",
+                            prettyJSONDocuments: session.documents.map(\.prettyJSON)
+                        )
+                    }
+                }
+
                 paginationControls
             }
         }

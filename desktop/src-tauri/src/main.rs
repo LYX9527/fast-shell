@@ -340,6 +340,7 @@ fn main() {
             tier2_commands::db_diff_schemas,
             tier2_commands::filesql_query,
             tier2_commands::filesql_export_sftp_and_open,
+            tier2_commands::filesql_federated_op,
             tier3_commands::kafka_search_records,
             tier3_commands::kafka_replay_record,
             tier3_commands::kafka_decode_payload,

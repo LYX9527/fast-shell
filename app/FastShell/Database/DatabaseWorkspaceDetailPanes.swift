@@ -560,6 +560,17 @@ struct DatabaseMultiQueryResultsView: View {
                         session.activeTransferModal = .exportSQL(database: database, sql: activeStmt.sql)
                     }
                     .disabled(session.operation != nil)
+                    if !activeStmt.result.columns.isEmpty {
+                        WorkbenchAction("送入联邦 SQL (DuckDB)", systemImage: "cylinder.split.1x2", compact: true) {
+                            let profName = session.profile?.name ?? database
+                            let hint = query.customTitle ?? "query_\(query.activeSubTab + 1)"
+                            FederatedFileSQLCoordinator.shared.mountDatabaseResult(
+                                nameHint: hint,
+                                displaySource: "\(profName) · \(database)",
+                                result: activeStmt.result
+                            )
+                        }
+                    }
                 }
             }
             .font(.system(size: 11))
@@ -653,6 +664,15 @@ struct DatabaseQueryResults: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if let result, !result.columns.isEmpty {
+                    WorkbenchAction("送入联邦 SQL (DuckDB)", systemImage: "cylinder.split.1x2", compact: true) {
+                        FederatedFileSQLCoordinator.shared.mountDatabaseResult(
+                            nameHint: "query_result",
+                            displaySource: "SQL Query Result",
+                            result: result
+                        )
+                    }
+                }
             }.font(.system(size: 11)).padding(.horizontal, 9).frame(height: 29)
             DatabaseRule()
             if let result, !result.columns.isEmpty { DatabaseDataGrid(result: result, allowsLocalEdits: allowsLocalEdits, resizedWidths: $resizedWidths) }

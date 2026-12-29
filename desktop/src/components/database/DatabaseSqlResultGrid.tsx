@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ChevronDown, Copy, Eye } from "lucide-react";
+import { ArrowDownToLine, ChevronDown, Copy, Database, Eye } from "lucide-react";
 import { useI18n } from "../../i18n";
+import { mountDbCellsToFederatedSql } from "../filesql/federatedSqlBus";
 import { WorkbenchFloatingContextMenu } from "../WorkbenchChrome";
 import { SmartEntityLensFloatingItems } from "../workbench/smartEntityLens";
 import type { DbCell, DbQueryResult } from "../../types";
@@ -177,6 +178,26 @@ export const DatabaseSqlResultGrid: React.FC<DatabaseSqlResultGridProps> = ({
             >
               <ArrowDownToLine size={10} />
               <span>{t("db.exportDataBtn")}</span>
+            </button>
+          )}
+          {res && res.columns.length > 0 && (
+            <button
+              type="button"
+              className="fs-btn compact"
+              style={{ height: 21 }}
+              title="将当前查询结果集送入内嵌 DuckDB 联邦分析会话 (db_*)"
+              onClick={() =>
+                void mountDbCellsToFederatedSql({
+                  name: database ? `${database}_query` : "query_result",
+                  columns: res.columns,
+                  rows: res.rows,
+                  displaySource: `${engine.toUpperCase()} · ${database || "Query"}`,
+                  onToast: onStatusMessage,
+                }).catch((e) => onStatusMessage(String(e)))
+              }
+            >
+              <Database size={10} />
+              <span>送入联邦 SQL (DuckDB)</span>
             </button>
           )}
           {res?.more && onLoadMore && (

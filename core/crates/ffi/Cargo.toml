@@ -13,3 +13,7 @@ ssh = ["fastshell-engine/ssh"]
 
 [dependencies]
 fastshell-engine.workspace = true
+fastshell-filesql.workspace = true
+
+[dev-dependencies]
+serde_json = "1"

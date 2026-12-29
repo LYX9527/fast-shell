@@ -88,6 +88,7 @@ struct WorkbenchView: View {
     @ObservedObject var metadataStore = ConnectionMetadataStore.shared
     @ObservedObject var latencyProber = ConnectionLatencyProber.shared
     @ObservedObject var cloudSync = CloudSyncCoordinator.shared
+    @ObservedObject var federatedSQL = FederatedFileSQLCoordinator.shared
     @State var transferSheetSize = CGSize(width: 930, height: 610)
     @State var previousOutput: SessionTab?
     @State var query = ""
@@ -202,6 +203,9 @@ struct WorkbenchView: View {
             }
             .sheet(isPresented: $incidentTimelineOpen) {
                 IncidentTimelineExporterSheet()
+            }
+            .sheet(isPresented: $federatedSQL.isPresented) {
+                DatabaseFileSQLSheet(workspace: model)
             }
     }
 

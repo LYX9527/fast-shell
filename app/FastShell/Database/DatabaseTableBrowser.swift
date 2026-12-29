@@ -168,6 +168,24 @@ struct DatabaseTableBrowser: View {
             .buttonStyle(WorkbenchButton(ink: PanelPalette.ink, fill: .clear))
             .disabled(!idle)
 
+            if let pageResult = table.page?.result, !pageResult.columns.isEmpty {
+                Button {
+                    let typeMap = Dictionary(uniqueKeysWithValues: table.columnMeta.map { ($0.name, $0.dataType) })
+                    let profName = session.profile?.name ?? document.database
+                    FederatedFileSQLCoordinator.shared.mountDatabaseResult(
+                        nameHint: table.object.name,
+                        displaySource: "\(profName) · \(document.database).\(table.object.name)",
+                        result: pageResult,
+                        declaredTypes: typeMap
+                    )
+                } label: {
+                    Label("送入联邦 SQL (DuckDB)", systemImage: "cylinder.split.1x2")
+                        .padding(.horizontal, 7).frame(height: 24).fixedSize()
+                }
+                .buttonStyle(WorkbenchButton(ink: PanelPalette.accent, fill: PanelPalette.accent.opacity(0.12)))
+                .help("将当前数据库表结果集一键注册为 DuckDB 表，支持与 API / S3 / Excel 跨源 JOIN")
+            }
+
             Button {
                 showInGridFind.toggle()
             } label: {

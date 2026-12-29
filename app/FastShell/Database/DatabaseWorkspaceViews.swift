@@ -48,7 +48,7 @@ struct JDBCWorkspace: View {
             DatabaseSessionMonitorSheet(session: session)
         }
         .sheet(isPresented: $session.showFileSQLModal) {
-            DatabaseFileSQLSheet()
+            DatabaseFileSQLSheet(workspace: workspace)
         }
         .sheet(isPresented: Binding(
             get: { session.explainPlanModal != nil },
@@ -279,11 +279,11 @@ struct JDBCWorkspace: View {
                         })
                     }
                     items.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("FileSQL 本地文件直查 (Parquet / CSV / JSONL)…", locale: locale),
-                        icon: "doc.text.magnifyingglass",
+                        WorkbenchLocalization.string("联邦 SQL 分析台 (DuckDB · Parquet / Excel / S3 / API)…", locale: locale),
+                        icon: "cylinder.split.1x2",
                         separator: !items.isEmpty
                     ) {
-                        session.showFileSQLModal = true
+                        FederatedFileSQLCoordinator.shared.present()
                     })
                     if session.connected {
                         items.append(WorkbenchPopupItem(

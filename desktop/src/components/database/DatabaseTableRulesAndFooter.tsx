@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Database,
   Edit3,
   Eye,
   Filter,
@@ -29,6 +30,7 @@ import type {
   DbTablePage,
 } from "../../types";
 import { WorkbenchDropdown, WorkbenchMenuButton } from "../WorkbenchChrome";
+import { mountDbCellsToFederatedSql } from "../filesql/federatedSqlBus";
 import type { TableMaintAction } from "./dbUtils";
 
 export interface DatabaseTableToolbarProps {
@@ -54,6 +56,7 @@ export interface DatabaseTableToolbarProps {
 
 export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
   activeObject,
+  tablePage,
   selectedCellCount,
   showFilterBar,
   setShowFilterBar,
@@ -123,6 +126,25 @@ export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
           >
             <ArrowDownToLine size={11} />
             <span>{t("db.exportDataBtn")}</span>
+          </button>
+        )}
+
+        {tablePage && tablePage.columns.length > 0 && (
+          <button
+            type="button"
+            className="fs-btn compact"
+            title="将当前数据表结果集一键送入 DuckDB 联邦分析会话 (db_*)"
+            onClick={() =>
+              void mountDbCellsToFederatedSql({
+                name: activeObject.name,
+                columns: tablePage.columns,
+                rows: tablePage.rows,
+                displaySource: `DB Table · ${activeObject.name}`,
+              })
+            }
+          >
+            <Database size={11} />
+            <span>送入联邦 SQL (DuckDB)</span>
           </button>
         )}
 

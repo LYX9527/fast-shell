@@ -26,7 +26,7 @@ struct TerminalSettingsView: View {
     }
 
     enum Section: String, CaseIterable {
-        case general, terminal, shortcuts, ai, cloudSync, diagnostics, configuration, updates
+        case general, terminal, shortcuts, ai, mcpGateway, cloudSync, diagnostics, configuration, updates
 
         var title: LocalizedStringResource {
             switch self {
@@ -34,6 +34,7 @@ struct TerminalSettingsView: View {
             case .terminal: "终端外观"
             case .shortcuts: "快捷键"
             case .ai: "AI"
+            case .mcpGateway: "MCP & CLI 零信任网关"
             case .cloudSync: "云同步 (E2EE Sync)"
             case .diagnostics: "诊断"
             case .configuration: "配置文件"
@@ -44,6 +45,7 @@ struct TerminalSettingsView: View {
         var navigationTitle: LocalizedStringResource {
             switch self {
             case .configuration: "配置"
+            case .mcpGateway: "MCP & CLI"
             case .cloudSync: "云同步"
             default: title
             }
@@ -55,6 +57,7 @@ struct TerminalSettingsView: View {
             case .terminal: "terminal"
             case .shortcuts: "keyboard"
             case .ai: "sparkles"
+            case .mcpGateway: "shield.lefthalf.filled.badge.checkmark"
             case .cloudSync: "lock.icloud"
             case .diagnostics: "doc.text.magnifyingglass"
             case .configuration: "doc.text"
@@ -105,7 +108,7 @@ struct TerminalSettingsView: View {
                             .padding(.horizontal, Self.contentInset).padding(.vertical, 16)
                     }
                     .id(section)
-                    if section != .updates && section != .ai && section != .cloudSync && section != .diagnostics { footer }
+                    if section != .updates && section != .ai && section != .mcpGateway && section != .cloudSync && section != .diagnostics { footer }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -194,6 +197,7 @@ struct TerminalSettingsView: View {
                 PanelRule()
                 TerminalAssistantHistoryManagement()
             }
+        case .mcpGateway: MCPGatewaySettingsView()
         case .cloudSync: CloudSyncSettingsView()
         case .diagnostics: DiagnosticsSettingsView()
         case .configuration: configuration

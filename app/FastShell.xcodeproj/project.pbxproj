@@ -22,6 +22,8 @@
 		B032825A000000000000000A /* AIServiceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A000000000000010A; };
 		B032825A0000000000000009 /* AIServiceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000109; };
 		B032825A0000000000000008 /* AIService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000108; };
+		C7A91E010000000000000001 /* MCPGatewayStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A91E010000000000000101; };
+		C7A91E010000000000000002 /* MCPGatewaySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A91E010000000000000102; };
 		B032825A0000000000000001 /* TerminalOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000101; };
 		B032825A0000000000000002 /* TerminalRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000102; };
 		B032825A0000000000000003 /* ExternalConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B032825A0000000000000103; };
@@ -342,6 +344,8 @@
 		B032825A000000000000010A /* AIServiceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIServiceSettingsView.swift; sourceTree = "<group>"; };
 		B032825A0000000000000109 /* AIServiceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIServiceStore.swift; sourceTree = "<group>"; };
 		B032825A0000000000000108 /* AIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIService.swift; sourceTree = "<group>"; };
+		C7A91E010000000000000101 /* MCPGatewayStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPGatewayStore.swift; sourceTree = "<group>"; };
+		C7A91E010000000000000102 /* MCPGatewaySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPGatewaySettingsView.swift; sourceTree = "<group>"; };
 		B032825A0000000000000101 /* TerminalOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOperations.swift; sourceTree = "<group>"; };
 		B032825A0000000000000102 /* TerminalRecording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalRecording.swift; sourceTree = "<group>"; };
 		B032825A0000000000000103 /* ExternalConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalConnection.swift; sourceTree = "<group>"; };
@@ -1056,6 +1060,8 @@
 				B032825A000000000000010A /* AIServiceSettingsView.swift */,
 				B032825A0000000000000109 /* AIServiceStore.swift */,
 				38CCF5A851A686DAE178A2BD /* AIEmbeddingSettings.swift */,
+				C7A91E010000000000000101 /* MCPGatewayStore.swift */,
+				C7A91E010000000000000102 /* MCPGatewaySettingsView.swift */,
 			);
 			path = AI;
 			sourceTree = "<group>";
@@ -1191,7 +1197,7 @@
 			files = ();
 			inputPaths = ();
 			name = "Build Rust core";
-			outputPaths = ("$(BUILT_PRODUCTS_DIR)/libfastshell_core.a",);
+			outputPaths = ("$(BUILT_PRODUCTS_DIR)/libfastshell_core.a", "$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/fs",);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
 			shellScript = "exec /bin/bash \"$SRCROOT/../scripts/build-rust-macos.sh\"\n";
@@ -1334,6 +1340,8 @@
 				B032825A000000000000000A /* AIServiceSettingsView.swift in Sources */,
 				B032825A0000000000000009 /* AIServiceStore.swift in Sources */,
 				B032825A0000000000000008 /* AIService.swift in Sources */,
+				C7A91E010000000000000001 /* MCPGatewayStore.swift in Sources */,
+				C7A91E010000000000000002 /* MCPGatewaySettingsView.swift in Sources */,
 				B032825A0000000000000002 /* TerminalRecording.swift in Sources */,
 				B032825A0000000000000003 /* ExternalConnection.swift in Sources */,
 				B032825A0000000000000004 /* NativeTerminalConnection.swift in Sources */,

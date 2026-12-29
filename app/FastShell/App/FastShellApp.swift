@@ -174,6 +174,7 @@ final class FastShellAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        MCPGatewayStore.shared.stopBridge()
         AppUpdateCoordinator.shared.stop()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         NotificationCenter.default.removeObserver(self)
@@ -427,6 +428,7 @@ struct FastShellApp: App {
                     CloudSyncCoordinator.shared.bind(workspace: workspace, databases: databases, vectorDBs: vectorDBs)
                     APICrossStackContextRegistry.workspace = workspace
                     APICrossStackContextRegistry.databases = databases
+                    MCPGatewayStore.shared.bind(workspace: workspace, databases: databases, vectorDBs: vectorDBs)
                 }
         } defaultValue: {
             UUID()

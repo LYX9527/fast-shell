@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine", "crates/ffi"]
+members = ["crates/engine", "crates/ffi", "crates/mcp"]
 exclude = ["crates/rdp"]
 resolver = "2"
 
@@ -11,3 +11,4 @@ version = "0.1.0"
 [workspace.dependencies]
 libc = "=0.2.191"
 fastshell-engine = { path = "crates/engine" }
+fastshell-mcp = { path = "crates/mcp" }

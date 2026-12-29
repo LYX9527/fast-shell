@@ -20,8 +20,15 @@ if [[ -z "$expected_arch" ]]; then
 fi
 validate() {
     local helper="$1/Contents/Helpers/mosh-client"
+    local fs_helper="$1/Contents/Helpers/fs"
     /bin/bash "$scripts/build-mosh-macos.sh" --verify-client "$helper" "$expected_arch" || return 1
     codesign --verify --strict "$helper" || return 1
+    if [[ -f "$fs_helper" ]]; then
+        [[ -x "$fs_helper" && ! -L "$fs_helper" ]] || { printf 'Bundled fs CLI helper must be a regular executable\n' >&2; return 1; }
+        [[ $(lipo -archs "$fs_helper") == "$expected_arch" ]] \
+            || { printf 'The bundled fs CLI must target %s only\n' "$expected_arch" >&2; return 1; }
+        codesign --verify --strict "$fs_helper" || return 1
+    fi
     codesign --verify --strict --deep --verbose=2 "$1" || return 1
     [[ $(lipo -archs "$1/Contents/MacOS/FastShell") == "$expected_arch" ]] \
         || { printf 'The app must target %s only\n' "$expected_arch" >&2; return 1; }

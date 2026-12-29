@@ -1264,6 +1264,7 @@ dependencies = [
  "ed25519-dalek",
  "encoding_rs",
  "fastshell-engine",
+ "fastshell-mcp",
  "flate2",
  "futures-util",
  "hex",
@@ -1304,6 +1305,23 @@ dependencies = [
  "sha2",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "fastshell-mcp"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "libc",
+ "rand",
+ "rusqlite",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

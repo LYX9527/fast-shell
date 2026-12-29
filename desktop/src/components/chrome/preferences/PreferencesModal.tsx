@@ -7,6 +7,7 @@ import {
   Keyboard,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   SquareTerminal,
@@ -46,6 +47,7 @@ import {
   AiSettingsSection,
   ConfigurationSettingsSection,
 } from "./SecurityAndAiSections";
+import { McpGatewaySettingsSection } from "../McpGatewaySettingsSection";
 
 export type { SettingsSectionId } from "./preferencesData";
 
@@ -200,6 +202,12 @@ export const PreferencesModal: React.FC<{
       navTitle: "AI",
       headerTitle: "AI",
       icon: <Sparkles size={12} />,
+    },
+    {
+      id: "mcp",
+      navTitle: "MCP & CLI",
+      headerTitle: "MCP & CLI 零信任网关",
+      icon: <ShieldCheck size={12} />,
     },
     {
       id: "diagnostics",
@@ -446,6 +454,8 @@ export const PreferencesModal: React.FC<{
                 onSave={onSave}
               />
             )}
+
+            {section === "mcp" && <McpGatewaySettingsSection />}
 
             {section === "diagnostics" && (
               <DiagnosticsSettingsSection

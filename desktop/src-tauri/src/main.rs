@@ -20,6 +20,7 @@ mod k8s_host;
 mod k8s_kubeconfig;
 mod k8s_ws;
 mod kafka_daemon;
+mod mcp_host;
 mod migration_preview;
 mod mongo_daemon;
 mod net_diag_host;
@@ -66,11 +67,14 @@ pub struct AppState {
     pub mongo: mongo_daemon::MongoDaemonManager,
     pub k8s: Arc<k8s_host::K8sHost>,
     pub desktop: RemoteDesktopHost,
+    pub mcp: Arc<mcp_host::McpGatewayHost>,
 }
 
 fn main() {
     let store = Arc::new(WorkbenchStore::new());
     let terminal = TerminalManager::new(Arc::clone(&store));
+    let mcp = mcp_host::McpGatewayHost::new(store.root_dir().to_path_buf());
+    let mcp_for_setup = Arc::clone(&mcp);
     let app_state = AppState {
         store,
         terminal: Arc::clone(&terminal),
@@ -79,6 +83,7 @@ fn main() {
         mongo: mongo_daemon::MongoDaemonManager::new(),
         k8s: Arc::new(k8s_host::K8sHost::new()),
         desktop: RemoteDesktopHost::new(),
+        mcp,
     };
 
     tauri::Builder::default()
@@ -97,6 +102,10 @@ fn main() {
                 .theme;
             apply_native_window_theme(app.handle(), &initial_theme);
             terminal.attach_app(app.handle().clone());
+            mcp_for_setup.attach_app(app.handle().clone());
+            tauri::async_runtime::spawn(async move {
+                mcp_for_setup.start_if_enabled().await;
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -370,6 +379,11 @@ fn main() {
             tier3_commands::s3_transfer_from_sftp,
             tier3_commands::run_network_diagnostic,
             tier3_commands::export_incident_report,
+            mcp_host::mcp_gateway_status,
+            mcp_host::mcp_gateway_set_config,
+            mcp_host::mcp_gateway_client_config,
+            mcp_host::mcp_gateway_audit_list,
+            mcp_host::mcp_gateway_audit_clear,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FastShell desktop workbench");

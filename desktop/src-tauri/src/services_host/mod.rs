@@ -6,6 +6,7 @@
 mod kafka_cli;
 mod mqtt_host;
 mod redis_host;
+mod redis_mutations_pubsub;
 mod tls_ws_wire;
 
 pub use kafka_cli::{

@@ -1,6 +1,8 @@
 //! Workbench Vault Models, App Data Store Root, and Submodule Re-exports.
 
 mod api_library;
+mod config_importers;
+mod os_keychain;
 mod profiles;
 mod secret_store;
 

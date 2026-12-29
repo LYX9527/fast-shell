@@ -12,6 +12,7 @@
 mod db_redis_importers;
 mod fsbk_sync;
 mod terminal_importers;
+mod termius_securecrt_importers;
 
 pub use fsbk_sync::{export_encrypted_backup_file, import_encrypted_backup_file};
 #[allow(unused_imports)]

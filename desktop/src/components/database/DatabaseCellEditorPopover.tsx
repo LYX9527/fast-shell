@@ -19,8 +19,68 @@ export interface DatabaseInlineCellEditorProps {
   >;
   colName: string;
   colInfo?: DbColumnInfo;
+  nullable?: boolean;
   rowDisplayNum: number;
-  onCommit: (val: string, isNull: boolean) => Promise<void>;
+  onCommit: (val: string, isNull: boolean) => Promise<void> | void;
+  onStepTab?: (val: string, isNull: boolean, reverse: boolean) => void;
+  onBlurSave?: (val: string, isNull: boolean) => void;
+}
+
+function isBooleanColumnType(colInfo?: DbColumnInfo): boolean {
+  if (!colInfo?.dataType) return false;
+  const t = colInfo.dataType.trim().toLowerCase();
+  return (
+    t === "bool" ||
+    t === "boolean" ||
+    t === "bit" ||
+    t === "bit(1)" ||
+    t === "tinyint(1)"
+  );
+}
+
+function usesNumericBooleanLiteral(colInfo?: DbColumnInfo): boolean {
+  if (!colInfo?.dataType) return false;
+  const t = colInfo.dataType.trim().toLowerCase();
+  return t === "tinyint(1)" || t === "bit" || t === "bit(1)";
+}
+
+function parseEnumChoices(colInfo?: DbColumnInfo): string[] {
+  const raw = colInfo?.dataType?.trim() || "";
+  if (!raw.toLowerCase().startsWith("enum(") || !raw.endsWith(")")) return [];
+  const inner = raw.slice(5, -1);
+  const out: string[] = [];
+  let cur = "";
+  let inQuote = false;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (inQuote) {
+      if (ch === "'") {
+        if (inner[i + 1] === "'") {
+          cur += "'";
+          i++;
+        } else {
+          inQuote = false;
+        }
+      } else {
+        cur += ch;
+      }
+    } else if (ch === "'") {
+      inQuote = true;
+      cur = "";
+    } else if (ch === ",") {
+      out.push(cur);
+      cur = "";
+    }
+  }
+  if (cur.length > 0 || inner.endsWith("''")) out.push(cur);
+  return out;
+}
+
+function isLargeOrJsonField(colInfo: DbColumnInfo | undefined, val: string): boolean {
+  if (looksLikeJsonColumnOrValue(colInfo, val)) return true;
+  const dt = (colInfo?.dataType || "").toLowerCase();
+  if (dt.includes("text") || dt.includes("clob")) return true;
+  return val.length >= 80 || val.includes("\n") || val.includes("\r");
 }
 
 function looksLikeJsonColumnOrValue(
@@ -48,8 +108,11 @@ export const DatabaseCellEditorPopover: React.FC<
   setInlineEdit,
   colName,
   colInfo,
+  nullable = true,
   rowDisplayNum,
   onCommit,
+  onStepTab,
+  onBlurSave,
 }) => {
   const { t } = useI18n();
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -64,6 +127,9 @@ export const DatabaseCellEditorPopover: React.FC<
   const isDateLike = Boolean(
     colInfo && /date|time|timestamp/i.test(colInfo.dataType)
   );
+  const isBoolCol = isBooleanColumnType(colInfo);
+  const enumChoices = parseEnumChoices(colInfo);
+  const showLargeExpand = isLargeOrJsonField(colInfo, inlineEdit.val);
 
   useLayoutEffect(() => {
     if (!inlineEdit.expanded) {
@@ -154,7 +220,124 @@ export const DatabaseCellEditorPopover: React.FC<
       onDoubleClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
     >
-      {inlineEdit.isNull ? (
+      {isBoolCol ? (
+        (() => {
+          const numeric = usesNumericBooleanLiteral(colInfo);
+          const trueLit = numeric ? "1" : "true";
+          const falseLit = numeric ? "0" : "false";
+          const low = inlineEdit.val.toLowerCase();
+          const isTrue = !inlineEdit.isNull && (low === "true" || low === "1" || low === "t");
+          const isFalse = !inlineEdit.isNull && (low === "false" || low === "0" || low === "f");
+          return (
+            <div
+              tabIndex={0}
+              autoFocus
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 4,
+                flex: 1,
+                outline: "none",
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === " ") {
+                  e.preventDefault();
+                  const next = isTrue ? falseLit : trueLit;
+                  setInlineEdit((prev) =>
+                    prev ? { ...prev, isNull: false, val: next } : prev
+                  );
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  void onCommit(inlineEdit.val, inlineEdit.isNull);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setInlineEdit(null);
+                } else if (e.key === "Tab" && onStepTab) {
+                  e.preventDefault();
+                  onStepTab(inlineEdit.val, inlineEdit.isNull, e.shiftKey);
+                }
+              }}
+            >
+              <button
+                type="button"
+                className="fs-btn compact fs-mono"
+                style={{
+                  height: 18,
+                  padding: "0 5px",
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  color: isTrue ? "var(--fs-good)" : "var(--fs-muted)",
+                }}
+                onClick={() => void onCommit(trueLit, false)}
+              >
+                {trueLit}
+              </button>
+              <button
+                type="button"
+                className="fs-btn compact fs-mono"
+                style={{
+                  height: 18,
+                  padding: "0 5px",
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  color: isFalse ? "var(--fs-warning)" : "var(--fs-muted)",
+                }}
+                onClick={() => void onCommit(falseLit, false)}
+              >
+                {falseLit}
+              </button>
+              {nullable && (
+                <button
+                  type="button"
+                  className="fs-btn compact fs-mono"
+                  style={{
+                    height: 18,
+                    padding: "0 5px",
+                    fontSize: 9.5,
+                    color: inlineEdit.isNull ? "var(--fs-accent)" : "var(--fs-muted)",
+                  }}
+                  onClick={() => void onCommit("", true)}
+                >
+                  NULL
+                </button>
+              )}
+            </div>
+          );
+        })()
+      ) : enumChoices.length > 0 ? (
+        <select
+          autoFocus
+          className="fs-input fs-mono"
+          style={{ height: 21, padding: "0 4px", flex: 1, minWidth: 0 }}
+          value={inlineEdit.isNull ? "__FS_NULL__" : inlineEdit.val}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v === "__FS_NULL__") {
+              void onCommit("", true);
+            } else {
+              void onCommit(v, false);
+            }
+          }}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setInlineEdit(null);
+            } else if (e.key === "Tab" && onStepTab) {
+              e.preventDefault();
+              onStepTab(inlineEdit.val, inlineEdit.isNull, e.shiftKey);
+            }
+          }}
+        >
+          {enumChoices.map((opt) => (
+            <option key={opt} value={opt}>
+              {opt}
+            </option>
+          ))}
+          {nullable && <option value="__FS_NULL__">NULL</option>}
+        </select>
+      ) : inlineEdit.isNull ? (
         <span
           className="fs-mono"
           style={{
@@ -205,15 +388,28 @@ export const DatabaseCellEditorPopover: React.FC<
               !inlineEdit.saving &&
               !inlineEdit.error
             ) {
-              setInlineEdit(null);
+              if (onBlurSave) {
+                onBlurSave(inlineEdit.val, inlineEdit.isNull);
+              } else {
+                setInlineEdit(null);
+              }
             }
           }}
           onKeyDown={(e) => {
             e.stopPropagation();
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "Escape") {
               e.preventDefault();
               setInlineEdit(null);
-            } else if (e.key === "Enter" && e.shiftKey) {
+            } else if (e.key === "Tab" && onStepTab) {
+              e.preventDefault();
+              onStepTab(inlineEdit.val, inlineEdit.isNull, e.shiftKey);
+            } else if ((e.metaKey || e.ctrlKey) && e.key === "Backspace" && nullable) {
+              e.preventDefault();
+              setInlineEdit((prev) =>
+                prev ? { ...prev, isNull: !prev.isNull, error: null } : prev
+              );
+            } else if (e.key === "Enter" && e.shiftKey && showLargeExpand) {
               e.preventDefault();
               setInlineEdit((prev) =>
                 prev ? { ...prev, expanded: true } : prev
@@ -226,24 +422,50 @@ export const DatabaseCellEditorPopover: React.FC<
         />
       )}
 
-      <button
-        type="button"
-        className="fs-btn-icon sm"
-        style={{ width: 19, height: 19 }}
-        title={t("展开多行编辑")}
-        onMouseDown={(e) => {
-          // Prevent input onBlur from firing before expanding popover
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-        onClick={() =>
-          setInlineEdit((prev) =>
-            prev ? { ...prev, expanded: !prev.expanded } : prev
-          )
-        }
-      >
-        <Maximize2 size={10} color="var(--fs-accent)" />
-      </button>
+      {nullable && !isBoolCol && enumChoices.length === 0 && (
+        <button
+          type="button"
+          className="fs-btn compact fs-mono"
+          style={{
+            height: 18,
+            padding: "0 4px",
+            fontSize: 9,
+            color: inlineEdit.isNull ? "var(--fs-accent)" : "var(--fs-muted)",
+          }}
+          title={inlineEdit.isNull ? "切换为文本输入" : "一键设为 NULL"}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={() =>
+            setInlineEdit((prev) =>
+              prev ? { ...prev, isNull: !prev.isNull, error: null } : prev
+            )
+          }
+        >
+          NULL
+        </button>
+      )}
+
+      {showLargeExpand && (
+        <button
+          type="button"
+          className="fs-btn-icon sm"
+          style={{ width: 19, height: 19 }}
+          title={t("展开大字段查看器")}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={() =>
+            setInlineEdit((prev) =>
+              prev ? { ...prev, expanded: !prev.expanded } : prev
+            )
+          }
+        >
+          <Maximize2 size={10} color="var(--fs-accent)" />
+        </button>
+      )}
 
       {inlineEdit.expanded &&
         popPos &&

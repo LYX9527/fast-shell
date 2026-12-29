@@ -32,6 +32,8 @@ export interface MultiStatementRunState {
 
 export interface DatabaseMultiResultPaneProps {
   tabId?: string;
+  sessionId?: number;
+  readOnlyLocked?: boolean;
   engine: string;
   database: string;
   runState: MultiStatementRunState | undefined;
@@ -50,6 +52,8 @@ export const DatabaseMultiResultPane: React.FC<
   DatabaseMultiResultPaneProps
 > = ({
   tabId,
+  sessionId,
+  readOnlyLocked = false,
   engine,
   database,
   runState,
@@ -69,6 +73,8 @@ export const DatabaseMultiResultPane: React.FC<
     return (
       <DatabaseSqlResultGrid
         tabId={tabId}
+        sessionId={sessionId}
+        readOnlyLocked={readOnlyLocked}
         engine={engine}
         database={database}
         res={legacyResult}
@@ -307,6 +313,8 @@ export const DatabaseMultiResultPane: React.FC<
       ) : (
         <DatabaseSqlResultGrid
           tabId={tabId}
+          sessionId={sessionId}
+          readOnlyLocked={readOnlyLocked}
           engine={engine}
           database={database}
           res={activeStmt.result}

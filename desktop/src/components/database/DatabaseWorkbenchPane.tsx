@@ -561,6 +561,14 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
     selectedCellCoords,
     selectedRowIndices,
     hasPendingInlineChanges,
+    stagedInsertRows,
+    activeInsertRowId,
+    setActiveInsertRowId,
+    removeInsertRowDraft,
+    stagedDeletedRows,
+    toggleMarkDeleteRows,
+    stageSingleCellEdit,
+    foldActiveInlineEdit,
     stageSelectionEdit,
     commitInlineChanges,
     discardInlineChanges,
@@ -781,12 +789,19 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
               inlineEdit={inlineEdit}
               setInlineEdit={setInlineEdit}
               stagedBatchEdit={stagedBatchEdit}
+              onStageSingleCellEdit={stageSingleCellEdit}
+              onFoldActiveInlineEdit={foldActiveInlineEdit}
               onStageSelectionEdit={stageSelectionEdit}
               hasPendingInlineChanges={hasPendingInlineChanges}
               onCommitInlineChanges={commitInlineChanges}
               onDiscardInlineChanges={discardInlineChanges}
               setGridCtxMenu={setGridCtxMenu}
               inlineRowDraft={inlineRowDraft}
+              stagedInsertRows={stagedInsertRows}
+              activeInsertRowId={activeInsertRowId}
+              setActiveInsertRowId={setActiveInsertRowId}
+              onRemoveInsertRowDraft={removeInsertRowDraft}
+              stagedDeletedRows={stagedDeletedRows}
               activeInsertCol={activeInsertCol}
               setActiveInsertCol={setActiveInsertCol}
               onUpdateInsertField={updateInsertField}
@@ -800,10 +815,10 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
                   setActiveError(t("db.readOnlyInterceptMsg"));
                   return;
                 }
-                if (inlineRowDraft?.kind === "insert") {
-                  setInlineRowDraft(null);
+                if (activeInsertRowId) {
+                  removeInsertRowDraft(activeInsertRowId);
                 } else if (selectedRowIndices.length > 0) {
-                  setDeleteConfirmRows(selectedRowIndices);
+                  toggleMarkDeleteRows(selectedRowIndices);
                 }
               }}
               openTableMaint={openTableMaint}
@@ -855,14 +870,41 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
             />
           )}
 
-          {activeDoc?.kind === "design" && activeDoc.object && (
+          {activeDoc?.kind === "design" && (activeDoc.object || activeDoc.isNewTable) && (
             <TableStructureDesignerView
               session={session}
               engine={engine}
               targetObject={activeDoc.object}
+              isNewTable={Boolean(activeDoc.isNewTable)}
+              initialAppendColumn={Boolean(activeDoc.initialAppendColumn)}
               allObjects={objects}
               readOnlyLocked={clientReadOnly}
               openTableMaint={openTableMaint}
+              onCreatedTable={async (createdName) => {
+                await reloadCatalog(session.sessionId);
+                const freshList = await Backend.dbListObjects(
+                  session.sessionId
+                ).catch(() => objects);
+                setObjects(freshList);
+                const createdObj = freshList.find(
+                  (o) => o.name.toLowerCase() === createdName.toLowerCase()
+                );
+                if (createdObj) {
+                  const newDocId = `obj-${session.database}-${createdObj.schema}-${createdObj.name}`;
+                  setDocs((prev) => [
+                    ...prev.filter((d) => d.id !== activeDoc.id),
+                    {
+                      id: newDocId,
+                      kind: "table",
+                      title: createdObj.name,
+                      object: createdObj,
+                    },
+                  ]);
+                  setActiveDocId(newDocId);
+                } else {
+                  setDocs((prev) => prev.filter((d) => d.id !== activeDoc.id));
+                }
+              }}
               onDbError={reportDbError}
               onStatusMessage={onStatusMessage}
             />
@@ -947,6 +989,7 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({
         copySelectionAsSqlUpdate={copySelectionAsSqlUpdate}
         handleSmartPaste={handleSmartPaste}
         startInsertRowDraft={startInsertRowDraft}
+        toggleMarkDeleteRows={toggleMarkDeleteRows}
         deleteConfirmRows={deleteConfirmRows}
         setDeleteConfirmRows={setDeleteConfirmRows}
         executeConfirmedDelete={executeConfirmedDelete}

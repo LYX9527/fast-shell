@@ -16,9 +16,13 @@ extension DatabaseDataGrid {
 
     func selectEntireColumn(_ column: Int) {
         guard selectionEnabled, rowCount > 0, result.columns.indices.contains(column) else { return }
-        if stagedEdit != nil { onDiscardInlineChanges?() }
-        if inlineInsert != nil { onDiscardInlineChanges?() }
-        inlineEdit?.cancel()
+        if let edit = inlineEdit {
+            if edit.canLeaveWithoutChanges { edit.cancel() }
+            else { edit.save() }
+        }
+        onFocusInsertCell?(nil)
+        activeRangeTyping = false
+        rangeTypingBuffer = ""
         let extending = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
         let anchorCol = (extending ? selection?.anchor.column : nil) ?? column
         selection = Selection(
@@ -33,46 +37,337 @@ extension DatabaseDataGrid {
         onPaste?(range)
     }
 
+    func stepSelectionByTab(reverse: Bool, visibleColumns: [Int], scroll: ScrollViewProxy) -> KeyPress.Result {
+        guard rowCount > 0, !visibleColumns.isEmpty else { return .ignored }
+        let cur = selection?.end ?? Address(row: 0, column: visibleColumns[0])
+        let pos = visibleColumns.firstIndex(of: cur.column) ?? 0
+        var nextRow = cur.row
+        var nextPos = pos + (reverse ? -1 : 1)
+        if !visibleColumns.indices.contains(nextPos) {
+            nextRow += reverse ? -1 : 1
+            nextPos = reverse ? visibleColumns.count - 1 : 0
+        }
+        guard (0..<rowCount).contains(nextRow), visibleColumns.indices.contains(nextPos) else {
+            return .ignored
+        }
+        let target = Address(row: nextRow, column: visibleColumns[nextPos])
+        select(target)
+        if cur.row != target.row { scroll.scrollTo(target.row) }
+        scroll.scrollTo(target)
+        return .handled
+    }
+
     var inlineEdit: DatabaseGridEdit? {
         if let tableEdit { return tableEdit }
         guard let draft = localDraft else { return nil }
         let original = draft.original.kind == .oversized ? "" : displayText(draft.original)
         let unchanged = draft.isNull ? draft.original.kind == .null
             : draft.original.kind != .null && draft.value.utf8.elementsEqual(original.utf8)
-        return DatabaseGridEdit(id: draft.id, row: draft.address.row, column: draft.address.column,
-            value: Binding(get: { localDraft?.isNull == false ? localDraft?.value ?? "" : "" }, set: { value in
-                guard localDraft?.id == draft.id else { return }
-                localDraft?.value = value
-                localDraft?.isNull = false
-            }), isNull: draft.isNull, busy: false, canLeaveWithoutChanges: unchanged,
-            save: { saveLocalDraft(draft.id) }, cancel: { localDraft = nil },
-            toggleNull: { localDraft?.isNull.toggle() })
+        return DatabaseGridEdit(
+            id: draft.id,
+            row: draft.address.row,
+            column: draft.address.column,
+            value: Binding(
+                get: { localDraft?.isNull == false ? localDraft?.value ?? "" : "" },
+                set: { value in
+                    guard localDraft?.id == draft.id else { return }
+                    localDraft?.value = value
+                    localDraft?.isNull = false
+                }
+            ),
+            isNull: draft.isNull,
+            busy: false,
+            canLeaveWithoutChanges: unchanged,
+            save: { saveLocalDraft(draft.id) },
+            cancel: { localDraft = nil },
+            toggleNull: { localDraft?.isNull.toggle() }
+        )
     }
 
     func saveLocalDraft(_ id: UUID) {
         guard let draft = localDraft, draft.id == id else { return }
-        if inlineEdit?.canLeaveWithoutChanges == true { localDraft = nil; return }
         guard draft.isNull || draft.value.utf8.count <= JDBCGridLimits.cellBytes else {
             localNotice = WorkbenchLocalization.string("新值超过 4 MiB，未保存。", locale: locale)
             return
         }
+        // Smart diff against original result cell
+        if draft.address.row < result.rows.count, draft.address.column < result.rows[draft.address.row].count {
+            let origCell = result.rows[draft.address.row][draft.address.column]
+            let sameAsOriginal: Bool = if draft.isNull {
+                origCell.kind == .null
+            } else {
+                origCell.kind != .null && draft.value.utf8.elementsEqual(displayText(origCell).utf8)
+            }
+            if sameAsOriginal {
+                localValues.removeValue(forKey: draft.address)
+                localDraft = nil
+                return
+            }
+        }
         localValues[draft.address] = .init(kind: draft.isNull ? .null : .text, value: draft.isNull ? "" : draft.value)
         localDraft = nil
-        localNotice = WorkbenchLocalization.string("已修改当前查询结果，未写入数据库。", locale: locale)
+        localNotice = nil
     }
 
+    func inferSingleTargetTableFromExecutedSQL() -> (schema: String, table: String)? {
+        if !tableName.isEmpty {
+            return (schemaName, tableName)
+        }
+        guard let sql = executedQuerySQL?.trimmingCharacters(in: .whitespacesAndNewlines), !sql.isEmpty else {
+            return nil
+        }
+        // Match simple single-table SELECT ... FROM [schema.]table [WHERE/ORDER/LIMIT] (reject JOIN / UNION / GROUP BY)
+        let upper = sql.uppercased()
+        if upper.contains(" JOIN ") || upper.contains(" UNION ") || upper.contains(" GROUP BY ") {
+            return nil
+        }
+        let pattern = #"(?i)\bFROM\s+([`"\[\]A-Za-z0-9_.]+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: sql, range: NSRange(sql.startIndex..., in: sql)),
+              let range = Range(match.range(at: 1), in: sql) else {
+            return nil
+        }
+        let rawToken = String(sql[range]).trimmingCharacters(in: CharacterSet(charactersIn: "`\"[]"))
+        let parts = rawToken.split(separator: ".").map {
+            String($0).trimmingCharacters(in: CharacterSet(charactersIn: "`\"[]"))
+        }
+        if parts.count == 2 {
+            return (parts[0], parts[1])
+        } else if parts.count == 1, !parts[0].isEmpty {
+            return ("", parts[0])
+        }
+        return nil
+    }
+
+    func buildLocalUpdateSQLStatements() -> [String] {
+        guard !localValues.isEmpty, !result.columns.isEmpty else { return [] }
+        let eng = engine ?? .mysql
+        let inferred = inferSingleTargetTableFromExecutedSQL()
+        let targetSchema = inferred?.schema ?? schemaName
+        let targetTable = inferred?.table ?? (tableName.isEmpty ? "query_result" : tableName)
+        let rel = targetSchema.isEmpty
+            ? DatabaseAdminSQL.quoteIdent(targetTable, engine: eng)
+            : "\(DatabaseAdminSQL.quoteIdent(targetSchema, engine: eng)).\(DatabaseAdminSQL.quoteIdent(targetTable, engine: eng))"
+
+        var editsByRow: [Int: [Int: TabularCell]] = [:]
+        for (addr, newCell) in localValues {
+            editsByRow[addr.row, default: [:]][addr.column] = newCell
+        }
+
+        let pkLower = Set(primaryKeyColumns.map { $0.lowercased() })
+        var statements: [String] = []
+
+        for rowIdx in editsByRow.keys.sorted() where result.rows.indices.contains(rowIdx) {
+            let origRow = result.rows[rowIdx]
+            guard let colMap = editsByRow[rowIdx], !colMap.isEmpty else { continue }
+
+            let setClauses: [String] = colMap.keys.sorted().compactMap { colIdx in
+                guard result.columns.indices.contains(colIdx), let valCell = colMap[colIdx] else { return nil }
+                let qCol = DatabaseAdminSQL.quoteIdent(result.columns[colIdx], engine: eng)
+                if valCell.kind == .null {
+                    return "\(qCol) = NULL"
+                }
+                return "\(qCol) = \(sqlLiteralForCell(valCell.value, column: colIdx, engine: eng))"
+            }
+            guard !setClauses.isEmpty else { continue }
+
+            // Prefer primary key columns, fallback to `id` column, else all non-blob original columns
+            var whereIndices = result.columns.indices.filter { pkLower.contains(result.columns[$0].lowercased()) }
+            if whereIndices.isEmpty, let idIdx = result.columns.firstIndex(where: { $0.caseInsensitiveCompare("id") == .orderedSame }) {
+                whereIndices = [idIdx]
+            }
+            if whereIndices.isEmpty {
+                whereIndices = result.columns.indices.filter { idx in
+                    origRow.indices.contains(idx) && origRow[idx].kind != .blob && origRow[idx].kind != .oversized
+                }
+            }
+
+            let whereClauses: [String] = whereIndices.compactMap { colIdx in
+                guard origRow.indices.contains(colIdx) else { return nil }
+                let qCol = DatabaseAdminSQL.quoteIdent(result.columns[colIdx], engine: eng)
+                let orig = origRow[colIdx]
+                if orig.kind == .null {
+                    return "\(qCol) IS NULL"
+                }
+                return "\(qCol) = \(sqlLiteralForCell(orig.value, column: colIdx, engine: eng))"
+            }
+            guard !whereClauses.isEmpty else { continue }
+            statements.append("UPDATE \(rel) SET \(setClauses.joined(separator: ", ")) WHERE \(whereClauses.joined(separator: " AND "));")
+        }
+        return statements
+    }
+
+    private func sqlLiteralForCell(_ raw: String, column: Int, engine: JDBCEngine) -> String {
+        let metaType = columnMeta.indices.contains(column) ? columnMeta[column].dataType.lowercased() : ""
+        if ["int", "serial", "dec", "num", "float", "double", "real"].contains(where: { metaType.contains($0) }),
+           Self.isValidRFC8259Number(raw) {
+            return raw
+        }
+        return DatabaseAdminSQL.quoteLiteral(raw, engine: engine)
+    }
+
+    // MARK: - Multi-Row Staged Inline Insert Row View
+
+    func stagedInsertRowView(
+        _ insRow: DatabaseStagedInsertRow,
+        allInserts: [DatabaseStagedInsertRow],
+        rail: CGFloat,
+        columns: [Int],
+        allWidths: [CGFloat],
+        width: CGFloat
+    ) -> some View {
+        let writableIndices = columns.filter { col in
+            insertColumnOptions.indices.contains(col) ? insertColumnOptions[col].contains(.writable) : true
+        }
+        let isRowFocused = activeInsertFocus?.rowID == insRow.id
+
+        return HStack(alignment: .top, spacing: 0) {
+            if rail > 0 {
+                HStack(spacing: 2) {
+                    Text(verbatim: "NEW")
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(PanelPalette.good)
+                }
+                .padding(.trailing, 5)
+                .frame(width: rail, height: rowHeight, alignment: .trailing)
+                .background(isRowFocused ? PanelPalette.selected : PanelPalette.good.opacity(0.12))
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(PanelPalette.good).frame(width: 2.5)
+                }
+                .overlay(alignment: .trailing) { divider }
+                .help("右键可移除此新增草稿行")
+            }
+
+            ForEach(columns, id: \.self) { col in
+                let colWidth = allWidths[col]
+                let opt = insertColumnOptions.indices.contains(col) ? insertColumnOptions[col] : JDBCInsertColumn(rawValue: 7)
+                let field = insRow.fields.indices.contains(col) ? insRow.fields[col] : DatabaseInsertField(mode: .databaseDefault)
+                let writable = opt.contains(.writable)
+                let omittable = opt.contains(.omittable)
+                let nullable = opt.contains(.nullable)
+                let isFocused = writable && activeInsertFocus?.rowID == insRow.id && activeInsertFocus?.column == col
+
+                ZStack(alignment: .leading) {
+                    if isFocused {
+                        DatabaseInlineInsertCellField(
+                            text: Binding(
+                                get: { field.mode == .value ? field.value : "" },
+                                set: { newVal in
+                                    onUpdateInsertRowField?(insRow.id, col, .value, newVal)
+                                }
+                            ),
+                            placeholder: field.mode == .null ? "NULL" : (omittable ? "(Default)" : ""),
+                            editable: true,
+                            onCommit: {
+                                // Confirm cell input and keep NEW row staged in changeset
+                                onFocusInsertCell?(nil)
+                            },
+                            onCancel: {
+                                if insRow.isUntouchedBlank {
+                                    onRemoveInsertRow?(insRow.id)
+                                } else {
+                                    onFocusInsertCell?(nil)
+                                }
+                            },
+                            onTab: { reverse in
+                                guard !writableIndices.isEmpty else { return }
+                                if let pos = writableIndices.firstIndex(of: col) {
+                                    let nextPos = pos + (reverse ? -1 : 1)
+                                    if writableIndices.indices.contains(nextPos) {
+                                        onFocusInsertCell?(DatabaseInsertCellFocus(rowID: insRow.id, column: writableIndices[nextPos]))
+                                    } else if let rowIdx = allInserts.firstIndex(where: { $0.id == insRow.id }) {
+                                        let nextRowIdx = rowIdx + (reverse ? -1 : 1)
+                                        if allInserts.indices.contains(nextRowIdx) {
+                                            let targetCol = reverse ? writableIndices.last! : writableIndices.first!
+                                            onFocusInsertCell?(DatabaseInsertCellFocus(rowID: allInserts[nextRowIdx].id, column: targetCol))
+                                        } else {
+                                            onFocusInsertCell?(nil)
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                        .id("\(insRow.id)-\(col)")
+                        .padding(.horizontal, 6)
+                        .frame(width: colWidth, height: rowHeight)
+                        .background(PanelPalette.surface)
+                        .overlay {
+                            Rectangle().strokeBorder(PanelPalette.accent, lineWidth: 1.5).allowsHitTesting(false)
+                        }
+                    } else {
+                        let labelText: String = switch field.mode {
+                        case .databaseDefault: "(Default)"
+                        case .null: "NULL"
+                        case .value: field.value.isEmpty && omittable ? "(Default)" : field.value
+                        }
+                        let isMuted = field.mode != .value || (field.value.isEmpty && omittable)
+                        Text(verbatim: labelText)
+                            .font(.system(size: 11, design: .monospaced).italic(isMuted))
+                            .foregroundStyle(isMuted ? PanelPalette.muted : PanelPalette.ink)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .frame(width: colWidth, height: rowHeight, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if writable {
+                                    if let edit = inlineEdit {
+                                        if edit.canLeaveWithoutChanges { edit.cancel() }
+                                        else { edit.save() }
+                                    }
+                                    selection = nil
+                                    onFocusInsertCell?(DatabaseInsertCellFocus(rowID: insRow.id, column: col))
+                                }
+                            }
+                    }
+                }
+                .frame(width: colWidth, height: rowHeight)
+                .background(PanelPalette.good.opacity(0.09))
+                .overlay(alignment: .trailing) { divider }
+                .workbenchContextMenu(result.columns.indices.contains(col) ? result.columns[col] : "") {
+                    var items: [WorkbenchPopupItem] = [
+                        WorkbenchPopupItem(WorkbenchLocalization.string("提交全部更改", locale: locale), icon: "checkmark", shortcutHint: "⌘S") {
+                            onCommitInlineChanges?()
+                        },
+                        WorkbenchPopupItem(WorkbenchLocalization.string("继续新增一行", locale: locale), icon: "plus", shortcutHint: "⌘N") {
+                            onAddRow?()
+                        },
+                        WorkbenchPopupItem(WorkbenchLocalization.string("移除此新增行", locale: locale), icon: "trash", destructive: true) {
+                            onRemoveInsertRow?(insRow.id)
+                        }
+                    ]
+                    if writable && omittable {
+                        items.append(WorkbenchPopupItem(WorkbenchLocalization.string("设为默认值 (Default)", locale: locale), icon: "arrow.uturn.backward", separator: true) {
+                            onUpdateInsertRowField?(insRow.id, col, .databaseDefault, "")
+                        })
+                    }
+                    if writable && nullable {
+                        items.append(WorkbenchPopupItem(WorkbenchLocalization.string("设为 NULL", locale: locale), icon: "nosign") {
+                            onUpdateInsertRowField?(insRow.id, col, .null, "")
+                        })
+                    }
+                    return items
+                }
+            }
+        }
+        .frame(width: width, alignment: .leading)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(PanelPalette.good.opacity(0.35)).frame(height: 1).allowsHitTesting(false)
+        }
+    }
+
+    // Legacy single-row fallback when `inlineInsert` prop is supplied directly
     func inlineInsertRowView(_ ins: DatabaseInlineInsertRow, rail: CGFloat, columns: [Int], allWidths: [CGFloat], width: CGFloat) -> some View {
         let writableIndices = ins.options.indices.filter { ins.options[$0].contains(.writable) }
         return HStack(alignment: .top, spacing: 0) {
             if rail > 0 {
-                Text(verbatim: "+")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundStyle(PanelPalette.accent)
-                    .padding(.trailing, 9)
+                Text(verbatim: "NEW")
+                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(PanelPalette.good)
+                    .padding(.trailing, 5)
                     .frame(width: rail, height: rowHeight, alignment: .trailing)
                     .background(PanelPalette.selected)
                     .overlay(alignment: .leading) {
-                        Rectangle().fill(PanelPalette.accent).frame(width: 2.5)
+                        Rectangle().fill(PanelPalette.good).frame(width: 2.5)
                     }
                     .overlay(alignment: .trailing) { divider }
             }
@@ -167,11 +462,11 @@ extension DatabaseDataGrid {
 
     func cellActions(_ cell: TabularCell, at address: Address) -> [WorkbenchPopupItem] {
         var actions: [WorkbenchPopupItem] = []
-        if stagedEdit != nil {
-            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("保存当前修改", locale: locale), icon: "checkmark", shortcutHint: "↩") {
+        if changeset?.isEmpty == false || stagedEdit != nil {
+            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("提交全部更改", locale: locale), icon: "checkmark", shortcutHint: "⌘S") {
                 onCommitInlineChanges?()
             })
-            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("放弃当前修改", locale: locale), icon: "xmark", shortcutHint: "Esc") {
+            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("撤销全部更改", locale: locale), icon: "arrow.uturn.backward") {
                 onDiscardInlineChanges?()
             })
         }
@@ -179,7 +474,7 @@ extension DatabaseDataGrid {
             let range = DatabaseGridSelection(rows: selection.rows, columns: selection.columns)
             let batchCount = editableCellCount?(range) ?? 0
             if let onStageSelectionEdit, batchCount > 0 {
-                actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("设为 NULL", locale: locale), icon: "nosign") {
+                actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("设为 NULL", locale: locale), icon: "nosign", shortcutHint: "⌘⌫") {
                     onStageSelectionEdit(range, "", true)
                 })
                 let colType = columnMeta.indices.contains(address.column) ? columnMeta[address.column].dataType : ""
@@ -189,6 +484,14 @@ extension DatabaseDataGrid {
                         onStageSelectionEdit(range, nowStr, false)
                     })
                 }
+            } else if allowsLocalEdits && onEdit == nil {
+                actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("设为 NULL", locale: locale), icon: "nosign") {
+                    for r in selection.rows {
+                        for c in selection.columns {
+                            localValues[Address(row: r, column: c)] = TabularCell(kind: .null, value: "")
+                        }
+                    }
+                })
             }
             if !selection.isSingle {
                 actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制选中区域", locale: locale), icon: "selection.pin.in.out", shortcutHint: "⌘C") { copy(selection) })
@@ -199,13 +502,13 @@ extension DatabaseDataGrid {
             actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("复制单元格", locale: locale), icon: "doc.on.doc") { copyText(displayText(cell)) })
         }
         if let inspected = buildInspectedCell(at: address), let onInspectCell {
-            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("在值查看器中展开", locale: locale), icon: "doc.text.magnifyingglass") {
+            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("在大字段值查看器中展开", locale: locale), icon: "arrow.up.left.and.arrow.down.right") {
                 onInspectCell(inspected, true)
             })
         }
         let colName = result.columns.indices.contains(address.column) ? result.columns[address.column] : ""
         if cell.kind != .null, !cell.value.isEmpty, let fk = foreignKeysByColumn[colName], let onJumpForeignKey {
-            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("跳转父表 \(fk.refTable) ↗", locale: locale), icon: "arrow.turn.up.right") {
+            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("跳转父表 \(fk.refTable)", locale: locale), icon: "arrow.up.right") {
                 onJumpForeignKey(fk, resolveFKPairs(for: fk, row: address.row, fallbackValue: cell.value))
             })
         }
@@ -216,19 +519,19 @@ extension DatabaseDataGrid {
             }
         }
         if let onAddRow {
-            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("新增记录", locale: locale), icon: "plus", separator: true, shortcutHint: "⌘N") {
+            actions.append(WorkbenchPopupItem(WorkbenchLocalization.string("新增行", locale: locale), icon: "plus", separator: true, shortcutHint: "⌘N") {
                 onAddRow()
             })
         }
         if let edit = inlineEdit, edit.row == address.row, edit.column == address.column {
             actions = [
-                WorkbenchPopupItem(WorkbenchLocalization.string("保存编辑", locale: locale), icon: "checkmark", enabled: !edit.busy, shortcutHint: "↩", action: edit.save),
+                WorkbenchPopupItem(WorkbenchLocalization.string("确认当前格编辑", locale: locale), icon: "checkmark", enabled: !edit.busy, shortcutHint: "↩", action: edit.save),
                 WorkbenchPopupItem(WorkbenchLocalization.string("复制编辑值", locale: locale), icon: "doc.on.doc") { copyText(edit.isNull ? "NULL" : edit.value.wrappedValue) },
-                WorkbenchPopupItem(edit.isNull ? WorkbenchLocalization.string("输入值", locale: locale) : WorkbenchLocalization.string("设为 NULL", locale: locale), icon: "pencil", enabled: !edit.busy, action: edit.toggleNull),
-                WorkbenchPopupItem(WorkbenchLocalization.string("取消编辑", locale: locale), icon: "xmark", enabled: !edit.busy, action: edit.cancel)
+                WorkbenchPopupItem(edit.isNull ? WorkbenchLocalization.string("输入值", locale: locale) : WorkbenchLocalization.string("设为 NULL", locale: locale), icon: "nosign", enabled: !edit.busy, action: edit.toggleNull),
+                WorkbenchPopupItem(WorkbenchLocalization.string("取消当前格编辑", locale: locale), icon: "xmark", enabled: !edit.busy, shortcutHint: "Esc", action: edit.cancel)
             ]
         } else if isEditable(address), (selection == nil || selection?.isSingle == true || selection?.contains(address) == false) {
-            actions.insert(WorkbenchPopupItem(WorkbenchLocalization.string("编辑单元格", locale: locale), icon: "pencil") { activateCell(address) }, at: 0)
+            actions.insert(WorkbenchPopupItem(WorkbenchLocalization.string("原位编辑单元格", locale: locale), icon: "pencil", shortcutHint: "↩") { activateCell(address) }, at: 0)
         }
         return actions
     }
@@ -248,6 +551,14 @@ extension DatabaseDataGrid {
     func cell(at address: Address) -> TabularCell? {
         guard (0..<rowCount).contains(address.row), result.columns.indices.contains(address.column),
               result.rows[address.row].indices.contains(address.column) else { return nil }
+        let coord = DatabaseStagedGridEdit.CellCoord(row: address.row, column: address.column)
+        if let cs = changeset, !cs.deletedRows.contains(address.row), let staged = cs.cellEdits[coord] {
+            if let val = staged {
+                return TabularCell(kind: .text, value: val)
+            } else {
+                return TabularCell(kind: .null, value: "")
+            }
+        }
         return localValues[address] ?? result.rows[address.row][address.column]
     }
 
@@ -258,19 +569,30 @@ extension DatabaseDataGrid {
     }
 
     func isEditable(_ address: Address) -> Bool {
-        selectionEnabled && inlineEdit == nil && (onEdit != nil || allowsLocalEdits) && cell(at: address) != nil
+        if changeset?.deletedRows.contains(address.row) == true { return false }
+        return selectionEnabled && (onEdit != nil || allowsLocalEdits) && cell(at: address) != nil
     }
 
     @discardableResult
     func activateCell(_ address: Address) -> Bool {
-        guard isEditable(address), let cell = cell(at: address) else { return false }
+        guard isEditable(address), let currentCell = cell(at: address) else { return false }
+        activeRangeTyping = false
+        rangeTypingBuffer = ""
+        onFocusInsertCell?(nil)
         select(address)
-        if let onEdit { onEdit(address.row, address.column) }
-        else {
-            localDraft = LocalDraft(address: address, original: cell,
-                                    value: cell.kind == .null || cell.kind == .oversized ? "" : displayText(cell),
-                                    isNull: cell.kind == .null)
-            localNotice = cell.kind == .oversized ? WorkbenchLocalization.string("原值超过读取上限，未载入编辑格。", locale: locale) : nil
+        if let onEdit {
+            onEdit(address.row, address.column)
+        } else {
+            if let prev = localDraft, prev.address != address {
+                saveLocalDraft(prev.id)
+            }
+            localDraft = LocalDraft(
+                address: address,
+                original: currentCell,
+                value: currentCell.kind == .null || currentCell.kind == .oversized ? "" : displayText(currentCell),
+                isNull: currentCell.kind == .null
+            )
+            localNotice = currentCell.kind == .oversized ? WorkbenchLocalization.string("原值超过读取上限，未载入编辑格。", locale: locale) : nil
         }
         return true
     }
@@ -301,7 +623,6 @@ extension DatabaseDataGrid {
         case .oversized where cell.value.isEmpty:
             return "[BLOB]"
         default:
-            // Only a display preview; the backing cell remains untouched for editing and copying.
             let scalars = cell.value.unicodeScalars
             let line = scalars.prefix(Int(width / 4) + 12).prefix { !CharacterSet.newlines.contains($0) }
             return (cell.kind == .blob ? "0x" : "") + String(line) + (line.endIndex != scalars.endIndex || cell.kind == .oversized ? "…" : "")
@@ -318,8 +639,12 @@ extension DatabaseDataGrid {
 
     func selectOrCopyRow(_ row: Int) {
         guard selectionEnabled else { copyRow(row); return }
-        if inlineEdit?.canLeaveWithoutChanges == true { inlineEdit?.cancel() }
-        if !result.columns.isEmpty, inlineEdit == nil || inlineEdit?.canLeaveWithoutChanges == true,
+        if let edit = inlineEdit {
+            if edit.canLeaveWithoutChanges { edit.cancel() }
+            else { edit.save() }
+        }
+        onFocusInsertCell?(nil)
+        if !result.columns.isEmpty,
            NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
             let anchor = selection?.anchor.row ?? row
             selection = Selection(anchor: Address(row: anchor, column: 0), end: Address(row: row, column: result.columns.count - 1))
@@ -331,7 +656,7 @@ extension DatabaseDataGrid {
         guard !result.columns.isEmpty else { return }
         let wholeRow = Selection(anchor: Address(row: row, column: 0),
                                  end: Address(row: row, column: result.columns.count - 1))
-        if selectionEnabled, inlineEdit == nil || inlineEdit?.canLeaveWithoutChanges == true {
+        if selectionEnabled {
             selection = wholeRow
             claimGridInputFocus()
         }
@@ -354,7 +679,6 @@ extension DatabaseDataGrid {
             }.joined(separator: "\t")
             lines.append(headerLine)
         }
-        // Quote fields containing whitespace delimiters so each record keeps its original shape.
         lines += selection.rows.map { row in
             selection.columns.map { column in
                 let value = cell(at: Address(row: row, column: column)).map(displayText) ?? ""
@@ -427,7 +751,7 @@ extension DatabaseDataGrid {
         var resolvedPKCols: [String] = []
         for pkName in primaryKeyColumns {
             if let idx = result.columns.firstIndex(where: { $0.caseInsensitiveCompare(pkName) == .orderedSame }),
-               let pkCell = cell(at: Address(row: address.row, column: idx)),
+               let pkCell = result.rows.indices.contains(address.row) && result.rows[address.row].indices.contains(idx) ? result.rows[address.row][idx] : nil,
                pkCell.kind != .null {
                 resolvedPKCols.append(pkName)
                 pkVals.append(pkCell.value)
@@ -464,17 +788,7 @@ extension DatabaseDataGrid {
             out += "  {\n"
             for col in result.columns.indices {
                 let address = Address(row: row, column: col)
-                let coord = DatabaseStagedGridEdit.CellCoord(row: row, column: col)
-                let effectiveCell: TabularCell
-                if stagedCoordSet.contains(coord), let stagedEdit {
-                    if let stagedVal = stagedEdit.resolvedValue(for: coord) {
-                        effectiveCell = .init(kind: .text, value: stagedVal)
-                    } else {
-                        effectiveCell = .init(kind: .null, value: "")
-                    }
-                } else {
-                    effectiveCell = cell(at: address) ?? .init(kind: .null, value: "")
-                }
+                let effectiveCell = cell(at: address) ?? .init(kind: .null, value: "")
                 let rawType = columnMeta.indices.contains(col) ? columnMeta[col].dataType.lowercased() : ""
                 let encodedValue = Self.encodeJSONCell(effectiveCell, columnType: rawType)
                 out += "    \(escapedKeys[col]): \(encodedValue)"
@@ -527,24 +841,24 @@ extension DatabaseDataGrid {
         let bytes = Array(raw.utf8)
         guard !bytes.isEmpty else { return false }
         var i = 0
-        if bytes[i] == 45 { // '-'
+        if bytes[i] == 45 {
             i += 1
             guard i < bytes.count else { return false }
         }
-        if bytes[i] == 48 { // '0'
+        if bytes[i] == 48 {
             i += 1
-            if i < bytes.count, (48...57).contains(bytes[i]) { return false } // leading zero
+            if i < bytes.count, (48...57).contains(bytes[i]) { return false }
         } else if (49...57).contains(bytes[i]) {
             while i < bytes.count, (48...57).contains(bytes[i]) { i += 1 }
         } else {
             return false
         }
-        if i < bytes.count, bytes[i] == 46 { // '.'
+        if i < bytes.count, bytes[i] == 46 {
             i += 1
             guard i < bytes.count, (48...57).contains(bytes[i]) else { return false }
             while i < bytes.count, (48...57).contains(bytes[i]) { i += 1 }
         }
-        if i < bytes.count, bytes[i] == 101 || bytes[i] == 69 { // 'e' or 'E'
+        if i < bytes.count, bytes[i] == 101 || bytes[i] == 69 {
             i += 1
             if i < bytes.count, bytes[i] == 43 || bytes[i] == 45 { i += 1 }
             guard i < bytes.count, (48...57).contains(bytes[i]) else { return false }
@@ -589,137 +903,174 @@ extension DatabaseDataGrid {
     }
 }
 
-/// A native editor occupies the selected cell and receives the full, unformatted value.
-struct DatabaseCellTextEditor: NSViewRepresentable {
-    @Binding var value: String
-    let editable: Bool
-    let label: String
-    let clipboard: @MainActor () -> NSPasteboard
-    let save: @MainActor @Sendable () -> Void
-    let cancel: @MainActor @Sendable () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(value: $value) }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.documentView = makeEditor(coordinator: context.coordinator)
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        return scroll
-    }
-
-    private func makeEditor(coordinator: Coordinator) -> NSTextView {
-        let container = NSTextContainer(containerSize: NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude))
-        container.widthTracksTextView = true
-        let layout = NSLayoutManager()
-        layout.allowsNonContiguousLayout = true
-        layout.addTextContainer(container)
-        let storage = NSTextStorage()
-        storage.addLayoutManager(layout)
-        let editor = Editor(frame: NSRect(x: 0, y: 0, width: 1, height: 1), textContainer: container)
-        editor.editStorage = storage
-        editor.delegate = coordinator
-        editor.drawsBackground = false
-        editor.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        editor.textColor = PanelPalette.Native.ink
-        editor.insertionPointColor = PanelPalette.Native.accent
-        editor.textContainerInset = NSSize(width: 3, height: 4)
-        editor.autoresizingMask = [.width]
-        // With a custom text container, AppKit otherwise caps the document view at the clip view height.
-        editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        editor.isVerticallyResizable = true
-        editor.isHorizontallyResizable = false
-        editor.isRichText = false
-        editor.allowsUndo = true
-        editor.isAutomaticQuoteSubstitutionEnabled = false
-        editor.isAutomaticDashSubstitutionEnabled = false
-        editor.isAutomaticTextReplacementEnabled = false
-        editor.isAutomaticSpellingCorrectionEnabled = false
-        editor.isContinuousSpellCheckingEnabled = false
-        editor.isAutomaticLinkDetectionEnabled = false
-        editor.isAutomaticDataDetectionEnabled = false
-        return editor
-    }
-
-    func updateNSView(_ view: NSScrollView, context: Context) {
-        guard let editor = view.documentView as? Editor else { return }
-        let coordinator = context.coordinator
-        coordinator.value = $value
-        editor.clipboard = clipboard
-        editor.save = save
-        editor.cancel = cancel
-        if !coordinator.text.utf8.elementsEqual(value.utf8) {
-            coordinator.text = value
-            editor.string = value
-        }
-        editor.isEditable = editable
-        editor.setAccessibilityLabel(label)
-    }
-
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var value: Binding<String>
-        var text = ""
-        init(value: Binding<String>) { self.value = value }
-
-        func textDidChange(_ notification: Notification) {
-            guard let editor = notification.object as? NSTextView, editor.isEditable else { return }
-            text = editor.string
-            value.wrappedValue = text
-        }
-    }
-
-    private final class Editor: NSTextView {
-        var editStorage: NSTextStorage? // NSTextView only retains the objects it creates itself.
-        var clipboard: (@MainActor () -> NSPasteboard)?
-        var save: (() -> Void)?
-        var cancel: (() -> Void)?
-
-        override func copy(_ sender: Any?) {
-            // Write the raw UTF-16 selection as plain text, without AppKit export transformations.
-            guard let board = clipboard?() else { super.copy(sender); return }
-            let source = string as NSString
-            let ranges = selectedRanges.map(\.rangeValue).filter { $0.length > 0 && NSMaxRange($0) <= source.length }
-            guard !ranges.isEmpty else { return }
-            let selectedText = ranges.map { source.substring(with: $0) }.joined(separator: "\n")
-            copyDatabaseValue(selectedText, to: board, toast: nil)
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            window?.makeFirstResponder(self)
-        }
-
-        override func keyDown(with event: NSEvent) {
-            if isEditable, !hasMarkedText() {
-                let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
-                if modifiers.isEmpty {
-                    if event.keyCode == 36 || event.keyCode == 76 { save?(); return }
-                    if event.keyCode == 53 { cancel?(); return }
-                } else if modifiers == .shift, event.keyCode == 36 || event.keyCode == 76 {
-                    insertNewline(nil)
-                    return
-                }
-            }
-            super.keyDown(with: event)
-        }
-    }
-}
-
 private extension Font {
     func italic(_ active: Bool) -> Font {
         active ? self.italic() : self
     }
 }
 
-/// Inline single-line NSTextField for Navicat-style inline new row cells (`Tab`, `Shift+Tab`, `Enter` save, `Esc` cancel).
-private struct DatabaseInlineInsertCellField: NSViewRepresentable {
+// MARK: - Zero-Jump Single-Line AppKit Cell Editor (`Tab` / `Shift+Tab` / `Enter` / `Esc` / `⌘⌫`)
+
+struct DatabaseInlineSingleLineField: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let editable: Bool
-    let onCommit: @MainActor @Sendable () -> Void
-    let onCancel: @MainActor @Sendable () -> Void
-    let onTab: @MainActor @Sendable (Bool) -> Void
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+    let onTab: (Bool) -> Void
+    let onSetNull: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = InlineCellField()
+        field.onSetNull = onSetNull
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        field.textColor = PanelPalette.Native.ink
+        field.placeholderString = placeholder
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if let f = nsView as? InlineCellField {
+            f.onSetNull = onSetNull
+        }
+        nsView.placeholderString = placeholder
+        nsView.isEditable = editable
+        if nsView.currentEditor() == nil && nsView.stringValue != text {
+            nsView.stringValue = text
+        } else if nsView.stringValue != text && ((nsView.currentEditor() as? NSTextView)?.hasMarkedText() != true) {
+            nsView.stringValue = text
+        }
+    }
+
+    private final class InlineCellField: NSTextField {
+        var onSetNull: (() -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let win = self.window else { return }
+                win.makeFirstResponder(self)
+                if let editor = self.currentEditor() {
+                    editor.selectedRange = NSRange(location: 0, length: (self.stringValue as NSString).length)
+                }
+            }
+        }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if flags == .command && event.keyCode == 51 { // Cmd+Delete -> Set NULL
+                onSetNull?()
+                return true
+            }
+            return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: DatabaseInlineSingleLineField
+        init(parent: DatabaseInlineSingleLineField) { self.parent = parent }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if textView.hasMarkedText() { return false }
+            switch commandSelector {
+            case #selector(NSResponder.insertNewline(_:)):
+                parent.onConfirm()
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                parent.onCancel()
+                return true
+            case #selector(NSResponder.insertTab(_:)):
+                parent.onTab(false)
+                return true
+            case #selector(NSResponder.insertBacktab(_:)):
+                parent.onTab(true)
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
+
+// MARK: - Inline Boolean Column Pill Editor
+
+struct DatabaseBooleanInlineControl: View {
+    let isTrue: Bool
+    let isFalse: Bool
+    let isNull: Bool
+    let trueLiteral: String
+    let falseLiteral: String
+    let nullable: Bool
+    let onSelectValue: (String) -> Void
+    let onSelectNull: () -> Void
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+    let onTab: (Bool) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            StructureNullableKeyResponder(
+                onToggle: {
+                    onSelectValue(isTrue ? falseLiteral : trueLiteral)
+                },
+                onConfirm: onConfirm,
+                onCancel: onCancel,
+                onTab: onTab
+            )
+            .frame(width: 1, height: 1)
+            .opacity(0.01)
+
+            boolChip(trueLiteral, active: isTrue, tint: PanelPalette.good) {
+                onSelectValue(trueLiteral)
+            }
+            boolChip(falseLiteral, active: isFalse, tint: PanelPalette.warning) {
+                onSelectValue(falseLiteral)
+            }
+            if nullable {
+                boolChip("NULL", active: isNull, tint: PanelPalette.accent) {
+                    onSelectNull()
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func boolChip(_ title: String, active: Bool, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(verbatim: title)
+                .font(.system(size: 9.5, weight: active ? .bold : .medium, design: .monospaced))
+                .foregroundStyle(active ? tint : PanelPalette.muted)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(active ? tint.opacity(0.18) : PanelPalette.listing, in: RoundedRectangle(cornerRadius: 3))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Inline single-line NSTextField for inline new row cells (`Tab`, `Shift+Tab`, `Enter` confirm, `Esc` cancel).
+struct DatabaseInlineInsertCellField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let editable: Bool
+    let onCommit: () -> Void
+    let onCancel: () -> Void
+    let onTab: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -792,7 +1143,7 @@ private struct DatabaseInlineInsertCellField: NSViewRepresentable {
 
 /// AppKit NSTextView responder that captures direct keyboard typing & Chinese IME composition
 /// whenever one or multiple cells are selected in the grid, previewing values inline across all
-/// selected cells and committing on Return/Enter — exact Navicat Grid View UX.
+/// selected cells and committing on `⌘S`.
 struct DatabaseGridSelectionCaptureView: NSViewRepresentable {
     let focusNonce: UUID
     let isStaging: Bool
@@ -800,6 +1151,8 @@ struct DatabaseGridSelectionCaptureView: NSViewRepresentable {
     let onTypeText: (String) -> Void
     let onSetNull: () -> Void
     let onCommit: () -> Void
+    let onSaveAll: () -> Void
+    let onTab: (Bool) -> Void
     let onEscape: () -> Void
     let onMove: (Int, Int, Bool) -> Void
     let onSelectAll: () -> Void
@@ -904,7 +1257,7 @@ struct DatabaseGridSelectionCaptureView: NSViewRepresentable {
                 case "c": parent.onCopy(); return
                 case "v": parent.onPaste(); return
                 case "a": parent.onSelectAll(); return
-                case "s": parent.onCommit(); return
+                case "s": parent.onSaveAll(); return
                 case "n": parent.onAddRow(); return
                 default: break
                 }
@@ -917,6 +1270,11 @@ struct DatabaseGridSelectionCaptureView: NSViewRepresentable {
             case 36, 76: // Return / Keypad Enter
                 parent.onCommit()
                 return
+            case 48: // Tab / Shift+Tab
+                if flags.isEmpty || flags == .shift {
+                    parent.onTab(flags == .shift)
+                    return
+                }
             case 53: // Escape
                 parent.onEscape()
                 return
@@ -925,7 +1283,7 @@ struct DatabaseGridSelectionCaptureView: NSViewRepresentable {
                     parent.onSetNull()
                     return
                 }
-            case 51: // Backspace when not yet staging -> start staging empty string!
+            case 51: // Backspace when not yet staging -> start staging empty string
                 if !parent.isStaging && flags.isEmpty {
                     parent.onTypeText("")
                     return

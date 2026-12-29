@@ -754,6 +754,8 @@ export const DatabaseSqlQueryView: React.FC<DatabaseSqlQueryViewProps> = ({
 
       <DatabaseMultiResultPane
         tabId={tabId}
+        sessionId={session.sessionId}
+        readOnlyLocked={readOnlyLocked}
         engine={engine}
         database={session.database}
         runState={multiRunByDoc[activeDoc.id]}

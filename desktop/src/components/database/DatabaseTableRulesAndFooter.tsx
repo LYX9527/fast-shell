@@ -45,6 +45,7 @@ export interface DatabaseTableToolbarProps {
   onOpenDesignTable?: () => void;
   onOpenExportTable?: () => void;
   onOpenImportTable?: () => void;
+  onStartInsertRowDraft?: () => void;
   copySelectionToClipboard: (includeHeader?: boolean) => Promise<void>;
   openTableMaint: (
     action: TableMaintAction,
@@ -66,6 +67,7 @@ export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
   onOpenDesignTable,
   onOpenExportTable,
   onOpenImportTable,
+  onStartInsertRowDraft,
   copySelectionToClipboard,
   openTableMaint,
   loadActiveTablePage,
@@ -81,6 +83,18 @@ export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
       <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
         <TableIcon size={13} color="var(--fs-accent)" />
         <strong style={{ fontSize: 12 }}>{activeObject.name}</strong>
+
+        {!isView && onStartInsertRowDraft && (
+          <button
+            type="button"
+            className="fs-btn compact"
+            disabled={readOnlyLocked || !tablePage?.canInsert}
+            onClick={onStartInsertRowDraft}
+          >
+            <Plus size={11} />
+            <span>新增行</span>
+          </button>
+        )}
 
         {selectedCellCount > 0 && (
           <button
@@ -165,7 +179,7 @@ export const DatabaseTableToolbar: React.FC<DatabaseTableToolbarProps> = ({
                   ]
                 : []),
               {
-                label: t("新增字段…"),
+                label: "新增字段",
                 icon: <Plus size={11} />,
                 separatorBefore: Boolean(onOpenDesignTable),
                 onClick: () => openTableMaint("addColumn"),
@@ -542,7 +556,7 @@ export const DatabaseTableFooter: React.FC<DatabaseTableFooterProps> = ({
         gap: 8,
       }}
     >
-      {/* Navicat Left Action Group: +  -  |  ✓  ✕  ↻ */}
+      {/* Bottom Left Action Group: Add / Delete / Commit / Discard / Refresh */}
       <div
         style={{
           display: "flex",
@@ -554,7 +568,7 @@ export const DatabaseTableFooter: React.FC<DatabaseTableFooterProps> = ({
         <button
           type="button"
           className="fs-btn-icon sm"
-          disabled={busy || !tablePage?.canInsert || hasInlineInsert}
+          disabled={busy || !tablePage?.canInsert}
           title={`${t("db.insertRow")} (Ctrl+N)`}
           onClick={onStartInsertRowDraft}
         >

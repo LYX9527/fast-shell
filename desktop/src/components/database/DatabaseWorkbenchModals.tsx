@@ -77,6 +77,7 @@ export interface DatabaseWorkbenchModalsProps {
   copySelectionAsSqlUpdate: () => Promise<void>;
   handleSmartPaste: () => Promise<void>;
   startInsertRowDraft: () => void;
+  toggleMarkDeleteRows?: (rows: number[]) => void;
   deleteConfirmRows: number[] | null;
   setDeleteConfirmRows: React.Dispatch<React.SetStateAction<number[] | null>>;
   executeConfirmedDelete: (rowsToDelete: number[]) => Promise<void>;
@@ -165,6 +166,7 @@ export const DatabaseWorkbenchModals: React.FC<
   copySelectionAsSqlUpdate,
   handleSmartPaste,
   startInsertRowDraft,
+  toggleMarkDeleteRows,
   deleteConfirmRows,
   setDeleteConfirmRows,
   executeConfirmedDelete,
@@ -221,7 +223,6 @@ export const DatabaseWorkbenchModals: React.FC<
           onEditSingleCell={(r, c, expandPopover) => {
             const cell = tablePage.rows[r]?.[c];
             if (!cell || cell.kind === 4) return;
-            setStagedBatchEdit(null);
             setInlineEdit({
               r,
               c,
@@ -248,7 +249,13 @@ export const DatabaseWorkbenchModals: React.FC<
           copySelectionAsSqlUpdate={copySelectionAsSqlUpdate}
           onDirectPaste={handleSmartPaste}
           onStartInsertRowDraft={startInsertRowDraft}
-          onRequestDeleteRows={(rows) => setDeleteConfirmRows(rows)}
+          onRequestDeleteRows={(rows) => {
+            if (toggleMarkDeleteRows) {
+              toggleMarkDeleteRows(rows);
+            } else {
+              setDeleteConfirmRows(rows);
+            }
+          }}
           setGridCtxMenu={setGridCtxMenu}
         />
       )}

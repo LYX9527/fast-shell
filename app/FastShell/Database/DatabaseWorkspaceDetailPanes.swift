@@ -82,9 +82,9 @@ struct DatabaseConnectionBranches: View {
                 var items: [WorkbenchPopupItem] = [
                     WorkbenchPopupItem(WorkbenchLocalization.string("打开数据库", locale: locale), icon: "cylinder") { showWorkspace(); session.chooseDatabase(name) },
                     WorkbenchPopupItem(WorkbenchLocalization.string("新建查询", locale: locale), icon: "plus", enabled: session.branches[name] != nil) { showWorkspace(); session.createQuery(in: name) },
-                    WorkbenchPopupItem(WorkbenchLocalization.string("新建表…", locale: locale), icon: "tablecells", enabled: session.branches[name] != nil && session.canRunAdminOperations && !sqliteLocked) {
+                    WorkbenchPopupItem(WorkbenchLocalization.string("新建表", locale: locale), icon: "tablecells", enabled: session.branches[name] != nil && session.canRunAdminOperations && !sqliteLocked) {
                         showWorkspace()
-                        session.activeTableModal = .create(database: name)
+                        session.openCreateTableDesigner(in: name)
                     },
                     WorkbenchPopupItem(WorkbenchLocalization.string("刷新对象", locale: locale), icon: "arrow.clockwise", enabled: session.branches[name] != nil) { session.reloadObjects(in: name) }
                 ]
@@ -168,12 +168,12 @@ struct DatabaseConnectionBranches: View {
                 var menu: [WorkbenchPopupItem] = []
                 if !views {
                     menu.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("新建表…", locale: locale),
+                        WorkbenchLocalization.string("新建表", locale: locale),
                         icon: "plus",
                         enabled: session.canRunAdminOperations && !sqliteLocked
                     ) {
                         showWorkspace()
-                        session.activeTableModal = .create(database: database)
+                        session.openCreateTableDesigner(in: database)
                     })
                 }
                 menu.append(WorkbenchPopupItem(
@@ -242,12 +242,13 @@ struct DatabaseConnectionBranches: View {
                 }
                 if !item.isView {
                     items.append(WorkbenchPopupItem(
-                        WorkbenchLocalization.string("新增字段…", locale: locale),
+                        WorkbenchLocalization.string("新增字段", locale: locale),
                         icon: "plus",
                         enabled: canMutate,
                         separator: true
                     ) {
-                        session.activeTableModal = .addColumn(database: database, object: item)
+                        showWorkspace()
+                        session.openTableStructure(item, in: database, appendNewColumn: true)
                     })
                     items.append(WorkbenchPopupItem(
                         WorkbenchLocalization.string("重命名表…", locale: locale),
@@ -621,6 +622,16 @@ struct DatabaseMultiQueryResultsView: View {
                     },
                     smartEntityActions: smartEntityActions,
                     allowsLocalEdits: true,
+                    executedQuerySQL: activeStmt.sql,
+                    onApplyQueryResultSQL: { statements, onSuccess in
+                        session.applyQueryResultInlineUpdates(
+                            statements: statements,
+                            database: database,
+                            documentID: documentID,
+                            rerunSQL: query.executedSQL ?? activeStmt.sql,
+                            onSuccess: onSuccess
+                        )
+                    },
                     resizedWidths: widthBinding
                 )
             } else {

@@ -55,11 +55,20 @@ struct DatabaseDataGrid: View {
     var tableEdit: DatabaseGridEdit? = nil
     var inlineInsert: DatabaseInlineInsertRow? = nil
     var stagedEdit: DatabaseStagedGridEdit? = nil
+    var changeset: DatabaseTableChangeset? = nil
+    var insertColumnOptions: [JDBCInsertColumn] = []
+    var activeInsertFocus: DatabaseInsertCellFocus? = nil
+    var onFocusInsertCell: ((DatabaseInsertCellFocus?) -> Void)? = nil
+    var onUpdateInsertRowField: ((UUID, Int, DatabaseInsertMode?, String?) -> Void)? = nil
+    var onRemoveInsertRow: ((UUID) -> Void)? = nil
+    var onStepEditTab: ((Bool, [Int]) -> (row: Int, column: Int)?)? = nil
     var onStageSelectionEdit: ((DatabaseGridSelection, String, Bool) -> Void)? = nil
     var onCommitInlineChanges: (() -> Void)? = nil
     var onDiscardInlineChanges: (() -> Void)? = nil
     var onAddRow: (() -> Void)? = nil
     var allowsLocalEdits = false
+    var executedQuerySQL: String? = nil
+    var onApplyQueryResultSQL: (([String], @escaping @MainActor () -> Void) -> Void)? = nil
     var onSelectionChange: (([Int]) -> Void)? = nil
     var onRangeSelectionChange: ((DatabaseGridSelection?) -> Void)? = nil
     var editableCellCount: ((DatabaseGridSelection) -> Int)? = nil
@@ -76,8 +85,11 @@ struct DatabaseDataGrid: View {
     @State var selection: Selection?
     @State var selectionFocusNonce = UUID()
     @State var activeInsertColumn: Int = 0
+    @State var activeRangeTyping = false
+    @State var rangeTypingBuffer = ""
     @State var localDraft: LocalDraft?
     @State var localValues: [Address: TabularCell] = [:]
+    @State var showLocalSQLPreview = false
     @State var localNotice: String?
     @State var measuredWidths: ColumnWidthSample?
     @State var internalShowFind = false
@@ -111,6 +123,12 @@ struct DatabaseDataGrid: View {
         func contains(_ address: Address) -> Bool { rows.contains(address.row) && columns.contains(address.column) }
     }
 
+    struct PrecomputedGridSnapshot {
+        let cellEditsByRow: [Int: [Int: String?]]
+        let deletedRows: Set<Int>
+        let localOverridesByRow: [Int: [Int: TabularCell]]
+    }
+
     let rowHeight: CGFloat = 24
     private var hasHeaderTypes: Bool { columnMeta.count == result.columns.count && !columnMeta.isEmpty }
     private var hasHeaderComments: Bool { hasHeaderTypes && columnMeta.contains { !$0.comment.isEmpty } }
@@ -120,16 +138,6 @@ struct DatabaseDataGrid: View {
         return 27
     }
     var rowCount: Int { min(result.rows.count, 10_000) }
-
-    var stagedCoordSet: Set<DatabaseStagedGridEdit.CellCoord> {
-        guard let stagedEdit else { return [] }
-        return Set(stagedEdit.coordinates)
-    }
-
-    var stagedDirtyRows: Set<Int> {
-        guard let stagedEdit else { return [] }
-        return Set(stagedEdit.coordinates.map(\.row))
-    }
 
     var isFindBarVisible: Bool {
         showInGridFind?.wrappedValue ?? internalShowFind
@@ -143,7 +151,7 @@ struct DatabaseDataGrid: View {
         }
     }
 
-    private var visibleColumnIndices: [Int] {
+    var visibleColumnIndices: [Int] {
         result.columns.indices.filter { !hiddenColumns.contains($0) }
     }
 
@@ -152,6 +160,34 @@ struct DatabaseDataGrid: View {
         let pkLower = Set(primaryKeyColumns.map { $0.lowercased() })
         let candidates = visibleColumnIndices.filter { pkLower.contains(result.columns[$0].lowercased()) }
         return candidates.count < visibleColumnIndices.count ? candidates : []
+    }
+
+    private var effectiveStagedInserts: [DatabaseStagedInsertRow] {
+        changeset?.insertedRows ?? []
+    }
+
+    private func buildPrecomputedSnapshot() -> PrecomputedGridSnapshot {
+        var editsByRow: [Int: [Int: String?]] = [:]
+        if let cs = changeset {
+            for (coord, val) in cs.cellEdits {
+                editsByRow[coord.row, default: [:]][coord.column] = val
+            }
+        } else if let stagedEdit {
+            for coord in stagedEdit.coordinates {
+                editsByRow[coord.row, default: [:]][coord.column] = stagedEdit.resolvedValue(for: coord)
+            }
+        }
+        var localsByRow: [Int: [Int: TabularCell]] = [:]
+        if !localValues.isEmpty {
+            for (addr, cell) in localValues {
+                localsByRow[addr.row, default: [:]][addr.column] = cell
+            }
+        }
+        return PrecomputedGridSnapshot(
+            cellEditsByRow: editsByRow,
+            deletedRows: changeset?.deletedRows ?? [],
+            localOverridesByRow: localsByRow
+        )
     }
 
     private var gridFindMatches: [Address] {
@@ -173,9 +209,12 @@ struct DatabaseDataGrid: View {
     }
 
     var body: some View {
-        // Comparing a draft to its original value can scan up to the full cell limit.
         let edit = inlineEdit
         VStack(spacing: 0) {
+            if allowsLocalEdits && onEdit == nil && !localValues.isEmpty {
+                localQueryEditsBar
+                Rectangle().fill(PanelPalette.track).frame(height: 1)
+            }
             if isFindBarVisible {
                 inGridFindBar
                 Rectangle().fill(PanelPalette.track).frame(height: 1)
@@ -191,8 +230,11 @@ struct DatabaseDataGrid: View {
         .accessibilityLabel("数据库结果表")
         .onChange(of: result.id) {
             selection = nil
+            activeRangeTyping = false
+            rangeTypingBuffer = ""
             localDraft = nil
             localValues = [:]
+            showLocalSQLPreview = false
             localNotice = nil
             onSelectionChange?([])
             onRangeSelectionChange?(nil)
@@ -202,6 +244,8 @@ struct DatabaseDataGrid: View {
         }
         .onChange(of: result.columns) { resizedWidths = [:] }
         .onChange(of: selection) { _, new in
+            activeRangeTyping = false
+            rangeTypingBuffer = ""
             onSelectionChange?(new.map { Array($0.rows) } ?? [])
             onRangeSelectionChange?(new.map { DatabaseGridSelection(rows: $0.rows, columns: $0.columns) })
             if let new, let inspected = buildInspectedCell(at: new.end) {
@@ -209,7 +253,7 @@ struct DatabaseDataGrid: View {
             }
         }
         .onChange(of: edit?.id) { old, new in
-            if old != nil && new == nil && selection != nil {
+            if old != nil && new == nil && selection != nil && activeInsertFocus == nil {
                 claimGridInputFocus()
             }
         }
@@ -219,6 +263,81 @@ struct DatabaseDataGrid: View {
                 activeInsertColumn = firstWritable
             } else {
                 activeInsertColumn = 0
+            }
+        }
+    }
+
+    // MARK: - Query Result Inline Changeset Bar
+
+    private var localQueryEditsBar: some View {
+        let statements = buildLocalUpdateSQLStatements()
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(PanelPalette.accent)
+                Text("待提交变更：修改 \(localValues.count) 处")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer(minLength: 8)
+
+                if let onApplyQueryResultSQL, !statements.isEmpty {
+                    WorkbenchAction(
+                        "提交更改 (⌘S)",
+                        systemImage: "checkmark",
+                        primary: true,
+                        compact: true,
+                        shortcut: KeyboardShortcut("s", modifiers: .command)
+                    ) {
+                        localDraft.map { saveLocalDraft($0.id) }
+                        let latest = buildLocalUpdateSQLStatements()
+                        guard !latest.isEmpty else { return }
+                        onApplyQueryResultSQL(latest) {
+                            localValues = [:]
+                            showLocalSQLPreview = false
+                            localNotice = nil
+                        }
+                    }
+                }
+
+                WorkbenchAction(
+                    showLocalSQLPreview ? "收起 SQL" : "预览 SQL",
+                    systemImage: "doc.text.magnifyingglass",
+                    compact: true
+                ) {
+                    showLocalSQLPreview.toggle()
+                }
+                .disabled(statements.isEmpty)
+
+                WorkbenchAction("复制 UPDATE", systemImage: "doc.on.doc", compact: true) {
+                    let sql = statements.joined(separator: "\n")
+                    copyText(sql, message: "已复制 SQL UPDATE")
+                }
+                .disabled(statements.isEmpty)
+
+                WorkbenchAction("撤销全部", systemImage: "arrow.uturn.backward", compact: true) {
+                    localDraft = nil
+                    localValues = [:]
+                    showLocalSQLPreview = false
+                    localNotice = nil
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(PanelPalette.selected.opacity(0.75))
+
+            if showLocalSQLPreview && !statements.isEmpty {
+                Rectangle().fill(PanelPalette.track).frame(height: 1)
+                ScrollView([.vertical, .horizontal]) {
+                    Text(verbatim: statements.joined(separator: "\n"))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(PanelPalette.accent)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 88)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(PanelPalette.listing)
             }
         }
     }
@@ -271,8 +390,11 @@ struct DatabaseDataGrid: View {
         let allWidths = defaults.indices.map { resizedWidths[$0] ?? defaults[$0] }
         let visCols = visibleColumnIndices
         let frozenCols = frozenPKColumnIndices
+        let snapshot = buildPrecomputedSnapshot()
+        let stagedInserts = effectiveStagedInserts
+
         return GeometryReader { geometry in
-            let rail = max(34, CGFloat(String(rowOffset + max(rowCount, 1)).count) * 7 + 16)
+            let rail = max(36, CGFloat(String(rowOffset + max(rowCount, 1)).count) * 7 + 16)
             let visWidths = visCols.map { allWidths[$0] }
             let edges = visWidths.reduce(into: [rail]) { $0.append($0[$0.count - 1] + $1) }
             let width = max(geometry.size.width, edges.last ?? rail)
@@ -285,7 +407,9 @@ struct DatabaseDataGrid: View {
                             frozenCols: frozenCols,
                             scrollCols: visCols.filter { !frozenCols.contains($0) },
                             viewportWidth: geometry.size.width,
-                            edit: edit
+                            edit: edit,
+                            snapshot: snapshot,
+                            stagedInserts: stagedInserts
                         )
                     } else {
                         ScrollView([.horizontal, .vertical]) {
@@ -294,11 +418,31 @@ struct DatabaseDataGrid: View {
                                     emptyMessage("没有可见结果列", width: width)
                                 } else {
                                     Section {
-                                        if rowCount == 0 && inlineInsert == nil {
-                                            emptyMessage("没有数据行（点击左下角 + 新增记录）", width: width)
+                                        if rowCount == 0 && inlineInsert == nil && stagedInserts.isEmpty {
+                                            emptyMessage("没有数据行（点击上方或左下角 + 新增行）", width: width)
                                         }
                                         ForEach(0..<rowCount, id: \.self) { row in
-                                            dataRow(row, rail: rail, columns: visCols, allWidths: allWidths, edges: edges, width: width, edit: edit)
+                                            dataRow(
+                                                row,
+                                                rail: rail,
+                                                columns: visCols,
+                                                allWidths: allWidths,
+                                                edges: edges,
+                                                width: width,
+                                                edit: edit,
+                                                snapshot: snapshot
+                                            )
+                                        }
+                                        ForEach(stagedInserts) { insRow in
+                                            stagedInsertRowView(
+                                                insRow,
+                                                allInserts: stagedInserts,
+                                                rail: rail,
+                                                columns: visCols,
+                                                allWidths: allWidths,
+                                                width: width
+                                            )
+                                            .id("staged-insert-\(insRow.id)")
                                         }
                                         if let ins = inlineInsert {
                                             inlineInsertRowView(ins, rail: rail, columns: visCols, allWidths: allWidths, width: width)
@@ -312,6 +456,13 @@ struct DatabaseDataGrid: View {
                         }
                     }
                 }
+                .onChange(of: activeInsertFocus?.rowID) { _, rowID in
+                    if let rowID {
+                        DispatchQueue.main.async {
+                            scroll.scrollTo("staged-insert-\(rowID)", anchor: .bottom)
+                        }
+                    }
+                }
                 .onChange(of: inlineInsert?.draftID) { _, newID in
                     if newID != nil {
                         DispatchQueue.main.async {
@@ -320,29 +471,53 @@ struct DatabaseDataGrid: View {
                     }
                 }
                 .background {
-                    if selectionEnabled, let sel = selection, edit == nil, inlineInsert == nil, onStageSelectionEdit != nil {
+                    if selectionEnabled,
+                       let sel = selection,
+                       edit == nil,
+                       inlineInsert == nil,
+                       activeInsertFocus == nil,
+                       onStageSelectionEdit != nil {
                         DatabaseGridSelectionCaptureView(
                             focusNonce: selectionFocusNonce,
-                            isStaging: stagedEdit != nil,
-                            stagedText: (stagedEdit?.isNull == true || !(stagedEdit?.cellOverrides.isEmpty ?? true)) ? "" : (stagedEdit?.value ?? ""),
+                            isStaging: activeRangeTyping,
+                            stagedText: activeRangeTyping ? rangeTypingBuffer : "",
                             onTypeText: { typed in
+                                activeRangeTyping = true
+                                rangeTypingBuffer = typed
                                 let range = DatabaseGridSelection(rows: sel.rows, columns: sel.columns)
                                 onStageSelectionEdit?(range, typed, false)
                             },
                             onSetNull: {
+                                activeRangeTyping = false
+                                rangeTypingBuffer = ""
                                 let range = DatabaseGridSelection(rows: sel.rows, columns: sel.columns)
                                 onStageSelectionEdit?(range, "", true)
                             },
                             onCommit: {
-                                if stagedEdit != nil {
-                                    onCommitInlineChanges?()
+                                if activeRangeTyping {
+                                    activeRangeTyping = false
+                                    rangeTypingBuffer = ""
+                                    if sel.isSingle {
+                                        _ = move(row: 1, column: 0, extend: false, scroll: scroll)
+                                    }
                                 } else if sel.isSingle {
                                     _ = activateCell(sel.anchor)
                                 }
                             },
+                            onSaveAll: {
+                                activeRangeTyping = false
+                                rangeTypingBuffer = ""
+                                onCommitInlineChanges?()
+                            },
+                            onTab: { reverse in
+                                activeRangeTyping = false
+                                rangeTypingBuffer = ""
+                                _ = stepSelectionByTab(reverse: reverse, visibleColumns: visCols, scroll: scroll)
+                            },
                             onEscape: {
-                                if stagedEdit != nil {
-                                    onDiscardInlineChanges?()
+                                if activeRangeTyping {
+                                    activeRangeTyping = false
+                                    rangeTypingBuffer = ""
                                 } else {
                                     exitSelection()
                                 }
@@ -377,34 +552,68 @@ struct DatabaseDataGrid: View {
                     }
                 }
                 .onKeyPress(.escape) {
-                    if stagedEdit != nil { onDiscardInlineChanges?(); return .handled }
+                    if activeRangeTyping {
+                        activeRangeTyping = false
+                        rangeTypingBuffer = ""
+                        return .handled
+                    }
+                    if let edit = inlineEdit, !edit.busy {
+                        edit.cancel()
+                        return .handled
+                    }
+                    if activeInsertFocus != nil {
+                        onFocusInsertCell?(nil)
+                        return .handled
+                    }
                     if let onExitRowDraft { onExitRowDraft(); return .handled }
-                    guard inlineEdit?.busy != true, inlineEdit != nil || selection != nil else { return .ignored }
+                    guard selection != nil else { return .ignored }
                     exitSelection()
                     return .handled
                 }
                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
-                    guard selectionEnabled, inlineEdit == nil, stagedEdit == nil,
+                    guard selectionEnabled, inlineEdit == nil, !activeRangeTyping, activeInsertFocus == nil,
                           press.modifiers.isEmpty || press.modifiers == .shift else { return .ignored }
                     let row = press.key == .upArrow ? -1 : press.key == .downArrow ? 1 : 0
                     let column = press.key == .leftArrow ? -1 : press.key == .rightArrow ? 1 : 0
                     return move(row: row, column: column, extend: press.modifiers == .shift, scroll: scroll)
                 }
+                .onKeyPress(.tab) {
+                    guard selectionEnabled, inlineEdit == nil, activeInsertFocus == nil else { return .ignored }
+                    let rev = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
+                    return stepSelectionByTab(reverse: rev, visibleColumns: visCols, scroll: scroll)
+                }
                 .onKeyPress(.return) {
-                    if stagedEdit != nil {
-                        onCommitInlineChanges?()
+                    if activeRangeTyping {
+                        activeRangeTyping = false
+                        rangeTypingBuffer = ""
+                        if selection?.isSingle == true {
+                            _ = move(row: 1, column: 0, extend: false, scroll: scroll)
+                        }
                         return .handled
                     }
-                    guard inlineEdit == nil, let selection else { return .ignored }
+                    guard inlineEdit == nil, activeInsertFocus == nil, let selection else { return .ignored }
                     if selection.isSingle {
                         return activateCell(selection.anchor) ? .handled : .ignored
                     }
                     return .ignored
                 }
                 .onKeyPress("s", phases: .down) { press in
-                    guard press.modifiers == .command, stagedEdit != nil || inlineInsert != nil else { return .ignored }
-                    onCommitInlineChanges?()
-                    return .handled
+                    guard press.modifiers == .command else { return .ignored }
+                    if changeset?.isEmpty == false || stagedEdit != nil || inlineInsert != nil || inlineEdit != nil {
+                        onCommitInlineChanges?()
+                        return .handled
+                    }
+                    if allowsLocalEdits, !localValues.isEmpty, let onApplyQueryResultSQL {
+                        let stmts = buildLocalUpdateSQLStatements()
+                        if !stmts.isEmpty {
+                            onApplyQueryResultSQL(stmts) {
+                                localValues = [:]
+                                showLocalSQLPreview = false
+                            }
+                            return .handled
+                        }
+                    }
+                    return .ignored
                 }
                 .onKeyPress("f", phases: .down) { press in
                     guard press.modifiers == .command else { return .ignored }
@@ -437,7 +646,7 @@ struct DatabaseDataGrid: View {
                     return .handled
                 }
                 .onKeyPress(phases: .down) { press in
-                    guard selectionEnabled, inlineEdit == nil, inlineInsert == nil,
+                    guard selectionEnabled, inlineEdit == nil, inlineInsert == nil, activeInsertFocus == nil,
                           let sel = selection, let onStageSelectionEdit,
                           press.modifiers.subtracting([.shift]).isEmpty,
                           !press.characters.isEmpty,
@@ -445,8 +654,11 @@ struct DatabaseDataGrid: View {
                         return .ignored
                     }
                     let range = DatabaseGridSelection(rows: sel.rows, columns: sel.columns)
-                    let base = (stagedEdit != nil && stagedEdit?.isNull == false && (stagedEdit?.cellOverrides.isEmpty ?? true)) ? (stagedEdit?.value ?? "") : ""
-                    onStageSelectionEdit(range, base + press.characters, false)
+                    let base = activeRangeTyping ? rangeTypingBuffer : ""
+                    let nextText = base + press.characters
+                    activeRangeTyping = true
+                    rangeTypingBuffer = nextText
+                    onStageSelectionEdit(range, nextText, false)
                     claimGridInputFocus()
                     return .handled
                 }
@@ -482,7 +694,10 @@ struct DatabaseDataGrid: View {
             return "#"
         }
         if lower.contains("date") || lower.contains("time") || lower.contains("year") {
-            return "◷"
+            return "T"
+        }
+        if lower == "bool" || lower == "boolean" || lower == "bit(1)" {
+            return "0/1"
         }
         return "Abc"
     }
@@ -493,7 +708,9 @@ struct DatabaseDataGrid: View {
         frozenCols: [Int],
         scrollCols: [Int],
         viewportWidth: CGFloat,
-        edit: DatabaseGridEdit?
+        edit: DatabaseGridEdit?,
+        snapshot: PrecomputedGridSnapshot,
+        stagedInserts: [DatabaseStagedInsertRow]
     ) -> some View {
         let frozenEdges = frozenCols.map { allWidths[$0] }.reduce(into: [rail]) { $0.append($0[$0.count - 1] + $1) }
         let frozenWidth = frozenEdges.last ?? rail
@@ -504,7 +721,11 @@ struct DatabaseDataGrid: View {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     Section {
                         ForEach(0..<rowCount, id: \.self) { row in
-                            dataRow(row, rail: rail, columns: frozenCols, allWidths: allWidths, edges: frozenEdges, width: frozenWidth, edit: edit)
+                            dataRow(row, rail: rail, columns: frozenCols, allWidths: allWidths, edges: frozenEdges, width: frozenWidth, edit: edit, snapshot: snapshot)
+                        }
+                        ForEach(stagedInserts) { insRow in
+                            stagedInsertRowView(insRow, allInserts: stagedInserts, rail: rail, columns: frozenCols, allWidths: allWidths, width: frozenWidth)
+                                .id("staged-insert-\(insRow.id)")
                         }
                         if let ins = inlineInsert {
                             inlineInsertRowView(ins, rail: rail, columns: frozenCols, allWidths: allWidths, width: frozenWidth)
@@ -522,7 +743,10 @@ struct DatabaseDataGrid: View {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                         Section {
                             ForEach(0..<rowCount, id: \.self) { row in
-                                dataRow(row, rail: 0, columns: scrollCols, allWidths: allWidths, edges: scrollEdges, width: scrollWidth, edit: edit)
+                                dataRow(row, rail: 0, columns: scrollCols, allWidths: allWidths, edges: scrollEdges, width: scrollWidth, edit: edit, snapshot: snapshot)
+                            }
+                            ForEach(stagedInserts) { insRow in
+                                stagedInsertRowView(insRow, allInserts: stagedInserts, rail: 0, columns: scrollCols, allWidths: allWidths, width: scrollWidth)
                             }
                             if let ins = inlineInsert {
                                 inlineInsertRowView(ins, rail: 0, columns: scrollCols, allWidths: allWidths, width: scrollWidth)
@@ -555,7 +779,8 @@ struct DatabaseDataGrid: View {
                 let meta = columnMeta.indices.contains(column) ? columnMeta[column] : nil
                 let sorted = column == sortColumn
                 let selected = selection?.columns.contains(column) == true ||
-                    (inlineInsert != nil && activeInsertColumn == column)
+                    (inlineInsert != nil && activeInsertColumn == column) ||
+                    (activeInsertFocus?.column == column)
                 let isPK = primaryKeyColumns.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame })
                 let colBody = VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
@@ -669,29 +894,53 @@ struct DatabaseDataGrid: View {
         .zIndex(1)
     }
 
-    private func dataRow(_ row: Int, rail: CGFloat, columns: [Int], allWidths: [CGFloat], edges: [CGFloat], width: CGFloat, edit: DatabaseGridEdit?) -> some View {
+    private func dataRow(
+        _ row: Int,
+        rail: CGFloat,
+        columns: [Int],
+        allWidths: [CGFloat],
+        edges: [CGFloat],
+        width: CGFloat,
+        edit: DatabaseGridEdit?,
+        snapshot: PrecomputedGridSnapshot
+    ) -> some View {
         let rowNumber = rowOffset + row + 1
         let cells = result.rows[row]
-        let overrides = localValues
+        let rowEdits = snapshot.cellEditsByRow[row]
+        let rowLocals = snapshot.localOverridesByRow[row]
+        let isMarkedDeleted = snapshot.deletedRows.contains(row)
         let rowSelection = selection.flatMap { $0.rows.contains(row) ? $0 : nil }
         let selectedColumns = rowSelection?.columns
         let activeColumn = rowSelection?.end.row == row ? rowSelection?.end.column : nil
         let rowEdit = edit.flatMap { $0.row == row ? $0 : nil }
-        let isDirtyRow = stagedDirtyRows.contains(row) || rowEdit != nil
-        let editable = selectionEnabled && edit == nil && (onEdit != nil || allowsLocalEdits)
+        let isDirtyRow = isMarkedDeleted || rowEdits != nil || rowLocals != nil || rowEdit != nil
+        let findQuery = isFindBarVisible ? gridFindQuery : ""
+
         return HStack(alignment: .top, spacing: 0) {
             if rail > 0 {
                 Button { selectOrCopyRow(row) } label: {
-                    Text(verbatim: String(rowNumber))
-                        .font(.system(size: 10, design: .monospaced))
-                        .padding(.trailing, 7)
-                        .frame(width: rail, height: rowHeight, alignment: .trailing)
-                        .contentShape(Rectangle())
+                    Group {
+                        if isMarkedDeleted {
+                            Text(verbatim: "DEL")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .foregroundStyle(PanelPalette.error)
+                        } else {
+                            Text(verbatim: String(rowNumber))
+                                .font(.system(size: 10, design: .monospaced))
+                        }
+                    }
+                    .padding(.trailing, 7)
+                    .frame(width: rail, height: rowHeight, alignment: .trailing)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(WorkbenchButton(ink: isDirtyRow ? PanelPalette.accent : PanelPalette.muted,
-                                             fill: rowSelection != nil ? PanelPalette.selected : PanelPalette.surface))
+                .buttonStyle(WorkbenchButton(
+                    ink: isMarkedDeleted ? PanelPalette.error : (isDirtyRow ? PanelPalette.accent : PanelPalette.muted),
+                    fill: isMarkedDeleted ? PanelPalette.error.opacity(0.14) : (rowSelection != nil ? PanelPalette.selected : PanelPalette.surface)
+                ))
                 .overlay(alignment: .leading) {
-                    if isDirtyRow {
+                    if isMarkedDeleted {
+                        Rectangle().fill(PanelPalette.error).frame(width: 2.5).allowsHitTesting(false)
+                    } else if isDirtyRow {
                         Rectangle().fill(PanelPalette.accent).frame(width: 2.5).allowsHitTesting(false)
                     }
                 }
@@ -699,35 +948,67 @@ struct DatabaseDataGrid: View {
                 .help("复制第 \(rowNumber) 行；按住 Shift 选择多行")
                 .accessibilityLabel("复制第 \(rowNumber) 行")
             }
+
             ForEach(columns, id: \.self) { column in
                 if cells.indices.contains(column) {
                     let address = Address(row: row, column: column)
-                    let coord = DatabaseStagedGridEdit.CellCoord(row: row, column: column)
-                    let isStagedCell = stagedCoordSet.contains(coord)
-                    let baseCell = overrides[address] ?? cells[column]
-                    let displayCell: TabularCell = if isStagedCell, let stagedEdit {
-                        if let val = stagedEdit.resolvedValue(for: coord) {
-                            .init(kind: .text, value: val)
-                        } else {
-                            .init(kind: .null, value: "")
-                        }
+                    if let rowEdit, rowEdit.column == column {
+                        editCell(rowEdit, address: address, width: allWidths[column]).id(address)
                     } else {
-                        baseCell
+                        let isStagedCell = !isMarkedDeleted && (rowEdits?.keys.contains(column) == true || rowLocals?[column] != nil)
+                        let displayCell: TabularCell = if let rowEdits, let stagedOpt = rowEdits[column] {
+                            if let val = stagedOpt {
+                                .init(kind: .text, value: val)
+                            } else {
+                                .init(kind: .null, value: "")
+                            }
+                        } else if let localCell = rowLocals?[column] {
+                            localCell
+                        } else {
+                            cells[column]
+                        }
+                        let colName = result.columns.indices.contains(column) ? result.columns[column] : ""
+                        let fkTarget = (!isMarkedDeleted && displayCell.kind != .null && !displayCell.value.isEmpty) ? foreignKeysByColumn[colName] : nil
+                        let canInspectLarge = isLargeOrInspectableCell(displayCell, column: column)
+                        DatabaseGridDisplayCellView(
+                            previewText: cellPreview(displayCell, width: allWidths[column]),
+                            isPlaceholder: displayCell.kind == .null || (displayCell.kind == .oversized && displayCell.value.isEmpty),
+                            isMarkedDeleted: isMarkedDeleted,
+                            selected: selectedColumns?.contains(column) == true,
+                            staged: isStagedCell,
+                            active: activeColumn == column,
+                            isFindMatch: !findQuery.isEmpty && displayCell.kind != .null && displayCell.value.localizedStandardContains(findQuery),
+                            hasFKButton: fkTarget != nil && onJumpForeignKey != nil,
+                            showLargeInspectButton: activeColumn == column && canInspectLarge && onInspectCell != nil,
+                            width: allWidths[column],
+                            rowHeight: rowHeight,
+                            onJumpFK: {
+                                if let fkTarget, let onJumpForeignKey {
+                                    onJumpForeignKey(fkTarget, resolveFKPairs(for: fkTarget, row: row, fallbackValue: displayCell.value))
+                                }
+                            },
+                            onExpandLargeField: {
+                                if let inspected = buildInspectedCell(at: address) {
+                                    onInspectCell?(inspected, true)
+                                }
+                            }
+                        )
+                        .equatable()
+                        .id(address)
                     }
-                    dataCell(displayCell, at: address, width: allWidths[column], edit: rowEdit,
-                             selected: selectedColumns?.contains(column) == true,
-                             staged: isStagedCell,
-                             active: activeColumn == column,
-                             editable: editable).id(address)
                 } else {
                     Color.clear.frame(width: allWidths[column], height: rowHeight).accessibilityHidden(true)
                 }
             }
         }
         .frame(width: width, alignment: .leading)
-        .background(rowNumber.isMultiple(of: 2) ? PanelPalette.surface : PanelPalette.listing)
+        .background(
+            isMarkedDeleted
+                ? PanelPalette.error.opacity(0.08)
+                : (rowNumber.isMultiple(of: 2) ? PanelPalette.surface : PanelPalette.listing)
+        )
         .overlay {
-            if selectionEnabled, edit == nil || edit?.canLeaveWithoutChanges == true {
+            if selectionEnabled {
                 let excluded = rowEdit.flatMap { edit -> Range<CGFloat>? in
                     guard let localIdx = columns.firstIndex(of: edit.column) else { return nil }
                     return edges[localIdx]..<edges[localIdx + 1]
@@ -735,26 +1016,45 @@ struct DatabaseDataGrid: View {
                 DatabaseGridPointer(
                     dataBounds: edges[0]..<(edges.last ?? edges[0]),
                     excluded: excluded,
-                    onInteractionEnded: { claimGridInputFocus() }
+                    onInteractionEnded: {
+                        if inlineEdit == nil && activeInsertFocus == nil {
+                            claimGridInputFocus()
+                        }
+                    }
                 ) { start, end, clicks, extending in
                     guard let startLocal = column(at: start.x, edges: edges), columns.indices.contains(startLocal) else { return }
                     let startColumn = columns[startLocal]
-                    if stagedEdit != nil { onDiscardInlineChanges?() }
-                    if inlineInsert != nil { onDiscardInlineChanges?() }
-                    inlineEdit?.cancel()
                     let address = Address(row: row, column: startColumn)
+
+                    // Fold any active single-cell editor into staged changeset (NEVER wipe existing staged changes!)
+                    if let currentEdit = inlineEdit, !(currentEdit.row == row && currentEdit.column == startColumn) {
+                        if currentEdit.canLeaveWithoutChanges {
+                            currentEdit.cancel()
+                        } else {
+                            currentEdit.save()
+                        }
+                    }
+                    if activeInsertFocus != nil {
+                        onFocusInsertCell?(nil)
+                    }
+                    activeRangeTyping = false
+                    rangeTypingBuffer = ""
+
                     if let end {
                         let targetRow = max(0, min(rowCount - 1, row + Int(floor(end.y / rowHeight))))
                         let x = max(edges[0], min(edges[edges.count - 1] - 0.5, end.x))
                         guard let targetLocal = column(at: x, edges: edges), columns.indices.contains(targetLocal) else { return }
                         let targetColumn = columns[targetLocal]
-                        selection = Selection(anchor: extending ? selection?.anchor ?? address : address,
-                                              end: Address(row: targetRow, column: targetColumn))
+                        selection = Selection(
+                            anchor: extending ? selection?.anchor ?? address : address,
+                            end: Address(row: targetRow, column: targetColumn)
+                        )
                         claimGridInputFocus()
                     } else if clicks != 2 || extending || !activateCell(address) {
                         select(address, extend: extending)
                     }
-                }.accessibilityHidden(true)
+                }
+                .accessibilityHidden(true)
             }
         }
         .workbenchContextMenu(at: { point in
@@ -806,8 +1106,19 @@ struct DatabaseDataGrid: View {
                 })
             }
             if let onDeleteRows {
-                rowActions.append(WorkbenchPopupItem(WorkbenchLocalization.string("删除所选 \(multiRows.count) 行…", locale: locale), icon: "trash",
-                                                     enabled: canDeleteRows?(multiRows) == true, destructive: true, separator: true) { onDeleteRows(multiRows) })
+                let allMarked = multiRows.allSatisfy { snapshot.deletedRows.contains($0) }
+                let label = allMarked
+                    ? WorkbenchLocalization.string("撤销删除标记 (\(multiRows.count) 行)", locale: locale)
+                    : WorkbenchLocalization.string("标记删除所选 \(multiRows.count) 行", locale: locale)
+                rowActions.append(WorkbenchPopupItem(
+                    label,
+                    icon: allMarked ? "arrow.uturn.backward" : "trash",
+                    enabled: canDeleteRows?(multiRows) == true,
+                    destructive: !allMarked,
+                    separator: true
+                ) {
+                    onDeleteRows(multiRows)
+                })
             }
             guard let point, let localIdx = column(at: point.x, edges: edges), columns.indices.contains(localIdx) else { return (rowTitle, rowActions) }
             let column = columns[localIdx]
@@ -817,79 +1128,261 @@ struct DatabaseDataGrid: View {
         })
     }
 
-    @ViewBuilder private func dataCell(_ cell: TabularCell, at address: Address, width: CGFloat, edit: DatabaseGridEdit?,
-                                       selected: Bool, staged: Bool = false, active: Bool, editable: Bool) -> some View {
-        if let edit, edit.column == address.column {
-            editCell(edit, column: result.columns[address.column], width: width)
-        } else {
-            let text = cellPreview(cell, width: width)
-            let font = Font.system(size: 11, design: .monospaced)
-            let isPlaceholder = cell.kind == .null || (cell.kind == .oversized && cell.value.isEmpty)
-            let colName = result.columns.indices.contains(address.column) ? result.columns[address.column] : ""
-            let fkTarget = (cell.kind != .null && !cell.value.isEmpty) ? foreignKeysByColumn[colName] : nil
-            let isFindMatch = isFindBarVisible && !gridFindQuery.isEmpty && cell.kind != .null && cell.value.localizedStandardContains(gridFindQuery)
-            HStack(spacing: 2) {
-                Text(verbatim: text)
-                    .font(isPlaceholder ? font.italic() : (staged ? font.weight(.medium) : font))
-                    .foregroundStyle(isPlaceholder ? PanelPalette.muted : PanelPalette.ink)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let fkTarget, let onJumpForeignKey {
-                    Button {
-                        onJumpForeignKey(fkTarget, resolveFKPairs(for: fkTarget, row: address.row, fallbackValue: cell.value))
-                    } label: {
-                        Text(verbatim: "↗")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundStyle(PanelPalette.accent)
-                            .padding(.horizontal, 3)
-                            .padding(.vertical, 1)
-                            .background(PanelPalette.selected, in: RoundedRectangle(cornerRadius: 3))
-                    }
-                    .buttonStyle(.plain)
-                    .help("跳转到外键父表 \(fkTarget.refTable)")
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(width: width, height: rowHeight, alignment: .leading)
-            .background(
-                staged ? PanelPalette.accent.opacity(0.26) :
-                    (isFindMatch ? PanelPalette.warning.opacity(0.24) : (selected ? PanelPalette.selected : .clear))
-            )
-            .overlay(alignment: .trailing) { divider }
-            .overlay {
-                if active {
-                    Rectangle().strokeBorder(PanelPalette.accent, lineWidth: hasKeyboardFocus || staged ? 1.5 : 1)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text("第 \(rowOffset + address.row + 1) 行，\(result.columns[address.column])"))
-            .accessibilityValue(text.isEmpty ? Text("空字符串") : Text(verbatim: text))
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityAction { if inlineEdit == nil { select(address) } }
-            .accessibilityActions {
-                if !cell.value.isEmpty || cell.kind == .null { Button("复制单元格") { copyText(displayText(cell)) } }
-                if editable { Button("编辑单元格") { activateCell(address) } }
-            }
+    // MARK: - Zero-Jump Inline Cell Editor (Boolean / Enum / Single-Line + Optional Large Field Button)
+
+    func isLargeOrInspectableCell(_ cell: TabularCell, column: Int) -> Bool {
+        if cell.kind == .blob || cell.kind == .oversized { return true }
+        let metaType = columnMeta.indices.contains(column) ? columnMeta[column].dataType.lowercased() : ""
+        if metaType.contains("json") || metaType.contains("text") || metaType.contains("clob") {
+            return true
         }
+        let val = cell.value
+        if val.count >= 80 || val.contains("\n") || val.contains("\r") { return true }
+        let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]"))
     }
 
-    private func editCell(_ edit: DatabaseGridEdit, column: String, width: CGFloat) -> some View {
-        let sample = edit.value.wrappedValue.utf8.prefix(100)
-        let multiline = sample.count == 100 || sample.contains(10) || sample.contains(13)
-        return DatabaseCellTextEditor(value: edit.value, editable: !edit.busy, label: WorkbenchLocalization.string("编辑 \(column)", locale: locale),
-                                      clipboard: clipboard, save: edit.save, cancel: edit.cancel)
-            .id(edit.id)
-            .frame(width: width, height: multiline ? 144 : rowHeight)
-            .background(PanelPalette.selected)
-            .overlay(alignment: .topLeading) {
-                if edit.isNull {
-                    Text("NULL").font(.system(size: 11, design: .monospaced).italic()).foregroundStyle(PanelPalette.muted)
-                        .padding(.leading, 10).padding(.top, 4).allowsHitTesting(false).accessibilityHidden(true)
+    private func isBooleanColumn(_ column: Int) -> Bool {
+        guard columnMeta.indices.contains(column) else { return false }
+        let t = columnMeta[column].dataType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return t == "bool" || t == "boolean" || t == "bit" || t == "bit(1)" || t == "tinyint(1)"
+    }
+
+    private func usesNumericBoolean(_ column: Int) -> Bool {
+        guard columnMeta.indices.contains(column) else { return false }
+        let t = columnMeta[column].dataType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return t == "tinyint(1)" || t == "bit" || t == "bit(1)"
+    }
+
+    private func enumChoices(for column: Int) -> [String] {
+        guard columnMeta.indices.contains(column) else { return [] }
+        let raw = columnMeta[column].dataType.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.lowercased().hasPrefix("enum("), raw.hasSuffix(")") else { return [] }
+        let inner = raw.dropFirst(5).dropLast(1)
+        var items: [String] = []
+        var current = ""
+        var inQuote = false
+        var idx = inner.startIndex
+        while idx < inner.endIndex {
+            let ch = inner[idx]
+            if inQuote {
+                if ch == "'" {
+                    let next = inner.index(after: idx)
+                    if next < inner.endIndex && inner[next] == "'" {
+                        current.append("'")
+                        idx = inner.index(after: next)
+                        continue
+                    } else {
+                        inQuote = false
+                    }
+                } else {
+                    current.append(ch)
+                }
+            } else if ch == "'" {
+                inQuote = true
+                current = ""
+            } else if ch == "," {
+                items.append(current)
+                current = ""
+            }
+            idx = inner.index(after: idx)
+        }
+        if !current.isEmpty || inner.hasSuffix("''") {
+            items.append(current)
+        }
+        return items
+    }
+
+    private func isColumnNullable(_ column: Int) -> Bool {
+        if insertColumnOptions.indices.contains(column) {
+            return insertColumnOptions[column].contains(.nullable)
+        }
+        if columnMeta.indices.contains(column) {
+            return columnMeta[column].nullable
+        }
+        return true
+    }
+
+    @ViewBuilder
+    private func editCell(_ edit: DatabaseGridEdit, address: Address, width: CGFloat) -> some View {
+        let col = address.column
+        let nullable = isColumnNullable(col)
+        let boolCol = isBooleanColumn(col)
+        let enums = enumChoices(for: col)
+        let baseCell = cell(at: address) ?? TabularCell(kind: .text, value: edit.value.wrappedValue)
+        let showExpand = isLargeOrInspectableCell(
+            TabularCell(kind: edit.isNull ? .null : baseCell.kind, value: edit.value.wrappedValue),
+            column: col
+        ) && onInspectCell != nil
+
+        HStack(spacing: 3) {
+            if boolCol {
+                let numeric = usesNumericBoolean(col)
+                let trueLit = numeric ? "1" : "true"
+                let falseLit = numeric ? "0" : "false"
+                let curLower = edit.value.wrappedValue.lowercased()
+                let isTrue = !edit.isNull && (curLower == "true" || curLower == "1" || curLower == "t")
+                let isFalse = !edit.isNull && (curLower == "false" || curLower == "0" || curLower == "f")
+
+                DatabaseBooleanInlineControl(
+                    isTrue: isTrue,
+                    isFalse: isFalse,
+                    isNull: edit.isNull,
+                    trueLiteral: trueLit,
+                    falseLiteral: falseLit,
+                    nullable: nullable,
+                    onSelectValue: { val in
+                        edit.value.wrappedValue = val
+                    },
+                    onSelectNull: {
+                        if !edit.isNull { edit.toggleNull() }
+                    },
+                    onConfirm: {
+                        confirmInlineCellAndAdvanceDown(edit)
+                    },
+                    onCancel: edit.cancel,
+                    onTab: { reverse in
+                        stepInlineCellByTab(from: edit, reverse: reverse)
+                    }
+                )
+            } else {
+                ZStack(alignment: .leading) {
+                    DatabaseInlineSingleLineField(
+                        text: edit.value,
+                        placeholder: edit.isNull ? "NULL" : "",
+                        editable: !edit.busy,
+                        onConfirm: {
+                            confirmInlineCellAndAdvanceDown(edit)
+                        },
+                        onCancel: edit.cancel,
+                        onTab: { reverse in
+                            stepInlineCellByTab(from: edit, reverse: reverse)
+                        },
+                        onSetNull: {
+                            if nullable && !edit.isNull {
+                                edit.toggleNull()
+                            }
+                        }
+                    )
+                    .id(edit.id)
+                }
+
+                if !enums.isEmpty {
+                    WorkbenchMenuButton(label: WorkbenchLocalization.string("选择枚举值", locale: locale), items: {
+                        var menu = enums.map { opt in
+                            WorkbenchPopupItem(opt, checked: !edit.isNull && edit.value.wrappedValue == opt) {
+                                edit.value.wrappedValue = opt
+                                edit.save()
+                            }
+                        }
+                        if nullable {
+                            menu.append(WorkbenchPopupItem("NULL", icon: "nosign", checked: edit.isNull, separator: true) {
+                                if !edit.isNull { edit.toggleNull() }
+                                edit.save()
+                            })
+                        }
+                        return menu
+                    }) {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(PanelPalette.accent)
+                            .frame(width: 17, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                } else if nullable {
+                    Button {
+                        edit.toggleNull()
+                    } label: {
+                        Text(verbatim: "NULL")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(edit.isNull ? PanelPalette.accent : PanelPalette.muted)
+                            .padding(.horizontal, 3.5)
+                            .padding(.vertical, 1)
+                            .background(
+                                edit.isNull ? PanelPalette.accent.opacity(0.18) : PanelPalette.listing,
+                                in: RoundedRectangle(cornerRadius: 2.5)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(edit.isNull ? "切换为文本输入" : "一键设为 NULL (⌘⌫)")
                 }
             }
-            .overlay { Rectangle().strokeBorder(PanelPalette.accent, lineWidth: 1.5).allowsHitTesting(false) }
-            .help("Enter 保存，Shift+Enter 换行，Esc 取消")
+
+            if showExpand {
+                Button {
+                    let currentVal = edit.value.wrappedValue
+                    let curNull = edit.isNull
+                    edit.save()
+                    if var inspected = buildInspectedCell(at: address) {
+                        inspected = DatabaseInspectedCell(
+                            columnName: inspected.columnName,
+                            dataType: inspected.dataType,
+                            rowNumber: inspected.rowNumber,
+                            cell: TabularCell(kind: curNull ? .null : .text, value: curNull ? "" : currentVal),
+                            foreignKey: inspected.foreignKey,
+                            fkFilterPairs: inspected.fkFilterPairs,
+                            rowIndex: inspected.rowIndex,
+                            columnIndex: inspected.columnIndex,
+                            pkColumns: inspected.pkColumns,
+                            pkValues: inspected.pkValues,
+                            canWriteBack: inspected.canWriteBack
+                        )
+                        onInspectCell?(inspected, true)
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(PanelPalette.accent)
+                        .frame(width: 17, height: 18)
+                        .background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 3))
+                }
+                .buttonStyle(.plain)
+                .help("展开大字段查看器（多行文本 / JSON）")
+            }
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 4)
+        .frame(width: width, height: rowHeight, alignment: .leading)
+        .background(PanelPalette.surface)
+        .overlay {
+            Rectangle().strokeBorder(PanelPalette.accent, lineWidth: 1.5).allowsHitTesting(false)
+        }
+        .help("Enter 确认，Tab / Shift+Tab 跳相邻单元格，Esc 退出当前格编辑")
+    }
+
+    private func confirmInlineCellAndAdvanceDown(_ edit: DatabaseGridEdit) {
+        let nextRow = min(max(0, rowCount - 1), edit.row + 1)
+        let col = edit.column
+        edit.save()
+        select(Address(row: nextRow, column: col))
+    }
+
+    private func stepInlineCellByTab(from edit: DatabaseGridEdit, reverse: Bool) {
+        let visCols = visibleColumnIndices
+        if let onStepEditTab {
+            if let jumped = onStepEditTab(reverse, visCols) {
+                selection = Selection(
+                    anchor: Address(row: jumped.row, column: jumped.column),
+                    end: Address(row: jumped.row, column: jumped.column)
+                )
+            }
+            return
+        }
+        // Local query result edits Tab navigation
+        let curRow = edit.row
+        let curCol = edit.column
+        edit.save()
+        guard !visCols.isEmpty, rowCount > 0 else { return }
+        let pos = visCols.firstIndex(of: curCol) ?? 0
+        var r = curRow
+        var cPos = pos + (reverse ? -1 : 1)
+        if !visCols.indices.contains(cPos) {
+            r += reverse ? -1 : 1
+            cPos = reverse ? visCols.count - 1 : 0
+        }
+        guard (0..<rowCount).contains(r), visCols.indices.contains(cPos) else { return }
+        let nextAddr = Address(row: r, column: visCols[cPos])
+        _ = activateCell(nextAddr)
     }
 
     var divider: some View {
@@ -900,5 +1393,89 @@ struct DatabaseDataGrid: View {
     private func emptyMessage(_ message: LocalizedStringResource, width: CGFloat) -> some View {
         Text(message).font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
             .padding(12).frame(width: width, alignment: .leading)
+    }
+}
+
+// MARK: - Isolated Equatable Cell View (Prevents Grid-Wide Body Recomputation)
+
+private struct DatabaseGridDisplayCellView: View, Equatable {
+    let previewText: String
+    let isPlaceholder: Bool
+    let isMarkedDeleted: Bool
+    let selected: Bool
+    let staged: Bool
+    let active: Bool
+    let isFindMatch: Bool
+    let hasFKButton: Bool
+    let showLargeInspectButton: Bool
+    let width: CGFloat
+    let rowHeight: CGFloat
+    let onJumpFK: () -> Void
+    let onExpandLargeField: () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.previewText == rhs.previewText &&
+            lhs.isPlaceholder == rhs.isPlaceholder &&
+            lhs.isMarkedDeleted == rhs.isMarkedDeleted &&
+            lhs.selected == rhs.selected &&
+            lhs.staged == rhs.staged &&
+            lhs.active == rhs.active &&
+            lhs.isFindMatch == rhs.isFindMatch &&
+            lhs.hasFKButton == rhs.hasFKButton &&
+            lhs.showLargeInspectButton == rhs.showLargeInspectButton &&
+            lhs.width == rhs.width
+    }
+
+    var body: some View {
+        let font = Font.system(size: 11, design: .monospaced)
+        HStack(spacing: 3) {
+            Text(verbatim: previewText)
+                .font(isPlaceholder ? font.italic() : (staged ? font.weight(.medium) : font))
+                .foregroundStyle(
+                    isMarkedDeleted ? PanelPalette.muted :
+                        (isPlaceholder ? PanelPalette.muted : PanelPalette.ink)
+                )
+                .strikethrough(isMarkedDeleted)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if showLargeInspectButton {
+                Button(action: onExpandLargeField) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(PanelPalette.accent)
+                        .frame(width: 16, height: 16)
+                        .background(PanelPalette.surface, in: RoundedRectangle(cornerRadius: 3))
+                }
+                .buttonStyle(.plain)
+                .help("展开大字段查看器")
+            }
+
+            if hasFKButton {
+                Button(action: onJumpFK) {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(PanelPalette.accent)
+                        .padding(.horizontal, 3.5)
+                        .padding(.vertical, 2)
+                        .background(PanelPalette.selected, in: RoundedRectangle(cornerRadius: 3))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(width: width, height: rowHeight, alignment: .leading)
+        .background(
+            staged ? PanelPalette.accent.opacity(0.24) :
+                (isFindMatch ? PanelPalette.warning.opacity(0.24) : (selected ? PanelPalette.selected : .clear))
+        )
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(PanelPalette.track).frame(width: 1).allowsHitTesting(false)
+        }
+        .overlay {
+            if active {
+                Rectangle().strokeBorder(PanelPalette.accent, lineWidth: 1.5).allowsHitTesting(false)
+            }
+        }
     }
 }

@@ -264,19 +264,106 @@ extension DatabaseSessionModel {
         return sawDigit
     }
 
+    // MARK: - Unified Staged Changeset (Multi-Cell Edits + Multi-Row Inline Inserts + Staged Row Deletes)
+
+    private func originalCellString(in page: JDBCTablePage, row: Int, column: Int) -> String? {
+        guard page.result.rows.indices.contains(row),
+              page.result.rows[row].indices.contains(column) else { return nil }
+        let cell = page.result.rows[row][column]
+        switch cell.kind {
+        case .null: return nil
+        case .blob: return "0x" + cell.value
+        default: return cell.value
+        }
+    }
+
+    private func isSameDatabaseString(_ lhs: String?, _ rhs: String?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): true
+        case let (a?, b?): a.utf8.elementsEqual(b.utf8)
+        default: false
+        }
+    }
+
+    private func ensureChangeset(for docID: UUID, snapshot: UInt32) -> DatabaseTableChangeset {
+        if let existing = tableChangesets[docID], (snapshot == 0 || existing.snapshot == snapshot || existing.snapshot == 0) {
+            if existing.snapshot == 0 && snapshot != 0 {
+                return DatabaseTableChangeset(
+                    document: docID,
+                    snapshot: snapshot,
+                    cellEdits: existing.cellEdits,
+                    insertedRows: existing.insertedRows,
+                    deletedRows: existing.deletedRows
+                )
+            }
+            return existing
+        }
+        return DatabaseTableChangeset(document: docID, snapshot: snapshot)
+    }
+
+    private func storeChangeset(_ cs: DatabaseTableChangeset, for docID: UUID) {
+        if cs.isEmpty {
+            tableChangesets.removeValue(forKey: docID)
+        } else {
+            tableChangesets[docID] = cs
+        }
+    }
+
+    /// Folds any open `editDraft` into `tableChangesets` without firing a network request.
+    func foldActiveEditDraftIntoChangeset() {
+        guard let draft = editDraft else { return }
+        defer { editDraft = nil }
+        guard draft.canWrite,
+              let doc = documents.first(where: { $0.id == draft.document }),
+              case let .table(table) = doc.content,
+              let page = table.page,
+              page.snapshot != 0 else { return }
+        let orig = originalCellString(in: page, row: draft.row, column: draft.column)
+        var cs = ensureChangeset(for: draft.document, snapshot: page.snapshot)
+        let coord = DatabaseStagedGridEdit.CellCoord(row: draft.row, column: draft.column)
+        if isSameDatabaseString(orig, draft.replacement) {
+            cs.cellEdits.removeValue(forKey: coord)
+        } else {
+            cs.cellEdits[coord] = draft.replacement
+        }
+        storeChangeset(cs, for: draft.document)
+    }
+
     func beginEdit(_ id: UUID, row: Int, column: Int) {
         guard checkWritableOrFail() else { return }
-        guard job == nil, rowDraft == nil,
+        guard job == nil,
               let document = documents.first(where: { $0.id == id }), case let .table(table) = document.content,
               let page = table.page, page.result.rows.indices.contains(row), page.result.columns.indices.contains(column),
               page.result.rows[row].indices.contains(column) else { return }
+        if tableChangesets[id]?.deletedRows.contains(row) == true { return }
+        if let active = editDraft, active.document == id, active.row == row, active.column == column {
+            return
+        }
+        foldActiveEditDraftIntoChangeset()
         stagedGridEdit = nil
+        activeInsertFocus = nil
+
         let cell = page.result.rows[row][column]
-        let old = cell.kind == .null ? nil : cell.kind == .blob ? "0x" + cell.value : cell.value
-        editDraft = DatabaseEditDraft(document: id, snapshot: page.snapshot, row: row, column: column,
-                                     field: page.result.columns[column], original: old, value: old ?? "", isNull: old == nil,
-                                     canWrite: page.canEdit(row: row, column: column) && cell.kind != .blob && cell.kind != .oversized)
-        failure = cell.kind == .oversized ? WorkbenchLocalization.string("该字段超过 1 MiB（当前为只读预览），请在 SQL 查询中按主键修改。") : nil
+        let coord = DatabaseStagedGridEdit.CellCoord(row: row, column: column)
+        let effectiveVal: String?
+        if let cs = tableChangesets[id], cs.snapshot == page.snapshot, let staged = cs.cellEdits[coord] {
+            effectiveVal = staged
+        } else {
+            effectiveVal = originalCellString(in: page, row: row, column: column)
+        }
+
+        editDraft = DatabaseEditDraft(
+            document: id,
+            snapshot: page.snapshot,
+            row: row,
+            column: column,
+            field: page.result.columns[column],
+            original: effectiveVal,
+            value: effectiveVal ?? "",
+            isNull: effectiveVal == nil,
+            canWrite: page.canEdit(row: row, column: column) && cell.kind != .blob && cell.kind != .oversized
+        )
+        failure = cell.kind == .oversized ? WorkbenchLocalization.string("该字段超过 1 MiB（当前为只读预览），请在右侧值查看器或 SQL 查询中按主键修改。") : nil
         notice = nil
     }
 
@@ -294,61 +381,115 @@ extension DatabaseSessionModel {
         if let refresh { refreshTable(refresh) }
     }
 
+    /// Confirms the active inline cell edit into the local staged changeset (`⌘S` commits all).
     func saveEdit() {
         guard job == nil, let draft = editDraft else { return }
-        guard draft.hasChanges else { cancelEdit(); return }
-        guard !draft.needsRefresh else {
-            failure = WorkbenchLocalization.string("请先复制修改，按 Esc 刷新，再编辑后保存。")
+        guard draft.canWrite else {
+            failure = WorkbenchLocalization.string("当前单元格为只读列（缺少主键快照或类型不可直接编辑）。")
             return
         }
-        guard draft.canWrite,
-              let document = documents.first(where: { $0.id == draft.document }), case let .table(table) = document.content,
-              let worker = browseWorkers[document.database] else {
-            failure = WorkbenchLocalization.string("未写入数据库：无法确认可更新的原始行。可以复制编辑后的值。")
-            return
-        }
-        work("正在保存单元格") {
-            do {
-                try await worker.performOperation(.edit(snapshot: draft.snapshot, row: draft.row, column: draft.column, value: draft.replacement))
-                try Task.checkCancellation()
-            } catch {
-                try Task.checkCancellation()
-                if (error as? JDBCError)?.requiresEditRefresh == true, self.editDraft?.id == draft.id {
-                    var retained = draft
-                    retained.needsRefresh = true
-                    self.editDraft = retained
+        foldActiveEditDraftIntoChangeset()
+        failure = nil
+    }
+
+    /// Confirms active inline cell edit and steps to the adjacent editable cell (`Tab` / `Shift+Tab`).
+    @discardableResult
+    func stepEditByTab(reverse: Bool, visibleColumns: [Int]) -> (row: Int, column: Int)? {
+        guard job == nil, let draft = editDraft,
+              let doc = documents.first(where: { $0.id == draft.document }),
+              case let .table(table) = doc.content,
+              let page = table.page else { return nil }
+        let docID = draft.document
+        let startRow = draft.row
+        let startCol = draft.column
+        foldActiveEditDraftIntoChangeset()
+
+        let cols = visibleColumns.isEmpty ? Array(page.result.columns.indices) : visibleColumns
+        guard !cols.isEmpty, !page.result.rows.isEmpty else { return nil }
+        let deleted = tableChangesets[docID]?.deletedRows ?? []
+
+        let startColPos = cols.firstIndex(of: startCol) ?? (reverse ? cols.count - 1 : 0)
+        var r = startRow
+        var cPos = startColPos + (reverse ? -1 : 1)
+
+        while (0..<page.result.rows.count).contains(r) {
+            while cols.indices.contains(cPos) {
+                let candidateCol = cols[cPos]
+                if !deleted.contains(r),
+                   page.result.rows[r].indices.contains(candidateCol) {
+                    let c = page.result.rows[r][candidateCol]
+                    if page.canEdit(row: r, column: candidateCol) && c.kind != .blob && c.kind != .oversized {
+                        beginEdit(docID, row: r, column: candidateCol)
+                        return (r, candidateCol)
+                    }
                 }
-                throw error
+                cPos += reverse ? -1 : 1
             }
-            self.editDraft = nil
-            self.notice = WorkbenchLocalization.string("已更新 1 行。")
-            do {
-                try await self.readPage(document.id, database: document.database, table: table)
-                self.invalidatePages(in: document.database, except: document.id)
-            } catch {
-                self.invalidatePages(in: document.database)
-                throw error
-            }
+            r += reverse ? -1 : 1
+            cPos = reverse ? cols.count - 1 : 0
         }
+
+        // If tabbing forward past the last existing row and there are staged NEW rows, jump into the first NEW row!
+        if !reverse,
+           let firstInsert = tableChangesets[docID]?.insertedRows.first,
+           let firstWritable = page.insertColumns.firstIndex(where: { $0.contains(.writable) }) {
+            activeInsertFocus = DatabaseInsertCellFocus(rowID: firstInsert.id, column: firstWritable)
+        }
+        return nil
     }
 
     func beginInsert(_ id: UUID) {
         guard checkWritableOrFail() else { return }
-        guard job == nil, let table = activeTable(id),
+        guard job == nil,
+              let doc = documents.first(where: { $0.id == id }),
+              case let .table(table) = doc.content,
               let page = table.page, !page.insertColumns.isEmpty else { return }
-        editDraft = nil
+        foldActiveEditDraftIntoChangeset()
         stagedGridEdit = nil
+        rowDraft = nil
+
         let fields = page.insertColumns.map { DatabaseInsertField(mode: $0.contains(.omittable) ? .databaseDefault : .value) }
-        rowDraft = DatabaseRowDraft(document: id, action: .insert(fields))
+        let newRow = DatabaseStagedInsertRow(fields: fields)
+        var cs = ensureChangeset(for: id, snapshot: page.snapshot)
+        cs.insertedRows.append(newRow)
+        storeChangeset(cs, for: id)
+
+        let firstWritable = page.insertColumns.firstIndex(where: { $0.contains(.writable) }) ?? 0
+        activeInsertFocus = DatabaseInsertCellFocus(rowID: newRow.id, column: firstWritable)
         failure = nil
         notice = nil
     }
 
+    func updateStagedInsertField(_ documentID: UUID, rowID: UUID, column: Int, mode: DatabaseInsertMode?, value: String?) {
+        guard job == nil, var cs = tableChangesets[documentID],
+              let rowIdx = cs.insertedRows.firstIndex(where: { $0.id == rowID }),
+              cs.insertedRows[rowIdx].fields.indices.contains(column) else { return }
+        if let mode { cs.insertedRows[rowIdx].fields[column].mode = mode }
+        if let value { cs.insertedRows[rowIdx].fields[column].value = value }
+        storeChangeset(cs, for: documentID)
+        failure = nil
+    }
+
+    func removeStagedInsertRow(_ documentID: UUID, rowID: UUID) {
+        guard job == nil, var cs = tableChangesets[documentID] else { return }
+        cs.insertedRows.removeAll { $0.id == rowID }
+        if activeInsertFocus?.rowID == rowID {
+            activeInsertFocus = nil
+        }
+        storeChangeset(cs, for: documentID)
+    }
+
     func stageSelectionEdit(_ id: UUID, selection: DatabaseGridSelection, value: String, isNull: Bool) {
         guard checkWritableOrFail() else { return }
-        guard job == nil, rowDraft == nil, editDraft == nil,
-              let table = activeTable(id), let page = table.page, page.snapshot != 0 else { return }
-        let rawCoords = editableCoordinates(in: page, selection: selection)
+        guard job == nil,
+              let doc = documents.first(where: { $0.id == id }),
+              case let .table(table) = doc.content,
+              let page = table.page, page.snapshot != 0 else { return }
+        foldActiveEditDraftIntoChangeset()
+        activeInsertFocus = nil
+
+        let deleted = tableChangesets[id]?.deletedRows ?? []
+        let rawCoords = editableCoordinates(in: page, selection: selection).filter { !deleted.contains($0.row) }
         let filtered: [(row: Int, column: Int)]
         if isNull && page.insertColumns.count == page.result.columns.count {
             filtered = rawCoords.filter { page.insertColumns[$0.column].contains(.nullable) }
@@ -361,22 +502,19 @@ extension DatabaseSessionModel {
             }
             return
         }
-        let coords = filtered.map { DatabaseStagedGridEdit.CellCoord(row: $0.row, column: $0.column) }
-        if var existing = stagedGridEdit, existing.document == id, existing.snapshot == page.snapshot,
-           existing.coordinates == coords, existing.cellOverrides.isEmpty {
-            existing.value = isNull ? "" : value
-            existing.isNull = isNull
-            stagedGridEdit = existing
-        } else {
-            stagedGridEdit = DatabaseStagedGridEdit(
-                document: id,
-                snapshot: page.snapshot,
-                coordinates: coords,
-                value: isNull ? "" : value,
-                isNull: isNull,
-                cellOverrides: [:]
-            )
+
+        let newVal: String? = isNull ? nil : value
+        var cs = ensureChangeset(for: id, snapshot: page.snapshot)
+        for item in filtered {
+            let coord = DatabaseStagedGridEdit.CellCoord(row: item.row, column: item.column)
+            let orig = originalCellString(in: page, row: item.row, column: item.column)
+            if isSameDatabaseString(orig, newVal) {
+                cs.cellEdits.removeValue(forKey: coord)
+            } else {
+                cs.cellEdits[coord] = newVal
+            }
         }
+        storeChangeset(cs, for: id)
         failure = nil
         notice = nil
     }
@@ -457,16 +595,18 @@ extension DatabaseSessionModel {
                 }
             }
             if !coords.isEmpty {
-                editDraft = nil
-                rowDraft = nil
-                stagedGridEdit = DatabaseStagedGridEdit(
-                    document: id,
-                    snapshot: page.snapshot,
-                    coordinates: coords,
-                    value: "",
-                    isNull: false,
-                    cellOverrides: overrides
-                )
+                foldActiveEditDraftIntoChangeset()
+                var cs = ensureChangeset(for: id, snapshot: page.snapshot)
+                for coord in coords where !cs.deletedRows.contains(coord.row) {
+                    let val = overrides[coord] ?? nil
+                    let orig = originalCellString(in: page, row: coord.row, column: coord.column)
+                    if isSameDatabaseString(orig, val) {
+                        cs.cellEdits.removeValue(forKey: coord)
+                    } else {
+                        cs.cellEdits[coord] = val
+                    }
+                }
+                storeChangeset(cs, for: id)
                 failure = nil
                 notice = nil
                 return
@@ -552,109 +692,164 @@ extension DatabaseSessionModel {
         }
     }
 
-    func discardStagedGridEdit() {
-        guard job == nil else { return }
-        stagedGridEdit = nil
-        failure = nil
-    }
+    func toggleMarkDeleteRows(_ id: UUID, rows: [Int]) {
+        guard checkWritableOrFail() else { return }
+        guard job == nil,
+              let doc = documents.first(where: { $0.id == id }),
+              case let .table(table) = doc.content,
+              let page = table.page else { return }
 
-    func commitStagedGridEdit() {
-        guard job == nil, let staged = stagedGridEdit,
-              let document = documents.first(where: { $0.id == staged.document }),
-              case let .table(table) = document.content,
-              let worker = browseWorkers[document.database] else { return }
-        let edits = staged.coordinates.map { coord in
-            JDBCCellEdit(row: coord.row, column: coord.column, value: staged.resolvedValue(for: coord))
-        }
-        guard !edits.isEmpty else {
-            stagedGridEdit = nil
+        if rows.isEmpty, let focusedInsert = activeInsertFocus {
+            removeStagedInsertRow(id, rowID: focusedInsert.rowID)
             return
         }
-        work("正在保存修改") {
-            if edits.count == 1 {
-                let single = edits[0]
-                try await worker.performOperation(.edit(snapshot: staged.snapshot, row: single.row, column: single.column, value: single.value))
-            } else {
-                try await worker.performOperation(.batchEdit(snapshot: staged.snapshot, edits: edits))
-            }
-            try Task.checkCancellation()
-            self.stagedGridEdit = nil
-            self.notice = edits.count == 1
-                ? WorkbenchLocalization.string("已更新 1 个单元格。")
-                : WorkbenchLocalization.string("已批量更新 \(edits.count) 个单元格。")
-            try await self.readPage(document.id, database: document.database, table: table)
-            self.invalidatePages(in: document.database, except: document.id)
-        }
-    }
 
-    func commitInlineInsert() {
-        guard job == nil, let draft = rowDraft,
-              case .insert = draft.action,
-              let document = activeDocument,
-              let table = activeTable(draft.document),
-              let item = liveObject(table.object, in: document.database),
-              let worker = browseWorkers[document.database] else { return }
-        work("正在保存新增行") {
-            let result = try await DatabaseSessionWrites.writeRows(draft.action, object: item.id, apply: true, using: worker)
-            try Task.checkCancellation()
-            self.rowDraft = nil
-            self.invalidatePages(in: document.database)
-            self.notice = result.confirmation
-            try await self.readPage(document.id, database: document.database, table: table)
+        let validRows = rows.filter { page.deletableRows.indices.contains($0) && page.deletableRows[$0] }
+        guard !validRows.isEmpty else { return }
+        foldActiveEditDraftIntoChangeset()
+
+        var cs = ensureChangeset(for: id, snapshot: page.snapshot)
+        let allAlreadyMarked = validRows.allSatisfy { cs.deletedRows.contains($0) }
+        for r in validRows {
+            if allAlreadyMarked {
+                cs.deletedRows.remove(r)
+            } else {
+                cs.deletedRows.insert(r)
+            }
         }
+        storeChangeset(cs, for: id)
+        failure = nil
+        notice = nil
     }
 
     func confirmAndDeleteRows(_ id: UUID, rows: [Int]) {
-        guard checkWritableOrFail() else { return }
-        guard job == nil, let document = activeDocument, document.id == id,
-              let table = activeTable(id), let page = table.page else { return }
-        if rowDraft != nil, rows.isEmpty {
-            cancelRows()
+        toggleMarkDeleteRows(id, rows: rows)
+    }
+
+    func previewStagedChangesSQL(for documentID: UUID) async throws -> String {
+        foldActiveEditDraftIntoChangeset()
+        guard let cs = tableChangesets[documentID], !cs.isEmpty,
+              let doc = documents.first(where: { $0.id == documentID }),
+              case let .table(table) = doc.content,
+              let worker = browseWorkers[doc.database] else {
+            return "-- 当前没有待提交的变更"
+        }
+
+        var previews: [String] = []
+
+        let activeEdits = cs.cellEdits
+            .filter { !cs.deletedRows.contains($0.key.row) }
+            .sorted { ($0.key.row, $0.key.column) < ($1.key.row, $1.key.column) }
+            .map { JDBCCellEdit(row: $0.key.row, column: $0.key.column, value: $0.value) }
+
+        if activeEdits.count == 1 {
+            let e = activeEdits[0]
+            let sql = try await worker.previewOperation(.edit(snapshot: cs.snapshot, row: e.row, column: e.column, value: e.value))
+            previews.append(sql)
+        } else if activeEdits.count > 1 {
+            let sql = try await worker.previewOperation(.batchEdit(snapshot: cs.snapshot, edits: activeEdits))
+            previews.append(sql)
+        }
+
+        if !cs.insertedRows.isEmpty, let item = liveObject(table.object, in: doc.database) {
+            let insertPayloads: [[JDBCInsertValue]] = cs.insertedRows.map { row in
+                row.fields.enumerated().compactMap { idx, f -> JDBCInsertValue? in
+                    guard f.mode != .databaseDefault else { return nil }
+                    return JDBCInsertValue(column: idx, value: f.mode == .null ? nil : f.value)
+                }
+            }
+            if insertPayloads.count == 1 {
+                let sql = try await worker.previewOperation(.insert(object: item.id, values: insertPayloads[0]))
+                previews.append(sql)
+            } else {
+                let sql = try await worker.previewOperation(.batchInsert(object: item.id, rows: insertPayloads))
+                previews.append(sql)
+            }
+        }
+
+        if !cs.deletedRows.isEmpty {
+            let sortedDel = cs.deletedRows.sorted()
+            let sql = try await worker.previewOperation(.delete(snapshot: cs.snapshot, rows: sortedDel))
+            previews.append(sql)
+        }
+
+        return previews.isEmpty ? "-- 当前没有待提交的变更" : previews.joined(separator: "\n")
+    }
+
+    func commitInlineChanges(for documentID: UUID) {
+        guard checkWritableOrFail(), job == nil else { return }
+        foldActiveEditDraftIntoChangeset()
+        guard let cs = tableChangesets[documentID], !cs.isEmpty,
+              let document = documents.first(where: { $0.id == documentID }),
+              case let .table(table) = document.content,
+              let worker = browseWorkers[document.database] else { return }
+
+        let activeEdits = cs.cellEdits
+            .filter { !cs.deletedRows.contains($0.key.row) }
+            .sorted { ($0.key.row, $0.key.column) < ($1.key.row, $1.key.column) }
+            .map { JDBCCellEdit(row: $0.key.row, column: $0.key.column, value: $0.value) }
+        let sortedDel = cs.deletedRows.sorted()
+        let insertPayloads: [[JDBCInsertValue]] = cs.insertedRows.map { row in
+            row.fields.enumerated().compactMap { idx, f -> JDBCInsertValue? in
+                guard f.mode != .databaseDefault else { return nil }
+                return JDBCInsertValue(column: idx, value: f.mode == .null ? nil : f.value)
+            }
+        }
+
+        guard !activeEdits.isEmpty || !insertPayloads.isEmpty || !sortedDel.isEmpty else {
+            tableChangesets.removeValue(forKey: documentID)
             return
         }
-        guard page.canDelete(rows: rows),
-              let item = liveObject(table.object, in: document.database),
-              let worker = browseWorkers[document.database] else { return }
-        let sorted = rows.sorted()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = WorkbenchLocalization.string("确定要删除所选 \(sorted.count) 条记录吗？")
-        alert.informativeText = WorkbenchLocalization.string("删除操作将立即在数据库中提交，无法撤销。")
-        alert.addButton(withTitle: WorkbenchLocalization.string("删除"))
-        alert.addButton(withTitle: WorkbenchLocalization.string("取消"))
-        alert.buttons.first?.hasDestructiveAction = true
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        editDraft = nil
-        stagedGridEdit = nil
-        rowDraft = nil
-        work("正在删除记录") {
-            let result = try await DatabaseSessionWrites.writeRows(
-                .delete(snapshot: page.snapshot, rows: sorted),
-                object: item.id,
-                apply: true,
-                using: worker
-            )
+        let summaryDesc = "修改 \(activeEdits.count) 处 · 新增 \(insertPayloads.count) 行 · 删除 \(sortedDel.count) 行"
+        if effectiveEnvironmentTier == .prod {
+            guard confirmProdMutationIfNeeded(actionDescription: "\(table.object.name): \(summaryDesc)") else {
+                return
+            }
+        }
+
+        let liveItem = liveObject(table.object, in: document.database)
+        if !insertPayloads.isEmpty && liveItem == nil {
+            failure = WorkbenchLocalization.string("该表不再可用，请刷新左侧对象树。")
+            return
+        }
+
+        work("正在提交更改") {
+            if activeEdits.count == 1 {
+                let single = activeEdits[0]
+                try await worker.performOperation(.edit(snapshot: cs.snapshot, row: single.row, column: single.column, value: single.value))
+            } else if activeEdits.count > 1 {
+                try await worker.performOperation(.batchEdit(snapshot: cs.snapshot, edits: activeEdits))
+            }
+
+            if !insertPayloads.isEmpty, let liveItem {
+                if insertPayloads.count == 1 {
+                    try await worker.performOperation(.insert(object: liveItem.id, values: insertPayloads[0]))
+                } else {
+                    try await worker.performOperation(.batchInsert(object: liveItem.id, rows: insertPayloads))
+                }
+            }
+
+            if !sortedDel.isEmpty {
+                try await worker.performOperation(.delete(snapshot: cs.snapshot, rows: sortedDel))
+            }
+
             try Task.checkCancellation()
-            self.invalidatePages(in: document.database)
-            self.notice = result.confirmation
+            self.tableChangesets.removeValue(forKey: documentID)
+            self.activeInsertFocus = nil
+            self.stagedGridEdit = nil
+            self.rowDraft = nil
+            self.editDraft = nil
+            self.notice = WorkbenchLocalization.string("已提交变更（\(summaryDesc)）。")
+
             try await self.readPage(document.id, database: document.database, table: table)
-            if table.request.offset > 0, self.activeTable(document.id)?.page?.result.rows.isEmpty == true {
+            if !sortedDel.isEmpty, table.request.offset > 0, self.activeTable(document.id)?.page?.result.rows.isEmpty == true {
                 var first = table
                 first.request.offset = 0
                 first.previousOffsets = []
                 try await self.readPage(document.id, database: document.database, table: first)
             }
-        }
-    }
-
-    func commitInlineChanges(for documentID: UUID) {
-        if let editDraft, editDraft.document == documentID {
-            saveEdit()
-        } else if let stagedGridEdit, stagedGridEdit.document == documentID {
-            commitStagedGridEdit()
-        } else if let rowDraft, rowDraft.document == documentID {
-            commitInlineInsert()
+            self.invalidatePages(in: document.database, except: document.id)
         }
     }
 
@@ -663,18 +858,25 @@ extension DatabaseSessionModel {
             cancelEdit()
         }
         if let stagedGridEdit, stagedGridEdit.document == documentID {
-            discardStagedGridEdit()
+            self.stagedGridEdit = nil
         }
         if let rowDraft, rowDraft.document == documentID {
-            cancelRows()
+            self.rowDraft = nil
         }
+        tableChangesets.removeValue(forKey: documentID)
+        activeInsertFocus = nil
+        failure = nil
     }
 
     func beginDelete(_ id: UUID, rows: [Int]) {
-        confirmAndDeleteRows(id, rows: rows)
+        toggleMarkDeleteRows(id, rows: rows)
     }
 
     func updateInsertField(_ id: UUID, column: Int, mode: DatabaseInsertMode? = nil, value: String? = nil) {
+        if let activeDocID = activeDocumentID, tableChangesets[activeDocID]?.insertedRows.contains(where: { $0.id == id }) == true {
+            updateStagedInsertField(activeDocID, rowID: id, column: column, mode: mode, value: value)
+            return
+        }
         guard job == nil, var draft = rowDraft, draft.id == id, !draft.needsRefresh,
               case var .insert(fields) = draft.action, fields.indices.contains(column) else { return }
         if let mode { fields[column].mode = mode }
@@ -686,6 +888,10 @@ extension DatabaseSessionModel {
     }
 
     func cancelRows(refresh: Bool = false) {
+        if let activeDocID = activeDocumentID, let focus = activeInsertFocus {
+            removeStagedInsertRow(activeDocID, rowID: focus.rowID)
+            return
+        }
         guard job == nil, let draft = rowDraft else { return }
         rowDraft = nil
         failure = nil
@@ -819,6 +1025,8 @@ extension DatabaseSessionModel {
         if let draft = editDraft, matchingIDs.contains(draft.document) { editDraft = nil }
         if let draft = rowDraft, matchingIDs.contains(draft.document) { rowDraft = nil }
         if let staged = stagedGridEdit, matchingIDs.contains(staged.document) { stagedGridEdit = nil }
+        for id in matchingIDs { tableChangesets.removeValue(forKey: id) }
+        activeInsertFocus = nil
         documents.removeAll { matchingIDs.contains($0.id) }
         if let current = activeDocumentID, matchingIDs.contains(current) {
             activeDocumentID = documents.last?.id

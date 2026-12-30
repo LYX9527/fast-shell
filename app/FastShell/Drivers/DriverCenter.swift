@@ -73,15 +73,68 @@ struct DriverCenter: View {
             }
             Text("按需管理数据库与消息组件插件。内置组件可直接连接，扩展插件安装后立即生效。")
                 .font(.system(size: 12)).foregroundStyle(PanelPalette.muted)
-            categorySelector
+            HStack(spacing: 8) {
+                categorySelector
+                Spacer(minLength: 8)
+                if !model.updatablePlugins.isEmpty {
+                    WorkbenchAction("一键更新全部", primary: true, compact: true) {
+                        Task { await model.upgradeAllPlugins() }
+                    }
+                    .disabled(!model.canUpgradeAllPlugins)
+                }
+                WorkbenchAction("检查插件更新", compact: true) {
+                    Task { await model.checkPluginUpdates() }
+                }
+                .disabled(model.installing != nil || model.checkingPluginUpdates)
+            }
             categoryContents
             if let installing = model.installing {
+                pluginTransferSection(installing: installing)
+            } else if model.checkingPluginUpdates {
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text("正在检查插件更新…").font(.system(size: 12)).foregroundStyle(PanelPalette.muted)
+                }
+            }
+            if let failure = model.driverFailure {
+                Text(failure).font(.system(size: 12)).foregroundStyle(PanelPalette.error)
+            }
+            HStack(spacing: 8) {
+                WorkbenchAction("重新检查", compact: true) { Task { await model.refreshManagedDrivers() } }
+                    .disabled(model.installing != nil || model.checkingPluginUpdates)
+            }
+        }
+    }
+
+    private func pluginTransferSection(installing: String) -> some View {
+        let progress = model.pluginDownloadProgress
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 Text("正在处理 \(installing)…").font(.system(size: 12)).foregroundStyle(PanelPalette.accent)
+                Spacer(minLength: 8)
+                if let progress {
+                    Text(verbatim: SoftwareUpdateView.formatByteProgress(
+                        downloaded: progress.downloadedBytes,
+                        total: progress.totalBytes
+                    ))
+                    .font(.system(size: 11, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(PanelPalette.muted)
+                }
+            }
+            if let fraction = progress?.fraction {
+                GeometryReader { geometry in
+                    Capsule().fill(PanelPalette.track)
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(PanelPalette.accent)
+                                .frame(width: max(4, geometry.size.width * fraction))
+                        }
+                }
+                .frame(height: 5)
+                .accessibilityHidden(true)
+            } else {
                 WorkbenchActivityLine()
             }
-            if let failure = model.driverFailure { Text(failure).font(.system(size: 12)).foregroundStyle(PanelPalette.error) }
-            WorkbenchAction("重新检查", compact: true) { Task { await model.refreshManagedDrivers() } }
-                .disabled(model.installing != nil)
         }
     }
 
@@ -108,11 +161,40 @@ struct DriverCenter: View {
         VStack(spacing: 0) {
             switch category {
             case .database:
-                sqlPackRow
+                managedPluginRow(
+                    plugin: .sql,
+                    status: model.sqlPlugin,
+                    symbol: "cylinder.split.1x2",
+                    canUninstall: model.canUninstallSQLPlugin,
+                    inUse: model.sqlInUseNow,
+                    inUseLabel: "数据库正在使用",
+                    onInstall: { await model.installSQLPlugin() },
+                    onRemove: { removal = .sql }
+                )
                 DatabaseRule()
-                mongoPackRow
+                managedPluginRow(
+                    plugin: .mongo,
+                    status: model.mongoPlugin,
+                    symbol: "leaf.circle",
+                    brandKey: "mongodb",
+                    canUninstall: model.canUninstallMongo,
+                    inUse: model.mongoInUseNow,
+                    inUseLabel: "MongoDB 正在使用",
+                    onInstall: { await model.installMongoPlugin() },
+                    onRemove: { removal = .mongo }
+                )
                 DatabaseRule()
-                duckdbPackRow
+                managedPluginRow(
+                    plugin: .duckdb,
+                    status: model.duckdbPlugin,
+                    symbol: "cylinder.split.1x2.fill",
+                    brandKey: "duckdb",
+                    canUninstall: model.canUninstallDuckDB,
+                    inUse: model.duckdbInUseNow,
+                    inUseLabel: "DuckDB 会话正在使用",
+                    onInstall: { await model.installDuckDBPlugin() },
+                    onRemove: { removal = .duckdb }
+                )
                 DatabaseRule()
                 builtInEngineRow(.sqlite, detail: "支持本地 SQLite 数据库文件浏览、DDL 查看，默认只读保护并可按需切换读写编辑。")
                 DatabaseRule()
@@ -120,112 +202,68 @@ struct DriverCenter: View {
                 DatabaseRule()
                 builtInServiceRow(.redis, detail: "支持键值扫描、常见数据类型查看与编辑、TTL 管理及命令控制台。")
             case .messaging:
-                kafkaRow
+                managedPluginRow(
+                    plugin: .kafka,
+                    status: model.kafkaDriver,
+                    symbol: ServiceKind.kafka.symbol,
+                    brandKey: "kafka",
+                    canUninstall: model.canUninstallKafka,
+                    inUse: model.kafkaInUseNow,
+                    inUseLabel: "Kafka 正在使用",
+                    onInstall: { await model.installKafkaDriver() },
+                    onRemove: { removal = .kafka }
+                )
                 DatabaseRule()
                 builtInServiceRow(.mqtt, detail: "支持 MQTT 3.1 / 3.1.1 / 5.0 消息订阅、发布与会话筛选。")
             }
         }.background(PanelPalette.listing, in: RoundedRectangle(cornerRadius: 7))
     }
 
-    private var sqlPackRow: some View {
-        let status = model.sqlPlugin
-        return driverRow(title: NativePluginID.sql.title(locale: locale), detail: NativePluginID.sql.summaryDetail, symbol: "cylinder.split.1x2") {
+    private func managedPluginRow(
+        plugin: NativePluginID,
+        status: JDBCDriverStore.Status?,
+        symbol: String,
+        brandKey: String? = nil,
+        canUninstall: Bool,
+        inUse: Bool,
+        inUseLabel: LocalizedStringResource,
+        onInstall: @escaping @MainActor () async -> Void,
+        onRemove: @escaping @MainActor () -> Void
+    ) -> some View {
+        let hasUpdate = model.hasPluginUpdate(plugin)
+        let targetVer = model.availablePluginVersions[plugin]
+        return driverRow(
+            title: plugin.title(locale: locale),
+            detail: plugin.summaryDetail,
+            symbol: symbol,
+            brandKey: brandKey
+        ) {
             VStack(alignment: .trailing, spacing: 7) {
-                pluginStatusLabel(status)
+                pluginStatusLabel(for: plugin, status: status)
                 if status == .missing || status == .invalid {
                     HStack(spacing: 6) {
-                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.sql) }
-                            .disabled(model.installing != nil || status == nil)
+                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(plugin) }
+                            .disabled(model.installing != nil || status == nil || inUse)
                         WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: true, compact: true) {
-                            Task { await model.installSQLPlugin() }
-                        }.disabled(model.installing != nil || status == nil)
+                            Task { await onInstall() }
+                        }.disabled(model.installing != nil || status == nil || inUse)
                     }
-                } else if status == .ready {
+                } else if status == .ready || status == .bundled {
                     HStack(spacing: 6) {
-                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.sql) }
-                            .disabled(!model.canUninstallSQLPlugin)
-                        WorkbenchAction("卸载…", compact: true) { removal = .sql }
-                            .disabled(!model.canUninstallSQLPlugin)
+                        if hasUpdate, let targetVer {
+                            WorkbenchAction("更新至 v\(targetVer)", primary: true, compact: true) {
+                                Task { _ = await model.upgradePlugin(plugin) }
+                            }
+                            .disabled(!model.canUpgradePlugin(plugin))
+                        }
+                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(plugin) }
+                            .disabled(model.installing != nil || inUse)
+                        if status == .ready {
+                            WorkbenchAction("卸载…", compact: true, action: onRemove)
+                                .disabled(!canUninstall)
+                        }
                     }
-                    if model.sqlInUseNow { statusLabel("数据库正在使用", color: PanelPalette.muted) }
-                }
-            }
-        }
-    }
-
-    private var mongoPackRow: some View {
-        let status = model.mongoPlugin
-        return driverRow(title: NativePluginID.mongo.title(locale: locale), detail: NativePluginID.mongo.summaryDetail, symbol: "leaf.circle", brandKey: "mongodb") {
-            VStack(alignment: .trailing, spacing: 7) {
-                pluginStatusLabel(status)
-                if status == .missing || status == .invalid {
-                    HStack(spacing: 6) {
-                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.mongo) }
-                            .disabled(model.installing != nil || status == nil || model.mongoInUseNow)
-                        WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: true, compact: true) {
-                            Task { await model.installMongoPlugin() }
-                        }.disabled(model.installing != nil || status == nil || model.mongoInUseNow)
-                    }
-                } else if status == .ready {
-                    HStack(spacing: 6) {
-                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.mongo) }
-                            .disabled(!model.canUninstallMongo)
-                        WorkbenchAction("卸载…", compact: true) { removal = .mongo }
-                            .disabled(!model.canUninstallMongo)
-                    }
-                    if model.mongoInUseNow { statusLabel("MongoDB 正在使用", color: PanelPalette.muted) }
-                }
-            }
-        }
-    }
-
-    private var duckdbPackRow: some View {
-        let status = model.duckdbPlugin
-        return driverRow(title: NativePluginID.duckdb.title(locale: locale), detail: NativePluginID.duckdb.summaryDetail, symbol: "cylinder.split.1x2.fill", brandKey: "duckdb") {
-            VStack(alignment: .trailing, spacing: 7) {
-                pluginStatusLabel(status)
-                if status == .missing || status == .invalid {
-                    HStack(spacing: 6) {
-                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.duckdb) }
-                            .disabled(model.installing != nil || status == nil)
-                        WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: true, compact: true) {
-                            Task { await model.installDuckDBPlugin() }
-                        }.disabled(model.installing != nil || status == nil)
-                    }
-                } else if status == .ready {
-                    HStack(spacing: 6) {
-                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.duckdb) }
-                            .disabled(!model.canUninstallDuckDB)
-                        WorkbenchAction("卸载…", compact: true) { removal = .duckdb }
-                            .disabled(!model.canUninstallDuckDB)
-                    }
-                    if model.duckdbInUseNow { statusLabel("DuckDB 会话正在使用", color: PanelPalette.muted) }
-                }
-            }
-        }
-    }
-
-    private var kafkaRow: some View {
-        let status = model.kafkaDriver
-        return driverRow(title: NativePluginID.kafka.title(locale: locale), detail: NativePluginID.kafka.summaryDetail, symbol: ServiceKind.kafka.symbol, brandKey: "kafka") {
-            VStack(alignment: .trailing, spacing: 7) {
-                pluginStatusLabel(status)
-                if status == .missing || status == .invalid {
-                    HStack(spacing: 6) {
-                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.kafka) }
-                            .disabled(model.installing != nil || status == nil || model.kafkaInUseNow)
-                        WorkbenchAction(status == .invalid ? "重新下载" : "下载并安装", primary: true, compact: true) {
-                            Task { await model.installKafkaDriver() }
-                        }.disabled(model.installing != nil || status == nil || model.kafkaInUseNow)
-                    }
-                } else if status == .ready {
-                    HStack(spacing: 6) {
-                        WorkbenchAction("导入离线包…", compact: true) { chooseAndImportPlugin(.kafka) }
-                            .disabled(!model.canUninstallKafka)
-                        WorkbenchAction("卸载…", compact: true) { removal = .kafka }
-                            .disabled(!model.canUninstallKafka)
-                    }
-                    if model.kafkaInUseNow { statusLabel("Kafka 正在使用", color: PanelPalette.muted) }
+                    if inUse { statusLabel(inUseLabel, color: PanelPalette.muted) }
                 }
             }
         }
@@ -261,14 +299,34 @@ struct DriverCenter: View {
         }
     }
 
-    private func pluginStatusLabel(_ status: JDBCDriverStore.Status?) -> some View {
+    private func pluginStatusLabel(for plugin: NativePluginID, status: JDBCDriverStore.Status?) -> some View {
+        let installedVer = model.installedPluginVersions[plugin]
+        let availableVer = model.availablePluginVersions[plugin]
+        let hasUpdate = model.hasPluginUpdate(plugin)
+
+        if (status == .ready || status == .bundled), hasUpdate, let installedVer, let availableVer {
+            let text = "v\(installedVer) → v\(availableVer) \(localized("可更新"))"
+            return Text(verbatim: text)
+                .font(.system(size: 11, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(PanelPalette.accent)
+                .fixedSize()
+        }
+
         let color: Color = switch status {
         case .builtIn, .bundled, .ready: PanelPalette.good
         case .invalid: PanelPalette.error
         default: PanelPalette.muted
         }
-        return Text(verbatim: status?.title(locale: locale) ?? localized("检查中"))
+        let statusText = status?.title(locale: locale) ?? localized("检查中")
+        let labelText: String = if (status == .ready || status == .bundled), let installedVer {
+            "v\(installedVer) · \(statusText)"
+        } else {
+            statusText
+        }
+        return Text(verbatim: labelText)
             .font(.system(size: 11))
+            .monospacedDigit()
             .foregroundStyle(color)
             .fixedSize()
     }

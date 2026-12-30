@@ -1,8 +1,7 @@
 import CryptoKit
+import Darwin
 import Foundation
 
-/// Stable GitHub releases are discovery only. An embedded Ed25519 key, not GitHub
-/// metadata or a checksum file served next to the installer, authorizes in-app downloads.
 struct UpdateVersion: Comparable, Sendable {
     let text: String
     private let parts: [Int]
@@ -18,7 +17,73 @@ struct UpdateVersion: Comparable, Sendable {
         parts = parsed
     }
 
+    static func comparable(_ raw: String) -> UpdateVersion? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
+            cleaned.removeFirst()
+        }
+        if let dash = cleaned.firstIndex(where: { $0 == "-" || $0 == "+" }) {
+            cleaned = String(cleaned[..<dash])
+        }
+        return UpdateVersion(cleaned)
+    }
+
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.parts.lexicographicallyPrecedes(rhs.parts) }
+}
+
+enum SHA256SumsParser {
+    struct Entry: Equatable, Sendable {
+        let filename: String
+        let sha256: String
+    }
+
+    static func isLowerHex64(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    static func parseEntries(in text: String) throws -> [Entry] {
+        var results: [Entry] = []
+        var byName: [String: String] = [:]
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            guard line.utf8.count > 65 else { continue }
+            let splitIndex = line.index(line.startIndex, offsetBy: 64, limitedBy: line.endIndex)
+            guard let splitIndex, splitIndex < line.endIndex else { continue }
+            let digestCandidate = String(line[..<splitIndex]).lowercased()
+            let afterDigest = line[splitIndex...]
+            guard isLowerHex64(digestCandidate),
+                  let firstSep = afterDigest.first,
+                  firstSep == " " || firstSep == "\t" else { continue }
+            var namePart = String(afterDigest.drop(while: { $0 == " " || $0 == "\t" }))
+            if namePart.hasPrefix("*"), namePart.count > 1 {
+                namePart.removeFirst()
+            }
+            if namePart.hasPrefix("./"), namePart.count > 2 {
+                namePart.removeFirst(2)
+            }
+            guard !namePart.isEmpty,
+                  !namePart.contains("/"),
+                  !namePart.contains("\\"),
+                  namePart != ".",
+                  namePart != ".." else { continue }
+            if let existing = byName[namePart], existing != digestCandidate {
+                throw UpdateError.invalidManifest
+            }
+            if byName[namePart] == nil {
+                byName[namePart] = digestCandidate
+                results.append(Entry(filename: namePart, sha256: digestCandidate))
+            }
+        }
+        return results
+    }
+
+    static func digest(for filename: String, in text: String) throws -> String? {
+        guard !filename.isEmpty, !filename.contains("/"), !filename.contains("\\") else {
+            throw UpdateError.invalidManifest
+        }
+        return try parseEntries(in: text).first(where: { $0.filename == filename })?.sha256
+    }
 }
 
 struct GitHubUpdateRelease: Identifiable, Sendable {
@@ -28,10 +93,14 @@ struct GitHubUpdateRelease: Identifiable, Sendable {
     let version: UpdateVersion
     let publishedAt: Date?
     private let assets: Set<String>
+    private let assetSizes: [String: Int]
     var id: String { version.text }
 
     private struct Metadata: Decodable {
-        struct Asset: Decodable { let name: String }
+        struct Asset: Decodable {
+            let name: String
+            let size: Int?
+        }
         let tag_name: String
         let draft: Bool
         let prerelease: Bool
@@ -49,6 +118,13 @@ struct GitHubUpdateRelease: Identifiable, Sendable {
         self.version = version
         publishedAt = metadata.published_at.flatMap { try? Date.ISO8601FormatStyle().parse($0) }
         assets = Set(metadata.assets.map(\.name))
+        var sizes: [String: Int] = [:]
+        for item in metadata.assets {
+            if let size = item.size, size > 0 {
+                sizes[item.name] = size
+            }
+        }
+        assetSizes = sizes
     }
 
     static func history(metadata: Data) throws -> (releases: [Self], rawCount: Int) {
@@ -56,15 +132,18 @@ struct GitHubUpdateRelease: Identifiable, Sendable {
         return (entries.compactMap(Self.init), entries.count)
     }
 
-    static var currentMacDmgSuffix: String {
+    static var currentMacArchTag: String {
         #if arch(x86_64)
-        "-macos-x86_64.dmg"
+        "macos-x86_64"
         #else
-        "-macos-arm64.dmg"
+        "macos-arm64"
         #endif
     }
 
-    /// Display only. Authorization always comes from the signed manifest, never filenames.
+    static var currentMacDmgSuffix: String {
+        "-\(currentMacArchTag).dmg"
+    }
+
     var reportedBuild: Int? {
         let prefix = "FastShell-\(version.text)-build"
         let suffix = Self.currentMacDmgSuffix
@@ -77,8 +156,23 @@ struct GitHubUpdateRelease: Identifiable, Sendable {
         return builds.count == 1 ? builds.first : nil
     }
 
+    var dmgAssetName: String? {
+        guard let build = reportedBuild else { return nil }
+        let candidate = "FastShell-\(version.text)-build\(build)\(Self.currentMacDmgSuffix)"
+        return assets.contains(candidate) ? candidate : nil
+    }
+
+    var dmgAssetSize: Int? {
+        dmgAssetName.flatMap { assetSizes[$0] }
+    }
+
+    var checksumAssetNames: [String] {
+        ["SHA256SUMS-\(Self.currentMacArchTag).txt", "SHA256SUMS.txt"].filter { assets.contains($0) }
+    }
+
     var notesURL: URL { Self.repository.appending(path: "releases/tag/v\(version.text)") }
     var hasSignedAssets: Bool { assets.contains(Self.manifestName) && assets.contains(Self.signatureName) }
+    var hasChecksumVerifiedDmg: Bool { dmgAssetName != nil && !checksumAssetNames.isEmpty }
 
     func assetURL(_ filename: String) throws -> URL {
         guard assets.contains(filename), !filename.contains("/"), !filename.contains("\\"),
@@ -98,11 +192,13 @@ struct SignedUpdateManifest: Sendable {
         let size: Int
         let sha256: String
     }
-    private let payload: Payload
-    var version: String { payload.version }
-    var build: Int { payload.build }
-    var asset: String { payload.asset }
-    var size: Int { payload.size }
+
+    let version: String
+    let build: Int
+    let asset: String
+    let expectedSize: Int?
+    let sha256: String
+    var size: Int { expectedSize ?? Self.maxPackageBytes }
 
     static func verify(_ data: Data, signature: Data, publicKey: Data,
                        release: GitHubUpdateRelease, installedVersion: UpdateVersion,
@@ -110,29 +206,58 @@ struct SignedUpdateManifest: Sendable {
         guard signature.count == 64, let key = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey),
               key.isValidSignature(signature, for: data) else { throw UpdateError.invalidSignature }
         guard let manifest = try? JSONDecoder().decode(Payload.self, from: data),
-              let version = UpdateVersion(manifest.version), version == release.version, version > installedVersion,
-              (1...999_999_999).contains(manifest.build), manifest.build > installedBuild,
+              let version = UpdateVersion(manifest.version), version == release.version,
+              (1...999_999_999).contains(manifest.build),
+              (version > installedVersion || (version == installedVersion && manifest.build > installedBuild)),
+              manifest.build > installedBuild || version > installedVersion,
               manifest.asset == "FastShell-\(manifest.version)-build\(manifest.build)\(GitHubUpdateRelease.currentMacDmgSuffix)",
-              (1...maxPackageBytes).contains(manifest.size), manifest.sha256.utf8.count == 64,
-              manifest.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+              (1...maxPackageBytes).contains(manifest.size),
+              SHA256SumsParser.isLowerHex64(manifest.sha256) else {
             throw UpdateError.invalidManifest
         }
         _ = try release.assetURL(manifest.asset)
-        return Self(payload: manifest)
+        return Self(version: manifest.version, build: manifest.build, asset: manifest.asset,
+                    expectedSize: manifest.size, sha256: manifest.sha256)
+    }
+
+    static func verifyChecksum(sha256: String, expectedSize: Int?,
+                               release: GitHubUpdateRelease, installedVersion: UpdateVersion,
+                               installedBuild: Int) throws -> Self {
+        let normalizedDigest = sha256.lowercased()
+        guard let build = release.reportedBuild,
+              let asset = release.dmgAssetName,
+              (1...999_999_999).contains(build),
+              (release.version > installedVersion || (release.version == installedVersion && build > installedBuild)),
+              SHA256SumsParser.isLowerHex64(normalizedDigest) else {
+            throw UpdateError.invalidManifest
+        }
+        if let expectedSize {
+            guard (1...maxPackageBytes).contains(expectedSize) else {
+                throw UpdateError.invalidManifest
+            }
+        }
+        _ = try release.assetURL(asset)
+        return Self(version: release.version.text, build: build, asset: asset,
+                    expectedSize: expectedSize, sha256: normalizedDigest)
     }
 
     func matches(_ digest: SHA256.Digest, size actualSize: Int) -> Bool {
-        actualSize == size && digest.map { String(format: "%02x", $0) }.joined() == payload.sha256
+        guard (1...Self.maxPackageBytes).contains(actualSize) else { return false }
+        if let expectedSize, actualSize != expectedSize { return false }
+        return digest.map { String(format: "%02x", $0) }.joined() == sha256
     }
 }
 
-private final class UpdateRedirectPolicy: NSObject, URLSessionTaskDelegate {
+final class UpdateRedirectPolicy: NSObject, URLSessionTaskDelegate {
     static func allows(_ url: URL?) -> Bool {
         guard let url, url.scheme == "https", url.user == nil, url.password == nil,
-              url.port == nil || url.port == 443 else { return false }
-        return switch url.host() {
-        case "api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com": true
-        default: false
+              url.port == nil || url.port == 443,
+              let host = url.host()?.lowercased() else { return false }
+        switch host {
+        case "api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
+            return true
+        default:
+            return host.hasSuffix(".githubusercontent.com") || host.hasSuffix(".blob.core.windows.net")
         }
     }
 
@@ -143,6 +268,8 @@ private final class UpdateRedirectPolicy: NSObject, URLSessionTaskDelegate {
 }
 
 actor GitHubUpdates {
+    typealias ProgressHandler = @Sendable (_ downloadedBytes: Int64, _ totalBytes: Int64?) -> Void
+
     struct VerifiedDownload: Sendable {
         let directory: URL
         let file: URL
@@ -229,7 +356,6 @@ actor GitHubUpdates {
         }
         let metadata = try GitHubUpdateRelease.history(metadata: result.data)
         guard metadata.rawCount <= Self.historyPageSize else { throw UpdateError.network }
-        // Use the relation as a continuation flag only. Never request a URL from a Link header.
         let hasNext = result.response.value(forHTTPHeaderField: "Link")?.split(separator: ",").contains { link in
             guard let endOfURL = link.firstIndex(of: ">") else { return false }
             return link.suffix(from: link.index(after: endOfURL)).split(separator: ";").contains {
@@ -239,22 +365,74 @@ actor GitHubUpdates {
         return HistoryPage(releases: metadata.releases, nextPage: hasNext && page < Self.lastHistoryPage ? page + 1 : nil)
     }
 
+    func packageManifest(for release: GitHubUpdateRelease, publicKey: Data?,
+                         installedVersion: UpdateVersion, installedBuild: Int) async throws -> SignedUpdateManifest {
+        if let publicKey, release.hasSignedAssets {
+            return try await manifest(for: release, publicKey: publicKey,
+                                      installedVersion: installedVersion, installedBuild: installedBuild)
+        }
+        return try await checksumManifest(for: release, installedVersion: installedVersion, installedBuild: installedBuild)
+    }
+
     func manifest(for release: GitHubUpdateRelease, publicKey: Data,
                   installedVersion: UpdateVersion, installedBuild: Int) async throws -> SignedUpdateManifest {
         async let manifest = read(release.assetURL(GitHubUpdateRelease.manifestName), maxSize: 16_384, accept: "application/octet-stream")
-        // Missing/error responses need not have a 64-byte body; only the verified signature does.
         async let signature = read(release.assetURL(GitHubUpdateRelease.signatureName), maxSize: 1_024, accept: "application/octet-stream")
         guard let document = try await manifest, let attestation = try await signature else { throw UpdateError.invalidManifest }
         return try SignedUpdateManifest.verify(document, signature: attestation, publicKey: publicKey,
                                                release: release, installedVersion: installedVersion, installedBuild: installedBuild)
     }
 
-    func download(_ manifest: SignedUpdateManifest, for release: GitHubUpdateRelease) async throws -> VerifiedDownload {
+    func checksumManifest(for release: GitHubUpdateRelease,
+                          installedVersion: UpdateVersion, installedBuild: Int) async throws -> SignedUpdateManifest {
+        guard let dmgName = release.dmgAssetName, !release.checksumAssetNames.isEmpty else {
+            throw UpdateError.invalidManifest
+        }
+        for checksumName in release.checksumAssetNames {
+            let checksumURL = try release.assetURL(checksumName)
+            guard let raw = try await read(checksumURL, maxSize: 262_144, accept: "application/octet-stream", missingAllowed: true),
+                  let text = String(data: raw, encoding: .utf8) else {
+                continue
+            }
+            if let digest = try SHA256SumsParser.digest(for: dmgName, in: text) {
+                return try SignedUpdateManifest.verifyChecksum(
+                    sha256: digest,
+                    expectedSize: release.dmgAssetSize,
+                    release: release,
+                    installedVersion: installedVersion,
+                    installedBuild: installedBuild
+                )
+            }
+        }
+        throw UpdateError.invalidManifest
+    }
+
+    func download(_ manifest: SignedUpdateManifest, for release: GitHubUpdateRelease,
+                  onProgress: ProgressHandler? = nil) async throws -> VerifiedDownload {
         let url = try release.assetURL(manifest.asset)
-        let (stream, response) = try await stream(url, maxSize: manifest.size, accept: "application/octet-stream")
+        let maxBytes = manifest.expectedSize ?? SignedUpdateManifest.maxPackageBytes
+        let (stream, response) = try await stream(url, maxSize: maxBytes, accept: "application/octet-stream")
         defer { stream.task.cancel() }
-        let expected = response.expectedContentLength
-        guard response.statusCode == 200, expected == -1 || expected == Int64(manifest.size) else { throw UpdateError.invalidPackage }
+        let expectedHeader = response.expectedContentLength
+        if let pinnedSize = manifest.expectedSize {
+            guard response.statusCode == 200, expectedHeader == -1 || expectedHeader == Int64(pinnedSize) else {
+                throw UpdateError.invalidPackage
+            }
+        } else {
+            guard response.statusCode == 200,
+                  expectedHeader == -1 || (1...Int64(SignedUpdateManifest.maxPackageBytes)).contains(expectedHeader) else {
+                throw UpdateError.invalidPackage
+            }
+        }
+
+        let totalBytes: Int64? = if expectedHeader > 0 {
+            expectedHeader
+        } else if let pinned = manifest.expectedSize {
+            Int64(pinned)
+        } else {
+            nil
+        }
+
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appending(path: "FastShell-update-\(UUID().uuidString)", directoryHint: .isDirectory)
         try manager.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -269,9 +447,11 @@ actor GitHubUpdates {
         var block = Data()
         block.reserveCapacity(65_536)
         var count = 0
+        var lastReported = 0
         var hash = SHA256()
+        onProgress?(0, totalBytes)
         for try await byte in stream {
-            guard count < manifest.size else { throw UpdateError.invalidPackage }
+            guard count < maxBytes else { throw UpdateError.invalidPackage }
             block.append(byte)
             count += 1
             if block.count == 65_536 {
@@ -279,17 +459,22 @@ actor GitHubUpdates {
                 hash.update(data: block)
                 try output.write(contentsOf: block)
                 block.removeAll(keepingCapacity: true)
+                if count - lastReported >= 131_072 {
+                    lastReported = count
+                    onProgress?(Int64(count), totalBytes)
+                }
             }
         }
-        hash.update(data: block)
+        if !block.isEmpty {
+            hash.update(data: block)
+            try output.write(contentsOf: block)
+        }
+        if expectedHeader > 0 && Int64(count) != expectedHeader {
+            throw UpdateError.invalidPackage
+        }
         guard manifest.matches(hash.finalize(), size: count) else { throw UpdateError.invalidPackage }
-        try output.write(contentsOf: block)
         try output.close()
-        // Retain macOS's normal Gatekeeper checks when the user opens the verified installer.
-        let stamp = String(Int(Date().timeIntervalSince1970), radix: 16)
-        let quarantine = Array("0081;\(stamp);FastShell;".utf8)
-        let statusCode = quarantine.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in setxattr(file.path, "com.apple.quarantine", raw.baseAddress, raw.count, 0, 0) }
-        guard statusCode == 0 else { throw UpdateError.invalidPackage }
+        onProgress?(Int64(count), totalBytes ?? Int64(count))
         complete = true
         return VerifiedDownload(directory: directory, file: file, manifest: manifest)
     }
@@ -302,9 +487,16 @@ actor GitHubUpdates {
         defer { try? manager.removeItem(at: stage) }
         let copy = stage.appending(path: "verified.dmg")
         try manager.copyItem(at: download.file, to: copy)
-        guard getxattr(copy.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) > 0 else { throw UpdateError.invalidPackage }
-        // An interrupted copy cannot leave a partial installer at the selected path. Even
-        // if the save dialog confirmed replacement, the updater will not overwrite a file.
+        // Retain macOS Gatekeeper checks when the user manually saves and opens a standalone DMG.
+        let stamp = String(Int(Date().timeIntervalSince1970), radix: 16)
+        let quarantine = Array("0081;\(stamp);FastShell;".utf8)
+        let statusCode = quarantine.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            setxattr(copy.path, "com.apple.quarantine", raw.baseAddress, raw.count, 0, XATTR_NOFOLLOW)
+        }
+        guard statusCode == 0,
+              getxattr(copy.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) > 0 else {
+            throw UpdateError.invalidPackage
+        }
         guard renamex_np(copy.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }

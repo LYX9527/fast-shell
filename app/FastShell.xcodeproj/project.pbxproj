@@ -74,6 +74,7 @@
 		15FAA000000000000000007D /* TransferCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA000000000000000007E; };
 		15FAA0000000000000000091 /* SFTPDragDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA0000000000000000092; };
 		15FAA00000000000000000A1 /* JDBCDrivers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B1; };
+		15FAA00000000000000000A2 /* NativePluginDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B2; };
 		15FAA00000000000000000A3 /* DatabaseWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B3; };
 		15FAA00000000000000000A4 /* NavicatConfigImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B4; };
 		15FAA00000000000000000A5 /* DatabaseSessionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FAA00000000000000000B5; };
@@ -404,6 +405,7 @@
 		15FAA000000000000000007E /* TransferCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferCenter.swift; sourceTree = "<group>"; };
 		15FAA0000000000000000092 /* SFTPDragDrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPDragDrop.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B1 /* JDBCDrivers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JDBCDrivers.swift; sourceTree = "<group>"; };
+		15FAA00000000000000000B2 /* NativePluginDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePluginDownload.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B3 /* DatabaseWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseWorkbench.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B4 /* NavicatConfigImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavicatConfigImport.swift; sourceTree = "<group>"; };
 		15FAA00000000000000000B5 /* DatabaseSessionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSessionModel.swift; sourceTree = "<group>"; };
@@ -896,6 +898,7 @@
 			children = (
 				98DC31484054C0E21BA2ABC6 /* DriverCenter.swift */,
 				15FAA00000000000000000B1 /* JDBCDrivers.swift */,
+				15FAA00000000000000000B2 /* NativePluginDownload.swift */,
 			);
 			path = Drivers;
 			sourceTree = "<group>";
@@ -1316,7 +1319,7 @@
 				AC2DBED932AC000000000006 /* WorkbenchDisclosureRow.swift in Sources */,
 				15FAA0000000000000000073 /* ServerFacts.swift in Sources */,
 				15FAA0000000000000000075, 15FAA0000000000000000077, 15FAA0000000000000000079, 15FAA000000000000000007D, 15FAA0000000000000000091, 15FAA000000000000000007B,
-				15FAA00000000000000000A1, 15FAA00000000000000000A3, 15FAA00000000000000000A4,
+				15FAA00000000000000000A1, 15FAA00000000000000000A2 /* NativePluginDownload.swift in Sources */, 15FAA00000000000000000A3, 15FAA00000000000000000A4,
 				15FAA00000000000000000A5, 15FAA00000000000000000A6, 15FAA00000000000000000A7, 15FAA00000000000000000A8, 15FAA00000000000000000A9, 15FAAABC0000000000000066,
 				A725B8EE42E2468E99F053A5 /* DatabaseSessionTableNavigation.swift in Sources */,
 				89E803347BF64073A7452443 /* DatabaseSessionWrites.swift in Sources */,

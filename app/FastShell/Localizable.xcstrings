@@ -11351,6 +11351,17 @@
       },
       "comment": "Feature areas: shared"
     },
+    "一键更新全部": {
+      "comment": "Feature areas: drivers",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update All"
+          }
+        }
+      }
+    },
     "一键美化格式化 SQL 语句": {
       "localizations": {
         "en": {
@@ -12228,6 +12239,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "The download did not complete, or a file already exists at that location. Try again and choose a new filename."
+          }
+        }
+      }
+    },
+    "下载的插件包为空，请重试。": {
+      "comment": "Feature areas: shared",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The downloaded plugin archive is empty. Try again."
           }
         }
       }
@@ -22189,6 +22211,17 @@
         }
       }
     },
+    "可更新": {
+      "comment": "Feature areas: drivers",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Available"
+          }
+        }
+      }
+    },
     "可留空，使用 macOS 系统信任库。私有 CA 支持单张 PEM 或 DER 证书。": {
       "comment": "Feature areas: database",
       "localizations": {
@@ -26156,6 +26189,17 @@
         }
       }
     },
+    "安装将替换应用并自动重启 FastShell，当前活跃连接会先安全断开。": {
+      "comment": "Feature areas: shared",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installing replaces the app and automatically relaunches FastShell after safely closing active connections."
+          }
+        }
+      }
+    },
     "安装并退出": {
       "comment": "Feature areas: shared",
       "localizations": {
@@ -26163,6 +26207,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Install and Quit"
+          }
+        }
+      }
+    },
+    "安装并重启": {
+      "comment": "Feature areas: shared",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install & Relaunch"
           }
         }
       }
@@ -37228,6 +37283,17 @@
         }
       }
     },
+    "插件下载仅允许受信任的 HTTPS 地址。": {
+      "comment": "Feature areas: shared",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin downloads are restricted to trusted HTTPS URLs."
+          }
+        }
+      }
+    },
     "插件分类": {
       "comment": "Feature areas: drivers",
       "localizations": {
@@ -37235,6 +37301,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Plugin Category"
+          }
+        }
+      }
+    },
+    "插件包下载不完整，请重试。": {
+      "comment": "Feature areas: shared",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin archive download was incomplete. Try again."
+          }
+        }
+      }
+    },
+    "插件包大小与发布清单不一致。": {
+      "comment": "Feature areas: shared",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin archive size does not match the release manifest."
           }
         }
       }
@@ -37251,12 +37339,23 @@
       }
     },
     "插件包超过大小上限。": {
-      "comment": "Feature areas: drivers",
+      "comment": "Feature areas: drivers, shared",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "The plugin package exceeds the size limit."
+          }
+        }
+      }
+    },
+    "插件安装包 SHA-256 校验未通过。": {
+      "comment": "Feature areas: shared",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin archive failed SHA-256 verification."
           }
         }
       }
@@ -37301,6 +37400,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Plugin verification failed or the package doesn't match this plugin. Nothing was installed."
+          }
+        }
+      }
+    },
+    "插件校验清单格式异常，已中止下载。": {
+      "comment": "Feature areas: shared",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin checksum manifest is malformed. Download aborted."
           }
         }
       }
@@ -41456,7 +41566,7 @@
       "comment": "Feature areas: ssh-terminal"
     },
     "无法创建插件安装暂存文件。": {
-      "comment": "Feature areas: drivers",
+      "comment": "Feature areas: drivers, shared",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -44790,12 +44900,23 @@
       }
     },
     "暂时无法获取在线插件包，请稍后重试或导入离线包。": {
-      "comment": "Feature areas: drivers",
+      "comment": "Feature areas: shared",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "The online plugin package is currently unavailable. Try again later or import an offline package."
+          }
+        }
+      }
+    },
+    "暂时无法连接 GitHub 检查最新插件版本，请检查网络后重试。": {
+      "comment": "Feature areas: database",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to reach GitHub to check for the latest plugin versions. Check your network connection and try again."
           }
         }
       }
@@ -44928,6 +45049,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Verification failed. No update file was saved."
+          }
+        }
+      }
+    },
+    "更新至 v%@": {
+      "comment": "Feature areas: drivers",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update to v%@"
           }
         }
       }
@@ -46819,7 +46951,7 @@
       }
     },
     "未能下载插件包，请检查网络连接或使用离线包导入。": {
-      "comment": "Feature areas: drivers",
+      "comment": "Feature areas: shared",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -47480,7 +47612,7 @@
       "comment": "Feature areas: shared"
     },
     "未配置可用的插件下载地址。": {
-      "comment": "Feature areas: drivers",
+      "comment": "Feature areas: shared",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -49710,6 +49842,17 @@
         }
       }
     },
+    "检查插件更新": {
+      "comment": "Feature areas: drivers",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check Plugin Updates"
+          }
+        }
+      }
+    },
     "检查更新": {
       "comment": "Feature areas: shared",
       "localizations": {
@@ -51597,6 +51740,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Checking…"
+          }
+        }
+      }
+    },
+    "正在检查插件更新…": {
+      "comment": "Feature areas: drivers",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking for plugin updates…"
           }
         }
       }
@@ -63597,6 +63751,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "This object is no longer available. Refresh the list on the left and reopen it."
+          }
+        }
+      }
+    },
+    "该插件当前正在使用中，请先断开相关连接后再更新。": {
+      "comment": "Feature areas: database",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This plugin is currently in use. Disconnect active sessions before updating."
           }
         }
       }

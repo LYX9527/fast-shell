@@ -2,6 +2,17 @@ import SwiftUI
 import WorkbenchConnectors
 
 @MainActor final class DatabaseWorkbenchModel: ObservableObject {
+    struct PluginDownloadProgress: Equatable, Sendable {
+        let plugin: NativePluginID
+        let downloadedBytes: Int64
+        let totalBytes: Int64?
+
+        var fraction: Double? {
+            guard let totalBytes, totalBytes > 0 else { return nil }
+            return min(1.0, max(0.0, Double(downloadedBytes) / Double(totalBytes)))
+        }
+    }
+
     private struct TunnelKey: Hashable {
         let sshSession: UInt64
         let remoteHost: String
@@ -27,6 +38,10 @@ import WorkbenchConnectors
     @Published private(set) var kafkaDriver: JDBCDriverStore.Status?
     @Published private(set) var mongoPlugin: JDBCDriverStore.Status?
     @Published private(set) var duckdbPlugin: JDBCDriverStore.Status?
+    @Published private(set) var installedPluginVersions: [NativePluginID: String] = [:]
+    @Published private(set) var availablePluginVersions: [NativePluginID: String] = [:]
+    @Published private(set) var checkingPluginUpdates = false
+    @Published private(set) var pluginDownloadProgress: PluginDownloadProgress?
     @Published private(set) var loadingFailure: String?
     @Published private(set) var installing: String?
     @Published private(set) var driverFailure: String?
@@ -52,6 +67,47 @@ import WorkbenchConnectors
     func sshHostName(for id: UUID?) -> String? {
         guard let id else { return nil }
         return sshHosts.first(where: { $0.id == id })?.name
+    }
+
+    func pluginStatus(for plugin: NativePluginID) -> JDBCDriverStore.Status? {
+        switch plugin {
+        case .sql: sqlPlugin
+        case .kafka: kafkaDriver
+        case .mongo: mongoPlugin
+        case .duckdb: duckdbPlugin
+        }
+    }
+
+    func isPluginInUse(_ plugin: NativePluginID) -> Bool {
+        switch plugin {
+        case .sql: sqlInUseNow
+        case .kafka: kafkaInUseNow
+        case .mongo: mongoInUseNow
+        case .duckdb: duckdbInUseNow
+        }
+    }
+
+    func hasPluginUpdate(_ plugin: NativePluginID) -> Bool {
+        guard pluginStatus(for: plugin)?.isAvailable == true,
+              let currentRaw = installedPluginVersions[plugin],
+              let latestRaw = availablePluginVersions[plugin],
+              let current = UpdateVersion.comparable(currentRaw),
+              let latest = UpdateVersion.comparable(latestRaw) else {
+            return false
+        }
+        return latest > current
+    }
+
+    var updatablePlugins: [NativePluginID] {
+        NativePluginID.allCases.filter { hasPluginUpdate($0) }
+    }
+
+    func canUpgradePlugin(_ plugin: NativePluginID) -> Bool {
+        hasPluginUpdate(plugin) && installing == nil && !isPluginInUse(plugin)
+    }
+
+    var canUpgradeAllPlugins: Bool {
+        installing == nil && updatablePlugins.contains(where: { !isPluginInUse($0) })
     }
 
     var kafkaReady: Bool { kafkaDriver?.isAvailable == true }
@@ -90,26 +146,31 @@ import WorkbenchConnectors
     var duckdbInUseNow: Bool { FederatedFileSQLCoordinator.shared.activeEngineIfMounted != nil }
     var canUninstallDuckDB: Bool { (duckdbPlugin == .ready || duckdbPlugin == .invalid) && installing == nil && !duckdbInUseNow }
 
+    private func makeProgressHandler(for plugin: NativePluginID) -> NativePluginDownload.ProgressHandler {
+        { [weak self] downloaded, total in
+            Task { @MainActor [weak self] in
+                guard let self, self.installing != nil else { return }
+                self.pluginDownloadProgress = PluginDownloadProgress(
+                    plugin: plugin,
+                    downloadedBytes: downloaded,
+                    totalBytes: total
+                )
+            }
+        }
+    }
+
+    private func refreshInstalledVersions() {
+        installedPluginVersions = drivers.allInstalledPluginVersions()
+    }
+
     func refreshDuckDBPlugin() async {
         duckdbPlugin = (try? await drivers.pluginStatus(.duckdb)) ?? .invalid
+        refreshInstalledVersions()
     }
 
     @discardableResult
     func installDuckDBPlugin() async -> Bool {
-        guard installing == nil else { return false }
-        installing = NativePluginID.duckdb.title
-        driverFailure = nil
-        defer { installing = nil }
-        do {
-            try await drivers.installPlugin(.duckdb)
-        } catch let error as JDBCError {
-            driverFailure = error.workbenchDescription()
-        } catch {
-            driverFailure = WorkbenchLocalization.string("未能安装 DuckDB 插件。请检查网络、本机权限或空间，或使用离线包导入。")
-        }
-        await refreshDuckDBPlugin()
-        FederatedFileSQLCoordinator.shared.refreshPluginStatus()
-        return duckdbReady
+        await performPluginDownload(.duckdb, allowOverwrite: false)
     }
 
     @discardableResult
@@ -149,6 +210,7 @@ import WorkbenchConnectors
         installing = NativePluginID.mongo.title
         driverFailure = nil
         defer { installing = nil }
+        await MongoDaemonPool.shared.shutdown()
         do { try await drivers.removePlugin(.mongo) }
         catch let error as JDBCError { driverFailure = error.workbenchDescription() }
         catch { driverFailure = WorkbenchLocalization.string("未能卸载 MongoDB 插件。请检查本机插件目录和权限后重试。") }
@@ -202,14 +264,17 @@ import WorkbenchConnectors
     func refreshDrivers() async {
         do { (sqlPlugin, statuses) = try await drivers.statuses() }
         catch { driverFailure = WorkbenchLocalization.string("无法检查本地插件目录。") }
+        refreshInstalledVersions()
     }
 
     private func refreshKafkaDriver() async {
         kafkaDriver = (try? await KafkaDriverStore.shared.status()) ?? .invalid
+        refreshInstalledVersions()
     }
 
     func refreshMongoDriver() async {
         mongoPlugin = (try? await drivers.pluginStatus(.mongo)) ?? .invalid
+        refreshInstalledVersions()
     }
 
     func refreshKafkaComponents() async {
@@ -222,44 +287,103 @@ import WorkbenchConnectors
         async let mongoCheck: Void = refreshMongoDriver()
         async let duckdbCheck: Void = refreshDuckDBPlugin()
         _ = await (sqlCheck, kafkaCheck, mongoCheck, duckdbCheck)
+        refreshInstalledVersions()
+        if availablePluginVersions.isEmpty {
+            await checkPluginUpdates(silent: true)
+        }
+    }
+
+    func checkPluginUpdates(silent: Bool = false) async {
+        guard !checkingPluginUpdates else { return }
+        checkingPluginUpdates = true
+        if !silent { driverFailure = nil }
+        defer { checkingPluginUpdates = false }
+        let discovery = await NativePluginDownload.discoverAvailableVersions(forceRefresh: !silent)
+        availablePluginVersions = discovery.versions
+        refreshInstalledVersions()
+        if !silent && !discovery.onlineConfirmed {
+            driverFailure = WorkbenchLocalization.string("暂时无法连接 GitHub 检查最新插件版本，请检查网络后重试。")
+        }
+    }
+
+    @discardableResult
+    func upgradePlugin(_ plugin: NativePluginID) async -> Bool {
+        await performPluginDownload(plugin, allowOverwrite: true)
+    }
+
+    func upgradeAllPlugins() async {
+        let targets = updatablePlugins.filter { !isPluginInUse($0) }
+        guard !targets.isEmpty, installing == nil else { return }
+        for plugin in targets {
+            let ok = await performPluginDownload(plugin, allowOverwrite: true)
+            if !ok { break }
+        }
+    }
+
+    @discardableResult
+    private func performPluginDownload(_ plugin: NativePluginID, allowOverwrite: Bool) async -> Bool {
+        guard installing == nil else { return false }
+        if isPluginInUse(plugin) {
+            driverFailure = WorkbenchLocalization.string("该插件当前正在使用中，请先断开相关连接后再更新。")
+            return false
+        }
+        installing = plugin.title
+        driverFailure = nil
+        pluginDownloadProgress = PluginDownloadProgress(plugin: plugin, downloadedBytes: 0, totalBytes: nil)
+        defer {
+            installing = nil
+            pluginDownloadProgress = nil
+        }
+        do {
+            if plugin == .kafka {
+                await KafkaDaemonPool.shared.shutdown()
+            } else if plugin == .mongo {
+                await MongoDaemonPool.shared.shutdown()
+            }
+            try await drivers.installPlugin(
+                plugin,
+                allowOverwrite: allowOverwrite,
+                onProgress: makeProgressHandler(for: plugin)
+            )
+        } catch let error as JDBCError {
+            driverFailure = error.workbenchDescription()
+        } catch {
+            switch plugin {
+            case .sql:
+                driverFailure = WorkbenchLocalization.string("未能安装关系型数据库插件。请检查网络、本机权限或空间。")
+            case .kafka:
+                driverFailure = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("未能安装 Kafka 插件。请检查网络、本机权限或空间。")
+            case .mongo:
+                driverFailure = WorkbenchLocalization.string("未能安装 MongoDB 插件。请检查网络、本机权限或空间。")
+            case .duckdb:
+                driverFailure = WorkbenchLocalization.string("未能安装 DuckDB 插件。请检查网络、本机权限或空间，或使用离线包导入。")
+            }
+        }
+        switch plugin {
+        case .sql:
+            await refreshDrivers()
+            return sqlPlugin?.isAvailable == true && driverFailure == nil
+        case .kafka:
+            await refreshManagedDrivers()
+            return kafkaReady && driverFailure == nil
+        case .mongo:
+            await refreshMongoDriver()
+            return mongoReady && driverFailure == nil
+        case .duckdb:
+            await refreshDuckDBPlugin()
+            FederatedFileSQLCoordinator.shared.refreshPluginStatus()
+            return duckdbReady && driverFailure == nil
+        }
     }
 
     @discardableResult
     func installKafkaDriver() async -> Bool {
-        guard installing == nil else { return false }
-        installing = NativePluginID.kafka.title
-        driverFailure = nil
-        defer { installing = nil }
-        do {
-            try await KafkaDriverStore.shared.install()
-            await refreshManagedDrivers()
-            return kafkaReady
-        } catch {
-            driverFailure = (error as? LocalizedError)?.errorDescription ?? WorkbenchLocalization.string("未能安装 Kafka 插件。请检查网络、本机权限或空间。")
-            await refreshManagedDrivers()
-            return false
-        }
+        await performPluginDownload(.kafka, allowOverwrite: false)
     }
 
     @discardableResult
     func installSQLPlugin() async -> Bool {
-        guard installing == nil else { return false }
-        installing = NativePluginID.sql.title
-        driverFailure = nil
-        defer { installing = nil }
-        do {
-            try await drivers.installSQLPlugin()
-            await refreshDrivers()
-            return sqlPlugin?.isAvailable == true
-        } catch let error as JDBCError {
-            driverFailure = error.workbenchDescription()
-            await refreshDrivers()
-            return false
-        } catch {
-            driverFailure = WorkbenchLocalization.string("未能安装关系型数据库插件。请检查网络、本机权限或空间。")
-            await refreshDrivers()
-            return false
-        }
+        await performPluginDownload(.sql, allowOverwrite: false)
     }
 
     @discardableResult
@@ -302,23 +426,7 @@ import WorkbenchConnectors
 
     @discardableResult
     func installMongoPlugin() async -> Bool {
-        guard installing == nil else { return false }
-        installing = NativePluginID.mongo.title
-        driverFailure = nil
-        defer { installing = nil }
-        do {
-            try await drivers.installPlugin(.mongo)
-            await refreshMongoDriver()
-            return mongoReady
-        } catch let error as JDBCError {
-            driverFailure = error.workbenchDescription()
-            await refreshMongoDriver()
-            return false
-        } catch {
-            driverFailure = WorkbenchLocalization.string("未能安装 MongoDB 插件。请检查网络、本机权限或空间。")
-            await refreshMongoDriver()
-            return false
-        }
+        await performPluginDownload(.mongo, allowOverwrite: false)
     }
 
     @discardableResult
@@ -327,6 +435,7 @@ import WorkbenchConnectors
         installing = NativePluginID.mongo.title
         driverFailure = nil
         defer { installing = nil }
+        await MongoDaemonPool.shared.shutdown()
         do {
             try await drivers.importPluginArchive(.mongo, from: url)
             await refreshMongoDriver()

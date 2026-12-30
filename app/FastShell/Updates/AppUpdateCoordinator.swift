@@ -29,6 +29,20 @@ final class AppUpdateCoordinator: ObservableObject {
     enum Activity { case backgroundCheck, refresh, history, download, staging, install }
     enum DownloadStatus { case saved, failed, invalid, installLocation, installFailed, incompatible, systemPolicy }
 
+    struct TransferProgress: Equatable, Sendable {
+        let downloadedBytes: Int64
+        let totalBytes: Int64?
+
+        var fraction: Double? {
+            guard let totalBytes, totalBytes > 0 else { return nil }
+            return min(1.0, max(0.0, Double(downloadedBytes) / Double(totalBytes)))
+        }
+
+        var percentInt: Int? {
+            fraction.map { Int(($0 * 100.0).rounded()) }
+        }
+    }
+
     struct ReleaseHistoryPage {
         let number: Int
         let releases: [GitHubUpdateRelease]
@@ -57,22 +71,34 @@ final class AppUpdateCoordinator: ObservableObject {
         return failedHistoryPage
     }
     @Published private(set) var downloadStatus: DownloadStatus?
+    @Published private(set) var downloadProgress: TransferProgress?
     @Published private(set) var preparedVersion: String?
     @Published private(set) var offersManualSave = false
 
     var isBusy: Bool { activity != nil }
     var canGoToNextHistoryPage: Bool {
         guard let next = history?.nextPage else { return false }
-        // Cached pages remain browsable, but a failed load must be retried before extending the sequence.
         return historyCache[next] != nil || historyFailurePage == nil
     }
     var isReplacingApplication: Bool { activity == .install && replaced == nil }
     var hasNewerRelease: Bool {
         guard let latest, let installed = running.version else { return false }
-        return latest.version > installed
+        if latest.version > installed { return true }
+        if latest.version == installed,
+           let remoteBuild = latest.reportedBuild,
+           let localBuild = running.number,
+           remoteBuild > localBuild {
+            return true
+        }
+        return false
+    }
+    var canVerifyLatestRelease: Bool {
+        guard let latest else { return false }
+        if publicKey != nil && latest.hasSignedAssets { return true }
+        return latest.hasChecksumVerifiedDmg
     }
     var canDownload: Bool {
-        !checkFailed && hasNewerRelease && latest?.hasSignedAssets == true && publicKey != nil && running.number != nil
+        !checkFailed && hasNewerRelease && canVerifyLatestRelease && running.number != nil
     }
 
     /// Returns true if the active workbench displayed the reminder.
@@ -227,7 +253,6 @@ final class AppUpdateCoordinator: ObservableObject {
         defer { isLoadingHistory = false }
         do {
             let result = try await client.history(page: page)
-            // Replace the cached page sequence only after page one succeeds.
             if page == 1 { historyCache.removeAll() }
             var seen = Set(historyCache.values.flatMap { $0.releases.map(\.id) })
             let releases = result.releases.filter { seen.insert($0.id).inserted }.sorted { $0.version > $1.version }
@@ -242,59 +267,73 @@ final class AppUpdateCoordinator: ObservableObject {
     func saveInstaller() { downloadLatest(forInstallation: false) }
 
     private func downloadLatest(forInstallation: Bool) {
-        guard let release = latest, canDownload, let publicKey, let installed = running.version,
+        guard let release = latest, canDownload, let installed = running.version,
               let build = running.number, !isBusy, !shuttingDown, prepared == nil else { return }
+        let activePublicKey: Data? = (publicKey != nil && release.hasSignedAssets) ? publicKey : nil
         activity = .download
+        downloadProgress = TransferProgress(downloadedBytes: 0, totalBytes: release.dmgAssetSize.map { Int64($0) })
         if forInstallation { downloadStatus = nil }
         let parent = NSApp.keyWindow
-        Task { [weak parent] in
+        Task { [weak parent, weak self] in
             defer {
-                activity = nil
-                let finish = finishDeferredTermination
-                finishDeferredTermination = nil
-                finish?()
+                if let self {
+                    self.activity = nil
+                    self.downloadProgress = nil
+                    let finish = self.finishDeferredTermination
+                    self.finishDeferredTermination = nil
+                    finish?()
+                }
             }
+            guard let self else { return }
             do {
                 let location: MacUpdateInstaller.Destination?
                 if forInstallation {
-                    guard let id = bundle.bundleIdentifier else { throw MacUpdateInstaller.Failure.location }
-                    location = try await installer.destination(for: bundle.bundleURL, bundleID: id)
+                    guard let id = self.bundle.bundleIdentifier else { throw MacUpdateInstaller.Failure.location }
+                    location = try await self.installer.destination(for: self.bundle.bundleURL, bundleID: id)
                 } else { location = nil }
-                let manifest = try await client.manifest(for: release, publicKey: publicKey,
-                                                         installedVersion: installed, installedBuild: build)
-                let download = try await client.download(manifest, for: release)
+                let manifest = try await self.client.packageManifest(
+                    for: release,
+                    publicKey: activePublicKey,
+                    installedVersion: installed,
+                    installedBuild: build
+                )
+                let download = try await self.client.download(manifest, for: release) { [weak self] downloaded, total in
+                    Task { @MainActor [weak self] in
+                        self?.downloadProgress = TransferProgress(downloadedBytes: downloaded, totalBytes: total)
+                    }
+                }
                 defer { try? FileManager.default.removeItem(at: download.directory) }
-                guard !shuttingDown else { return }
+                guard !self.shuttingDown else { return }
                 if let location {
-                    activity = .staging
-                    let update = try await installer.prepare(download, for: location, publicKey: publicKey)
-                    prepared = update
-                    preparedVersion = update.version
-                    offersManualSave = false
+                    self.activity = .staging
+                    let update = try await self.installer.prepare(download, for: location, publicKey: activePublicKey)
+                    self.prepared = update
+                    self.preparedVersion = update.version
+                    self.offersManualSave = false
                 } else {
-                    try await save(download, parent: parent)
+                    try await self.save(download, parent: parent)
                 }
             } catch MacUpdateInstaller.Failure.location {
-                offersManualSave = true
-                downloadStatus = .installLocation
+                self.offersManualSave = true
+                self.downloadStatus = .installLocation
             } catch MacUpdateInstaller.Failure.application {
-                downloadStatus = .invalid
+                self.downloadStatus = .invalid
             } catch MacUpdateInstaller.Failure.incompatible {
-                downloadStatus = .incompatible
+                self.downloadStatus = .incompatible
             } catch MacUpdateInstaller.Failure.systemPolicy {
-                offersManualSave = true
-                downloadStatus = .systemPolicy
+                self.offersManualSave = true
+                self.downloadStatus = .systemPolicy
             } catch MacUpdateInstaller.Failure.image {
-                offersManualSave = true
-                downloadStatus = .installFailed
+                self.offersManualSave = true
+                self.downloadStatus = .installFailed
             } catch let error as UpdateError where error == .invalidSignature || error == .invalidManifest
                 || error == .invalidPackage || error == .responseTooLarge {
-                downloadStatus = .invalid
+                self.downloadStatus = .invalid
             } catch {
-                if activity == .staging {
-                    offersManualSave = true
-                    downloadStatus = .installFailed
-                } else { downloadStatus = .failed }
+                if self.activity == .staging {
+                    self.offersManualSave = true
+                    self.downloadStatus = .installFailed
+                } else { self.downloadStatus = .failed }
             }
         }
     }
@@ -307,14 +346,20 @@ final class AppUpdateCoordinator: ObservableObject {
     }
 
     func installAndQuit() {
+        installAndRelaunch()
+    }
+
+    func installAndRelaunch() {
         guard let prepared, !isBusy, !shuttingDown else { return }
         activity = .install
         Task {
             do {
                 try await installer.install(prepared)
+                let relaunchTarget = prepared.installedAppURL
                 self.prepared = nil
                 preparedVersion = nil
                 replaced = prepared
+                try? MacUpdateInstaller.spawnDetachedRelaunch(appURL: relaunchTarget)
                 NSApp.terminate(nil)
             } catch {
                 self.prepared = nil

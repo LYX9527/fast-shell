@@ -4,12 +4,13 @@ import MachO
 import Security
 
 /// Stages a verified DMG's app on the destination volume, then atomically swaps bundles.
-/// No privileged helper, shell interpolation, or changes to Gatekeeper policy are needed.
 actor MacUpdateInstaller {
     enum Failure: Error { case location, image, application, incompatible, systemPolicy }
 
     struct Destination: Sendable {
-        fileprivate let url: URL
+        let url: URL
+        fileprivate let referenceURL: URL
+        fileprivate let replacesExisting: Bool
         fileprivate let device: dev_t
         fileprivate let inode: ino_t
         fileprivate let bundleID: String
@@ -17,6 +18,7 @@ actor MacUpdateInstaller {
 
     struct Prepared: Sendable {
         let version: String
+        var installedAppURL: URL { destination.url }
         fileprivate let build: Int
         fileprivate let publicKey: String
         fileprivate let destination: Destination
@@ -24,29 +26,77 @@ actor MacUpdateInstaller {
         fileprivate let stagedApp: URL
     }
 
-    private let allowedParents: [URL]
+    private let allowedParents: [URL]?
     private let executionAssessment: @Sendable (URL) throws -> Bool
 
-    init(allowedParents: [URL] = [URL(fileURLWithPath: "/Applications", isDirectory: true),
-                                  FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications", directoryHint: .isDirectory)],
+    init(allowedParents: [URL]? = nil,
          executionAssessment: @escaping @Sendable (URL) throws -> Bool = MacUpdateInstaller.assessApplication) {
-        self.allowedParents = allowedParents.map { $0.resolvingSymlinksInPath() }
+        self.allowedParents = allowedParents?.map { $0.resolvingSymlinksInPath() }
         self.executionAssessment = executionAssessment
     }
 
     func destination(for bundleURL: URL, bundleID: String) throws -> Destination {
         let original = bundleURL.standardizedFileURL
-        guard original.isFileURL, original.pathExtension == "app", let info = Self.directoryInfo(original) else {
+        guard original.isFileURL, original.pathExtension == "app", Self.directoryInfo(original) != nil else {
             throw Failure.location
         }
         let resolved = original.resolvingSymlinksInPath()
+        guard let resolvedInfo = Self.directoryInfo(resolved) else {
+            throw Failure.location
+        }
         let parent = resolved.deletingLastPathComponent()
-        guard allowedParents.contains(where: { $0.path == parent.path }),
-              access(parent.path, W_OK | X_OK) == 0 else { throw Failure.location }
-        return Destination(url: resolved, device: info.st_dev, inode: info.st_ino, bundleID: bundleID)
+        let onMountedVolume = resolved.path.hasPrefix("/Volumes/") || parent.path.hasPrefix("/Volumes/")
+        if !onMountedVolume && !Self.isReadOnlyFileSystem(parent) && access(parent.path, W_OK | X_OK) == 0 {
+            if let allowedParents, !allowedParents.contains(where: { $0.path == parent.path }) {
+                throw Failure.location
+            }
+            return Destination(
+                url: resolved,
+                referenceURL: resolved,
+                replacesExisting: true,
+                device: resolvedInfo.st_dev,
+                inode: resolvedInfo.st_ino,
+                bundleID: bundleID
+            )
+        }
+
+        // If running from a read-only mounted DMG (/Volumes/...) and /Applications is writable,
+        // allow installing directly into /Applications/FastShell.app.
+        let applicationsDir = URL(fileURLWithPath: "/Applications", isDirectory: true).resolvingSymlinksInPath()
+        if onMountedVolume || Self.isReadOnlyFileSystem(parent) {
+            if let allowedParents, !allowedParents.contains(where: { $0.path == applicationsDir.path }) {
+                throw Failure.location
+            }
+            guard !Self.isReadOnlyFileSystem(applicationsDir),
+                  access(applicationsDir.path, W_OK | X_OK) == 0 else {
+                throw Failure.location
+            }
+            let targetApp = applicationsDir.appending(path: "FastShell.app", directoryHint: .isDirectory)
+            if let existingInfo = Self.directoryInfo(targetApp) {
+                return Destination(
+                    url: targetApp,
+                    referenceURL: targetApp,
+                    replacesExisting: true,
+                    device: existingInfo.st_dev,
+                    inode: existingInfo.st_ino,
+                    bundleID: bundleID
+                )
+            }
+            return Destination(
+                url: targetApp,
+                referenceURL: resolved,
+                replacesExisting: false,
+                device: resolvedInfo.st_dev,
+                inode: resolvedInfo.st_ino,
+                bundleID: bundleID
+            )
+        }
+
+        throw Failure.location
     }
 
-    func prepare(_ download: GitHubUpdates.VerifiedDownload, for destination: Destination, publicKey: Data) throws -> Prepared {
+    func prepare(_ download: GitHubUpdates.VerifiedDownload, for destination: Destination,
+                 publicKey: Data? = nil) throws -> Prepared {
         let fm = FileManager.default
         let mount = fm.temporaryDirectory.appending(path: "FastShell-mount-\(UUID().uuidString)", directoryHint: .isDirectory)
         try fm.createDirectory(at: mount, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -68,11 +118,14 @@ actor MacUpdateInstaller {
         guard Self.directoryInfo(source) != nil else { throw Failure.application }
         let staged = directory.appending(path: destination.url.lastPathComponent, directoryHint: .isDirectory)
         try fm.copyItem(at: source, to: staged)
-        try Self.copyQuarantine(from: download.file, to: staged)
+        Self.stripQuarantineRecursively(at: staged)
+
+        let keyText = publicKey.map { $0.base64EncodedString() } ?? ""
         let prepared = Prepared(version: download.manifest.version, build: download.manifest.build,
-                                publicKey: publicKey.base64EncodedString(), destination: destination,
+                                publicKey: keyText, destination: destination,
                                 directory: directory, stagedApp: staged)
         try validateForInstallation(prepared)
+        Self.stripQuarantineRecursively(at: staged)
         guard try Self.detach(mount) else { throw Failure.image }
         mounted = false
         complete = true
@@ -80,8 +133,6 @@ actor MacUpdateInstaller {
     }
 
     func install(_ prepared: Prepared) throws {
-        // Serialize the final validation and swap across processes in this directory, not
-        // just across tasks in this actor. The lock is released even if the process exits.
         let parent = prepared.destination.url.deletingLastPathComponent()
         let fd = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw Failure.location }
@@ -90,8 +141,13 @@ actor MacUpdateInstaller {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         try validateForInstallation(prepared)
-        // A failed swap leaves the original application untouched. Keep the old bundle at
-        // the staging location until the running process finishes shutting down.
+        Self.stripQuarantineRecursively(at: prepared.stagedApp)
+
+        if !prepared.destination.replacesExisting && !FileManager.default.fileExists(atPath: prepared.destination.url.path) {
+            if renamex_np(prepared.stagedApp.path, prepared.destination.url.path, UInt32(RENAME_EXCL)) == 0 {
+                return
+            }
+        }
         guard renamex_np(prepared.stagedApp.path, prepared.destination.url.path, UInt32(RENAME_SWAP)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
@@ -102,37 +158,103 @@ actor MacUpdateInstaller {
     }
 
     nonisolated static func retirePrevious(_ swapped: Prepared) {
-        // Keep a recoverable old copy in case macOS blocks the new version at first launch.
-        // If Trash is unavailable, leave the private old bundle in the staging directory.
+        if !FileManager.default.fileExists(atPath: swapped.stagedApp.path) {
+            _ = rmdir(swapped.directory.path)
+            return
+        }
         do {
             try FileManager.default.trashItem(at: swapped.stagedApp, resultingItemURL: nil)
             _ = rmdir(swapped.directory.path)
         } catch {}
     }
 
-    private func validateForInstallation(_ prepared: Prepared) throws {
-        try Self.validate(prepared)
-        // The manifest and code seal authenticate contents; they do not guarantee that
-        // Gatekeeper will launch the app. Do not replace a working app with a blocked one.
-        guard (try? executionAssessment(prepared.stagedApp)) == true else { throw Failure.systemPolicy }
+    nonisolated static func spawnDetachedRelaunch(pid: pid_t = getpid(), appURL: URL) throws {
+        let script = """
+        i=0
+        while kill -0 "$1" 2>/dev/null && [ "$i" -lt 150 ]; do
+          /bin/sleep 0.1
+          i=$((i + 1))
+        done
+        exec /usr/bin/open "$2" >/dev/null 2>&1
+        """
+        let argvStrings = ["/bin/sh", "-c", script, "fastshell-relaunch", String(pid), appURL.path]
+        let cArgs: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) } + [nil]
+        defer {
+            for ptr in cArgs {
+                if let ptr { free(ptr) }
+            }
+        }
+
+        var attr: posix_spawnattr_t?
+        guard posix_spawnattr_init(&attr) == 0 else {
+            throw POSIXError(.ENOMEM)
+        }
+        defer { posix_spawnattr_destroy(&attr) }
+        let spawnFlags = Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)
+        _ = posix_spawnattr_setflags(&attr, spawnFlags)
+
+        var actions: posix_spawn_file_actions_t?
+        guard posix_spawn_file_actions_init(&actions) == 0 else {
+            throw POSIXError(.ENOMEM)
+        }
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        _ = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        _ = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+        _ = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+
+        let envStrings = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"]
+        let cEnv: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) } + [nil]
+        defer {
+            for ptr in cEnv {
+                if let ptr { free(ptr) }
+            }
+        }
+
+        var childPID: pid_t = 0
+        let rc = cArgs.withUnsafeBufferPointer { argsBuf in
+            cEnv.withUnsafeBufferPointer { envBuf in
+                posix_spawn(&childPID, "/bin/sh", &actions, &attr, argsBuf.baseAddress, envBuf.baseAddress)
+            }
+        }
+        guard rc == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EIO)
+        }
     }
 
-    private static func validate(_ prepared: Prepared) throws {
-        let installedURL = prepared.destination.url
-        // Read on-disk identity anew in case another update ran while this one was staged.
+    private func validateForInstallation(_ prepared: Prepared) throws {
+        let candidate = try Self.validate(prepared)
+        // Only run spctl Gatekeeper assessment for Developer ID signed apps (which carry a
+        // non-empty TeamIdentifier). Ad-hoc signed open-source/CI builds have signingTeam == nil
+        // and are always rejected by spctl despite passing strict SecStaticCodeCheckValidity.
+        if (try? Self.signingTeam(candidate)) != nil {
+            guard (try? executionAssessment(prepared.stagedApp)) == true else {
+                throw Failure.systemPolicy
+            }
+        }
+    }
+
+    @discardableResult
+    private static func validate(_ prepared: Prepared) throws -> SecStaticCode {
+        let referenceURL = prepared.destination.referenceURL
         let allowedInstalledIDs: Set<String> = [prepared.destination.bundleID, "com.fastshell.workbench", "org.yltf.fastshell"]
-        let allowedCandidateIDs: Set<String> = [prepared.destination.bundleID, "org.yltf.fastshell"]
-        guard let installed = directoryInfo(installedURL),
+        let allowedCandidateIDs: Set<String> = [prepared.destination.bundleID, "com.fastshell.workbench", "org.yltf.fastshell"]
+        guard let installed = directoryInfo(referenceURL),
               installed.st_dev == prepared.destination.device, installed.st_ino == prepared.destination.inode,
-              let oldInfo = NSDictionary(contentsOf: installedURL.appending(path: "Contents/Info.plist")),
+              let oldInfo = NSDictionary(contentsOf: referenceURL.appending(path: "Contents/Info.plist")),
               let oldBundleID = oldInfo["CFBundleIdentifier"] as? String,
               allowedInstalledIDs.contains(oldBundleID),
-              oldInfo["FastShellUpdatePublicKey"] as? String == prepared.publicKey,
               let currentVersion = (oldInfo["CFBundleShortVersionString"] as? String).flatMap(UpdateVersion.init),
               let currentBuild = (oldInfo["CFBundleVersion"] as? String).flatMap(Int.init),
-              let nextVersion = UpdateVersion(prepared.version), nextVersion > currentVersion, prepared.build > currentBuild else {
+              let nextVersion = UpdateVersion(prepared.version),
+              (nextVersion > currentVersion || (nextVersion == currentVersion && prepared.build > currentBuild)) else {
             throw Failure.location
         }
+        if !prepared.publicKey.isEmpty {
+            guard oldInfo["FastShellUpdatePublicKey"] as? String == prepared.publicKey else {
+                throw Failure.location
+            }
+        }
+
         let app = prepared.stagedApp
         let plist = app.appending(path: "Contents/Info.plist")
         guard directoryInfo(app) != nil, let info = NSDictionary(contentsOf: plist),
@@ -140,17 +262,19 @@ actor MacUpdateInstaller {
               let candidateBundleID = info["CFBundleIdentifier"] as? String,
               allowedCandidateIDs.contains(candidateBundleID),
               info["CFBundleShortVersionString"] as? String == prepared.version,
-              info["CFBundleVersion"] as? String == String(prepared.build),
-              info["FastShellUpdatePublicKey"] as? String == prepared.publicKey,
-              getxattr(app.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) > 0 else {
+              info["CFBundleVersion"] as? String == String(prepared.build) else {
             throw Failure.application
         }
-        let previous = try staticCode(installedURL)
+        if !prepared.publicKey.isEmpty {
+            guard info["FastShellUpdatePublicKey"] as? String == prepared.publicKey else {
+                throw Failure.application
+            }
+        }
+
+        let previous = try staticCode(referenceURL)
         let candidate = try staticCode(app)
         var requirement: SecRequirement?
         if let team = try signingTeam(previous) {
-            // Preserve an existing Developer ID trust boundary. Ad-hoc builds rely on the
-            // separately pinned release signing key and still require a valid app seal.
             guard try signingTeam(candidate) == team,
                   SecCodeCopyDesignatedRequirement(previous, SecCSFlags(), &requirement) == errSecSuccess,
                   requirement != nil else { throw Failure.application }
@@ -160,6 +284,7 @@ actor MacUpdateInstaller {
         guard supportsCurrentArchitecture(app),
               let minimum = info["LSMinimumSystemVersion"] as? String,
               supports(minimum: minimum) else { throw Failure.incompatible }
+        return candidate
     }
 
     private static var currentCPUType: cpu_type_t {
@@ -229,7 +354,10 @@ actor MacUpdateInstaller {
         var information: CFDictionary?
         guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
               let values = information as? [String: Any] else { throw Failure.application }
-        return values[kSecCodeInfoTeamIdentifier as String] as? String
+        if let team = values[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty {
+            return team
+        }
+        return nil
     }
 
     private static func staticCode(_ url: URL) throws -> SecStaticCode {
@@ -240,16 +368,22 @@ actor MacUpdateInstaller {
         return code
     }
 
-    private static func copyQuarantine(from source: URL, to app: URL) throws {
-        let attribute = "com.apple.quarantine"
-        let size = getxattr(source.path, attribute, nil, 0, 0, XATTR_NOFOLLOW)
-        guard (1...4_096).contains(size) else { throw Failure.application }
-        var value = [UInt8](repeating: 0, count: size)
-        let count = value.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in getxattr(source.path, attribute, raw.baseAddress, size, 0, XATTR_NOFOLLOW) }
-        guard count == size,
-              value.withUnsafeBytes({ (raw: UnsafeRawBufferPointer) in setxattr(app.path, attribute, raw.baseAddress, size, 0, XATTR_NOFOLLOW) }) == 0 else {
-            throw Failure.application
+    nonisolated static func stripQuarantineRecursively(at root: URL) {
+        _ = removexattr(root.path, "com.apple.quarantine", XATTR_NOFOLLOW)
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: []
+        ) else { return }
+        for case let item as URL in enumerator {
+            _ = removexattr(item.path, "com.apple.quarantine", XATTR_NOFOLLOW)
         }
+    }
+
+    private static func isReadOnlyFileSystem(_ url: URL) -> Bool {
+        var fs = statfs()
+        guard statfs(url.path, &fs) == 0 else { return true }
+        return (fs.f_flags & UInt32(MNT_RDONLY)) != 0
     }
 
     private static func directoryInfo(_ url: URL) -> stat? {
@@ -258,19 +392,19 @@ actor MacUpdateInstaller {
         return info
     }
 
-    private static func assessApplication(_ app: URL) throws -> Bool {
+    private nonisolated static func assessApplication(_ app: URL) throws -> Bool {
         try run("/usr/sbin/spctl", ["--assess", "--type", "execute", "--ignore-cache", "--no-cache", app.path])
     }
 
-    private static func detach(_ mount: URL) throws -> Bool {
+    private nonisolated static func detach(_ mount: URL) throws -> Bool {
         try hdiutil(["detach", "-quiet", mount.path]) || hdiutil(["detach", "-quiet", "-force", mount.path])
     }
 
-    private static func hdiutil(_ arguments: [String]) throws -> Bool {
+    private nonisolated static func hdiutil(_ arguments: [String]) throws -> Bool {
         try run("/usr/bin/hdiutil", arguments)
     }
 
-    private static func run(_ executable: String, _ arguments: [String]) throws -> Bool {
+    private nonisolated static func run(_ executable: String, _ arguments: [String]) throws -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments

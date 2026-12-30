@@ -111,21 +111,21 @@ struct SoftwareUpdateView: View {
         if checkingLatest {
             progress("正在检查 GitHub 上的正式版本…")
         } else if updater.activity == .download {
-            progress("正在下载并验证更新包…")
+            downloadProgressView
         } else if updater.activity == .staging {
             progress("正在检查新版并准备安装…")
         } else if updater.activity == .install {
             progress("正在安装更新…")
         } else if let version = updater.preparedVersion {
             status("FastShell \(version) 已准备安装", icon: "checkmark.circle.fill", color: PanelPalette.good)
-            Text("安装会退出 FastShell 并断开当前连接。退出后重新打开 FastShell 即可使用新版本。")
+            Text("安装将替换应用并自动重启 FastShell，当前活跃连接会先安全断开。")
                 .font(.system(size: 11)).foregroundStyle(PanelPalette.muted)
         } else if updater.checkFailed {
             status(updater.checkedAt == nil ? "无法检查更新。请检查网络后重试。" : "无法刷新最新版本。当前显示上次检查的结果。",
                    icon: "exclamationmark.circle", color: PanelPalette.warning)
         } else if let latest = updater.latest {
             if let installed = updater.running.version {
-                if latest.version > installed {
+                if updater.hasNewerRelease {
                     status("FastShell \(latest.version.text) 可用", icon: "arrow.down.circle.fill", color: PanelPalette.accent)
                     if !updater.canDownload {
                         Text("缺少更新签名或本机验证信息。请前往 GitHub 查看发布。")
@@ -146,9 +146,50 @@ struct SoftwareUpdateView: View {
         }
     }
 
+    private var downloadProgressView: some View {
+        let info = updater.downloadProgress
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                Text("正在下载并验证更新包…")
+                Spacer(minLength: 8)
+                if let info {
+                    Text(verbatim: Self.formatByteProgress(downloaded: info.downloadedBytes, total: info.totalBytes))
+                        .font(.system(size: 11, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(PanelPalette.muted)
+                }
+            }
+            if let fraction = info?.fraction {
+                GeometryReader { geometry in
+                    Capsule().fill(PanelPalette.track)
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(PanelPalette.accent)
+                                .frame(width: max(4, geometry.size.width * fraction))
+                        }
+                }
+                .frame(height: 5)
+                .accessibilityHidden(true)
+            } else {
+                WorkbenchActivityLine(height: 4)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    static func formatByteProgress(downloaded: Int64, total: Int64?) -> String {
+        let downloadedMB = Double(max(0, downloaded)) / 1_048_576.0
+        if let total, total > 0 {
+            let totalMB = Double(total) / 1_048_576.0
+            let pct = Int((min(1.0, max(0.0, Double(downloaded) / Double(total))) * 100.0).rounded())
+            return String(format: "%.1f MB / %.1f MB (%d%%)", downloadedMB, totalMB, pct)
+        }
+        return String(format: "%.1f MB", downloadedMB)
+    }
+
     @ViewBuilder private var actions: some View {
         if updater.preparedVersion != nil {
-            WorkbenchAction("安装并退出", primary: true, action: updater.installAndQuit)
+            WorkbenchAction("安装并重启", primary: true, action: updater.installAndRelaunch)
                 .disabled(updater.isBusy)
             WorkbenchAction("取消安装", action: updater.cancelInstallation)
                 .disabled(updater.isBusy)
@@ -163,6 +204,8 @@ struct SoftwareUpdateView: View {
                     }
                 } else {
                     WorkbenchAction("下载更新", primary: true, action: updater.prepareInstallation)
+                        .disabled(updater.isBusy)
+                    WorkbenchAction("仅保存 DMG…", action: updater.saveInstaller)
                         .disabled(updater.isBusy)
                 }
             }

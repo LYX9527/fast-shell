@@ -77,6 +77,12 @@ enum NativePluginVerifier {
     static let maxBinaryBytes = 160 * 1024 * 1024
     static let maxArchiveBytes = 128 * 1024 * 1024
 
+    struct VerifiedPluginBundle: Equatable, Sendable {
+        let bundleDirectory: URL
+        let executableURL: URL
+        let manifest: NativePluginManifest
+    }
+
     private struct FileStatFingerprint: Equatable, Sendable {
         let dev: dev_t
         let ino: UInt64
@@ -109,14 +115,14 @@ enum NativePluginVerifier {
     private struct CachedVerdict: Sendable {
         let manifestStat: FileStatFingerprint
         let binaryStat: FileStatFingerprint
-        let verifiedURL: URL?
+        let verifiedBundle: VerifiedPluginBundle?
     }
 
     private final class VerificationCache: @unchecked Sendable {
         private let lock = NSLock()
         private var entries: [CacheKey: CachedVerdict] = [:]
 
-        func lookup(key: CacheKey, manifestStat: FileStatFingerprint, binaryStat: FileStatFingerprint) -> URL?? {
+        func lookup(key: CacheKey, manifestStat: FileStatFingerprint, binaryStat: FileStatFingerprint) -> VerifiedPluginBundle?? {
             lock.lock()
             defer { lock.unlock() }
             guard let cached = entries[key],
@@ -124,12 +130,12 @@ enum NativePluginVerifier {
                   cached.binaryStat == binaryStat else {
                 return nil
             }
-            return .some(cached.verifiedURL)
+            return .some(cached.verifiedBundle)
         }
 
-        func store(key: CacheKey, manifestStat: FileStatFingerprint, binaryStat: FileStatFingerprint, verifiedURL: URL?) {
+        func store(key: CacheKey, manifestStat: FileStatFingerprint, binaryStat: FileStatFingerprint, verifiedBundle: VerifiedPluginBundle?) {
             lock.lock()
-            entries[key] = CachedVerdict(manifestStat: manifestStat, binaryStat: binaryStat, verifiedURL: verifiedURL)
+            entries[key] = CachedVerdict(manifestStat: manifestStat, binaryStat: binaryStat, verifiedBundle: verifiedBundle)
             lock.unlock()
         }
 
@@ -151,6 +157,10 @@ enum NativePluginVerifier {
     }
 
     static func verifiedExecutable(in bundleDirectory: URL, plugin: NativePluginID) -> URL? {
+        verifiedBundle(in: bundleDirectory, plugin: plugin)?.executableURL
+    }
+
+    static func verifiedBundle(in bundleDirectory: URL, plugin: NativePluginID) -> VerifiedPluginBundle? {
         guard isRealDirectory(bundleDirectory) else { return nil }
         let manifestURL = bundleDirectory.appendingPathComponent("manifest.json", isDirectory: false)
         let binDir = bundleDirectory.appendingPathComponent("bin", isDirectory: true)
@@ -167,11 +177,12 @@ enum NativePluginVerifier {
             return hit
         }
 
-        let verified: URL?
+        let verified: VerifiedPluginBundle?
         if let manifestBytes = readRegularFile(manifestURL, maxBytes: maxManifestBytes),
            let manifest = try? JSONDecoder().decode(NativePluginManifest.self, from: manifestBytes),
            manifest.version == 1,
            manifest.id == plugin.rawValue,
+           !manifest.pluginVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            manifest.protocolVersion == plugin.expectedProtocol,
            manifest.executable == "bin/\(plugin.binaryName)",
            (1...maxBinaryBytes).contains(manifest.size),
@@ -179,7 +190,7 @@ enum NativePluginVerifier {
            manifest.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
            matchesRegularExecutable(binaryURL, size: manifest.size, digest: manifest.sha256),
            hasValidCodeSignature(binaryURL) {
-            verified = binaryURL
+            verified = VerifiedPluginBundle(bundleDirectory: bundleDirectory, executableURL: binaryURL, manifest: manifest)
         } else {
             verified = nil
         }
@@ -187,9 +198,21 @@ enum NativePluginVerifier {
         if let postManifest = FileStatFingerprint(regularFileAt: manifestURL.path),
            let postBinary = FileStatFingerprint(regularFileAt: binaryURL.path),
            postManifest == manifestStat, postBinary == binaryStat {
-            cache.store(key: key, manifestStat: manifestStat, binaryStat: binaryStat, verifiedURL: verified)
+            cache.store(key: key, manifestStat: manifestStat, binaryStat: binaryStat, verifiedBundle: verified)
         }
         return verified
+    }
+
+    static func stripQuarantineRecursively(at root: URL) {
+        _ = removexattr(root.path, "com.apple.quarantine", XATTR_NOFOLLOW)
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: []
+        ) else { return }
+        for case let item as URL in enumerator {
+            _ = removexattr(item.path, "com.apple.quarantine", XATTR_NOFOLLOW)
+        }
     }
 
     static func isRealDirectory(_ url: URL) -> Bool {
@@ -382,25 +405,88 @@ actor JDBCDriverStore {
         bundledRoot?.appendingPathComponent(plugin.bundleFolderName, isDirectory: true)
     }
 
+    private nonisolated func bestVerifiedBundledPlugin(_ plugin: NativePluginID) -> NativePluginVerifier.VerifiedPluginBundle? {
+        var candidates: [NativePluginVerifier.VerifiedPluginBundle] = []
+        if let bundled = bundledPluginURL(plugin),
+           let verified = NativePluginVerifier.verifiedBundle(in: bundled, plugin: plugin) {
+            candidates.append(verified)
+        }
+        if bundledRoot == Self.defaultBundledRoot,
+           let builtIn = Bundle.main.builtInPlugInsURL?.appendingPathComponent(plugin.bundleFolderName, isDirectory: true),
+           builtIn.path != bundledPluginURL(plugin)?.path,
+           let verified = NativePluginVerifier.verifiedBundle(in: builtIn, plugin: plugin) {
+            candidates.append(verified)
+        }
+        guard var chosen = candidates.first else { return nil }
+        for item in candidates.dropFirst() {
+            if let itemVer = UpdateVersion.comparable(item.manifest.pluginVersion),
+               let chosenVer = UpdateVersion.comparable(chosen.manifest.pluginVersion),
+               itemVer > chosenVer {
+                chosen = item
+            }
+        }
+        return chosen
+    }
+
+    /// Selects the highest-version verified plugin bundle across user-installed and bundled locations,
+    /// preferring user-installed on tie so online updates override older or matching bundled plugins.
+    nonisolated func activePluginBundle(_ plugin: NativePluginID) throws -> (bundle: NativePluginVerifier.VerifiedPluginBundle, isUserInstalled: Bool)? {
+        let installedURL = try installedBundleURL(plugin)
+        let userVerified = NativePluginVerifier.verifiedBundle(in: installedURL, plugin: plugin)
+        let bundledVerified = bestVerifiedBundledPlugin(plugin)
+
+        switch (userVerified, bundledVerified) {
+        case let (.some(user), .some(bundled)):
+            if let userVer = UpdateVersion.comparable(user.manifest.pluginVersion),
+               let bundledVer = UpdateVersion.comparable(bundled.manifest.pluginVersion),
+               bundledVer > userVer {
+                return (bundled, false)
+            }
+            return (user, true)
+        case let (.some(user), .none):
+            return (user, true)
+        case let (.none, .some(bundled)):
+            return (bundled, false)
+        case (.none, .none):
+            return nil
+        }
+    }
+
+    nonisolated func installedPluginVersion(_ plugin: NativePluginID) -> String? {
+        (try? activePluginBundle(plugin))?.bundle.manifest.pluginVersion
+    }
+
+    nonisolated func allInstalledPluginVersions() -> [NativePluginID: String] {
+        var versions: [NativePluginID: String] = [:]
+        for plugin in NativePluginID.allCases {
+            if let ver = installedPluginVersion(plugin) {
+                versions[plugin] = ver
+            }
+        }
+        return versions
+    }
+
     func sqlPluginStatus() throws -> Status {
         try pluginStatus(.sql)
     }
 
     func pluginStatus(_ plugin: NativePluginID) throws -> Status {
-        if let bundled = bundledPluginURL(plugin),
-           NativePluginVerifier.verifiedExecutable(in: bundled, plugin: plugin) != nil {
-            return .bundled
+        if let active = try activePluginBundle(plugin) {
+            return active.isUserInstalled ? .ready : .bundled
         }
         let installed = try installedBundleURL(plugin)
         do {
             let values = try installed.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             guard values.isDirectory == true, values.isSymbolicLink == false else { return .invalid }
+            return .invalid
         } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) {
+            if let bundled = bundledPluginURL(plugin), FileManager.default.fileExists(atPath: bundled.path) {
+                return .invalid
+            }
             return .missing
         } catch {
             return .invalid
         }
-        return NativePluginVerifier.verifiedExecutable(in: installed, plugin: plugin) != nil ? .ready : .invalid
     }
 
     func statuses() throws -> (Status, [JDBCEngine: Status]) {
@@ -418,28 +504,29 @@ actor JDBCDriverStore {
     }
 
     nonisolated func verifiedPluginExecutable(_ plugin: NativePluginID) throws -> URL? {
-        if let bundled = bundledPluginURL(plugin),
-           let exe = NativePluginVerifier.verifiedExecutable(in: bundled, plugin: plugin) {
-            return exe
-        }
-        let installed = try installedBundleURL(plugin)
-        return NativePluginVerifier.verifiedExecutable(in: installed, plugin: plugin)
+        try activePluginBundle(plugin)?.bundle.executableURL
     }
 
-    func installSQLPlugin() async throws {
-        try await installPlugin(.sql)
+    func installSQLPlugin(allowOverwrite: Bool = false,
+                          onProgress: NativePluginDownload.ProgressHandler? = nil) async throws {
+        try await installPlugin(.sql, allowOverwrite: allowOverwrite, onProgress: onProgress)
     }
 
-    func installPlugin(_ plugin: NativePluginID) async throws {
+    func installPlugin(_ plugin: NativePluginID,
+                       allowOverwrite: Bool = false,
+                       onProgress: NativePluginDownload.ProgressHandler? = nil) async throws {
         guard !installing else { throw JDBCError(localizing: "已有插件正在下载安装。") }
         installing = true
         defer { installing = false }
-        let current = try pluginStatus(plugin)
-        if current == .bundled || current == .ready { return }
+        if !allowOverwrite {
+            let current = try pluginStatus(plugin)
+            if current == .bundled || current == .ready { return }
+        }
 
         let target = try installedBundleURL(plugin)
         let (stage, archive) = try prepareInstallStage(for: plugin, target: target)
-        try await NativePluginDownload.fetch(urls: Self.pluginReleaseURLs(for: plugin), into: archive)
+        let asset = await NativePluginDownload.resolveAsset(for: plugin)
+        try await NativePluginDownload.fetch(asset: asset, into: archive, onProgress: onProgress)
         try await extractAndCommit(archive: archive, stage: stage, target: target, plugin: plugin)
     }
 
@@ -554,7 +641,8 @@ actor JDBCDriverStore {
     }
 
     private func commitVerifiedBundle(_ stagedBundle: URL, to target: URL, plugin: NativePluginID) throws {
-        guard NativePluginVerifier.verifiedExecutable(in: stagedBundle, plugin: plugin) != nil else {
+        NativePluginVerifier.stripQuarantineRecursively(at: stagedBundle)
+        guard NativePluginVerifier.verifiedBundle(in: stagedBundle, plugin: plugin) != nil else {
             throw JDBCError(localizing: "插件校验未通过或与当前类型不匹配，未安装任何内容。")
         }
 
@@ -625,72 +713,4 @@ actor JDBCDriverStore {
         }
         return .plugin(executable: binary, engine: engine)
     }
-}
-
-enum NativePluginDownload {
-    static func fetch(urls: [URL], into destination: URL) async throws {
-        guard !urls.isEmpty else {
-            throw JDBCError(localizing: "未配置可用的插件下载地址。")
-        }
-        var lastError: Error?
-        for url in urls {
-            do {
-                try await fetchSingle(url: url, into: destination)
-                return
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                lastError = error
-            }
-        }
-        if let jdbcErr = lastError as? JDBCError { throw jdbcErr }
-        throw JDBCError(localizing: "未能下载插件包，请检查网络连接或使用离线包导入。")
-    }
-
-    private static func fetchSingle(url: URL, into file: URL) async throws {
-        let isLocalLoopbackHTTP = url.scheme == "http" && (url.host == "127.0.0.1" || url.host == "::1")
-        guard url.scheme == "https" || isLocalLoopbackHTTP else {
-            throw JDBCError(localizing: "插件下载仅允许 HTTPS。")
-        }
-        let config = URLSessionConfiguration.ephemeral
-        config.tlsMinimumSupportedProtocolVersion = .TLSv12
-        config.httpShouldSetCookies = false
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 25
-        config.timeoutIntervalForResource = 180
-
-        let delegate = AllowPluginRedirect(maximum: NativePluginVerifier.maxArchiveBytes)
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-
-        let (temp, response) = try await session.download(from: url)
-        defer { try? FileManager.default.removeItem(at: temp) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw JDBCError(localizing: "暂时无法获取在线插件包，请稍后重试或导入离线包。")
-        }
-        try FileManager.default.moveItem(at: temp, to: file)
-    }
-}
-
-private final class AllowPluginRedirect: NSObject, URLSessionDownloadDelegate {
-    private let maximum: Int
-    init(maximum: Int) { self.maximum = maximum }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        let allowed = request.url?.scheme == "https" &&
-            request.url?.host.map {
-                ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains($0)
-            } == true
-        completionHandler(allowed ? request : nil)
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        if totalBytesWritten > maximum || totalBytesExpectedToWrite > maximum { downloadTask.cancel() }
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
 }

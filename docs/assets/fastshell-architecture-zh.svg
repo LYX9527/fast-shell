@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="470" viewBox="0 0 1200 470" role="img" aria-labelledby="archTitleZh archDescZh">
-  <title id="archTitleZh">FastShell v1.1.0 跨平台纯原生与零信任 MCP 技术架构图</title>
-  <desc id="archDescZh">展示 macOS Swift 6 / AppKit 与 Windows Tauri v2 / WebView2 宿主、包含 MCP 与 fs CLI 网关的共享 Rust 1.100 核心引擎、内置零依赖驱动以及四大进程隔离原生 .fsplugin 插件（sql、kafka、mongo、duckdb）。</desc>
+  <title id="archTitleZh">FastShell v1.1.1 跨平台纯原生与零信任 MCP 技术架构图</title>
+  <desc id="archDescZh">展示 FastShell v1.1.1 (Build 111) 的 macOS Swift 6 / AppKit 与 Windows Tauri v2 / WebView2 宿主、包含 MCP 与 fs CLI 网关的共享 Rust 1.100 核心引擎、内置零依赖驱动以及支持 SemVer 一键原位升级的四大进程隔离原生 .fsplugin 插件（sql、kafka、mongo、duckdb）。</desc>
   <defs>
     <linearGradient id="archBg" x1="0" y1="0" x2="1200" y2="470" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#141325"/>
@@ -24,7 +24,7 @@
   <rect width="1200" height="470" rx="20" fill="url(#archBg)" stroke="#3d385a" stroke-width="1.2"/>
 
   <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif">
-    <text x="40" y="42" fill="#f7f4ff" font-size="22" font-weight="800">FastShell v1.1.0 纯原生分层技术架构（零 JVM · ~25 MB 超轻量主包 · 四端同核）</text>
+    <text x="40" y="42" fill="#f7f4ff" font-size="22" font-weight="800">FastShell v1.1.1 纯原生分层技术架构（零 JVM · ~25 MB 超轻量主包 · 四端同核）</text>
     <text x="40" y="66" fill="#a7a0c4" font-size="13">双平台原生 UI 宿主 + 共享 Rust 1.100 安全传输与零信任 MCP 核心 + 四大进程隔离按需原生插件（.fsplugin）</text>
 
     <!-- LAYER 1: Dual Native UI Hosts -->
@@ -97,7 +97,7 @@
       <rect x="574" y="0" width="546" height="114" rx="14" fill="#1e1a33" stroke="#7c61a8" stroke-width="1.2"/>
       <rect x="592" y="14" width="222" height="22" rx="11" fill="#392b59"/>
       <text x="703" y="29" fill="#e8d6ff" font-size="11" font-weight="700" text-anchor="middle">四大按需原生插件 (.fsplugin)</text>
-      <text x="824" y="29" fill="#c6b7e6" font-size="11">lstat 指纹 + SHA-256 + 签名校验</text>
+      <text x="824" y="29" fill="#c6b7e6" font-size="11">SHA256SUMS + SemVer 一键热更新</text>
       <text x="592" y="56" fill="#f7f2ff" font-size="12.4" font-weight="700">• sql.fsplugin (Go, v4)：PG · MySQL · MariaDB · MSSQL · Oracle · 达梦 DM8 · 金仓</text>
       <text x="592" y="77" fill="#d7c8f5" font-size="12.2" font-weight="700">• mongo.fsplugin (Go, SRV/聚合/索引)   • kafka.fsplugin (Go, Lag 与零提交预览)</text>
       <text x="592" y="98" fill="#95efe3" font-size="12.2" font-weight="700">• duckdb.fsplugin (Rust/DuckDB 1.2)：Excel/Parquet/S3/API/数据库跨源联邦 SQL</text>

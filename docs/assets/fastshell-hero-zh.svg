@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="410" viewBox="0 0 1200 410" role="img" aria-labelledby="title desc">
-  <title id="title">FastShell v1.1.0 — 跨平台全栈终端、数据库、云原生与 AI MCP 联调工作台</title>
-  <desc id="desc">FastShell v1.1.0 (Build 110) 原生支持 macOS Apple Silicon、macOS Intel、Windows x64 与 Windows ARM64，集终端 SSH/Zmodem、SFTP、K8s、Docker、九大 SQL、MongoDB、DuckDB 跨源联邦分析、Kafka/Redis/S3、向量库、HTTP/SSE/gRPC、远程桌面与零信任 MCP / fs CLI 网关于一体。</desc>
+  <title id="title">FastShell v1.1.1 — 跨平台全栈终端、数据库、云原生与 AI MCP 联调工作台</title>
+  <desc id="desc">FastShell v1.1.1 (Build 111) 原生支持 macOS Apple Silicon、macOS Intel、Windows x64 与 Windows ARM64，集终端 SSH/Zmodem、SFTP、K8s、Docker、九大 SQL、MongoDB、DuckDB 跨源联邦分析、Kafka/Redis/S3、向量库、HTTP/SSE/gRPC、远程桌面、零信任 MCP / fs CLI 网关与应用内一键校验热升级于一体。</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="410" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#131223"/>
@@ -47,7 +47,7 @@
 
       <rect x="62" y="10" width="334" height="28" rx="14" fill="url(#pillGlow)" stroke="#5c5182"/>
       <circle cx="78" cy="24" r="4" fill="#91efe2"/>
-      <text x="91" y="28.5" fill="#e6dcff" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="700" letter-spacing="1.1">v1.1.0 (Build 110) · 纯原生全栈 &amp; MCP 网关</text>
+      <text x="91" y="28.5" fill="#e6dcff" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="700" letter-spacing="1.1">v1.1.1 (Build 111) · 纯原生全栈 &amp; MCP 网关</text>
     </g>
 
     <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif">
@@ -186,7 +186,7 @@
       <line x1="1" y1="316" x2="627" y2="316" stroke="#383350"/>
       <circle cx="16" cy="329" r="3.5" fill="#8ef0e4"/>
       <text x="26" y="332.5" fill="#cfc8e8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.8">已连接 · Rust Core + 4 .fsplugin + MCP 网关 · Keychain / AES-256-GCM</text>
-      <text x="613" y="332.5" fill="#b9adff" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10" font-weight="700" text-anchor="end">FastShell 1.1</text>
+      <text x="613" y="332.5" fill="#b9adff" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10" font-weight="700" text-anchor="end">FastShell 1.1.1</text>
     </g>
   </g>
   <rect x="0.6" y="0.6" width="1198.8" height="408.8" rx="23.4" fill="none" stroke="#3d385a" stroke-width="1.2"/>

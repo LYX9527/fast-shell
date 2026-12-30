@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/assets/fastshell-hero.svg" alt="FastShell v1.1.0 (Build 110) — Cross-Platform Native Terminal, Database, Cloud & AI MCP Workbench" width="100%">
+  <img src="docs/assets/fastshell-hero.svg" alt="FastShell v1.1.1 (Build 111) — Cross-Platform Native Terminal, Database, Cloud & AI MCP Workbench" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><img src="https://img.shields.io/badge/Release-v1.1.0_(Build_110)-9f7aea?style=flat-square" alt="Release v1.1.0 (Build 110)"></a>
+  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><img src="https://img.shields.io/badge/Release-v1.1.1_(Build_111)-9f7aea?style=flat-square" alt="Release v1.1.1 (Build 111)"></a>
   <img src="https://img.shields.io/badge/macOS_14+-Apple_Silicon_%7C_Intel-1f2937?style=flat-square&logo=apple" alt="macOS Apple Silicon & Intel">
   <img src="https://img.shields.io/badge/Windows_10%2F11-x64_%7C_ARM64-0f4c81?style=flat-square&logo=windows" alt="Windows x64 & ARM64">
   <img src="https://img.shields.io/badge/Core-Rust_1.100_%2B_Swift_6_%2B_Tauri_v2_%2B_Go_1.26-2d3748?style=flat-square" alt="Tech Stack">
@@ -15,9 +15,9 @@
 <p align="center"><strong>Work on a host or cluster in the terminal. Query its databases, S3 lakes, streams, and APIs—and bridge AI agents safely—in one native window.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><strong>Download FastShell v1.1.0</strong></a>
+  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><strong>Download FastShell v1.1.1</strong></a>
   · <a href="#downloads--native-plugins">4-Platform Downloads</a>
-  · <a href="#whats-new-in-v110">What's New in v1.1.0</a>
+  · <a href="#whats-new-in-v111">What's New in v1.1.1</a>
   · <a href="#all-in-one-workbench-matrix">Workbenches</a>
   · <a href="#architecture--zero-trust-security">Architecture & Security</a>
   · <a href="#quick-start--verification">Quick Start</a>
@@ -31,28 +31,28 @@ Debugging a production incident shouldn't force you to context-switch across **s
 
 **FastShell** unifies your full-stack engineering workbenches into a single ultra-light native desktop window (**~25 MB** core macOS DMG, **100% JVM-free**): tail logs over a 3-hop SSH bastion or Kubernetes Pod on the left, edit PostgreSQL / MySQL / Dameng DM8 / MongoDB tables in place or run a **DuckDB federated SQL `JOIN`** across local Excel files, S3 Parquet partitions, and API responses on the right, and expose policy-guarded read-only diagnostics to **Claude Code, Cursor, and Antigravity** through the built-in **FastShell MCP Server & `fs` CLI Zero-Trust Gateway**.
 
-> **FastShell v1.1.0 (Build 110) Stable Release is Live!**
-> Introducing the **FastShell MCP Server & `fs` CLI Zero-Trust Infrastructure Gateway** (built-in `stdio` MCP server + 14 `fs` CLI subcommands), the on-demand **`duckdb.fsplugin` Cross-Source Federated SQL Analytics Engine** (~25 MB lightweight core preserved), **modal-free in-place Table Designer & Data Grid editing with multi-row DDL/DML staging**, a standalone **`mongo.fsplugin` native worker**, and major upgrades across **pure-Rust Zmodem (`rz`/`sz`), local macOS Unix Socket Docker management, Kubernetes OIDC/Events/crash logs, S3 multipart uploads, and `POST` SSE LLM streaming with live TTFT metrics**. Read the **[v1.1.0 (Build 110) Bilingual Release Notes](docs/release-notes/1.1.0-build110.md)**.
+> **FastShell v1.1.1 (Build 111) Stable Release is Live!**
+> Delivering **Dual-Platform Verified In-App Software Self-Upgrade (`Settings -> Software Update`)** (official GitHub HTTPS `SHA256SUMS` + optional Ed25519 manifest verification, live download progress, macOS atomic `RENAME_SWAP` bundle swap & relaunch, and verified Windows NSIS launch) and **Unified 4-Plugin SemVer Discovery & One-Click In-Place Upgrades (`Plugin Center` single-plugin & `Update All`)**—built atop the `v1.1.x` flagship suite: **FastShell MCP Server & `fs` CLI Zero-Trust Infrastructure Gateway**, on-demand **`duckdb.fsplugin` Cross-Source Federated SQL**, **modal-free in-place Table Designer & Data Grid editing**, and all **4 native `.fsplugin` workers (`sql`, `mongo`, `duckdb`, `kafka`)**. Read the **[v1.1.1 (Build 111) Bilingual Release Notes](docs/release-notes/1.1.1-build111.md)**.
 
 <p align="center">
-  <img src="docs/assets/fastshell-workbench-en.svg" alt="FastShell v1.1.0 Unified Native Engineering Workbenches & Zero-Trust MCP Gateway" width="100%">
+  <img src="docs/assets/fastshell-workbench-en.svg" alt="FastShell v1.1.1 Unified Native Engineering Workbenches & Zero-Trust MCP Gateway" width="100%">
 </p>
 
 ---
 
 ## Downloads & Native Plugins
 
-Download the installer for your OS and CPU architecture from **[GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest)**. Every database, messaging, and analytical worker runs as **100% pure native machine code—no JDK, no JVM heap bloat, and no vendor JDBC JARs**:
+Download the installer for your OS and CPU architecture from **[GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest)** (existing installations can also upgrade directly inside **Settings → Software Update** and **Plugin Center**). Every database, messaging, and analytical worker runs as **100% pure native machine code—no JDK, no JVM heap bloat, and no vendor JDBC JARs**:
 
-| OS & CPU Architecture | Application Installer | 4 On-Demand Native `.fsplugin` Archives (1-Click or Offline Import) |
+| OS & CPU Architecture | Application Installer | 4 On-Demand Native `.fsplugin` Archives (1-Click Upgrade or Offline Import) |
 | :--- | :--- | :--- |
-| **macOS · Apple Silicon**<br>M1 / M2 / M3 / M4 (macOS 14+) | `FastShell-1.1.0-build110-macos-arm64.dmg`<br>`FastShell-1.1.0-build110-macos-arm64.zip`<br>*(~25 MB core bundle with built-in `Contents/Helpers/fs` & `mosh-client`)* | `FastShell-Plugin-sql-1.1.0-macos-arm64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-macos-arm64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-macos-arm64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-macos-arm64.tar.gz` |
-| **macOS · Intel**<br>`x86_64` (macOS 14+) | `FastShell-1.1.0-build110-macos-x86_64.dmg`<br>`FastShell-1.1.0-build110-macos-x86_64.zip`<br>*(~25 MB core bundle with built-in `Contents/Helpers/fs` & `mosh-client`)* | `FastShell-Plugin-sql-1.1.0-macos-x86_64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-macos-x86_64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-macos-x86_64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-macos-x86_64.tar.gz` |
-| **Windows · x64**<br>`x86_64` (Win 10 1809+ / Win 11) | `FastShell_1.1.0_x64-setup.exe` (NSIS)<br>`FastShell_1.1.0_x64_en-US.msi` (MSI)<br>*(Pre-bundles `sql`, `kafka`, `mongo`, `fastshell_rdp.dll` & `Plugins/fs.exe`)* | *`duckdb` on-demand; standalone offline archives for all 4 plugins:*<br>`FastShell-Plugin-sql-1.1.0-windows-amd64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-windows-amd64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-windows-amd64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-windows-amd64.tar.gz` |
-| **Windows · ARM64**<br>Snapdragon / ARM64 (Win 11) | `FastShell_1.1.0_arm64-setup.exe` (NSIS)<br>*(Pre-bundles `sql`, `kafka`, `mongo`, `fastshell_rdp.dll` & `Plugins/fs.exe`)* | *`duckdb` on-demand; standalone offline archives for all 4 plugins:*<br>`FastShell-Plugin-sql-1.1.0-windows-arm64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-windows-arm64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-windows-arm64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-windows-arm64.tar.gz` |
+| **macOS · Apple Silicon**<br>M1 / M2 / M3 / M4 (macOS 14+) | `FastShell-1.1.1-build111-macos-arm64.dmg`<br>`FastShell-1.1.1-build111-macos-arm64.zip`<br>*(~25 MB core bundle with built-in `Contents/Helpers/fs` & `mosh-client`)* | `FastShell-Plugin-sql-1.1.1-macos-arm64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.1-macos-arm64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.1-macos-arm64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.1-macos-arm64.tar.gz` |
+| **macOS · Intel**<br>`x86_64` (macOS 14+) | `FastShell-1.1.1-build111-macos-x86_64.dmg`<br>`FastShell-1.1.1-build111-macos-x86_64.zip`<br>*(~25 MB core bundle with built-in `Contents/Helpers/fs` & `mosh-client`)* | `FastShell-Plugin-sql-1.1.1-macos-x86_64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.1-macos-x86_64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.1-macos-x86_64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.1-macos-x86_64.tar.gz` |
+| **Windows · x64**<br>`x86_64` (Win 10 1809+ / Win 11) | `FastShell_1.1.1_x64-setup.exe` (NSIS)<br>`FastShell_1.1.1_x64_en-US.msi` (MSI)<br>*(Pre-bundles `sql`, `kafka`, `mongo`, `fastshell_rdp.dll` & `Plugins/fs.exe`)* | *`duckdb` on-demand; standalone offline archives for all 4 plugins:*<br>`FastShell-Plugin-sql-1.1.1-windows-amd64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.1-windows-amd64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.1-windows-amd64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.1-windows-amd64.tar.gz` |
+| **Windows · ARM64**<br>Snapdragon / ARM64 (Win 11) | `FastShell_1.1.1_arm64-setup.exe` (NSIS)<br>*(Pre-bundles `sql`, `kafka`, `mongo`, `fastshell_rdp.dll` & `Plugins/fs.exe`)* | *`duckdb` on-demand; standalone offline archives for all 4 plugins:*<br>`FastShell-Plugin-sql-1.1.1-windows-arm64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.1-windows-arm64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.1-windows-arm64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.1-windows-arm64.tar.gz` |
 
 - **Built-In Instant Workbenches (Zero Plugin Download Required):** Local PTY Terminal, SSH / Zmodem / SFTP, Local & Remote Docker, Kubernetes (`K8s`) & `k8s://` tunnels, S3 / OSS / MinIO / R2 Object Storage, RDP / VNC / Telnet / Serial / Mosh, `SQLite`, `ClickHouse`, `Redis / Valkey` (Standalone & Cluster), `MQTT 3.1.1 / 5.0`, five Vector Databases (`Milvus`, `Qdrant`, `Weaviate`, `pgvector`, `Elasticsearch`), `HTTP / GraphQL / SSE / WebSocket / gRPC` API Workbench, `LiveLogStream`, Dual-Perspective `NetDiag` & X.509 Inspector, and the `fs` CLI / MCP Gateway.
-- **Four Process-Isolated `.fsplugin` Native Workers (1-click download or offline `.tar.gz` import in Plugin Center):**
+- **Four Process-Isolated `.fsplugin` Native Workers (SemVer discovery, 1-click in-place upgrades, or offline `.tar.gz` import in Plugin Center):**
   - `sql.fsplugin` (Go `CGO_ENABLED=0`, Protocol v4): Connects directly to **PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, Dameng DM8 (hardened TLS upgrade), and KingbaseES**.
   - `kafka.fsplugin` (Go `CGO_ENABLED=0`, Protocol v1): **Apache Kafka** broker, partition, and consumer-group lag inspection, zero-commit offset/timestamp seek, and safe DLQ record replay.
   - `mongo.fsplugin` (Go `CGO_ENABLED=0`, Protocol v1): Native **MongoDB** driver with `mongodb+srv://` DNS SRV/TXT discovery, BSON document CRUD, aggregation pipelines, index management, and lossless `getMore` cursor pagination.
@@ -60,9 +60,14 @@ Download the installer for your OS and CPU architecture from **[GitHub Releases]
 
 ---
 
-## What's New in v1.1.0
+## What's New in v1.1.1
 
-### 1. FastShell MCP Server & `fs` CLI Zero-Trust Infrastructure Gateway
+### 1. Verified In-App Software Self-Upgrade & 1-Click `.fsplugin` Updates
+
+- **Dual-Platform In-App Self-Upgrade (`Settings -> Software Update`):** Verifies official GitHub HTTPS `SHA256SUMS` digests alongside optional compile-time Ed25519 signed manifests across macOS (`arm64` & `x86_64`) and Windows (`x64` & `ARM64`), displaying live determinate progress (`X.X MB / Y.Y MB (Z%)`) with standalone verified installer export (`Save Installer…`); performs atomic `RENAME_SWAP` `.app` bundle replacement and detached relaunch (`Install & Relaunch`) on macOS, and launches the verified NSIS installer with clean host exit on Windows.
+- **Unified 4-Plugin SemVer Discovery & In-Place Upgrade (`Plugin Center`):** Automatically discovers remote updates for `sql.fsplugin`, `mongo.fsplugin`, `duckdb.fsplugin`, and `kafka.fsplugin` with live version badges (`v1.1.1 · Loaded` / `vX.Y.Z → v1.1.1 Update Available`), single-plugin `Update to vX.Y.Z` and batch `Update All`, graceful idle daemon shutdown before atomic swap, and strict SemVer precedence between user-installed and bundled plugin directories.
+
+### 2. FastShell MCP Server & `fs` CLI Zero-Trust Infrastructure Gateway
 
 FastShell embeds a standard **Model Context Protocol (`stdio` JSON-RPC 2.0)** server alongside **14 `fs` CLI subcommands** (`/Applications/FastShell.app/Contents/Helpers/fs` on macOS and `Plugins/fs.exe` on Windows):
 
@@ -95,7 +100,7 @@ fs redact --file ./incident-raw.log
 fs audit --limit 50
 ```
 
-### 2. On-Demand `duckdb.fsplugin` Cross-Source Federated SQL Analytics
+### 3. On-Demand `duckdb.fsplugin` Cross-Source Federated SQL Analytics
 
 Run zero-ETL ad-hoc analytical queries across heterogeneous files and live services while keeping the core FastShell installer at ~25 MB:
 
@@ -116,9 +121,9 @@ WHERE s3.gateway_latency_ms > 300
 ORDER BY s3.gateway_latency_ms DESC;
 ```
 
-### 3. Modal-Free In-Place Database Grid & Schema Editing + Native `mongo.fsplugin`
+### 4. Modal-Free In-Place Database Grid & Schema Editing + Native `mongo.fsplugin`
 
-- **Zero-Popup In-Place Designer & Result Grid:** Both the **Table Structure Designer** (new tables, columns, data types, PK/auto-increment, nullability, defaults, comments, indexes) and the **Data Browser / SQL Result Grid** operate 100% in place—featuring inline draft row insertion, `Tab` / `Shift+Tab` keyboard flow, multi-cell selection batch edits, multi-row TSV paste, a **multi-row DDL/DML change staging bar with SQL preview**, and atomic `⌘S` (`Ctrl+S` on Windows) commits.
+- **Zero-Popup In-Place Designer & Result Grid:** Both the **Table Structure Designer** (new tables, columns, data types, PK/auto-increment, nullability, defaults, comments, indexes) and the **Data Browser / SQL Result Grid** operate 100% in place—featuring inline draft row insertion, `Tab` / `Shift+Tab` keyboard flow, multi-cell selection batch edits, multi-row TSV paste, a **multi-row DDL/DML change staging bar with SQL preview**, and atomic `Cmd+S` (`Ctrl+S` on Windows) commits.
 - **Unified Transaction Session & Wide-Table Rendering:** Manual SQL editor transactions (`BEGIN`) and grid edits share the same underlying database session to prevent split-brain locks, with virtualized rendering up to **2,048 columns**.
 - **Standalone `mongo.fsplugin`:** Full `mongodb+srv://` DNS SRV/TXT cluster discovery, BSON document CRUD, multi-stage aggregation pipeline runner, index management, and `getMore` cursor pagination.
 
@@ -144,7 +149,7 @@ ORDER BY s3.gateway_latency_ms DESC;
 ## Architecture & Zero-Trust Security
 
 <p align="center">
-  <img src="docs/assets/fastshell-architecture-en.svg" alt="FastShell v1.1.0 Cross-Platform Native & Zero-Trust MCP Architecture" width="100%">
+  <img src="docs/assets/fastshell-architecture-en.svg" alt="FastShell v1.1.1 Cross-Platform Native & Zero-Trust MCP Architecture" width="100%">
 </p>
 
 FastShell combines **native OS desktop hosts + a shared memory-safe Rust 1.100 transport & MCP core + process-isolated `.fsplugin` workers**, eliminating Electron RAM bloat and JVM cold-start overhead:
@@ -190,7 +195,7 @@ flowchart TB
 
 - **Hardened OS Secret Vaults:** macOS stores passwords, key passphrases, database/API tokens, and AI keys in **macOS Keychain**; Windows uses a **single OS master key unlocking a local `AES-256-GCM` (AAD-bound) encrypted vault** paired with auto-expiring privacy clipboard clearing and `FSBK1` (Argon2id) encrypted backup archives. Workspace JSON exports never contain plaintext secrets.
 - **MCP Zero-Trust Redactor & PROD Writable-CTE Guard:** Loopback bridge credentials and audit logs are written atomically with `0600` owner-only permissions. External AI agents never receive raw credentials; all outputs pass through an `O(N)` zero-backtracking secret redactor, and `PROD` read-only locks block mutating SQL, DDL, and writable CTE bypasses (`WITH ... AS (DELETE/UPDATE/INSERT/MERGE ...)`).
-- **Transport & Binary Integrity:** Strict SSH TOFU host-key rotation alerts and OpenSSH `@cert-authority` host certificate verification; hardened Dameng DM8 TLS negotiation preventing plaintext downgrade; `lstat`-cached `SHA-256` digest and platform code-signature verification before every `.fsplugin` launch; and Ed25519-verified in-app updates (see [`UPDATE-SIGNING.md`](UPDATE-SIGNING.md)).
+- **Transport, Plugin & In-App Update Integrity:** Strict SSH TOFU host-key rotation alerts and OpenSSH `@cert-authority` host certificate verification; hardened Dameng DM8 TLS negotiation preventing plaintext downgrade; `lstat`-cached `SHA-256` digest and platform code-signature verification before every `.fsplugin` launch; and official GitHub HTTPS `SHA256SUMS` + optional compile-time Ed25519 manifest & deep code-seal verification (`SecStaticCodeCheckValidity`) for all in-app software and plugin upgrades (see [`UPDATE-SIGNING.md`](UPDATE-SIGNING.md)).
 
 ---
 
@@ -198,7 +203,7 @@ flowchart TB
 
 ### macOS (Apple Silicon `arm64` & Intel `x86_64`, macOS 14.0+)
 
-1. Download `FastShell-1.1.0-build110-macos-{arm64,x86_64}.dmg` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest).
+1. Download `FastShell-1.1.1-build111-macos-{arm64,x86_64}.dmg` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest) (existing users can upgrade directly via **Settings → Software Update**).
 2. Verify the SHA-256 checksum before mounting the disk image, then drag `FastShell.app` to `/Applications`:
 
 ```bash
@@ -214,11 +219,11 @@ ln -sf /Applications/FastShell.app/Contents/Helpers/fs /usr/local/bin/fs
 
 ### Windows (`x64` & `ARM64`, Windows 10 1809+ or Windows 11)
 
-1. Download `FastShell_1.1.0_x64-setup.exe` (or `FastShell_1.1.0_x64_en-US.msi` / `FastShell_1.1.0_arm64-setup.exe`) and `SHA256SUMS-windows.txt` from [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest).
-2. Verify the SHA-256 hash in PowerShell and run the installer (`sql.fsplugin`, `kafka.fsplugin`, `mongo.fsplugin`, `fastshell_rdp.dll`, and `Plugins\fs.exe` are pre-bundled out of the box; `duckdb.fsplugin` can be installed on demand in Plugin Center):
+1. Download `FastShell_1.1.1_x64-setup.exe` (or `FastShell_1.1.1_x64_en-US.msi` / `FastShell_1.1.1_arm64-setup.exe`) and `SHA256SUMS-windows.txt` from [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest) (existing installations can also check and launch verified updates via **Settings → Software Update**).
+2. Verify the SHA-256 hash in PowerShell and run the installer (`sql.fsplugin`, `kafka.fsplugin`, `mongo.fsplugin`, `fastshell_rdp.dll`, and `Plugins\fs.exe` are pre-bundled out of the box; `duckdb.fsplugin` and future plugin updates can be installed in one click inside **Plugin Center**):
 
 ```powershell
-Get-FileHash .\FastShell_1.1.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\FastShell_1.1.1_x64-setup.exe -Algorithm SHA256
 ```
 
 ---
@@ -228,7 +233,7 @@ Get-FileHash .\FastShell_1.1.0_x64-setup.exe -Algorithm SHA256
 ### Prerequisites
 
 - **Shared Toolchains:** Rust `1.100.0` (pinned via [`rust-toolchain.toml`](rust-toolchain.toml)) and Go `1.26+` (`CGO_ENABLED=0` for static Go `.fsplugin` workers; see [`plugins/go.mod`](plugins/go.mod)).
-- **macOS Host:** macOS 14.0+, full Xcode `26.2+`, and CMake `3.20+` (used to build the bundled Mosh client; see [`MOSH-NOTICES.txt`](MOSH-NOTICES.txt)).
+- **macOS Host:** macOS 14.0+, full Xcode `26.2+` (compatible with Xcode 26.6), and CMake `3.20+` (used to build the bundled Mosh client; see [`MOSH-NOTICES.txt`](MOSH-NOTICES.txt)).
 - **Windows Host:** Node.js `22+`, Python `3.12+`, and Visual Studio 2022 C++ Build Tools (include `VC.Tools.ARM64` when cross-compiling Windows ARM64).
 
 ### 1. Build macOS Packages & All 4 Native Plugins (`arm64` & `x86_64`)
@@ -239,24 +244,24 @@ mkdir -p dist
 
 # Build & package Apple Silicon (arm64) Release app & DMG (bundles & verifies Helpers/fs and mosh-client)
 FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release arm64
-bash scripts/package-macos.sh build/macos-ssh/Build/Products/Release/FastShell.app dist/FastShell-1.1.0-build110-macos-arm64.dmg
+bash scripts/package-macos.sh build/macos-ssh/Build/Products/Release/FastShell.app dist/FastShell-1.1.1-build111-macos-arm64.dmg
 
 # Cross-compile & package Intel (x86_64) Release app & DMG
 FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release x86_64
-bash scripts/package-macos.sh build/macos-ssh-x86_64/Build/Products/Release/FastShell.app dist/FastShell-1.1.0-build110-macos-x86_64.dmg
+bash scripts/package-macos.sh build/macos-ssh-x86_64/Build/Products/Release/FastShell.app dist/FastShell-1.1.1-build111-macos-x86_64.dmg
 
 # Package all 4 native plugins (sql, kafka, mongo, duckdb) for both macOS architectures
-bash scripts/build-plugins-macos.sh --package-release dist 1.1.0 all
+bash scripts/build-plugins-macos.sh --package-release dist 1.1.1 all
 ```
 
 ### 2. Build Windows Packages & All 4 Native Plugins (`x64` & `ARM64`)
 
 ```powershell
 # Build Windows x64 installers (.exe + .msi), fs.exe, and all 4 .fsplugin archives (sql, kafka, mongo, duckdb)
-./scripts/build-windows.ps1 -Arch amd64 -Version 1.1.0
+./scripts/build-windows.ps1 -Arch amd64 -Version 1.1.1
 
 # Cross-compile Windows ARM64 installer (.exe), fs.exe, and all 4 .fsplugin archives
-./scripts/build-windows.ps1 -Arch arm64 -Version 1.1.0
+./scripts/build-windows.ps1 -Arch arm64 -Version 1.1.1
 ```
 
 ### Repository Layout

@@ -264,7 +264,7 @@ export const PluginCenterPane: React.FC<PluginCenterPaneProps> = ({
     const hasUpdate = Boolean(
       ready && status?.updateAvailable && status.latestVersion
     );
-    const verText = status?.version || "1.1.0";
+    const verText = status?.version || "1.1.1";
     return (
       <div
         style={{

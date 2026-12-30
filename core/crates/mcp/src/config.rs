@@ -10,7 +10,7 @@ pub const APP_IDENTIFIER: &str = "com.fastshell.workbench";
 pub const BRIDGE_STATE_FILENAME: &str = "mcp-bridge.json";
 pub const GATEWAY_CONFIG_FILENAME: &str = "mcp-gateway-config.json";
 pub const AUDIT_LEDGER_FILENAME: &str = "mcp-audit.jsonl";
-pub const MCP_SERVER_VERSION: &str = "1.1.0";
+pub const MCP_SERVER_VERSION: &str = "1.1.1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

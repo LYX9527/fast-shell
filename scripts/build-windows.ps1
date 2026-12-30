@@ -13,7 +13,7 @@
 param(
   [ValidateSet("amd64", "arm64")]
   [string]$Arch = "amd64",
-  [string]$Version = "1.1.0",
+  [string]$Version = "1.1.1",
   [switch]$SkipInstaller,
   [switch]$EmbedDuckdb
 )

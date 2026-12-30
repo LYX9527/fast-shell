@@ -15,8 +15,40 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+fn sync_resolved_duckdb_binary() {
+    static EXTERNAL_PIN: OnceLock<bool> = OnceLock::new();
+    static SYNCED_BIN: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    let pinned = *EXTERNAL_PIN.get_or_init(|| {
+        std::env::var(fastshell_filesql_client::DUCKDB_PLUGIN_BIN_ENV)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    });
+    if pinned {
+        return;
+    }
+    let lock = SYNCED_BIN.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = lock.lock() else {
+        return;
+    };
+    match crate::plugin_manager::resolve_plugin_binary("duckdb") {
+        Ok((_, bin_path, _)) => {
+            if guard.as_ref() != Some(&bin_path) {
+                DuckdbPluginClient::global().shutdown_all();
+                std::env::set_var(fastshell_filesql_client::DUCKDB_PLUGIN_BIN_ENV, &bin_path);
+                *guard = Some(bin_path);
+            }
+        }
+        Err(_) => {
+            if guard.take().is_some() {
+                DuckdbPluginClient::global().shutdown_all();
+                std::env::remove_var(fastshell_filesql_client::DUCKDB_PLUGIN_BIN_ENV);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,6 +154,7 @@ fn resolve_session_key(session_id: Option<&str>) -> &str {
 
 /// Runs one session RPC against the plugin daemon hosting logical session `session_key`.
 pub fn session_rpc(session_key: &str, request: JsonValue) -> Result<JsonValue, String> {
+    sync_resolved_duckdb_binary();
     DuckdbPluginClient::global().session_call_value(session_key, &request)
 }
 

@@ -613,6 +613,11 @@ impl SqlEngineProcess {
         let _ = stdin.write_all(&buf).await;
         let _ = stdin.flush().await;
     }
+
+    pub async fn shutdown(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let _ = self._child.lock().await.kill().await;
+    }
 }
 
 /// Pool of persistent `SqlEngineProcess` instances keyed by SQL engine name.
@@ -639,6 +644,24 @@ impl SqlPluginBrokerPool {
         let proc = SqlEngineProcess::spawn(&bin_path, engine).await?;
         map.insert(engine.to_string(), Arc::clone(&proc));
         Ok(proc)
+    }
+
+    pub async fn shutdown_idle(&self, active_ptrs: &[usize]) {
+        let to_stop: Vec<Arc<SqlEngineProcess>> = {
+            let mut map = self.processes.lock().await;
+            let idle_keys: Vec<String> = map
+                .iter()
+                .filter(|(_, proc)| !active_ptrs.contains(&(Arc::as_ptr(proc) as usize)))
+                .map(|(k, _)| k.clone())
+                .collect();
+            idle_keys
+                .into_iter()
+                .filter_map(|k| map.remove(&k))
+                .collect()
+        };
+        for proc in to_stop {
+            proc.shutdown().await;
+        }
     }
 }
 

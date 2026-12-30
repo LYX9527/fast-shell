@@ -550,4 +550,116 @@ export const desktopCoreOverrides: Record<string, { "zh-Hans": string; en: strin
   "删除模式": { "zh-Hans": "删除模式", en: "Drop Mode" },
   "删除连接": { "zh-Hans": "删除连接", en: "Delete Connection" },
   "匹配": { "zh-Hans": "匹配", en: "Matched" },
+  "立即下载并更新": {
+    "zh-Hans": "立即下载并更新",
+    en: "Download & Update Now",
+  },
+  "另存安装包…": {
+    "zh-Hans": "另存安装包…",
+    en: "Save Installer As…",
+  },
+  "检查更新": {
+    "zh-Hans": "检查更新",
+    en: "Check for Updates",
+  },
+  "查看 GitHub 发布": {
+    "zh-Hans": "查看 GitHub 发布",
+    en: "View GitHub Releases",
+  },
+  "前往下载": {
+    "zh-Hans": "前往下载",
+    en: "Download",
+  },
+  "update.downloadAndInstall": {
+    "zh-Hans": "立即下载并更新",
+    en: "Download & Update Now",
+  },
+  "update.saveInstallerAs": {
+    "zh-Hans": "另存安装包…",
+    en: "Save Installer As…",
+  },
+  "update.assetInfo": {
+    "zh-Hans": "安装包：%@ · 官方 SHA-256 校验",
+    en: "Package: %@ · Official SHA-256 verified",
+  },
+  "update.phaseManifest": {
+    "zh-Hans": "正在获取官方 SHA-256 校验清单…",
+    en: "Fetching official SHA-256 checksum manifest…",
+  },
+  "update.phaseDownloading": {
+    "zh-Hans": "正在下载更新安装包 v%@…",
+    en: "Downloading update installer v%@…",
+  },
+  "update.phaseVerifying": {
+    "zh-Hans": "正在校验安装包 SHA-256 完整性…",
+    en: "Verifying installer SHA-256 integrity…",
+  },
+  "update.phaseInstalling": {
+    "zh-Hans": "校验通过，正在启动安装程序…",
+    en: "Checksum verified, launching installer…",
+  },
+  "update.installLaunchedWin": {
+    "zh-Hans": "安装包已通过 SHA-256 校验并启动，FastShell 即将自动退出以完成覆盖升级。",
+    en: "Installer SHA-256 verified and launched. FastShell is closing to complete the in-place upgrade.",
+  },
+  "update.installLaunchedMac": {
+    "zh-Hans": "安装包已通过 SHA-256 校验并打开：%@",
+    en: "Update package SHA-256 verified and opened: %@",
+  },
+  "update.installerSaved": {
+    "zh-Hans": "安装包已通过 SHA-256 校验并保存至：%@",
+    en: "Installer SHA-256 verified and saved to: %@",
+  },
+  "wb.plugin.mongoTitle": {
+    "zh-Hans": "MongoDB 文档数据库插件",
+    en: "MongoDB Document Plugin",
+  },
+  "wb.plugin.mongoDesc": {
+    "zh-Hans": "支持 MongoDB 文档浏览与编辑、聚合管道、索引管理、runCommand 控制台及副本集 / SRV 连接。",
+    en: "Supports MongoDB wire protocol, Replica Set / SRV connections, document CRUD, aggregation pipelines, and index management.",
+  },
+  "wb.plugin.mongoRemoveConfirm": {
+    "zh-Hans": "卸载 MongoDB 插件后，已保存的 MongoDB 连接配置和凭据均会保留，之后可随时重新安装。",
+    en: "Uninstalling the MongoDB plugin keeps your saved MongoDB connections and credentials intact. You can reinstall it anytime.",
+  },
+  "wb.plugin.checkUpdates": {
+    "zh-Hans": "检查插件更新",
+    en: "Check Plugin Updates",
+  },
+  "wb.plugin.checkingUpdates": {
+    "zh-Hans": "正在检查插件更新…",
+    en: "Checking plugin updates…",
+  },
+  "wb.plugin.updateAll": {
+    "zh-Hans": "一键更新全部",
+    en: "Update All",
+  },
+  "wb.plugin.updateToVersion": {
+    "zh-Hans": "更新至 v%@",
+    en: "Update to v%@",
+  },
+  "wb.plugin.versionLoaded": {
+    "zh-Hans": "v%@ · 插件已加载",
+    en: "v%@ · Plugin loaded",
+  },
+  "wb.plugin.versionUpdatable": {
+    "zh-Hans": "v%1$@ → v%2$@ 可更新",
+    en: "v%1$@ → v%2$@ Update available",
+  },
+  "wb.plugin.upToDateNotice": {
+    "zh-Hans": "所有已安装插件均为最新版本。",
+    en: "All installed plugins are up to date.",
+  },
+  "wb.plugin.updatesFoundNotice": {
+    "zh-Hans": "发现 %lld 个插件可更新。",
+    en: "%lld plugin update(s) available.",
+  },
+  "wb.plugin.updatedNotice": {
+    "zh-Hans": "%1$@ 已更新至 v%2$@。",
+    en: "%1$@ updated to v%2$@.",
+  },
+  "wb.plugin.updatedAllNotice": {
+    "zh-Hans": "已完成全部插件更新。",
+    en: "All available plugin updates installed.",
+  },
 };

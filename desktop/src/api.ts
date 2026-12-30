@@ -224,17 +224,23 @@ export const Backend = {
     }),
   checkSoftwareUpdates: (page = 1) =>
     callBackend<SoftwareUpdateStatus>("software_check_updates", { page }),
+  downloadAndInstallAppUpdate: () =>
+    callBackend<string>("download_and_install_app_update"),
+  saveAppUpdateInstaller: (destPath: string) =>
+    callBackend<string>("save_app_update_installer", { destPath }),
 
   // Plugins
   listPlugins: () => callBackend<PluginStatusItem[]>("plugin_list_statuses"),
+  checkPluginUpdates: () =>
+    callBackend<PluginStatusItem[]>("check_plugin_updates"),
   importPluginOffline: (path: string, expectedId?: string) =>
     callBackend<PluginStatusItem>("plugin_import_offline", {
       path,
       expectedId: expectedId ?? null,
     }),
-  downloadPlugin: (id: "sql" | "kafka" | "mongo" | string) =>
+  downloadPlugin: (id: "sql" | "kafka" | "mongo" | "duckdb" | string) =>
     callBackend<PluginStatusItem>("plugin_download_install", { id }),
-  removePlugin: (id: "sql" | "kafka" | "mongo" | string) =>
+  removePlugin: (id: "sql" | "kafka" | "mongo" | "duckdb" | string) =>
     callBackend<PluginStatusItem[]>("plugin_remove", { id }),
 
   ...createTerminalSshBackendCommands(),

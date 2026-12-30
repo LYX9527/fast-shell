@@ -44,6 +44,12 @@ impl KafkaDaemonManager {
         }
     }
 
+    pub async fn shutdown(&self) {
+        if let Some(proc) = self.proc.lock().await.take() {
+            proc.shutdown().await;
+        }
+    }
+
     async fn get_or_spawn(&self) -> Result<Arc<KafkaDaemonProcess>, String> {
         let mut guard = self.proc.lock().await;
         if let Some(ref existing) = *guard {

@@ -2,7 +2,7 @@
 //! local diagnostics ledger (`Diagnostics-v1`), terminal command audit store
 //! (`TerminalCommandAudit-v1`), and GitHub Releases software update checker.
 
-use crate::plugin_manager::APP_VERSION;
+pub use crate::app_updater::{check_github_software_updates, SoftwareUpdateStatus};
 use crate::vault::app_data_root;
 use aes::Aes128;
 use cbc::Decryptor;
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 type Aes128CbcDec = Decryptor<Aes128>;
 
@@ -62,29 +62,6 @@ pub struct TerminalAuditRecord {
     pub stdout_preview: String,
     pub stderr_preview: String,
     pub elapsed_ms: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GithubReleaseEntry {
-    pub tag_name: String,
-    pub version: String,
-    pub name: String,
-    pub published_at: String,
-    pub html_url: String,
-    pub body: String,
-    pub prerelease: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SoftwareUpdateStatus {
-    pub current_version: String,
-    pub latest_version: String,
-    pub update_available: bool,
-    pub page: u32,
-    pub has_more: bool,
-    pub releases: Vec<GithubReleaseEntry>,
 }
 
 /// Decrypts a Navicat 12/15+ `.ncx` hex password (`AES-128-CBC` with standard
@@ -809,7 +786,7 @@ pub fn copy_concealed_secret_win32(text: &str) -> Result<(), String> {
             break;
         }
         if attempt < 4 {
-            std::thread::sleep(Duration::from_millis(15));
+            std::thread::sleep(std::time::Duration::from_millis(15));
         }
     }
     if !opened {
@@ -853,111 +830,6 @@ pub fn copy_concealed_secret_win32(text: &str) -> Result<(), String> {
     }
 
     Ok(())
-}
-
-// ============================================================================
-// Software Update Check via GitHub Releases API
-// ============================================================================
-
-pub async fn check_github_software_updates(page: u32) -> Result<SoftwareUpdateStatus, String> {
-    let p = page.max(1);
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .user_agent(format!("FastShell/{APP_VERSION}"))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let url = format!(
-        "https://api.github.com/repos/LYX9527/fast-shell/releases?per_page=10&page={p}"
-    );
-    let resp = client
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach GitHub Releases: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("GitHub API returned HTTP {}", resp.status()));
-    }
-    let arr: Vec<serde_json::Value> = resp.json().await.map_err(|e| e.to_string())?;
-    let has_more = arr.len() >= 10;
-    let mut releases = Vec::with_capacity(arr.len());
-    for item in arr {
-        if item.get("draft").and_then(|v| v.as_bool()) == Some(true) {
-            continue;
-        }
-        let tag = item
-            .get("tag_name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let ver = tag.strip_prefix('v').unwrap_or(&tag).to_string();
-        releases.push(GithubReleaseEntry {
-            tag_name: tag,
-            version: ver,
-            name: item
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            published_at: item
-                .get("published_at")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            html_url: item
-                .get("html_url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("https://github.com/LYX9527/fast-shell/releases")
-                .to_string(),
-            body: item
-                .get("body")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            prerelease: item
-                .get("prerelease")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-        });
-    }
-
-    let latest_stable = releases
-        .iter()
-        .find(|r| !r.prerelease && !r.version.is_empty())
-        .map(|r| r.version.clone())
-        .unwrap_or_else(|| APP_VERSION.to_string());
-    let update_available = compare_semver(&latest_stable, APP_VERSION) > 0;
-
-    Ok(SoftwareUpdateStatus {
-        current_version: APP_VERSION.to_string(),
-        latest_version: latest_stable,
-        update_available,
-        page: p,
-        has_more,
-        releases,
-    })
-}
-
-fn compare_semver(a: &str, b: &str) -> i32 {
-    let parse_parts = |s: &str| -> Vec<u32> {
-        s.split(['.', '-'])
-            .take(3)
-            .map(|p| p.parse::<u32>().unwrap_or(0))
-            .collect()
-    };
-    let pa = parse_parts(a);
-    let pb = parse_parts(b);
-    for idx in 0..3 {
-        let va = pa.get(idx).copied().unwrap_or(0);
-        let vb = pb.get(idx).copied().unwrap_or(0);
-        if va > vb {
-            return 1;
-        }
-        if va < vb {
-            return -1;
-        }
-    }
-    0
 }
 
 fn now_ms() -> u64 {

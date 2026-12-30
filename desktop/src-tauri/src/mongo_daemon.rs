@@ -243,6 +243,11 @@ impl MongoDaemonProcess {
         self.alive.load(Ordering::SeqCst)
     }
 
+    async fn shutdown(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let _ = self._child.lock().await.kill().await;
+    }
+
     async fn call(
         &self,
         op: &str,
@@ -304,6 +309,12 @@ impl MongoDaemonManager {
         Self {
             proc: Mutex::new(None),
             socks_cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        if let Some(proc) = self.proc.lock().await.take() {
+            proc.shutdown().await;
         }
     }
 

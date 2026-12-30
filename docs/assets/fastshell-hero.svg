@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="410" viewBox="0 0 1200 410" role="img" aria-labelledby="title desc">
-  <title id="title">FastShell v1.1.0 — Cross-Platform Native Terminal, Database, Cloud &amp; AI MCP Workbench</title>
-  <desc id="desc">FastShell v1.1.0 (Build 110) runs natively on macOS Apple Silicon, macOS Intel, Windows x64, and Windows ARM64 with SSH/Zmodem, SFTP, Kubernetes, Docker, 9 SQL engines, MongoDB, DuckDB Federated SQL, Kafka, Redis, S3, Vector DBs, HTTP/SSE/gRPC APIs, RDP/VNC, and a Zero-Trust MCP &amp; fs CLI Gateway.</desc>
+  <title id="title">FastShell v1.1.1 — Cross-Platform Native Terminal, Database, Cloud &amp; AI MCP Workbench</title>
+  <desc id="desc">FastShell v1.1.1 (Build 111) runs natively on macOS Apple Silicon, macOS Intel, Windows x64, and Windows ARM64 with SSH/Zmodem, SFTP, Kubernetes, Docker, 9 SQL engines, MongoDB, DuckDB Federated SQL, Kafka, Redis, S3, Vector DBs, HTTP/SSE/gRPC APIs, RDP/VNC, a Zero-Trust MCP &amp; fs CLI Gateway, and verified 1-click in-app &amp; plugin upgrades.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="410" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#131223"/>
@@ -47,7 +47,7 @@
 
       <rect x="62" y="10" width="356" height="28" rx="14" fill="url(#pillGlow)" stroke="#5c5182"/>
       <circle cx="78" cy="24" r="4" fill="#91efe2"/>
-      <text x="91" y="28.5" fill="#e6dcff" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.2" font-weight="700" letter-spacing="1.3">v1.1.0 · BUILD 110 · NATIVE &amp; MCP GATEWAY</text>
+      <text x="91" y="28.5" fill="#e6dcff" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.2" font-weight="700" letter-spacing="1.3">v1.1.1 · BUILD 111 · NATIVE &amp; MCP GATEWAY</text>
     </g>
 
     <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
@@ -185,7 +185,7 @@
       <line x1="1" y1="316" x2="627" y2="316" stroke="#383350"/>
       <circle cx="16" cy="329" r="3.5" fill="#8ef0e4"/>
       <text x="26" y="332.5" fill="#cfc8e8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.8">Connected · Rust Core + 4 .fsplugin + MCP CLI · Keychain / AES-256-GCM</text>
-      <text x="613" y="332.5" fill="#b9adff" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10" font-weight="700" text-anchor="end">FastShell 1.1</text>
+      <text x="613" y="332.5" fill="#b9adff" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10" font-weight="700" text-anchor="end">FastShell 1.1.1</text>
     </g>
   </g>
   <rect x="0.6" y="0.6" width="1198.8" height="408.8" rx="23.4" fill="none" stroke="#3d385a" stroke-width="1.2"/>

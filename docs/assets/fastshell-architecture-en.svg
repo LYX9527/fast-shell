@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="470" viewBox="0 0 1200 470" role="img" aria-labelledby="archTitleEn archDescEn">
-  <title id="archTitleEn">FastShell v1.1.0 Cross-Platform Native &amp; Zero-Trust MCP Architecture</title>
-  <desc id="archDescEn">Layered architecture showing macOS Swift 6 / AppKit and Windows Tauri v2 / WebView2 hosts, shared Rust 1.100 core engine with MCP &amp; fs CLI gateway, built-in zero-dependency clients, and 4 out-of-process .fsplugin workers (sql, kafka, mongo, duckdb).</desc>
+  <title id="archTitleEn">FastShell v1.1.1 Cross-Platform Native &amp; Zero-Trust MCP Architecture</title>
+  <desc id="archDescEn">Layered architecture of FastShell v1.1.1 (Build 111) showing macOS Swift 6 / AppKit and Windows Tauri v2 / WebView2 hosts, shared Rust 1.100 core engine with MCP &amp; fs CLI gateway, built-in zero-dependency clients, and 4 SemVer in-place upgradable out-of-process .fsplugin workers (sql, kafka, mongo, duckdb).</desc>
   <defs>
     <linearGradient id="archBg" x1="0" y1="0" x2="1200" y2="470" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#141325"/>
@@ -24,7 +24,7 @@
   <rect width="1200" height="470" rx="20" fill="url(#archBg)" stroke="#3d385a" stroke-width="1.2"/>
 
   <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-    <text x="40" y="42" fill="#f7f4ff" font-size="21.5" font-weight="800">FastShell v1.1.0 Native Multi-Platform Architecture (Zero JVM · ~25 MB Core · 4 Targets)</text>
+    <text x="40" y="42" fill="#f7f4ff" font-size="21.5" font-weight="800">FastShell v1.1.1 Native Multi-Platform Architecture (Zero JVM · ~25 MB Core · 4 Targets)</text>
     <text x="40" y="66" fill="#a7a0c4" font-size="12.8">Native desktop hosts + shared Rust 1.100 transport &amp; Zero-Trust MCP core + 4 process-isolated .fsplugin workers</text>
 
     <!-- LAYER 1: Dual Native UI Hosts -->
@@ -97,7 +97,7 @@
       <rect x="574" y="0" width="546" height="114" rx="14" fill="#1e1a33" stroke="#7c61a8" stroke-width="1.2"/>
       <rect x="592" y="14" width="238" height="22" rx="11" fill="#392b59"/>
       <text x="711" y="29" fill="#e8d6ff" font-size="11" font-weight="700" text-anchor="middle">4 ON-DEMAND NATIVE PLUGINS (.fsplugin)</text>
-      <text x="840" y="29" fill="#c6b7e6" font-size="10.8">lstat + SHA-256 + Signature Verified</text>
+      <text x="840" y="29" fill="#c6b7e6" font-size="10.8">SHA256SUMS + SemVer 1-Click Upgrade</text>
       <text x="592" y="56" fill="#f7f2ff" font-size="12.2" font-weight="700">• sql.fsplugin (Go, v4): PG · MySQL · MariaDB · MSSQL · Oracle · DM8 · Kingbase</text>
       <text x="592" y="77" fill="#d7c8f5" font-size="12" font-weight="700">• mongo.fsplugin (Go, SRV/BSON/Agg)   • kafka.fsplugin (Go, Lag &amp; Zero-commit)</text>
       <text x="592" y="98" fill="#95efe3" font-size="12" font-weight="700">• duckdb.fsplugin (Rust/DuckDB 1.2): Excel/Parquet/S3/API/DB Federated SQL</text>

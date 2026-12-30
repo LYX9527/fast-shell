@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="wfTitleZh wfDescZh">
-  <title id="wfTitleZh">FastShell v1.1.0 全栈同窗排障工作台与零信任 MCP 网关</title>
-  <desc id="wfDescZh">全栈工程工作台在同一窗口内共享 SSH 跳板与 k8s:// 隧道、DuckDB 跨源联邦 SQL 以及零信任 MCP 与 fs CLI 网关。</desc>
+  <title id="wfTitleZh">FastShell v1.1.1 全栈同窗排障工作台与零信任 MCP 网关</title>
+  <desc id="wfDescZh">FastShell v1.1.1 (Build 111) 全栈工程工作台在同一窗口内共享 SSH 跳板与 k8s:// 隧道、DuckDB 跨源联邦 SQL、零信任 MCP / fs CLI 网关与应用内一键校验热升级。</desc>
   <defs>
     <linearGradient id="wfBg" x1="0" y1="0" x2="1200" y2="360" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#141324"/>
@@ -10,8 +10,8 @@
   <rect width="1200" height="360" rx="20" fill="url(#wfBg)" stroke="#3b3657" stroke-width="1.2"/>
 
   <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif">
-    <text x="40" y="40" fill="#f7f4ff" font-size="20" font-weight="800">全栈核心场景同窗联动 — 告别多个软件切窗口 + 零信任 AI MCP 接入</text>
-    <text x="40" y="63" fill="#a59ec2" font-size="12.5">左右分屏或 2×2 四宫格共享 SSH / k8s:// 隧道、加密凭据库、DuckDB 跨源联邦分析与 14 个 fs CLI 子命令</text>
+    <text x="40" y="40" fill="#f7f4ff" font-size="20" font-weight="800">FastShell v1.1.1 全栈同窗联动 — 告别多个软件切窗口 + 零信任 MCP 与一键热更新</text>
+    <text x="40" y="63" fill="#a59ec2" font-size="12.5">左右分屏或 2×2 四宫格共享 SSH / k8s:// 隧道、加密凭据库、DuckDB 跨源联邦分析、14 个 fs 子命令与应用内自升级</text>
 
     <g transform="translate(40, 86)">
       <!-- Card 1 -->

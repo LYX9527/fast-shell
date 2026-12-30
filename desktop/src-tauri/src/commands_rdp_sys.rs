@@ -1,8 +1,7 @@
 //! Vault, Profiles, Window, Settings, Backup/Sync, System, Diagnostics, Audit, Plugins & Remote Desktop (VNC/RDP) Commands.
 
 use crate::plugin_manager::{
-    self, download_and_install_plugin, import_plugin_from_path, list_plugin_statuses,
-    remove_installed_plugin, PluginStatusItem,
+    self, list_plugin_statuses, remove_installed_plugin, PluginStatusItem,
 };
 use crate::rdp_vnc_host::{FsRdpInput, RemoteDesktopHost};
 use crate::sync_migration::{
@@ -680,30 +679,57 @@ pub(crate) fn write_local_text_file(file_path: String, content: String) -> Resul
 // Plugin Manager Commands
 // ============================================================================
 
+async fn shutdown_pooled_plugin_daemons(state: &AppState, id: &str) {
+    match id.trim() {
+        "sql" => state.db.shutdown_idle_sql_plugins().await,
+        "mongo" => state.mongo.shutdown().await,
+        "kafka" => state.services.kafka_daemon().shutdown().await,
+        "duckdb" => fastshell_filesql_client::DuckdbPluginClient::global().shutdown_all(),
+        _ => {}
+    }
+}
+
 #[tauri::command]
 pub(crate) fn plugin_list_statuses() -> Vec<PluginStatusItem> {
     list_plugin_statuses()
 }
 
 #[tauri::command]
-pub(crate) fn plugin_import_offline(
+pub(crate) async fn check_plugin_updates() -> Result<Vec<PluginStatusItem>, String> {
+    crate::plugin_manager::check_plugin_updates_remote().await
+}
+
+#[tauri::command]
+pub(crate) async fn plugin_import_offline(
+    state: State<'_, AppState>,
     path: String,
     expected_id: Option<String>,
 ) -> Result<PluginStatusItem, String> {
-    import_plugin_from_path(&PathBuf::from(path), expected_id.as_deref())
+    let staged = crate::plugin_manager::stage_plugin_from_path(
+        &PathBuf::from(path),
+        expected_id.as_deref(),
+    )?;
+    shutdown_pooled_plugin_daemons(&state, &staged.id).await;
+    crate::plugin_manager::commit_staged_plugin(staged)
 }
 
 #[tauri::command]
-pub(crate) async fn plugin_download_install(id: String) -> Result<PluginStatusItem, String> {
-    download_and_install_plugin(&id).await
+pub(crate) async fn plugin_download_install(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<PluginStatusItem, String> {
+    let staged = crate::plugin_manager::download_and_stage_plugin(Some(&app), &id).await?;
+    shutdown_pooled_plugin_daemons(&state, &staged.id).await;
+    crate::plugin_manager::commit_staged_plugin(staged)
 }
 
 #[tauri::command]
-pub(crate) fn plugin_remove(id: String) -> Result<Vec<PluginStatusItem>, String> {
-    if id.trim() == "duckdb" {
-        // Stop running `fastshell-plugin-duckdb` daemons first (Windows locks running .exe files).
-        fastshell_filesql_client::DuckdbPluginClient::global().shutdown_all();
-    }
+pub(crate) async fn plugin_remove(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<PluginStatusItem>, String> {
+    shutdown_pooled_plugin_daemons(&state, &id).await;
     remove_installed_plugin(&id)?;
     Ok(list_plugin_statuses())
 }

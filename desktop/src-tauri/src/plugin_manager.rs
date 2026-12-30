@@ -1,8 +1,15 @@
+use crate::plugin_updater::{
+    compute_plugin_update_fields, remote_plugin_cache, DiscoveredPluginRelease,
+};
+pub use crate::plugin_updater::{check_plugin_updates_remote, download_and_stage_plugin};
 use crate::proc_util::configure_background_std_command;
+use crate::release_verify::parse_semver_tuple;
 use crate::vault::app_data_root;
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -16,7 +23,7 @@ pub const DUCKDB_REQUIRED_PROTOCOL: u32 = 1;
 /// On-demand plugin ids managed by the Plugin Center (status listing order).
 pub const MANAGED_PLUGIN_IDS: [&str; 4] = ["sql", "kafka", "mongo", "duckdb"];
 /// DuckDB statically linked binaries are large (~60-90 MB), so allow up to 128 MB archives.
-const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
+pub(crate) const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +73,10 @@ pub struct PluginStatusItem {
     pub installed: bool,
     pub bundled: bool,
     pub version: String,
+    #[serde(default)]
+    pub latest_version: String,
+    #[serde(default)]
+    pub update_available: bool,
     pub protocol: u32,
     pub required_protocol: u32,
     pub engines: Vec<String>,
@@ -106,19 +117,11 @@ pub fn current_platform_asset_tag() -> &'static str {
     {
         "macos-x86_64"
     }
-    #[cfg(all(
-        not(windows),
-        not(target_os = "macos"),
-        target_arch = "x86_64"
-    ))]
+    #[cfg(all(not(windows), not(target_os = "macos"), target_arch = "x86_64"))]
     {
         "linux-amd64"
     }
-    #[cfg(all(
-        not(windows),
-        not(target_os = "macos"),
-        not(target_arch = "x86_64")
-    ))]
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_arch = "x86_64")))]
     {
         "linux-arm64"
     }
@@ -143,7 +146,6 @@ fn candidate_bundle_dirs(id: &str) -> Vec<(PathBuf, bool)> {
         }
     }
 
-    // Workspace dev build locations
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
         #[cfg(windows)]
@@ -183,7 +185,10 @@ fn candidate_bundle_dirs(id: &str) -> Vec<(PathBuf, bool)> {
     out
 }
 
-pub fn verify_bundle_dir(bundle_dir: &Path, expected_id: Option<&str>) -> Result<(PluginManifest, PathBuf), String> {
+pub fn verify_bundle_dir(
+    bundle_dir: &Path,
+    expected_id: Option<&str>,
+) -> Result<(PluginManifest, PathBuf), String> {
     let manifest_path = bundle_dir.join("manifest.json");
     if !manifest_path.is_file() {
         return Err("manifest.json not found in plugin bundle".to_string());
@@ -206,13 +211,10 @@ pub fn verify_bundle_dir(bundle_dir: &Path, expected_id: Option<&str>) -> Result
     }
 
     let entry_path = manifest.entry_rel_path();
-    // Validate relative entry path without parent traversal
     let rel = Path::new(entry_path);
     if entry_path.is_empty()
         || rel.is_absolute()
-        || rel
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
+        || rel.components().any(|c| !matches!(c, Component::Normal(_)))
     {
         return Err("Invalid plugin entry path".to_string());
     }
@@ -249,7 +251,7 @@ pub fn verify_bundle_dir(bundle_dir: &Path, expected_id: Option<&str>) -> Result
         }
         hasher.update(&buf[..n]);
     }
-    let actual_sha = hex_encode(&hasher.finalize());
+    let actual_sha = hex::encode(hasher.finalize());
     if !actual_sha.eq_ignore_ascii_case(&manifest.sha256) {
         return Err("Plugin SHA-256 integrity check failed".to_string());
     }
@@ -263,7 +265,6 @@ pub fn verify_bundle_dir(bundle_dir: &Path, expected_id: Option<&str>) -> Result
         }
     }
 
-    // Run `--plugin-info` handshake to ensure binary executes cleanly on the current CPU/OS
     let mut cmd = Command::new(&bin_path);
     cmd.arg("--plugin-info");
     configure_background_std_command(&mut cmd);
@@ -277,17 +278,44 @@ pub fn verify_bundle_dir(bundle_dir: &Path, expected_id: Option<&str>) -> Result
     Ok((manifest, bin_path))
 }
 
-/// Locates and verifies `<id>.fsplugin` (manifest + size + SHA-256 + `--plugin-info` handshake).
-///
-/// Errors:
-/// - `Plugin '<id>' is not installed` when no candidate bundle directory exists.
-/// - `Plugin '<id>' is invalid: <reason>` when a bundle exists but none passes verification.
-pub fn resolve_plugin_binary(id: &str) -> Result<(PluginManifest, PathBuf, bool), String> {
+/// Selects the verified candidate bundle with the highest semantic version `(major, minor, patch)`.
+/// Prefers `user_plugins_dir` (`is_bundled == false`) on a semantic version tie so user updates win,
+/// and prefers bundled (`is_bundled == true`) whenever bundled has a strictly higher version than
+/// a stale `%APPDATA%` install.
+pub fn select_best_verified_bundle<T>(
+    candidates: Vec<(PluginManifest, T, bool)>,
+) -> Option<(PluginManifest, T, bool)> {
+    let mut best: Option<(PluginManifest, T, bool)> = None;
+    for cand in candidates {
+        let cand_ver = parse_semver_tuple(&cand.0.display_version());
+        let replace = match &best {
+            None => true,
+            Some(cur) => {
+                let cur_ver = parse_semver_tuple(&cur.0.display_version());
+                match cand_ver.cmp(&cur_ver) {
+                    Ordering::Greater => true,
+                    Ordering::Equal => cur.2 && !cand.2,
+                    Ordering::Less => false,
+                }
+            }
+        };
+        if replace {
+            best = Some(cand);
+        }
+    }
+    best
+}
+
+pub fn resolve_plugin_binary_from_candidates(
+    id: &str,
+    candidates: &[(PathBuf, bool)],
+) -> Result<(PluginManifest, PathBuf, bool), String> {
     let mut first_invalid: Option<String> = None;
-    for (dir, is_bundled) in candidate_bundle_dirs(id) {
+    let mut verified: Vec<(PluginManifest, PathBuf, bool)> = Vec::new();
+    for (dir, is_bundled) in candidates {
         if dir.is_dir() {
-            match verify_bundle_dir(&dir, Some(id)) {
-                Ok((manifest, bin)) => return Ok((manifest, bin, is_bundled)),
+            match verify_bundle_dir(dir, Some(id)) {
+                Ok((manifest, bin)) => verified.push((manifest, bin, *is_bundled)),
                 Err(e) => {
                     if first_invalid.is_none() {
                         first_invalid = Some(e);
@@ -296,54 +324,95 @@ pub fn resolve_plugin_binary(id: &str) -> Result<(PluginManifest, PathBuf, bool)
             }
         }
     }
+    if let Some(best) = select_best_verified_bundle(verified) {
+        return Ok(best);
+    }
     match first_invalid {
         Some(reason) => Err(format!("Plugin '{id}' is invalid: {reason}")),
         None => Err(format!("Plugin '{id}' is not installed")),
     }
 }
 
+/// Locates and verifies `<id>.fsplugin` across all candidate directories, selecting the highest SemVer.
+pub fn resolve_plugin_binary(id: &str) -> Result<(PluginManifest, PathBuf, bool), String> {
+    let candidates = candidate_bundle_dirs(id);
+    resolve_plugin_binary_from_candidates(id, &candidates)
+}
+
+pub(crate) fn build_status_item_for(
+    id: &str,
+    cached_map: &HashMap<String, DiscoveredPluginRelease>,
+) -> PluginStatusItem {
+    let req = required_protocol_for(id).unwrap_or(1);
+    let remote_ver = cached_map.get(id).map(|r| r.version.as_str());
+    match resolve_plugin_binary(id) {
+        Ok((m, bin, bundled)) => {
+            let ver = m.display_version();
+            let (latest_version, update_available) =
+                compute_plugin_update_fields(true, &ver, remote_ver);
+            PluginStatusItem {
+                id: id.to_string(),
+                installed: true,
+                bundled,
+                version: ver,
+                latest_version,
+                update_available,
+                protocol: m.protocol,
+                required_protocol: req,
+                engines: if m.engines.is_empty() {
+                    default_engines_for(id)
+                } else {
+                    m.engines
+                },
+                binary_path: bin.to_string_lossy().into_owned(),
+                size_bytes: m.size,
+            }
+        }
+        Err(_) => {
+            let (latest_version, update_available) =
+                compute_plugin_update_fields(false, "", remote_ver);
+            PluginStatusItem {
+                id: id.to_string(),
+                installed: false,
+                bundled: false,
+                version: String::new(),
+                latest_version,
+                update_available,
+                protocol: 0,
+                required_protocol: req,
+                engines: default_engines_for(id),
+                binary_path: String::new(),
+                size_bytes: 0,
+            }
+        }
+    }
+}
+
 pub fn list_plugin_statuses() -> Vec<PluginStatusItem> {
+    let cached = remote_plugin_cache()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     MANAGED_PLUGIN_IDS
         .into_iter()
-        .map(|id| {
-            let req = required_protocol_for(id).unwrap_or(1);
-            match resolve_plugin_binary(id) {
-                Ok((m, bin, bundled)) => PluginStatusItem {
-                    id: id.to_string(),
-                    installed: true,
-                    bundled,
-                    version: m.display_version(),
-                    protocol: m.protocol,
-                    required_protocol: req,
-                    engines: if m.engines.is_empty() {
-                        default_engines_for(id)
-                    } else {
-                        m.engines
-                    },
-                    binary_path: bin.to_string_lossy().into_owned(),
-                    size_bytes: m.size,
-                },
-                Err(_) => PluginStatusItem {
-                    id: id.to_string(),
-                    installed: false,
-                    bundled: false,
-                    version: String::new(),
-                    protocol: 0,
-                    required_protocol: req,
-                    engines: default_engines_for(id),
-                    binary_path: String::new(),
-                    size_bytes: 0,
-                },
-            }
-        })
+        .map(|id| build_status_item_for(id, &cached))
         .collect()
 }
 
-/// Imports an offline `.tar.gz` plugin archive or `.fsplugin` folder into the user Plugins directory.
-pub fn import_plugin_from_path(source_path: &Path, expected_id: Option<&str>) -> Result<PluginStatusItem, String> {
+pub struct StagedPluginBundle {
+    pub id: String,
+    bundle_candidate: PathBuf,
+    _cleanup: StagingGuard,
+}
+
+pub fn stage_plugin_from_path(
+    source_path: &Path,
+    expected_id: Option<&str>,
+) -> Result<StagedPluginBundle, String> {
     if !source_path.exists() {
         return Err("Selected plugin package does not exist".to_string());
     }
+    sweep_stale_plugin_dirs();
 
     let staging_root = user_plugins_dir().join(format!(".staging-{}", now_nanos()));
     fs::create_dir_all(&staging_root).map_err(|e| e.to_string())?;
@@ -364,29 +433,53 @@ pub fn import_plugin_from_path(source_path: &Path, expected_id: Option<&str>) ->
     };
 
     let (manifest, _) = verify_bundle_dir(&bundle_candidate, expected_id)?;
-    let final_dir = user_plugins_dir().join(format!("{}.fsplugin", manifest.id));
-    if final_dir.exists() {
-        fs::remove_dir_all(&final_dir).map_err(|e| e.to_string())?;
-    }
-    fs::rename(&bundle_candidate, &final_dir).map_err(|e| e.to_string())?;
-    drop(cleanup);
-
-    let (verified, bin) = verify_bundle_dir(&final_dir, Some(&manifest.id))?;
-    Ok(PluginStatusItem {
-        id: verified.id.clone(),
-        installed: true,
-        bundled: false,
-        version: verified.display_version(),
-        protocol: verified.protocol,
-        required_protocol: required_protocol_for(&verified.id).unwrap_or(1),
-        engines: if verified.engines.is_empty() {
-            default_engines_for(&verified.id)
-        } else {
-            verified.engines
-        },
-        binary_path: bin.to_string_lossy().into_owned(),
-        size_bytes: verified.size,
+    Ok(StagedPluginBundle {
+        id: manifest.id,
+        bundle_candidate,
+        _cleanup: cleanup,
     })
+}
+
+pub fn commit_staged_plugin(staged: StagedPluginBundle) -> Result<PluginStatusItem, String> {
+    let final_dir = user_plugins_dir().join(format!("{}.fsplugin", staged.id));
+    let backup_dir = user_plugins_dir().join(format!(".old-{}-{}", staged.id, now_nanos()));
+    if final_dir.exists() {
+        if let Err(rename_err) = fs::rename(&final_dir, &backup_dir) {
+            fs::remove_dir_all(&final_dir).map_err(|e| {
+                format!(
+                    "Failed to replace existing plugin '{}' (close active sessions and retry): {rename_err} / {e}",
+                    staged.id
+                )
+            })?;
+        }
+    }
+
+    if let Err(e) = fs::rename(&staged.bundle_candidate, &final_dir) {
+        if backup_dir.exists() {
+            let _ = fs::rename(&backup_dir, &final_dir);
+        }
+        return Err(format!("Failed to activate plugin '{}': {e}", staged.id));
+    }
+    if backup_dir.exists() {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
+    drop(staged._cleanup);
+
+    let cached = remote_plugin_cache()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    Ok(build_status_item_for(&staged.id, &cached))
+}
+
+pub fn remove_installed_plugin(id: &str) -> Result<(), String> {
+    let _ = required_protocol_for(id)?;
+    sweep_stale_plugin_dirs();
+    let dir = user_plugins_dir().join(format!("{id}.fsplugin"));
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn default_engines_for(id: &str) -> Vec<String> {
@@ -412,61 +505,14 @@ fn default_engines_for(id: &str) -> Vec<String> {
     }
 }
 
-/// Downloads and installs `<id>.fsplugin` from GitHub Releases (`LYX9527/fast-shell`).
-pub async fn download_and_install_plugin(id: &str) -> Result<PluginStatusItem, String> {
-    let _ = required_protocol_for(id)?;
-    let tag = current_platform_asset_tag();
-    let asset_versioned = format!("FastShell-Plugin-{id}-{APP_VERSION}-{tag}.tar.gz");
-    let urls = [
-        format!("https://github.com/LYX9527/fast-shell/releases/download/v{APP_VERSION}/{asset_versioned}"),
-        format!("https://github.com/LYX9527/fast-shell/releases/latest/download/{asset_versioned}"),
-    ];
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(90))
-        .user_agent(format!("FastShell/{APP_VERSION}"))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let mut downloaded: Option<Vec<u8>> = None;
-    let mut last_err = String::new();
-    for url in &urls {
-        match client.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(bytes) if !bytes.is_empty() && (bytes.len() as u64) <= MAX_ARCHIVE_BYTES => {
-                    downloaded = Some(bytes.to_vec());
-                    break;
-                }
-                Ok(_) => last_err = "Downloaded plugin archive size invalid".to_string(),
-                Err(e) => last_err = e.to_string(),
-            },
-            Ok(resp) => {
-                last_err = format!("HTTP {}", resp.status());
-            }
-            Err(e) => {
-                last_err = e.to_string();
+fn sweep_stale_plugin_dirs() {
+    if let Ok(entries) = fs::read_dir(user_plugins_dir()) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(".old-") {
+                let _ = fs::remove_dir_all(entry.path());
             }
         }
     }
-
-    let bytes = downloaded.ok_or_else(|| {
-        format!("Plugin release asset not available ({last_err}). You can also import the offline .tar.gz package.")
-    })?;
-
-    let tmp_archive = user_plugins_dir().join(format!(".download-{id}-{}.tar.gz", now_nanos()));
-    fs::write(&tmp_archive, &bytes).map_err(|e| e.to_string())?;
-    let res = import_plugin_from_path(&tmp_archive, Some(id));
-    let _ = fs::remove_file(&tmp_archive);
-    res
-}
-
-pub fn remove_installed_plugin(id: &str) -> Result<(), String> {
-    let _ = required_protocol_for(id)?;
-    let dir = user_plugins_dir().join(format!("{id}.fsplugin"));
-    if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 struct StagingGuard(PathBuf);
@@ -480,7 +526,9 @@ fn extract_tar_gz_safe<R: Read>(reader: R, dest: &Path) -> Result<(), String> {
     let gz = GzDecoder::new(reader);
     let mut archive = tar::Archive::new(gz);
     let mut total_bytes: u64 = 0;
-    let entries = archive.entries().map_err(|e| format!("Invalid tar.gz archive: {e}"))?;
+    let entries = archive
+        .entries()
+        .map_err(|e| format!("Invalid tar.gz archive: {e}"))?;
     for entry_res in entries {
         let mut entry = entry_res.map_err(|e| format!("Corrupt archive entry: {e}"))?;
         let entry_type = entry.header().entry_type();
@@ -544,17 +592,120 @@ fn copy_dir_safe(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
-}
-
-fn now_nanos() -> u128 {
+pub(crate) fn now_nanos() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_manifest(id: &str, ver: &str) -> PluginManifest {
+        PluginManifest {
+            id: id.to_string(),
+            plugin_version: ver.to_string(),
+            version: serde_json::Value::Null,
+            protocol: 4,
+            executable: "bin/fastshell-plugin-sql".to_string(),
+            entry: String::new(),
+            platform: String::new(),
+            engines: vec![],
+            size: 128,
+            sha256: "0".repeat(64),
+        }
+    }
+
+    #[test]
+    fn bundled_higher_version_beats_stale_appdata_plugin_and_user_wins_on_tie() {
+        let picked = select_best_verified_bundle(vec![
+            (dummy_manifest("sql", "1.0.0"), "appdata-1.0.0", false),
+            (dummy_manifest("sql", "1.1.0"), "bundled-1.1.0", true),
+        ])
+        .unwrap();
+        assert_eq!(picked.0.display_version(), "1.1.0");
+        assert_eq!(picked.1, "bundled-1.1.0");
+        assert!(picked.2);
+
+        let tie_a = select_best_verified_bundle(vec![
+            (dummy_manifest("sql", "1.1.0"), "appdata-1.1.0", false),
+            (dummy_manifest("sql", "1.1.0"), "bundled-1.1.0", true),
+        ])
+        .unwrap();
+        assert_eq!(tie_a.1, "appdata-1.1.0");
+        assert!(!tie_a.2);
+
+        let tie_b = select_best_verified_bundle(vec![
+            (dummy_manifest("sql", "1.1.0"), "bundled-1.1.0", true),
+            (dummy_manifest("sql", "1.1.0"), "appdata-1.1.0", false),
+        ])
+        .unwrap();
+        assert_eq!(tie_b.1, "appdata-1.1.0");
+        assert!(!tie_b.2);
+
+        let upgraded = select_best_verified_bundle(vec![
+            (dummy_manifest("sql", "1.2.0"), "appdata-1.2.0", false),
+            (dummy_manifest("sql", "1.1.0"), "bundled-1.1.0", true),
+        ])
+        .unwrap();
+        assert_eq!(upgraded.1, "appdata-1.2.0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_plugin_binary_from_candidates_verifies_real_bundles_and_prefers_higher_semver() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("fs-plugin-semver-test-{}", now_nanos()));
+        let write_bundle = |dir: &Path, ver: &str, corrupt_sha: bool| {
+            fs::create_dir_all(dir).unwrap();
+            let bin = dir.join("fastshell-plugin-mongo");
+            let script = format!("#!/bin/sh\necho '{{\"version\":\"{ver}\"}}'\n");
+            fs::write(&bin, script.as_bytes()).unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+            let mut hasher = Sha256::new();
+            hasher.update(script.as_bytes());
+            let sha = if corrupt_sha {
+                "f".repeat(64)
+            } else {
+                hex::encode(hasher.finalize())
+            };
+            let manifest = serde_json::json!({
+                "id": "mongo",
+                "pluginVersion": ver,
+                "protocol": MONGO_REQUIRED_PROTOCOL,
+                "executable": "fastshell-plugin-mongo",
+                "size": script.len(),
+                "sha256": sha,
+            });
+            fs::write(dir.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        };
+
+        let user_dir = root.join("user").join("mongo.fsplugin");
+        let bundled_dir = root.join("bundled").join("mongo.fsplugin");
+        let corrupt_dir = root.join("corrupt").join("mongo.fsplugin");
+        write_bundle(&user_dir, "1.0.0", false);
+        write_bundle(&bundled_dir, "1.1.0", false);
+        write_bundle(&corrupt_dir, "9.9.9", true);
+
+        let candidates = vec![
+            (corrupt_dir, false),
+            (user_dir.clone(), false),
+            (bundled_dir.clone(), true),
+        ];
+        let (manifest, _, is_bundled) =
+            resolve_plugin_binary_from_candidates("mongo", &candidates).unwrap();
+        assert_eq!(manifest.display_version(), "1.1.0");
+        assert!(is_bundled);
+
+        // Now simulate user upgrading to 1.2.0 in user_plugins_dir -> user 1.2.0 wins!
+        write_bundle(&user_dir, "1.2.0", false);
+        let (manifest2, _, is_bundled2) =
+            resolve_plugin_binary_from_candidates("mongo", &candidates).unwrap();
+        assert_eq!(manifest2.display_version(), "1.2.0");
+        assert!(!is_bundled2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

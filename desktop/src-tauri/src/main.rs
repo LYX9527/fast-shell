@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api_ws_vdb_ext;
+mod app_updater;
 mod commands_api_vdb;
 mod commands_db;
 mod commands_rdp_sys;
@@ -27,8 +28,10 @@ mod net_diag_host;
 mod parquet_reader;
 mod parquet_thrift;
 mod plugin_manager;
+mod plugin_updater;
 mod proc_util;
 mod rdp_vnc_host;
+mod release_verify;
 mod s3_oss_host;
 mod s3_sigv4;
 mod services_host;
@@ -153,7 +156,10 @@ fn main() {
             audit_clear,
             copy_concealed_secret,
             software_check_updates,
+            app_updater::download_and_install_app_update,
+            app_updater::save_app_update_installer,
             plugin_list_statuses,
+            check_plugin_updates,
             plugin_import_offline,
             plugin_download_install,
             plugin_remove,

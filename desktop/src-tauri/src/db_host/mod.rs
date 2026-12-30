@@ -57,6 +57,20 @@ impl DatabaseHost {
         &self.broker_pool
     }
 
+    pub async fn shutdown_idle_sql_plugins(&self) {
+        let active_ptrs: Vec<usize> = {
+            let guard = self.sessions.lock().await;
+            guard
+                .values()
+                .filter_map(|entry| match &entry.backend {
+                    SessionBackend::Plugin(p) => Some(Arc::as_ptr(&p.process) as usize),
+                    _ => None,
+                })
+                .collect()
+        };
+        self.broker_pool.shutdown_idle(&active_ptrs).await;
+    }
+
     pub(crate) async fn get_session(&self, session_id: u64) -> Result<Arc<DbSessionEntry>, String> {
         self.sessions
             .lock()

@@ -143,6 +143,11 @@ impl KafkaDaemonProcess {
         self.alive.load(Ordering::SeqCst)
     }
 
+    pub(super) async fn shutdown(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let _ = self._child.lock().await.kill().await;
+    }
+
     pub(super) async fn call(
         &self,
         op: &str,

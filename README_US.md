@@ -1,23 +1,25 @@
 <p align="center">
-  <img src="docs/assets/fastshell-hero.svg" alt="FastShell v1.0.0 — Cross-Platform Native Terminal, Database, Messaging & API Workbench" width="100%">
+  <img src="docs/assets/fastshell-hero.svg" alt="FastShell v1.1.0 (Build 110) — Cross-Platform Native Terminal, Database, Cloud & AI MCP Workbench" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><img src="https://img.shields.io/badge/Release-v1.0.0-9f7aea?style=flat-square" alt="Release v1.0.0"></a>
+  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><img src="https://img.shields.io/badge/Release-v1.1.0_(Build_110)-9f7aea?style=flat-square" alt="Release v1.1.0 (Build 110)"></a>
   <img src="https://img.shields.io/badge/macOS_14+-Apple_Silicon_%7C_Intel-1f2937?style=flat-square&logo=apple" alt="macOS Apple Silicon & Intel">
   <img src="https://img.shields.io/badge/Windows_10%2F11-x64_%7C_ARM64-0f4c81?style=flat-square&logo=windows" alt="Windows x64 & ARM64">
-  <img src="https://img.shields.io/badge/Core-Rust_%2B_Swift_6_%2B_Tauri_v2_%2B_Go-2d3748?style=flat-square" alt="Tech Stack">
-  <img src="https://img.shields.io/badge/Database_%26_Kafka-Zero_JVM_.fsplugin-0d9488?style=flat-square" alt="Zero JVM">
+  <img src="https://img.shields.io/badge/Core-Rust_1.100_%2B_Swift_6_%2B_Tauri_v2_%2B_Go_1.26-2d3748?style=flat-square" alt="Tech Stack">
+  <img src="https://img.shields.io/badge/Plugins-Zero_JVM_%C2%B7_4_.fsplugin-0d9488?style=flat-square" alt="Zero JVM 4 Plugins">
+  <img src="https://img.shields.io/badge/AI_Gateway-MCP_Server_%2B_fs_CLI-4f46e5?style=flat-square" alt="MCP Server & fs CLI">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-38a169?style=flat-square" alt="MIT License"></a>
 </p>
 
-<p align="center"><strong>Work on a host in the terminal. Inspect its databases, streams, and APIs in the exact same window.</strong></p>
+<p align="center"><strong>Work on a host or cluster in the terminal. Query its databases, S3 lakes, streams, and APIs—and bridge AI agents safely—in one native window.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><strong>Download FastShell v1.0.0</strong></a>
+  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><strong>Download FastShell v1.1.0</strong></a>
   · <a href="#downloads--native-plugins">4-Platform Downloads</a>
-  · <a href="#features">Features</a>
-  · <a href="#architecture--tech-stack">Architecture</a>
+  · <a href="#whats-new-in-v110">What's New in v1.1.0</a>
+  · <a href="#all-in-one-workbench-matrix">Workbenches</a>
+  · <a href="#architecture--zero-trust-security">Architecture & Security</a>
   · <a href="#quick-start--verification">Quick Start</a>
   · <a href="#build-from-source">Build from Source</a>
   · <a href="README.md"><strong>简体中文</strong></a>
@@ -25,85 +27,170 @@
 
 ---
 
-Debugging a production incident shouldn't mean juggling **five separate desktop apps**—a terminal client, Navicat, a Redis GUI, a Kafka tool, Postman, and Remote Desktop—just to trace one `Request ID`.
+Debugging a production incident shouldn't force you to context-switch across **seven separate desktop apps**—a terminal client, Navicat, a Kubernetes dashboard, an S3 browser, a Redis/Kafka GUI, Postman/gRPC tools, and Remote Desktop—just to trace a single `Request ID`, nor should letting an AI coding agent inspect live infrastructure require pasting plaintext database URLs or private keys into chat prompts.
 
-**FastShell** unifies **11 native engineering workbenches** into a single lightweight desktop window: tail logs over a 3-hop SSH bastion on the left, edit remote configs via SFTP or query PostgreSQL / MySQL / SQL Server / ClickHouse on the right, inspect Kafka consumer lag or replay an HTTP / SSE request below, and right-click any TraceID or Order ID to filter an open SQL table or locate a Redis key in one click.
+**FastShell** unifies your full-stack engineering workbenches into a single ultra-light native desktop window (**~25 MB** core macOS DMG, **100% JVM-free**): tail logs over a 3-hop SSH bastion or Kubernetes Pod on the left, edit PostgreSQL / MySQL / Dameng DM8 / MongoDB tables in place or run a **DuckDB federated SQL `JOIN`** across local Excel files, S3 Parquet partitions, and API responses on the right, and expose policy-guarded read-only diagnostics to **Claude Code, Cursor, and Antigravity** through the built-in **FastShell MCP Server & `fs` CLI Zero-Trust Gateway**.
 
-> **FastShell v1.0.0 (Build 100) Stable Release is Here!**
-> Now shipping natively across **four hardware targets**—**macOS Apple Silicon (`arm64`)**, **macOS Intel (`x86_64`)**, **Windows `x64`**, and **Windows `ARM64`**—with a **100% JVM-free native `.fsplugin` database & Kafka engine**, multi-cell batch SQL editing, multi-row TSV paste, database & user administration, and an integrated AI SQL Assistant. Read the **[v1.0.0 Bilingual Release Notes](docs/release-notes/1.0.0-build100.md)**.
+> **FastShell v1.1.0 (Build 110) Stable Release is Live!**
+> Introducing the **FastShell MCP Server & `fs` CLI Zero-Trust Infrastructure Gateway** (built-in `stdio` MCP server + 14 `fs` CLI subcommands), the on-demand **`duckdb.fsplugin` Cross-Source Federated SQL Analytics Engine** (~25 MB lightweight core preserved), **modal-free in-place Table Designer & Data Grid editing with multi-row DDL/DML staging**, a standalone **`mongo.fsplugin` native worker**, and major upgrades across **pure-Rust Zmodem (`rz`/`sz`), local macOS Unix Socket Docker management, Kubernetes OIDC/Events/crash logs, S3 multipart uploads, and `POST` SSE LLM streaming with live TTFT metrics**. Read the **[v1.1.0 (Build 110) Bilingual Release Notes](docs/release-notes/1.1.0-build110.md)**.
 
 <p align="center">
-  <img src="docs/assets/fastshell-workbench-en.svg" alt="FastShell Unified Engineering Workbenches" width="100%">
+  <img src="docs/assets/fastshell-workbench-en.svg" alt="FastShell v1.1.0 Unified Native Engineering Workbenches & Zero-Trust MCP Gateway" width="100%">
 </p>
 
 ---
 
 ## Downloads & Native Plugins
 
-Grab the installer for your OS and CPU architecture from **[GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest)**. Every database and messaging client runs as **100% pure native machine code—no JDK, no JVM memory overhead, and no vendor JDBC JARs**:
+Download the installer for your OS and CPU architecture from **[GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest)**. Every database, messaging, and analytical worker runs as **100% pure native machine code—no JDK, no JVM heap bloat, and no vendor JDBC JARs**:
 
-| OS & CPU Architecture | Application Installer | Native `.fsplugin` Packages (On-Demand or Offline Import) |
+| OS & CPU Architecture | Application Installer | 4 On-Demand Native `.fsplugin` Archives (1-Click or Offline Import) |
 | :--- | :--- | :--- |
-| **macOS · Apple Silicon**<br>M1 / M2 / M3 / M4 (macOS 14+) | `FastShell-1.0.0-build100-macos-arm64.dmg`<br>`FastShell-1.0.0-build100-macos-arm64.zip` | `FastShell-Plugin-sql-1.0.0-macos-arm64.tar.gz`<br>`FastShell-Plugin-kafka-1.0.0-macos-arm64.tar.gz` |
-| **macOS · Intel**<br>`x86_64` (macOS 14+) | `FastShell-1.0.0-build100-macos-x86_64.dmg`<br>`FastShell-1.0.0-build100-macos-x86_64.zip` | `FastShell-Plugin-sql-1.0.0-macos-x86_64.tar.gz`<br>`FastShell-Plugin-kafka-1.0.0-macos-x86_64.tar.gz` |
-| **Windows · x64**<br>`x86_64` (Win 10 1809+ / Win 11) | `FastShell_1.0.0_x64-setup.exe` (NSIS)<br>`FastShell_1.0.0_x64_en-US.msi` (MSI) | *Pre-bundled out of the box inside installer*<br>Offline archives: `FastShell-Plugin-{sql,kafka}-1.0.0-windows-amd64.tar.gz` |
-| **Windows · ARM64**<br>Snapdragon / ARM64 (Win 11) | `FastShell_1.0.0_arm64-setup.exe` (NSIS) | *Pre-bundled out of the box inside installer*<br>Offline archives: `FastShell-Plugin-{sql,kafka}-1.0.0-windows-arm64.tar.gz` |
+| **macOS · Apple Silicon**<br>M1 / M2 / M3 / M4 (macOS 14+) | `FastShell-1.1.0-build110-macos-arm64.dmg`<br>`FastShell-1.1.0-build110-macos-arm64.zip`<br>*(~25 MB core bundle with built-in `Contents/Helpers/fs` & `mosh-client`)* | `FastShell-Plugin-sql-1.1.0-macos-arm64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-macos-arm64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-macos-arm64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-macos-arm64.tar.gz` |
+| **macOS · Intel**<br>`x86_64` (macOS 14+) | `FastShell-1.1.0-build110-macos-x86_64.dmg`<br>`FastShell-1.1.0-build110-macos-x86_64.zip`<br>*(~25 MB core bundle with built-in `Contents/Helpers/fs` & `mosh-client`)* | `FastShell-Plugin-sql-1.1.0-macos-x86_64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-macos-x86_64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-macos-x86_64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-macos-x86_64.tar.gz` |
+| **Windows · x64**<br>`x86_64` (Win 10 1809+ / Win 11) | `FastShell_1.1.0_x64-setup.exe` (NSIS)<br>`FastShell_1.1.0_x64_en-US.msi` (MSI)<br>*(Pre-bundles `sql`, `kafka`, `mongo`, `fastshell_rdp.dll` & `Plugins/fs.exe`)* | *`duckdb` on-demand; standalone offline archives for all 4 plugins:*<br>`FastShell-Plugin-sql-1.1.0-windows-amd64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-windows-amd64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-windows-amd64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-windows-amd64.tar.gz` |
+| **Windows · ARM64**<br>Snapdragon / ARM64 (Win 11) | `FastShell_1.1.0_arm64-setup.exe` (NSIS)<br>*(Pre-bundles `sql`, `kafka`, `mongo`, `fastshell_rdp.dll` & `Plugins/fs.exe`)* | *`duckdb` on-demand; standalone offline archives for all 4 plugins:*<br>`FastShell-Plugin-sql-1.1.0-windows-arm64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-windows-arm64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-windows-arm64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-windows-arm64.tar.gz` |
 
-- **Built-In Out-of-the-Box Engines:** Local Terminal, SSH / SFTP / Docker Inspector, RDP / VNC / Telnet / Serial / Mosh, `SQLite`, `ClickHouse`, `Redis`, `MQTT`, five Vector Databases (`Milvus`, `Qdrant`, `Weaviate`, `pgvector`, `Elasticsearch`), and the `API Workbench`.
-- **On-Demand Native Plugins (one-click install in macOS or offline `.tar.gz` / `.fsplugin` import in Plugin Manager):**
-  - `sql.fsplugin` (~7.5 MB): Connects directly to **PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, Dameng DM8, and KingbaseES**.
-  - `kafka.fsplugin` (~3.8 MB): Full **Apache Kafka** broker, topic/partition, consumer-group lag, and zero-commit message preview & producer support.
+- **Built-In Instant Workbenches (Zero Plugin Download Required):** Local PTY Terminal, SSH / Zmodem / SFTP, Local & Remote Docker, Kubernetes (`K8s`) & `k8s://` tunnels, S3 / OSS / MinIO / R2 Object Storage, RDP / VNC / Telnet / Serial / Mosh, `SQLite`, `ClickHouse`, `Redis / Valkey` (Standalone & Cluster), `MQTT 3.1.1 / 5.0`, five Vector Databases (`Milvus`, `Qdrant`, `Weaviate`, `pgvector`, `Elasticsearch`), `HTTP / GraphQL / SSE / WebSocket / gRPC` API Workbench, `LiveLogStream`, Dual-Perspective `NetDiag` & X.509 Inspector, and the `fs` CLI / MCP Gateway.
+- **Four Process-Isolated `.fsplugin` Native Workers (1-click download or offline `.tar.gz` import in Plugin Center):**
+  - `sql.fsplugin` (Go `CGO_ENABLED=0`, Protocol v4): Connects directly to **PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, Dameng DM8 (hardened TLS upgrade), and KingbaseES**.
+  - `kafka.fsplugin` (Go `CGO_ENABLED=0`, Protocol v1): **Apache Kafka** broker, partition, and consumer-group lag inspection, zero-commit offset/timestamp seek, and safe DLQ record replay.
+  - `mongo.fsplugin` (Go `CGO_ENABLED=0`, Protocol v1): Native **MongoDB** driver with `mongodb+srv://` DNS SRV/TXT discovery, BSON document CRUD, aggregation pipelines, index management, and lossless `getMore` cursor pagination.
+  - `duckdb.fsplugin` (Rust + bundled DuckDB 1.2 daemon, Protocol v1): Out-of-process federated SQL engine over Excel (`.xlsx/.xls/.xlsb/.ods`), ZSTD/LZ4/DataPageV2 Parquet, CSV/JSON, S3/SFTP files, API payloads, and live database results—reclaiming 100% of daemon memory on session close.
 
 ---
 
-## Architecture & Tech Stack
+## What's New in v1.1.0
+
+### 1. FastShell MCP Server & `fs` CLI Zero-Trust Infrastructure Gateway
+
+FastShell embeds a standard **Model Context Protocol (`stdio` JSON-RPC 2.0)** server alongside **14 `fs` CLI subcommands** (`/Applications/FastShell.app/Contents/Helpers/fs` on macOS and `Plugins/fs.exe` on Windows):
+
+- **Zero-Secret-Exposure Loopback Bridge:** `fs` authenticates to the running FastShell desktop app over a `0600` owner-only local Bearer loopback channel (`mcp-bridge.json`), reusing live 3-hop SSH jump tunnels, `k8s://` port-forwards, and OS-vault-unlocked sessions so **Claude Code, Cursor, and Antigravity never touch plaintext passwords, database credentials, or SSH private keys** (with graceful standalone offline fallback when the desktop app is closed).
+- **Four-Layer Zero-Trust Guardrails:**
+  1. **`O(N)` Zero-Backtracking Secret Redactor:** Linear-time streaming scrubber redacts PEM private keys, JWTs, Bearer headers, credentialed connection URIs, and cloud/LLM API keys before output ever leaves the gateway.
+  2. **Writable-CTE PROD Read-Only Policy Guard:** Enforces strict read-only execution on `PROD` profiles, including AST/token-level blocking of writable CTE bypasses (`WITH ... AS (DELETE / UPDATE / INSERT / MERGE ...)`).
+  3. **9 Per-Domain Capability Switches:** Independently toggle `connections`, `sql`, `filesql`, `redis`, `k8s`, `s3`, `ssh`, `api`, and `netdiag` access in Gateway Settings.
+  4. **Real-Time JSONL Audit Ledger:** Every MCP and CLI tool call is recorded atomically to a `0600` local `mcp-audit.jsonl` ledger with latency, profile tier, and policy decisions.
+
+```bash
+# Generate ready-to-paste MCP client snippets for Claude Code, Cursor, or Antigravity (invokes `fs mcp serve`)
+/Applications/FastShell.app/Contents/Helpers/fs mcp config --client claude
+/Applications/FastShell.app/Contents/Helpers/fs mcp config --client cursor
+/Applications/FastShell.app/Contents/Helpers/fs mcp config --client antigravity
+
+# 14 `fs` CLI subcommands spanning live connections, SQL, Federated FileSQL, K8s, Redis, S3, SSH, API, NetDiag & Audit
+fs status
+fs connections list --env prod
+fs sql query --profile orders_pg16 --sql "SELECT id, status, amount FROM orders LIMIT 20"
+fs sql schema --profile orders_pg16 --table orders
+fs filesql query --file ./settlement.xlsx --file ./refunds.parquet --sql "SELECT s.id, r.reason FROM f1 s JOIN f2 r USING(id)"
+fs k8s inspect --profile prod_eks -n payment --resource pods
+fs redis inspect --profile redis_cluster --pattern "session:*"
+fs s3 ls --profile oss_datalake --bucket prod-lake --prefix "2026/12/"
+fs ssh exec --profile prod-gw-01 -- uptime
+fs api run --request "Verify Order Settlement"
+fs netdiag --host api.example.com --port 443 --tls
+fs redact --file ./incident-raw.log
+fs audit --limit 50
+```
+
+### 2. On-Demand `duckdb.fsplugin` Cross-Source Federated SQL Analytics
+
+Run zero-ETL ad-hoc analytical queries across heterogeneous files and live services while keeping the core FastShell installer at ~25 MB:
+
+- **Native Multi-Format Vectorized Engine:** Queries multi-sheet Excel workbooks (`.xlsx` / `.xls` / `.xlsb` / `.ods`), ZSTD / LZ4 / DataPageV2 Parquet, CSV / TSV, and JSON / NDJSON in an isolated DuckDB 1.2 daemon with zero silent row truncation.
+- **Single-Session Cross-Source `JOIN`s:** Mount local or SFTP remote files, S3 / OSS objects, API response JSON payloads, and SQL / ClickHouse / MongoDB query results into one federated workspace, then automatically reclaim all worker memory when the tab closes.
+
+```sql
+-- Join a live PostgreSQL result set, an S3 Parquet partition, and an SFTP reconciliation Excel sheet in one query
+SELECT
+    pg.order_id,
+    pg.merchant_id,
+    s3.gateway_latency_ms,
+    xlsx.settlement_batch
+FROM pg_orders_result AS pg
+JOIN s3_payment_events_parquet AS s3 ON pg.order_id = s3.order_id
+LEFT JOIN sftp_finance_reconcile_xlsx AS xlsx ON pg.order_id = xlsx.order_id
+WHERE s3.gateway_latency_ms > 300
+ORDER BY s3.gateway_latency_ms DESC;
+```
+
+### 3. Modal-Free In-Place Database Grid & Schema Editing + Native `mongo.fsplugin`
+
+- **Zero-Popup In-Place Designer & Result Grid:** Both the **Table Structure Designer** (new tables, columns, data types, PK/auto-increment, nullability, defaults, comments, indexes) and the **Data Browser / SQL Result Grid** operate 100% in place—featuring inline draft row insertion, `Tab` / `Shift+Tab` keyboard flow, multi-cell selection batch edits, multi-row TSV paste, a **multi-row DDL/DML change staging bar with SQL preview**, and atomic `⌘S` (`Ctrl+S` on Windows) commits.
+- **Unified Transaction Session & Wide-Table Rendering:** Manual SQL editor transactions (`BEGIN`) and grid edits share the same underlying database session to prevent split-brain locks, with virtualized rendering up to **2,048 columns**.
+- **Standalone `mongo.fsplugin`:** Full `mongodb+srv://` DNS SRV/TXT cluster discovery, BSON document CRUD, multi-stage aggregation pipeline runner, index management, and `getMore` cursor pagination.
+
+---
+
+## All-in-One Workbench Matrix
+
+| Workbench Domain | Protocols & Production Capabilities |
+| :--- | :--- |
+| **SSH / SFTP / Mosh / Local PTY** | Multi-tab, side-by-side, and **2×2 grid splits**, OSC 133 command block jumping, up to **3-hop SSH jump routes**, and `-L / -R / -D` port forwarding.<br>• **Pure-Rust Zero-Dependency Zmodem (`rz` / `sz`):** Transfer files directly inside terminal sessions without installing external `lrzsz` helpers.<br>• **Enterprise PKI & Authentication:** OpenSSH `@cert-authority` host certificate verification, Argon2id-encrypted `.ppk` v3 private keys, `Ed25519 / ECDSA / RSA-SHA2`, local `SSH Agent` (`SSH_AUTH_SOCK`, 1Password, Secretive, Windows OpenSSH Pipe), multi-round OTP, and interactive TOFU / 2FA prompts for headless background tunnels.<br>• **SFTP v3 & 14-Language Remote Editor:** `O(1)` tail-hash verified download resume, per-tab isolated `CWD_PROBE` directory following, and `SHA-256` compare-and-swap + `posix-rename` atomic saves across `UTF-8`, `UTF-8 BOM`, `UTF-16LE/BE`, `GB18030`, `Big5`, `Shift_JIS`, and `Windows-1252`; plus bundled Mosh (macOS), Telnet, Serial (`8N1`), asciicast v2 replay, and reviewed multi-host broadcast input. |
+| **Kubernetes (`K8s`) Workbench & `k8s://` Tunnel** | Native `kubeconfig` loader with `user.exec` OIDC token caching and strict context validation; inspect Namespaces, Pods, Deployments, Services, and YAML manifests; stream **Pod `Events`**, live container logs, and **`--previous` crash container logs**; open interactive container PTY `exec` terminals; and bridge cluster-private databases, Redis, or services into any workbench tab via **`k8s://namespace/pod:port`**. |
+| **Docker & Container Ops** | Manage both **remote SSH Docker hosts (system & rootless)** and **macOS local Unix Socket runtimes (`OrbStack`, `Colima`, `Docker Desktop`)**; run container start/stop/restart and Compose actions, monitor live CPU/memory/network telemetry, stream logs, open local or remote PTY `exec` shells, and jump straight to Compose directories in SFTP. |
+| **SQL (9 Engines), MongoDB, DuckDB & 5 Vector DBs** | • **9 SQL Engines:** `PostgreSQL`, `MySQL`, `MariaDB`, `SQLite`, `SQL Server`, `Oracle`, `ClickHouse`, `Dameng DM8` (hardened against plaintext TLS downgrade), and `KingbaseES`—with streaming pagination, modal-free in-place schema/grid editing, multi-row DDL/DML staging, DB & user privilege admin, and live autocomplete.<br>• **Document & Federated SQL:** `mongo.fsplugin` (SRV, BSON CRUD, Aggregation, Indexes) + `duckdb.fsplugin` (cross-source SQL `JOIN`s across Excel, Parquet, S3, SFTP, APIs, and DB results).<br>• **5 Vector Databases:** Built-in `Milvus`, `Qdrant`, `Weaviate`, `pgvector`, and `Elasticsearch` schema inspection, memory load/release, and Top-K vector search. |
+| **S3 / OSS / MinIO / R2 Object Storage** | Multi-region AWS SigV4 signing across Amazon S3, Alibaba Cloud OSS, MinIO, and Cloudflare R2; large-file streaming **Multipart uploads**, lossless cursor pagination, presigned URL generation, inline preview, and 1-click mounting of Parquet / CSV / Excel / JSON objects into DuckDB Federated SQL. |
+| **HTTP / GraphQL / SSE / WebSocket & gRPC Workbench** | • **HTTP & LLM Streaming Inspector:** **`POST` SSE LLM streaming token aggregation preview with live TTFT (Time-To-First-Token) metrics**, bidirectional URL query sync, `GET` with JSON request bodies, split `GraphQL` editor, `OAuth 2.0 + PKCE`, and an untruncated **256 MiB async lossless 64-bit JSON outline tree** (preserving full `int64` Snowflake precision).<br>• **HTTP/2 Flow-Controlled gRPC Client:** Server Reflection + `.proto` file import, HTTP/2 send-window flow control, and Well-Known Types encoding/decoding.<br>• **Automation & Correlation:** Cross-stack assertions, chained variable extraction, cURL / PowerShell / Postman v2.1 import, and 1-click DuckDB response mounting. |
+| **Redis / Valkey Cluster, Kafka & MQTT** | • **Redis / Valkey:** Standalone and **Cluster topology routing** (with TLS, SSH jump, and `k8s://` tunnel support), progressive pattern scan, visual editors for `String / Hash / List / Set / ZSet`, TTL management, and live console.<br>• **Apache Kafka:** Broker, topic/partition, and consumer-group lag diagnostics, zero-commit seek by timestamp or exact offset (never polluting production consumer offsets), and safe DLQ record editing & replay.<br>• **MQTT 3.1.1 / 5.0:** `TCP / TLS / WS / WSS` transport, QoS 0–2 pub/sub, retained messages, and Last Will configuration. |
+| **Embedded RDP & VNC Remote Desktop** | • **IronRDP Client:** NLA authentication plus automatic **Pure-TLS / `xrdp` handshake fallback**, `4096×4096` dynamic session reactivation, `CLIPRDR` clipboard sync, and full **CJK IME composition input forwarding**.<br>• **VNC Client:** RFB 3.7 / 3.8 with high-efficiency **ZRLE** encoding and default TLS 1.2+ VeNCrypt verification. |
+| **LiveLogStream, Incident Reports & Dual-View NetDiag** | • **LiveLogStream & Zero-Trust Incident Report:** Real-time multi-source structured log tailing and filtering; pin evidence to the Incident Pinboard and export timeline reports scrubbed by the `O(N)` secret redactor.<br>• **Dual-Perspective NetDiag & X.509 Inspector:** Side-by-side probe comparing **Local Host vs SSH Jump Host** DNS resolution, TCP latency, TLS handshake parameters, and full X.509 certificate chains.<br>• **Cross-Pane Trace Jump & Migration:** Right-click any selected ID to filter an open SQL table or locate a Redis key; import profiles from OpenSSH `~/.ssh/config`, **Navicat `.ncx` (with saved-password decryption)**, Xshell, FinalShell, Termius, SecureCRT, DBeaver, and ARDM. |
+| **Multi-Provider AI Assistant** | Contextual Terminal Troubleshooting Assistant (with command safety review & local execution audit) and `610px` AI Database Assistant supporting **DeepSeek, Kimi (Moonshot), Zhipu GLM, Anthropic Claude, OpenAI, Google Gemini, local Ollama, and Custom OpenAI-compatible endpoints**. |
+
+---
+
+## Architecture & Zero-Trust Security
 
 <p align="center">
-  <img src="docs/assets/fastshell-architecture-en.svg" alt="FastShell v1.0.0 Cross-Platform Native Architecture" width="100%">
+  <img src="docs/assets/fastshell-architecture-en.svg" alt="FastShell v1.1.0 Cross-Platform Native & Zero-Trust MCP Architecture" width="100%">
 </p>
 
-FastShell is engineered around **native OS hosts + a shared memory-safe Rust protocol core + process-isolated native data workers**, avoiding Electron bloat and JVM startup penalties:
+FastShell combines **native OS desktop hosts + a shared memory-safe Rust 1.100 transport & MCP core + process-isolated `.fsplugin` workers**, eliminating Electron RAM bloat and JVM cold-start overhead:
 
-| Layer | Technology Stack | Engineering Role & Guarantees |
-| :--- | :--- | :--- |
-| **macOS Native Host** | `Swift 6` · `SwiftUI` + `AppKit` · `SwiftTerm` · `WorkbenchKit` | Modular `WorkbenchCore` / `WorkbenchConnectors` / `WorkbenchUI` packages; live Light/Dark/System Core Animation themes; static C-ABI linkage with Hardened Runtime enabled. |
-| **Windows Native Host** | `Tauri v2` (Rust Host) · `React 18` · `TypeScript` · `WebView2` | Custom frameless unified titlebar with 1:1 visual, layout, context-menu, and shortcut parity; links `fastshell-engine` directly in Rust alongside `fastshell_rdp.dll`. |
-| **Shared Rust Core (`core/`)** | `Rust 1.100` · `tokio` · `russh 0.65` (audited rekey patch) · `IronRDP` | Powers POSIX `PTY` & Windows `ConPTY`, 3-hop SSH jump routes, `-L/-R/-D` port forwarding & automatic DB SSH tunnel bridging, pipelined SFTP v3 transfers with `posix-rename` + SHA-256 compare-and-swap text saving, and embedded NLA Remote Desktop (`4096×4096` dynamic reactivation & `CLIPRDR` sync). |
-| **Pure-Native Plugins (`plugins/`)** | `Go 1.24` (`CGO_ENABLED=0` static binaries) · `.fsplugin` JSON-RPC IPC | Isolates 7 relational wire drivers (`sql.fsplugin` Protocol v4) and Kafka (`kafka.fsplugin` Protocol v1) in lightweight out-of-process workers verified by exact file size, `SHA-256` digest, and platform code signature before every launch. |
-| **Security & Secret Vault** | `macOS Keychain` · `Windows Credential Vault / DPAPI` · `rustls` | Passwords, key passphrases, API auth tokens, and AI keys live in OS-encrypted credential vaults—never written in plaintext JSON exports—with strict interactive verification on SSH host key rotation. |
+```mermaid
+flowchart TB
+    subgraph Agents["External AI Coding Agents & CLI Automation"]
+        AI["Claude Code / Cursor / Antigravity / Shell Scripts"]
+    end
 
----
+    subgraph Gateway["Zero-Trust Infrastructure Gateway (core/crates/mcp · fs / fs.exe)"]
+        CLI["MCP stdio JSON-RPC 2.0 (fs mcp serve) + 14 fs CLI Subcommands"]
+        Guard["9 Domain Toggles · PROD Writable-CTE Guard · O(N) Secret Redactor · mcp-audit.jsonl"]
+        CLI --> Guard
+    end
 
-## Features
+    subgraph Hosts["Dual Native Desktop Hosts (~25 MB Core macOS Bundle)"]
+        Mac["macOS 14+ Host (Swift 6 + SwiftUI/AppKit + SwiftTerm + WorkbenchKit)"]
+        Win["Windows 10/11 Host (Tauri v2 Rust + React 18 / TypeScript + WebView2)"]
+    end
 
-### 1. Terminals, Remote Hosts & Desktop Protocols
+    subgraph Core["Shared Rust 1.100 Core (core/crates/{engine, rdp, ffi, filesql-client})"]
+        Trans["russh 0.65 3-Hop SSH · Pure-Rust Zmodem · SFTP O(1) Resume · K8s / Unix Socket Docker"]
+        Desk["IronRDP (NLA + Pure-TLS Fallback + CJK IME) · VNC ZRLE · Dual-View NetDiag / X.509"]
+        Vault["macOS Keychain · Windows Master-Key + AES-256-GCM (AAD-Bound) Encrypted Vault"]
+    end
 
-| Module | Capabilities |
-| :--- | :--- |
-| **Multi-Pane Local Terminal** | Open multiple tabs, side-by-side splits, and **2×2 grid layouts** (drag any tab to a corner drop zone); full-text search, OSC 133 command jumping, custom typography, and iTerm2 color-scheme import. Press `⌘T` / `Ctrl+T` to launch an instant local shell. |
-| **SSH & 3-Hop Jump Routes** | Authenticate via password, `Ed25519 / ECDSA / RSA-SHA2` private keys, local `SSH Agent` (`SSH_AUTH_SOCK`, 1Password, Secretive, or Windows OpenSSH Pipe), or multi-round keyboard-interactive OTP. Supports up to **3 jump hosts**, host-key rotation prompts, and local `-L`, remote `-R`, and dynamic SOCKS5 `-D` port forwarding. |
-| **Dual-Pane SFTP & Remote Editor** | Drag files from Finder / Explorer or across dual local/remote panes with live progress and verified same-session download resume. Includes **automatic terminal CWD path following** and dotfile visibility toggles. Double-click any remote config file to edit in a **multi-tab 14-language syntax editor** supporting lossless `UTF-8`, `UTF-8 BOM`, `UTF-16LE/BE`, `GB18030` (GBK), `Big5`, `Shift_JIS`, and `Windows-1252` round-trips with SHA-256 concurrent-modification protection. |
-| **Live Host Telemetry & Docker** | Real-time Linux CPU, memory, disk, uptime, and **per-interface live `↑/↓` network bandwidth**; automatic Docker (system & rootless) discovery with container start/stop, port-mapping inspection, live log streaming, interactive container exec tabs, and one-click jump to Compose files in SFTP. |
-| **Embedded RDP / VNC / Mosh / Serial** | Built-in NLA **Windows Remote Desktop (RDP)** with bastion session reactivation, full-screen detach, and clipboard sync; **VNC** (RFB 3.7/3.8 with TLS 1.2+ VeNCrypt verification by default); bundled zero-install **Mosh** on macOS; plus **Telnet** and **Serial (`8N1`, configurable baud rate & flow control)**. |
-| **Terminal Tools Drawer** | Contextually available on terminal/SSH tabs: **AI Terminal Troubleshooting Assistant** (with independent command safety review and local audit trail), **Command Snippets**, reviewed multi-host **Broadcast Input**, and offline `1× / 4×` **Session Recording & Replay** (asciicast v2). |
+    subgraph Plugins["4 Out-of-Process Native Plugins (.fsplugin · lstat + SHA-256 + Signature Verified)"]
+        P1["sql.fsplugin (Go CGO=0, Proto v4): PG / MySQL / MariaDB / MSSQL / Oracle / DM8 / KingbaseES"]
+        P2["mongo.fsplugin (Go CGO=0, Proto v1): mongodb+srv · BSON CRUD · Aggregation · getMore"]
+        P3["kafka.fsplugin (Go CGO=0, Proto v1): Brokers / Lag · Zero-Commit Seek · Safe DLQ Replay"]
+        P4["duckdb.fsplugin (Rust + DuckDB 1.2, crates/filesql): Excel / Parquet / S3 / API / DB JOINs"]
+    end
 
-### 2. SQL Databases, Vector Databases & Messaging Workbenches
+    AI <-->|"stdio / CLI"| CLI
+    Guard <-->|"0600 Local Bearer Loopback Bridge (Zero Plaintext Secrets)"| Hosts
+    Mac --> Core
+    Win --> Core
+    Hosts <-->|"JSON-RPC Pipe IPC"| Plugins
+```
 
-| Workbench | Engines & Highlights |
-| :--- | :--- |
-| **SQL Relational & Analytical DBs** | Native support for **PostgreSQL, MySQL, MariaDB, SQLite, SQL Server, Oracle, ClickHouse, Dameng DM8, and KingbaseES**. Fast streaming pagination (decoupled from background row counts so multi-million-row tables open immediately), column metadata & DDL viewer, resizable headers, and multi-rule filter/sort.<br>• **High-Velocity Grid Editing:** Inline cell editing, **multi-cell selection batch edit** (transactional row-snapshot guard + SQL preview), row insert/delete, and **multi-row TSV paste** from other tables, Navicat, or Excel (with header auto-mapping and auto-increment PK skipping).<br>• **Administration & AI:** **Create/Alter/Drop databases**, **visual table designer & maintenance** (rename, truncate, drop), **database user & privilege administration**, live schema autocomplete, and a `610px` **AI Database Assistant** drawer. Every server profile supports custom CA certificates and **one-click automatic SSH tunnel bridging**. |
-| **Vector Databases** | Built-in clients for **Milvus, Qdrant, Weaviate, pgvector, and Elasticsearch**. Inspect collection/index schemas, load/release memory, browse entities, run numeric Top-K vector similarity searches, create collections, insert JSON entities, and delete by ID. |
-| **Apache Kafka** | Powered by `kafka.fsplugin`: inspect brokers, topics, partitions, and consumer-group lag; seek by earliest, latest, timestamp, or exact offset; inspect keys, JSON/text payloads, and headers; create/delete topics and produce records. **Browsing never joins a consumer group or commits offsets.** |
-| **Redis** | Built-in standalone Redis client (with TLS & SSH tunnel support): pattern key scanning, logical DB switching, visual editors for `String / Hash / List / Set / ZSet`, TTL management, server metrics overview, and an interactive command console. |
-| **MQTT** | Built-in `MQTT 3.1 / 3.1.1 / 5.0` over `TCP / TLS / WS / WSS`: publish and subscribe at QoS 0–2, configure retained messages and Last Will, and filter live traffic history. |
+### Security & Privacy Guarantees
 
-### 3. API Workbench & Cross-Pane Correlation
-
-- **Request Builder:** Send `HTTP / HTTPS`, `GraphQL` (split Query + JSON Variables), form, and multipart requests with `Basic`, `Bearer`, `API Key`, or **OAuth 2.0 Authorization Code + PKCE**.
-- **Lossless 64-Bit JSON Inspector:** Custom lossless JSON formatter & syntax highlighter that preserves large 64-bit Snowflake IDs without IEEE-754 precision loss, featuring code folding, an interactive JSON outline tree (one-click JSONPath or raw value copy), cookie breakdown, and timing metrics.
-- **Live Streaming Protocols:** Dedicated modes for bidirectional **WebSocket** messaging and live **SSE (Server-Sent Events)** inspection.
-- **Collections, Runner & Importers:** Environment variables, declarative assertions, chained JSON value extraction across sequential runs, plus safe config-only import from browser **cURL**, **PowerShell `Invoke-WebRequest`**, and **Postman Collection v2.1**.
-- **Cross-Pane Trace Jump & Profile Migration:** Highlight any ID in a terminal or API response and right-click to **Filter Value in Open SQL Table** or **Locate Key in Open Redis Tab**; migrate existing setups via audited OpenSSH `~/.ssh/config` import and **Navicat `.ncx` import (including automatic saved-password decryption)**.
+- **Hardened OS Secret Vaults:** macOS stores passwords, key passphrases, database/API tokens, and AI keys in **macOS Keychain**; Windows uses a **single OS master key unlocking a local `AES-256-GCM` (AAD-bound) encrypted vault** paired with auto-expiring privacy clipboard clearing and `FSBK1` (Argon2id) encrypted backup archives. Workspace JSON exports never contain plaintext secrets.
+- **MCP Zero-Trust Redactor & PROD Writable-CTE Guard:** Loopback bridge credentials and audit logs are written atomically with `0600` owner-only permissions. External AI agents never receive raw credentials; all outputs pass through an `O(N)` zero-backtracking secret redactor, and `PROD` read-only locks block mutating SQL, DDL, and writable CTE bypasses (`WITH ... AS (DELETE/UPDATE/INSERT/MERGE ...)`).
+- **Transport & Binary Integrity:** Strict SSH TOFU host-key rotation alerts and OpenSSH `@cert-authority` host certificate verification; hardened Dameng DM8 TLS negotiation preventing plaintext downgrade; `lstat`-cached `SHA-256` digest and platform code-signature verification before every `.fsplugin` launch; and Ed25519-verified in-app updates (see [`UPDATE-SIGNING.md`](UPDATE-SIGNING.md)).
 
 ---
 
@@ -111,26 +198,27 @@ FastShell is engineered around **native OS hosts + a shared memory-safe Rust pro
 
 ### macOS (Apple Silicon `arm64` & Intel `x86_64`, macOS 14.0+)
 
-1. Download the matching DMG (`macos-arm64` for M-series Macs, `macos-x86_64` for Intel Macs) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest).
-2. Verify the SHA-256 checksum before opening the image, then drag `FastShell.app` into `/Applications`:
+1. Download `FastShell-1.1.0-build110-macos-{arm64,x86_64}.dmg` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest).
+2. Verify the SHA-256 checksum before mounting the disk image, then drag `FastShell.app` to `/Applications`:
 
 ```bash
 shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 ```
 
-3. **First-launch Gatekeeper note:** Public builds are ad-hoc signed without Apple notarization. After confirming `SHA256SUMS.txt` reports `OK`, if macOS blocks first launch, click **Open Anyway** in **System Settings → Privacy & Security**, or clear the download quarantine flag once:
+3. **First-launch Gatekeeper note:** Open-source builds are ad-hoc signed without Apple notarization. After confirming `SHA256SUMS.txt` reports `OK`, if macOS prompts on first launch, click **Open Anyway** in **System Settings → Privacy & Security**, or clear the quarantine attribute once (optionally symlinking the bundled `fs` CLI into your `PATH`):
 
 ```bash
 xattr -d com.apple.quarantine /Applications/FastShell.app
+ln -sf /Applications/FastShell.app/Contents/Helpers/fs /usr/local/bin/fs
 ```
 
 ### Windows (`x64` & `ARM64`, Windows 10 1809+ or Windows 11)
 
-1. Download `FastShell_1.0.0_x64-setup.exe` (or `.msi` / `arm64-setup.exe`) and `SHA256SUMS-windows.txt` from [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest).
-2. Verify the SHA-256 hash in PowerShell and run the installer (`sql.fsplugin`, `kafka.fsplugin`, and `fastshell_rdp.dll` are pre-bundled so every workbench works immediately offline):
+1. Download `FastShell_1.1.0_x64-setup.exe` (or `FastShell_1.1.0_x64_en-US.msi` / `FastShell_1.1.0_arm64-setup.exe`) and `SHA256SUMS-windows.txt` from [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest).
+2. Verify the SHA-256 hash in PowerShell and run the installer (`sql.fsplugin`, `kafka.fsplugin`, `mongo.fsplugin`, `fastshell_rdp.dll`, and `Plugins\fs.exe` are pre-bundled out of the box; `duckdb.fsplugin` can be installed on demand in Plugin Center):
 
 ```powershell
-Get-FileHash .\FastShell_1.0.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\FastShell_1.1.0_x64-setup.exe -Algorithm SHA256
 ```
 
 ---
@@ -139,65 +227,59 @@ Get-FileHash .\FastShell_1.0.0_x64-setup.exe -Algorithm SHA256
 
 ### Prerequisites
 
-- **Shared Toolchains:** Rust `1.100.0` (pinned via [`rust-toolchain.toml`](rust-toolchain.toml)) and Go `1.24+` (`CGO_ENABLED=0` for native `.fsplugin` workers).
-- **macOS Host:** macOS 14+, full Xcode `26.2+`, and CMake `3.20+` (used at build time to compile the bundled Mosh client; see [`MOSH-NOTICES.txt`](MOSH-NOTICES.txt)).
+- **Shared Toolchains:** Rust `1.100.0` (pinned via [`rust-toolchain.toml`](rust-toolchain.toml)) and Go `1.26+` (`CGO_ENABLED=0` for static Go `.fsplugin` workers; see [`plugins/go.mod`](plugins/go.mod)).
+- **macOS Host:** macOS 14.0+, full Xcode `26.2+`, and CMake `3.20+` (used to build the bundled Mosh client; see [`MOSH-NOTICES.txt`](MOSH-NOTICES.txt)).
 - **Windows Host:** Node.js `22+`, Python `3.12+`, and Visual Studio 2022 C++ Build Tools (include `VC.Tools.ARM64` when cross-compiling Windows ARM64).
 
-### 1. Build macOS Packages (`arm64` & Cross-Compiled Intel `x86_64`)
+### 1. Build macOS Packages & All 4 Native Plugins (`arm64` & `x86_64`)
 
 ```bash
 rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+mkdir -p dist
 
-# Build & package Apple Silicon (arm64)
+# Build & package Apple Silicon (arm64) Release app & DMG (bundles & verifies Helpers/fs and mosh-client)
 FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release arm64
-bash scripts/package-macos.sh build/macos-ssh/Build/Products/Release/FastShell.app dist/FastShell-1.0.0-build100-macos-arm64.dmg
+bash scripts/package-macos.sh build/macos-ssh/Build/Products/Release/FastShell.app dist/FastShell-1.1.0-build110-macos-arm64.dmg
 
-# Cross-compile & package Intel (x86_64)
+# Cross-compile & package Intel (x86_64) Release app & DMG
 FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release x86_64
-bash scripts/package-macos.sh build/macos-ssh-x86_64/Build/Products/Release/FastShell.app dist/FastShell-1.0.0-build100-macos-x86_64.dmg
+bash scripts/package-macos.sh build/macos-ssh-x86_64/Build/Products/Release/FastShell.app dist/FastShell-1.1.0-build110-macos-x86_64.dmg
 
-# Package native plugins for both macOS architectures
-bash scripts/build-plugins-macos.sh --package-release dist 1.0.0 all
+# Package all 4 native plugins (sql, kafka, mongo, duckdb) for both macOS architectures
+bash scripts/build-plugins-macos.sh --package-release dist 1.1.0 all
 ```
 
-### 2. Build Windows Packages (`x64` & `ARM64`)
+### 2. Build Windows Packages & All 4 Native Plugins (`x64` & `ARM64`)
 
 ```powershell
-# Build Windows x64 (.exe + .msi) & native plugin archives
-./scripts/build-windows.ps1 -Arch amd64 -Version 1.0.0
+# Build Windows x64 installers (.exe + .msi), fs.exe, and all 4 .fsplugin archives (sql, kafka, mongo, duckdb)
+./scripts/build-windows.ps1 -Arch amd64 -Version 1.1.0
 
-# Cross-compile Windows ARM64 (.exe) & native plugin archives
-./scripts/build-windows.ps1 -Arch arm64 -Version 1.0.0
+# Cross-compile Windows ARM64 installer (.exe), fs.exe, and all 4 .fsplugin archives
+./scripts/build-windows.ps1 -Arch arm64 -Version 1.1.0
 ```
 
 ### Repository Layout
 
 | Path | Contents |
 | :--- | :--- |
-| [`app/`](app/) | macOS native application (`Swift 6` + `SwiftUI/AppKit`) and local Swift package [`WorkbenchKit`](app/Packages/WorkbenchKit/) |
-| [`desktop/`](desktop/) | Windows / cross-platform Tauri v2 host (`desktop/src-tauri`), React + TypeScript workbench UI (`desktop/src`), and IronRDP DLL crate (`desktop/rdp-cdylib`) |
-| [`core/`](core/) | Shared Rust core engine (`crates/engine` SSH, PTY/ConPTY, SFTP v3, forwarding, Docker; `crates/rdp` IronRDP session core; `crates/ffi` C ABI bridge) |
-| [`plugins/`](plugins/) | Pure-native Go out-of-process data plugins (`cmd/fastshell-plugin-sql` 7-engine relational worker & `cmd/fastshell-plugin-kafka` Kafka worker) |
-| [`scripts/`](scripts/) | Four-target build automation, Mosh reproducible source builder, localization tools (`export-web-i18n.py` / `localize-catalog.py`), and update signing |
-| [`docs/`](docs/) | Vector diagrams ([`docs/assets/`](docs/assets/)), bilingual release notes ([`docs/release-notes/`](docs/release-notes/)), and security design docs |
+| [`app/`](app/) | macOS native application (`Swift 6` + `SwiftUI/AppKit`) and modular local Swift package [`WorkbenchKit`](app/Packages/WorkbenchKit/) (`WorkbenchCore`, `WorkbenchConnectors`, `WorkbenchUI`) |
+| [`desktop/`](desktop/) | Windows / cross-platform Tauri v2 host (`desktop/src-tauri` with `AES-256-GCM` vault), React 18 + TypeScript workbench UI (`desktop/src`), and IronRDP DLL crate (`desktop/rdp-cdylib`) |
+| [`core/`](core/) | Shared Rust core crates: `core/crates/engine` (SSH, pure-Rust Zmodem, PTY/ConPTY, SFTP v3, K8s, Docker), `core/crates/rdp` (IronRDP core), `core/crates/ffi` (C ABI bridge), `core/crates/mcp` (MCP `stdio` server, `fs` CLI, loopback bridge, `O(N)` redactor & policy audit), `core/crates/filesql` (isolated workspace building `duckdb.fsplugin`), and `core/crates/filesql-client` (lightweight Federated SQL IPC client) |
+| [`plugins/`](plugins/) | Pure-native `CGO_ENABLED=0` Go out-of-process workers: `plugins/cmd/fastshell-plugin-sql` (7-engine relational worker), `plugins/cmd/fastshell-plugin-kafka` (Kafka worker), and `plugins/cmd/fastshell-plugin-mongo` (MongoDB worker) |
+| [`scripts/`](scripts/) | Four-architecture build & packaging scripts, Mosh reproducible source builder, localization tools (`export-web-i18n.py` / `localize-catalog.py`), and Ed25519 update signing |
+| [`docs/`](docs/) | Vector SVG diagrams ([`docs/assets/`](docs/assets/)), bilingual release notes ([`docs/release-notes/`](docs/release-notes/)), and security architecture docs |
 
 ---
 
-## Localization & Translations
+## Localization, Update Signing & Feedback
 
-[`app/FastShell/Localizable.xcstrings`](app/FastShell/Localizable.xcstrings) serves as the single source of truth for UI copy across platforms (`scripts/export-web-i18n.py` exports the bilingual catalog for the desktop frontend). Contribute translations without opening Xcode:
-
-```bash
-python3 scripts/localize-catalog.py export --area sftp --language ja > sftp-ja.json
-python3 scripts/localize-catalog.py import sftp-ja.json --apply
-```
-
----
-
-## Releases, Update Signing & Feedback
-
-- **In-App Update Signing:** Documented in [`UPDATE-SIGNING.md`](UPDATE-SIGNING.md). FastShell authorizes in-app updates strictly through an embedded Ed25519 public key and signed release manifest.
-- **Feedback & Issues:** [Published Releases](https://github.com/LYX9527/fast-shell/releases) · [Release Notes Archive](docs/release-notes/) · [Report an Issue](https://github.com/LYX9527/fast-shell/issues) (please redact credentials, tokens, and internal IPs before sharing logs or screenshots).
+- **Localization Catalog:** [`app/FastShell/Localizable.xcstrings`](app/FastShell/Localizable.xcstrings) serves as the shared UI string catalog across platforms (`python3 scripts/export-web-i18n.py` syncs the desktop frontend dictionary). Export or validate translations without Xcode:
+  ```bash
+  python3 scripts/localize-catalog.py export --area sftp --language ja > sftp-ja.json
+  python3 scripts/localize-catalog.py import sftp-ja.json --apply
+  ```
+- **Releases & Feedback:** [Published Releases](https://github.com/LYX9527/fast-shell/releases) · [Release Notes Archive](docs/release-notes/) · [Update Signing Spec](UPDATE-SIGNING.md) · [Report an Issue](https://github.com/LYX9527/fast-shell/issues) (run `fs redact` or strip credentials and internal addresses before attaching logs or screenshots).
 
 ## License
 

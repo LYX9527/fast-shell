@@ -1,23 +1,25 @@
 <p align="center">
-  <img src="docs/assets/fastshell-hero-zh.svg" alt="FastShell v1.0.0 — 跨平台全栈终端、数据库、消息与 API 原生联调工作台" width="100%">
+  <img src="docs/assets/fastshell-hero-zh.svg" alt="FastShell v1.1.0 (Build 110) — 跨平台全栈终端、数据库、云原生与 AI MCP 原生联调工作台" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><img src="https://img.shields.io/badge/Release-v1.0.0-9f7aea?style=flat-square" alt="Release v1.0.0"></a>
+  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><img src="https://img.shields.io/badge/Release-v1.1.0_(Build_110)-9f7aea?style=flat-square" alt="Release v1.1.0 (Build 110)"></a>
   <img src="https://img.shields.io/badge/macOS_14+-Apple_Silicon_%7C_Intel-1f2937?style=flat-square&logo=apple" alt="macOS Apple Silicon & Intel">
   <img src="https://img.shields.io/badge/Windows_10%2F11-x64_%7C_ARM64-0f4c81?style=flat-square&logo=windows" alt="Windows x64 & ARM64">
-  <img src="https://img.shields.io/badge/Core-Rust_%2B_Swift_6_%2B_Tauri_v2_%2B_Go-2d3748?style=flat-square" alt="Tech Stack">
-  <img src="https://img.shields.io/badge/Database_%26_Kafka-Zero_JVM_.fsplugin-0d9488?style=flat-square" alt="Zero JVM">
+  <img src="https://img.shields.io/badge/Core-Rust_1.100_%2B_Swift_6_%2B_Tauri_v2_%2B_Go_1.26-2d3748?style=flat-square" alt="Tech Stack">
+  <img src="https://img.shields.io/badge/Plugins-Zero_JVM_%C2%B7_4_.fsplugin-0d9488?style=flat-square" alt="Zero JVM 4 Plugins">
+  <img src="https://img.shields.io/badge/AI_Gateway-MCP_Server_%2B_fs_CLI-4f46e5?style=flat-square" alt="MCP Server & fs CLI">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-38a169?style=flat-square" alt="MIT License"></a>
 </p>
 
-<p align="center"><strong>一个不止于 Shell 的跨平台全栈同窗联调工作台</strong></p>
+<p align="center"><strong>一个不止于 Shell 的跨平台全栈同窗联调工作台与零信任 AI 基础设施网关</strong></p>
 
 <p align="center">
-  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><strong>下载 v1.0.0 安装包</strong></a>
+  <a href="https://github.com/LYX9527/fast-shell/releases/latest"><strong>下载 v1.1.0 安装包</strong></a>
   · <a href="#四端安装包与原生插件">四端下载矩阵</a>
-  · <a href="#核心功能">核心功能</a>
-  · <a href="#技术架构与技术栈">技术架构</a>
+  · <a href="#v110-核心升级亮点">v1.1.0 亮点</a>
+  · <a href="#全栈工作台能力矩阵">全栈工作台</a>
+  · <a href="#技术架构与零信任安全">架构与安全</a>
   · <a href="#快速开始与校验">快速开始</a>
   · <a href="#从源码构建">源码构建</a>
   · <a href="README_US.md"><strong>English</strong></a>
@@ -25,85 +27,170 @@
 
 ---
 
-排查线上问题最耗神的，往往不是问题本身，而是在 **终端 / Xshell、Navicat、Redis 客户端、Kafka 工具、Postman 与远程桌面** 之间来回切窗口核对同一个 `Request ID` 或订单号。
+排查线上问题最耗神的，往往不是故障本身，而是在 **终端、数据库客户端、K8s / Docker 工具、S3 对象浏览器、Kafka / Redis 客户端、Postman / gRPC 工具与远程桌面** 之间频繁切窗口核对同一个 `Trace ID` 或订单号——或者为了把线上上下文交给 AI 排障而手工复制粘贴、担心泄露明文密钥。
 
-**FastShell** 将日常研发与运维高频使用的 **11 类工作台** 凝聚进同一个原生窗口：左侧连着三跳 SSH 跳板机跑日志、右侧分屏直接改 SFTP 远端配置或查 PostgreSQL / MySQL / 达梦 / ClickHouse 表数据，下方核对 Kafka 消费组积压或重放一条 HTTP / SSE 请求；选中终端或接口响应里的任意单号，右键即可直接跳到已打开的 SQL 表筛选或定位 Redis Key。
+**FastShell** 将研发与 SRE 高频使用的全栈基础设施工作台凝聚进同一个纯原生桌面窗口（macOS 主安装包仅 **~25 MB**，100% 零 JVM）：左侧连着三跳 SSH 跳板机或 K8s Pod 跑实时日志，右侧分屏原位编辑 PostgreSQL / MySQL / 达梦 DM8 / MongoDB 数据或用 **DuckDB 跨源 `JOIN`** 本地 Excel、S3 Parquet 与接口响应，并通过内置 **FastShell MCP Server 与 `fs` CLI 零信任网关** 让 Claude Code、Cursor 与 Antigravity 安全复用已认证隧道进行只读诊断。
 
-> **FastShell v1.0.0（Build 100）正式版已发布！**
-> 原生支持 **macOS Apple Silicon（M 系列）**、**macOS Intel（`x86_64`）**、**Windows `x64`** 与 **Windows `ARM64`** 四大平台架构；全面弃用沉重的 Java / JDBC 运行时，切换至纯原生引擎与按需 `.fsplugin` 插件体系，并补齐 SQL 框选批量编辑、多行 TSV 粘贴、库表与数据库用户管理及 AI 数据库助手。详见 **[v1.0.0 中英文更新公告](docs/release-notes/1.0.0-build100.md)**。
+> **FastShell v1.1.0（Build 110）正式版已发布！**
+> 重磅推出 **FastShell MCP Server & `fs` CLI 零信任基础设施网关**（内置 `stdio` MCP 服务端与 14 个 `fs` 子命令）、按需加载的 **`duckdb.fsplugin` 跨源即席 SQL 联邦分析引擎**、**数据库表结构与结果网格零弹窗全原位编辑及多行变更暂存**、独立 **`mongo.fsplugin` 原生插件**，以及**纯 Rust Zmodem（`rz`/`sz`）、macOS 本机 Unix Socket Docker 直连、K8s OIDC / 事件 / 崩溃日志诊断与 API 大模型 `POST` SSE 流式 TTFT 调试**。详见 **[v1.1.0（Build 110）中英文发布公告](docs/release-notes/1.1.0-build110.md)**。
 
 <p align="center">
-  <img src="docs/assets/fastshell-workbench-zh.svg" alt="FastShell 四大核心联调工作台总览" width="100%">
+  <img src="docs/assets/fastshell-workbench-zh.svg" alt="FastShell v1.1.0 全栈同窗联调工作台与零信任 MCP 网关" width="100%">
 </p>
 
 ---
 
 ## 四端安装包与原生插件
 
-前往 **[GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest)** 下载对应平台与 CPU 架构的安装包。所有数据库与消息能力均采用 **100% 纯原生二进制（无需安装 JDK / JVM 或手动寻找 JDBC JAR）**：
+前往 **[GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest)** 下载对应操作系统与芯片架构的安装包。全系数据库、消息队列与联邦分析引擎均为 **100% 纯原生机器码（无需安装 JDK / JVM 或寻找第三方 JDBC JAR）**：
 
-| 操作系统与芯片架构 | 主程序安装包 | 独立原生插件包（按需下载或离线导入） |
+| 操作系统与芯片架构 | 主程序安装包 | 四大按需原生插件包（`.fsplugin` 在线一键安装或离线导入） |
 | :--- | :--- | :--- |
-| **macOS · Apple Silicon**<br>M1 / M2 / M3 / M4（macOS 14+） | `FastShell-1.0.0-build100-macos-arm64.dmg`<br>`FastShell-1.0.0-build100-macos-arm64.zip` | `FastShell-Plugin-sql-1.0.0-macos-arm64.tar.gz`<br>`FastShell-Plugin-kafka-1.0.0-macos-arm64.tar.gz` |
-| **macOS · Intel**<br>`x86_64`（macOS 14+） | `FastShell-1.0.0-build100-macos-x86_64.dmg`<br>`FastShell-1.0.0-build100-macos-x86_64.zip` | `FastShell-Plugin-sql-1.0.0-macos-x86_64.tar.gz`<br>`FastShell-Plugin-kafka-1.0.0-macos-x86_64.tar.gz` |
-| **Windows · x64**<br>`x86_64`（Win 10 1809+ / Win 11） | `FastShell_1.0.0_x64-setup.exe`（NSIS）<br>`FastShell_1.0.0_x64_en-US.msi`（MSI） | *安装包已内置全部插件，开箱即用*<br>离线包：`FastShell-Plugin-{sql,kafka}-1.0.0-windows-amd64.tar.gz` |
-| **Windows · ARM64**<br>Snapdragon / ARM64（Win 11） | `FastShell_1.0.0_arm64-setup.exe`（NSIS） | *安装包已内置全部插件，开箱即用*<br>离线包：`FastShell-Plugin-{sql,kafka}-1.0.0-windows-arm64.tar.gz` |
+| **macOS · Apple Silicon**<br>M1 / M2 / M3 / M4（macOS 14+） | `FastShell-1.1.0-build110-macos-arm64.dmg`<br>`FastShell-1.1.0-build110-macos-arm64.zip`<br>*（~25 MB 超轻量主包，内置 `Contents/Helpers/fs` 与 `mosh-client`）* | `FastShell-Plugin-sql-1.1.0-macos-arm64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-macos-arm64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-macos-arm64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-macos-arm64.tar.gz` |
+| **macOS · Intel**<br>`x86_64`（macOS 14+） | `FastShell-1.1.0-build110-macos-x86_64.dmg`<br>`FastShell-1.1.0-build110-macos-x86_64.zip`<br>*（~25 MB 超轻量主包，内置 `Contents/Helpers/fs` 与 `mosh-client`）* | `FastShell-Plugin-sql-1.1.0-macos-x86_64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-macos-x86_64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-macos-x86_64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-macos-x86_64.tar.gz` |
+| **Windows · x64**<br>`x86_64`（Win 10 1809+ / Win 11） | `FastShell_1.1.0_x64-setup.exe`（NSIS）<br>`FastShell_1.1.0_x64_en-US.msi`（MSI）<br>*（已预置 `sql` / `kafka` / `mongo`、`fastshell_rdp.dll` 与 `Plugins/fs.exe`）* | *`duckdb` 按需安装；提供全套独立离线归档包：*<br>`FastShell-Plugin-sql-1.1.0-windows-amd64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-windows-amd64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-windows-amd64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-windows-amd64.tar.gz` |
+| **Windows · ARM64**<br>Snapdragon / ARM64（Win 11） | `FastShell_1.1.0_arm64-setup.exe`（NSIS）<br>*（已预置 `sql` / `kafka` / `mongo`、`fastshell_rdp.dll` 与 `Plugins/fs.exe`）* | *`duckdb` 按需安装；提供全套独立离线归档包：*<br>`FastShell-Plugin-sql-1.1.0-windows-arm64.tar.gz`<br>`FastShell-Plugin-kafka-1.1.0-windows-arm64.tar.gz`<br>`FastShell-Plugin-mongo-1.1.0-windows-arm64.tar.gz`<br>`FastShell-Plugin-duckdb-1.1.0-windows-arm64.tar.gz` |
 
-- **内置免插件秒开组件：** 本地终端、SSH / SFTP / Docker 监控、RDP / VNC / Telnet / 串口 / Mosh、`SQLite`、`ClickHouse`、`Redis`、`MQTT`、五大向量数据库（`Milvus` / `Qdrant` / `Weaviate` / `pgvector` / `Elasticsearch`）及 `API 工作台`。
-- **按需原生插件（macOS 可在连接页一键下载安装，或通过「插件管理 → 导入离线包…」加载）：**
-  - `sql.fsplugin`（约 7.5 MB）：一次安装直连 **PostgreSQL、MySQL、MariaDB、SQL Server、Oracle、达梦 DM8、人大金仓 KingbaseES** 七大关系型数据库。
-  - `kafka.fsplugin`（约 3.8 MB）：提供 **Apache Kafka** 集群节点、主题分区、消费组 Lag 诊断与无损消息预览/发布。
+- **主包内置免下载即开引擎：** 本地终端、SSH / Zmodem / SFTP、本机与远端 Docker、Kubernetes（`K8s`）工作台与 `k8s://` 隧道、S3 / OSS / MinIO / R2 对象存储、RDP / VNC / Telnet / 串口 / Mosh、`SQLite`、`ClickHouse`、`Redis / Valkey`（单机与 Cluster）、`MQTT 3.1.1 / 5.0`、五大向量数据库（`Milvus` / `Qdrant` / `Weaviate` / `pgvector` / `Elasticsearch`）、`HTTP / GraphQL / SSE / WebSocket / gRPC` API 工作台、`LiveLogStream`、`NetDiag` 双视角网络/X.509 诊断以及 `fs` CLI / MCP 网关。
+- **四大进程隔离 `.fsplugin` 原生插件（macOS 按需一键下载或离线导入，主程序维持 ~25 MB 超轻量）：**
+  - `sql.fsplugin`（Go `CGO_ENABLED=0`，Protocol v4）：单二进制直连 **PostgreSQL、MySQL、MariaDB、SQL Server、Oracle、达梦 DM8（强化 TLS 握手防降级）、人大金仓 KingbaseES** 七大关系型数据库。
+  - `kafka.fsplugin`（Go `CGO_ENABLED=0`，Protocol v1）：提供 **Apache Kafka** 集群 Broker、主题分区、Consumer Group Lag 诊断、零提交位点/时间戳消费预览及安全死信编辑重放。
+  - `mongo.fsplugin`（Go `CGO_ENABLED=0`，Protocol v1）：原生支持 **MongoDB** `mongodb+srv://` DNS SRV/TXT 集群发现、BSON 文档增删改查、聚合管道（Aggregation Pipeline）、索引管理与 `getMore` 游标无损分页。
+  - `duckdb.fsplugin`（Rust + DuckDB 1.2 独立守护进程，Protocol v1）：提供 Excel（`.xlsx/.xls/.xlsb/.ods`）、ZSTD/LZ4/DataPageV2 Parquet、CSV/JSON 与多数据源跨源联邦 SQL `JOIN` 分析，关闭会话后子进程自动退出并 100% 归还内存。
 
 ---
 
-## 技术架构与技术栈
+## v1.1.0 核心升级亮点
+
+### 1. FastShell MCP Server & `fs` CLI 零信任基础设施网关
+
+FastShell 内置标准 **Model Context Protocol（MCP JSON-RPC 2.0 over `stdio`）** 服务端与 **14 个 `fs` 命令行子命令**（macOS 位于 `/Applications/FastShell.app/Contents/Helpers/fs`，Windows 位于安装目录 `Plugins/fs.exe`）：
+
+- **零明文凭据暴露的回环桥接：** `fs` 通过 `0600` 仅属主可读的本地 Bearer 令牌通道（`mcp-bridge.json`）连接运行中的 FastShell 桌面宿主，直接复用已认证的三跳 SSH 跳板隧道、`k8s://` 端口转发与系统凭据保险库——**Claude Code、Cursor 与 Antigravity 全程零接触任何明文密码、数据库口令或 SSH 私钥**（宿主未启动时亦支持离线独立诊断模式）。
+- **四重零信任护栏：**
+  1. **`O(N)` 零回溯输出密钥脱敏器：** 流式擦除响应与日志中的 PEM 私钥、JWT、Bearer Token、带凭据连接 URI 与各类云厂商 API Key，杜绝正则回溯卡死。
+  2. **可写 CTE 生产只读锁：** 对 `PROD` 环境强制拦截写操作与 DDL，并深度解析语法阻止可写公用表表达式（`WITH ... AS (DELETE / UPDATE / INSERT / MERGE ...)`）绕过只读策略。
+  3. **9 大能力域细粒度开关：** 可在设置页独立启停 `connections`、`sql`、`filesql`、`redis`、`k8s`、`s3`、`ssh`、`api`、`netdiag` 九大工具域。
+  4. **实时 JSONL 审计账本：** 每一次外部 AI 或 CLI 调用均实时落盘至 `0600` 权限的 `mcp-audit.jsonl`，耗时、目标环境与拦截原因一目了然。
+
+```bash
+# 一键生成 Claude Code / Cursor / Antigravity 的 MCP Server 接入配置（亦可直接启动 fs mcp serve）
+/Applications/FastShell.app/Contents/Helpers/fs mcp config --client claude
+/Applications/FastShell.app/Contents/Helpers/fs mcp config --client cursor
+/Applications/FastShell.app/Contents/Helpers/fs mcp config --client antigravity
+
+# 14 个 fs CLI 能力入口覆盖连接检索、只读 SQL、跨文件分析、K8s / Redis / S3 / SSH / API / 网络诊断与审计
+fs status
+fs connections list --env prod
+fs sql query --profile orders_pg16 --sql "SELECT id, status, amount FROM orders LIMIT 20"
+fs sql schema --profile orders_pg16 --table orders
+fs filesql query --file ./settlement.xlsx --file ./refunds.parquet --sql "SELECT s.id, r.reason FROM f1 s JOIN f2 r USING(id)"
+fs k8s inspect --profile prod_eks -n payment --resource pods
+fs redis inspect --profile redis_cluster --pattern "session:*"
+fs s3 ls --profile oss_datalake --bucket prod-lake --prefix "2026/12/"
+fs ssh exec --profile prod-gw-01 -- uptime
+fs api run --request "Verify Order Settlement"
+fs netdiag --host api.example.com --port 443 --tls
+fs redact --file ./incident-raw.log
+fs audit --limit 50
+```
+
+### 2. 按需加载 `duckdb.fsplugin` 跨源即席 SQL 联邦分析引擎
+
+无需搭建重型 ETL 管道，即可在同一分析标签页内用标准 DuckDB 1.2 SQL 打通异构数据源：
+
+- **全格式原生直读：** 原生读写 Excel 多工作表（`.xlsx` / `.xls` / `.xlsb` / `.ods`）、ZSTD / LZ4 / DataPageV2 Parquet、CSV / TSV 与 JSON / NDJSON，全程零行数静默截断。
+- **一键跨源挂载与联邦 `JOIN`：** SFTP 远端文件、S3 / OSS 对象、API 工作台响应 JSON 以及 SQL / ClickHouse / MongoDB 查询结果集均可一键挂载为联邦内存表，在同一会话内执行跨源关联聚合；分析标签关闭后 `fastshell-plugin-duckdb` 守护进程自动回收内存。
+
+```sql
+-- 在同一联邦分析会话内直接关联 PostgreSQL 查询结果、S3 Parquet 分区与 SFTP 下载的财务对账 Excel
+SELECT
+    pg.order_id,
+    pg.merchant_id,
+    s3.gateway_latency_ms,
+    xlsx.settlement_batch
+FROM pg_orders_result AS pg
+JOIN s3_payment_events_parquet AS s3 ON pg.order_id = s3.order_id
+LEFT JOIN sftp_finance_reconcile_xlsx AS xlsx ON pg.order_id = xlsx.order_id
+WHERE s3.gateway_latency_ms > 300
+ORDER BY s3.gateway_latency_ms DESC;
+```
+
+### 3. 数据库全表格零弹窗原位编辑、多行变更暂存与原生 `mongo.fsplugin`
+
+- **表结构与数据网格全原位工作流：** 彻底告别表单弹窗打断——**可视化表结构设计器**（新建表、字段名、数据类型、主键/自增属性、可空、默认值、注释、索引）与 **数据浏览 / SQL 结果网格** 全部升级为零跳动原位编辑；支持表内直接插入草稿行、`Tab` / `Shift+Tab` 键盘流切换、框选批量改值、多行 TSV 粘贴、**多行 DDL / DML 变更暂存栏（带生成 SQL 预览）** 及 `⌘S`（Windows `Ctrl+S`）原子事务提交。
+- **手动事务同连接一致性与超宽表渲染：** SQL 编辑器手动开启事务（`BEGIN`）与网格原位编辑共享同一底层会话连接，彻底消除双连接事务脑裂；支持最高 **2,048 列** 超宽表流畅虚拟化滚动。
+- **独立 `mongo.fsplugin`：** 原生支持 `mongodb+srv://` DNS SRV / TXT 自动拓扑解析、集合文档 BSON CRUD、多阶段聚合管道调试、索引维护与 `getMore` 游标无损翻页。
+
+---
+
+## 全栈工作台能力矩阵
+
+| 工作台领域 | 核心协议与工程能力 |
+| :--- | :--- |
+| **SSH / SFTP / Mosh / 本地终端** | 多标签、双栏与 **2×2 四宫格拖拽分屏**、OSC 133 命令块导航、最高 **3 跳 SSH 跳板链路**、`-L / -R / -D` 端口转发。<br>• **零依赖纯 Rust Zmodem（`rz` / `sz`）：** 无需安装外部 `lrzsz` 客户端即可直接在远端终端收发文件。<br>• **企业级密钥与主机认证：** 支持 OpenSSH `@cert-authority` 主机证书校验、Argon2id 加密 `.ppk` v3 私钥、`Ed25519 / ECDSA / RSA-SHA2`、本机 `SSH Agent`（`SSH_AUTH_SOCK`、1Password、Secretive、Windows OpenSSH Pipe）、OTP 键盘交互及后台无头隧道全局 TOFU 指纹/2FA 核验弹窗。<br>• **SFTP v3 与 14 语言远端编辑：** `O(1)` 尾部哈希校验极速断点续传、同主机多标签独立隔离的 `CWD_PROBE` 目录自动跟随、`SHA-256` 乐观锁 + `posix-rename` 原子保存（无损支持 `UTF-8`、`UTF-8 BOM`、`UTF-16LE/BE`、`GB18030`、`Big5`、`Shift_JIS`、`Windows-1252`）；另含内置 Mosh（macOS）、Telnet、串口（`8N1`）、asciicast v2 录制回放与多机审核广播输入。 |
+| **Kubernetes（`K8s`）工作台与 `k8s://` 隧道** | 解析 `kubeconfig` 并支持 `user.exec` OIDC 令牌缓存与上下文强校验；可视化浏览 Namespace、Pods、Deployments、Services 与 YAML 清单；实时追踪 **Pod `Events` 事件流**、容器实时日志与 **崩溃前容器日志（`--previous`）**，一键打开容器交互式 PTY `exec` 终端；支持通过 **`k8s://namespace/pod:port`** 将集群私有数据库、Redis 或内部微服务直接隧道桥接至对应工作台标签。 |
+| **Docker 与容器运维** | 同时支持 **远端 SSH 主机 Docker（含 Rootless）** 与 **macOS 本机 Unix Socket 容器直连（自动适配 `OrbStack`、`Colima`、`Docker Desktop`）**；支持容器启停重启、Compose 编排操作、CPU / 内存 / 网络实时指标监控、流式日志追踪、本地/远端 PTY `exec` 交互终端以及一键定位 SFTP Compose 目录。 |
+| **SQL（九大引擎）、MongoDB、DuckDB 与五大向量库** | • **九大 SQL 引擎：** `PostgreSQL`、`MySQL`、`MariaDB`、`SQLite`、`SQL Server`、`Oracle`、`ClickHouse`、`达梦 DM8`（防明文降级 TLS 升级）、`人大金仓 KingbaseES`；流式秒开分页、全原位表结构/网格编辑、多行 DDL/DML 暂存、库与用户权限管理、实时 Schema 补全。<br>• **文档与联邦分析：** `mongo.fsplugin`（SRV、BSON CRUD、聚合管道、索引）+ `duckdb.fsplugin`（Excel / Parquet / S3 / SFTP / API / 数据库结果跨源联邦 SQL）。<br>• **五大向量数据库：** 内置 `Milvus`、`Qdrant`、`Weaviate`、`pgvector`、`Elasticsearch` 集合 Schema 管理、内存加载与 Top-K 相似度检索。 |
+| **S3 / OSS / MinIO / R2 对象存储** | 多区域标准 AWS SigV4 签名适配 Amazon S3、阿里云 OSS、MinIO 与 Cloudflare R2；支持大文件流式 **Multipart 分片上传**、游标无损翻页、预签名下载链接生成、对象内容预览，以及一键将远端 Parquet / CSV / Excel / JSON 对象拉取挂载至 DuckDB 联邦分析工作台。 |
+| **HTTP / GraphQL / SSE / WebSocket & gRPC 工作台** | • **HTTP 与大模型流式调试：** 支持 **`POST` SSE 大模型流式 Token 聚合预览与实时 TTFT（首字延迟）指标统计**、URL 查询参数与表格双向实时同步、`GET` 请求携带 JSON 请求体、`GraphQL` 分栏、`OAuth 2.0 + PKCE` 及 **256 MiB 无截断后台异步 64 位无损 JSON 大纲树**（完整保留雪花 ID `int64` 精度）。<br>• **原生 HTTP/2 gRPC 客户端：** 支持 gRPC Server Reflection 反射发现与本地 `.proto` 导入、HTTP/2 发送窗口流控与 Well-Known Types 编解码。<br>• **自动化与联动：** 跨栈断言与环境变量提取、cURL / PowerShell / Postman v2.1 导入，以及响应正文一键挂载 DuckDB SQL 分析。 |
+| **Redis / Valkey 集群、Kafka 与 MQTT** | • **Redis / Valkey：** 支持单机与 **Cluster 集群拓扑自动路由**（含 TLS、SSH 跳板与 `k8s://` 隧道），渐进式 Key 扫描、`String / Hash / List / Set / ZSet` 可视化编辑、TTL 管理与交互控制台。<br>• **Apache Kafka：** Broker / 分区 / Consumer Group Lag 诊断、按时间戳或精确 Offset 零提交预览消息（绝不污染线上消费位点）、死信消息安全编辑重放。<br>• **MQTT 3.1.1 / 5.0：** 覆盖 `TCP / TLS / WS / WSS`，支持 QoS 0–2 订阅发布、Retained 保留消息与 Last Will 遗嘱配置。 |
+| **嵌入式 RDP 与 VNC 远程桌面** | • **IronRDP 远程桌面：** 支持 NLA 认证及非 NLA 服务端（`xrdp` / Pure TLS）自动握手回退、`4096×4096` 动态分辨率重激活、`CLIPRDR` 剪贴板同步，并深度适配 **中日韩输入法（CJK IME）合成输入**。<br>• **VNC 远程桌面：** 支持 RFB 3.7 / 3.8 与高效 **ZRLE** 帧编码，默认启用 TLS 1.2+ VeNCrypt 加密校验。 |
+| **LiveLogStream、零信任事故报告与双视角 NetDiag** | • **LiveLogStream & 事故时间线：** 多源结构化日志实时聚合流与过滤高亮；排障关键节点可一键钉入事故看板（Incident Pinboard），经 `O(N)` 密钥自动脱敏后导出零信任复盘报告。<br>• **双视角 NetDiag & X.509 检查器：** 同屏并排对比 **本机视角 vs SSH 跳板机视角** 的 DNS 解析、TCP 连通延迟、TLS 握手协商与完整 X.509 证书链有效期。<br>• **同窗右键联动 & 无缝迁移：** 选中任意单号右键一键跳转打开的 SQL 表筛选或定位 Redis Key；支持 OpenSSH `~/.ssh/config`、**Navicat `.ncx`（含保存密码解密）**、Xshell、FinalShell、Termius、SecureCRT、DBeaver 与 ARDM 连接导入。 |
+| **多供应商 AI 排障与数据库助手** | 终端 AI 排障抽屉（带命令安全分级审查与本地执行审计）与 `610px` AI 数据库 SQL 助手原生支持 **DeepSeek、Kimi（Moonshot）、智谱 GLM、Anthropic Claude、OpenAI、Google Gemini、本地 Ollama 及自定义 OpenAI 兼容端点**。 |
+
+---
+
+## 技术架构与零信任安全
 
 <p align="center">
-  <img src="docs/assets/fastshell-architecture-zh.svg" alt="FastShell v1.0.0 跨平台纯原生技术架构" width="100%">
+  <img src="docs/assets/fastshell-architecture-zh.svg" alt="FastShell v1.1.0 跨平台纯原生与零信任 MCP 技术架构图" width="100%">
 </p>
 
-FastShell 坚持 **「双端原生宿主 + 共享 Rust 协议内核 + 进程隔离纯原生插件」** 的工程设计，拒绝 Electron 内存膨胀与 JVM 冷启动开销：
+FastShell 坚持 **「双平台原生宿主 + 共享 Rust 1.100 协议与零信任网关内核 + 进程隔离按需 `.fsplugin` 守护进程」** 的分层架构，彻底告别 Electron 内存膨胀与 JVM 冷启动开销：
 
-| 层级 | 核心技术栈 | 工程设计与职责 |
-| :--- | :--- | :--- |
-| **macOS 原生桌面层** | `Swift 6` · `SwiftUI` + `AppKit` · `SwiftTerm` · `WorkbenchKit` | 模块化 `WorkbenchCore` / `WorkbenchConnectors` / `WorkbenchUI` 架构；支持跟随系统 / 浅色 / 深色动态重绘；通过 C ABI 静态链接 Rust 核心库并开启 Hardened Runtime。 |
-| **Windows 原生桌面层** | `Tauri v2`（Rust 宿主）· `React 18` · `TypeScript` · `WebView2` | 自研无边框系统风格一体化顶栏，1:1 对齐 macOS 视觉规范、分屏拖拽、右键菜单与快捷键体系；直接链接 `fastshell-engine` 原生 Rust 内核与 `fastshell_rdp.dll`。 |
-| **跨平台 Rust 核心层 (`core/`)** | `Rust 1.100` · `tokio` · `russh 0.65`（含密钥重协商审计补丁）· `IronRDP` | 统一承载 POSIX `PTY` / Windows `ConPTY`、最多三跳 SSH 跳板、`-L/-R/-D` 端口转发与数据库自动隧道桥接、SFTP v3 并行分块与 `posix-rename` + SHA-256 乐观锁原子保存、以及嵌入式 NLA 远程桌面（`4096×4096` 动态重激活与 `CLIPRDR` 剪贴板通道）。 |
-| **原生数据插件层 (`plugins/`)** | `Go 1.24`（`CGO_ENABLED=0` 纯静态编译）· `.fsplugin` JSON-RPC 管道协议 | 将七大关系型数据库驱动（`sql.fsplugin` Protocol v4）与 Kafka 客户端（`kafka.fsplugin` Protocol v1）隔离在按需拉起的轻量工作子进程中；安装与每次启动前强制校验 `manifest.json` 大小、`SHA-256` 摘要及平台代码签名。 |
-| **安全与凭据存储** | `macOS Keychain` · `Windows Credential Vault / DPAPI` · `rustls` | 密码、私钥口令、API 认证令牌及 AI 密钥均加密保存在系统级凭据库，绝不明文落盘或随工作区/JSON 导出；SSH 主机指纹变更提供强交互核对拦截。 |
+```mermaid
+flowchart TB
+    subgraph Agents["外部 AI 编程助手与自动化脚本"]
+        AI["Claude Code / Cursor / Antigravity / 终端 Shell"]
+    end
 
----
+    subgraph Gateway["零信任基础设施网关 (core/crates/mcp · fs / fs.exe)"]
+        CLI["MCP stdio JSON-RPC 2.0 (fs mcp serve) + 14 个 fs CLI 子命令"]
+        Guard["9 大能力域开关 · PROD 可写 CTE 只读锁 · O(N) 零回溯脱敏 · mcp-audit.jsonl"]
+        CLI --> Guard
+    end
 
-## 核心功能
+    subgraph Hosts["双端纯原生桌面宿主 (~25 MB macOS 主包)"]
+        Mac["macOS 14+ 宿主 (Swift 6 + SwiftUI/AppKit + SwiftTerm + WorkbenchKit)"]
+        Win["Windows 10/11 宿主 (Tauri v2 Rust + React 18 / TypeScript + WebView2)"]
+    end
 
-### 1. 终端、远程主机与桌面协议
+    subgraph Core["共享 Rust 1.100 核心层 (core/crates/{engine, rdp, ffi, filesql-client})"]
+        Trans["russh 0.65 三跳 SSH · 纯 Rust Zmodem · SFTP O(1) 续传 · K8s / Unix Socket Docker"]
+        Desk["IronRDP (NLA + Pure-TLS 回退 + CJK IME) · VNC ZRLE · 双视角 NetDiag / X.509"]
+        Vault["macOS Keychain · Windows 单主密钥 + AES-256-GCM (AAD) 加密凭据保险库"]
+    end
 
-| 模块 | 功能亮点 |
-| :--- | :--- |
-| **多窗格本地终端** | 支持多标签、左右双栏分屏与 **2×2 四宫格分屏**（拖拽标签至四角实时预览热区）；支持终端全文检索、OSC 133 命令块跳转、自定义字体与 iTerm2 配色导入。快捷键 `⌘T` / `Ctrl+T` 秒开本地 Shell。 |
-| **SSH 与三跳跳板** | 支持密码、`Ed25519 / ECDSA / RSA-SHA2` 私钥、本机 `SSH Agent`（兼容 `SSH_AUTH_SOCK`、1Password Agent、Secretive 及 Windows OpenSSH Pipe）与多轮键盘交互（OTP）。支持最多 **3 跳跳板链路**、主机密钥变更核对、以及本地 `-L`、远端 `-R`、动态 SOCKS5 `-D` 端口转发。 |
-| **SFTP 双栏管理与远端编辑** | 支持从系统资源管理器直接拖入上传、本地/远端双栏拖拽互传、传输中心进度跟踪与同会话断点校验续传；支持 **自动跟随终端当前目录（CWD）** 与 `.` 隐藏文件显隐切换。双击远端配置文件即可在 **多标签 14 语言语法高亮编辑器** 中打开，原生支持 `UTF-8`、`UTF-8 BOM`、`UTF-16LE/BE`、`GB18030`（GBK）、`Big5`、`Shift_JIS`、`Windows-1252` 无损往返保存，并在上传前自动比对远端 `SHA-256` 防止覆盖他人并发修改。 |
-| **主机实时监控与 Docker** | 右侧检查器实时采集 Linux CPU、内存、磁盘、运行时长及 **多网卡实时上下行带宽（`↑/↓`）**；自动探测远端 Docker（含 Rootless），支持查看容器状态与端口映射、启停容器、流式追踪实时日志或一键进入容器交互终端，并可从 Compose 路径一键跳至 SFTP 对应目录。 |
-| **嵌入式 RDP / VNC / Mosh / 串口** | 内置支持 NLA 与堡垒机二次会话切换的 **Windows 远程桌面（RDP）**（可独立全屏、支持剪贴板同步）、默认强制 TLS 1.2+ VeNCrypt 校验的 **VNC**、免装客户端的 **内置 Mosh**（macOS），以及 **Telnet** 与 **串口（Serial 8N1 / 波特率与流控可配）**。 |
-| **终端工具抽屉** | 仅在终端/SSH 标签下按需唤起：包含带独立安全审查与本地命令审计的 **AI 终端排障助手**、**单行命令片段库**、多机勾选核对的 **广播输入**，以及支持 `1× / 4×` 离线回放的 **终端录制（asciicast v2）**。 |
+    subgraph Plugins["四大进程隔离按需原生插件 (.fsplugin · lstat + SHA-256 + 签名校验)"]
+        P1["sql.fsplugin (Go CGO=0, Proto v4): PG / MySQL / MariaDB / MSSQL / Oracle / 达梦 DM8 / 金仓"]
+        P2["mongo.fsplugin (Go CGO=0, Proto v1): mongodb+srv · BSON CRUD · 聚合管道 · getMore"]
+        P3["kafka.fsplugin (Go CGO=0, Proto v1): Broker / Lag 诊断 · 零提交消费预览 · 死信重放"]
+        P4["duckdb.fsplugin (Rust + DuckDB 1.2, crates/filesql): Excel / Parquet / S3 / API / DB 跨源 JOIN"]
+    end
 
-### 2. SQL 数据库、向量数据库与消息/缓存工作台
+    AI <-->|"stdio / CLI"| CLI
+    Guard <-->|"0600 本地 Bearer 回环桥接 (零明文密钥暴露)"| Hosts
+    Mac --> Core
+    Win --> Core
+    Hosts <-->|"JSON-RPC 管道 IPC"| Plugins
+```
 
-| 工作台 | 支持引擎与核心能力 |
-| :--- | :--- |
-| **SQL 关系型与分析型数据库** | 原生覆盖 **PostgreSQL、MySQL、MariaDB、SQLite、SQL Server、Oracle、ClickHouse、达梦 DM8、人大金仓 KingbaseES** 九大引擎。支持多库/Schema 树浏览、表与视图流式秒开分页（大表行数异步统计不阻塞首屏）、列结构与 DDL 查看、表头拖拽列宽与多条件筛选排序。<br>• **表格高效编辑：** 单格内联编辑、**框选多格统一批量修改（带原始行快照事务保护与 SQL 预览）**、新增/删除行、以及 **从其他表 / Navicat / Excel 复制多行 TSV 一键粘贴插入**（支持表头自动映射与跳过自增主键）。<br>• **运维与 AI：** 支持 **数据库新建/修改/删除**、**可视化建表设计器与表维护（重命名/清空/删除）**、**数据库用户与权限管理**、库表列名实时补全，以及 `610px` 抽屉式 **AI 数据库助手**。所有服务端数据库均可自定义 CA 证书并**一键勾选复用已保存的 SSH 主机自动建立隧道**。 |
-| **向量数据库（Vector DB）** | 内置支持 **Milvus、Qdrant、Weaviate、pgvector、Elasticsearch**。查看集合/索引 Schema 与分片元数据、加载/释放集合内存、分页浏览记录、输入向量执行 Top-K 相似度检索，以及按后端能力新建集合、写入 JSON 实体或按 ID 删除。 |
-| **Apache Kafka** | 通过 `kafka.fsplugin` 查看 Broker 节点、Topic 分区详情与 Consumer Group 消费积压（Lag）。支持从最早、最新、指定时间戳或精确 Offset 拉取消息，查看 Key / Value / Headers，创建/删除 Topic 及发送测试消息。**浏览消息全程不加入消费组、绝不提交或污染线上 Offset。** |
-| **Redis** | 内置直连单机 Redis（支持 TLS 与 SSH 隧道），提供通配符渐进式 Key 扫描、逻辑库切换、`String / Hash / List / Set / ZSet` 可视化查看与增删改、TTL 管理、实例指标概览及常用命令控制台。 |
-| **MQTT** | 内置支持 `MQTT 3.1 / 3.1.1 / 5.0`（覆盖 `TCP / TLS / WS / WSS`），支持 QoS 0–2 消息发布与多主题订阅、Retained 保留消息、Last Will 遗嘱配置及收发历史实时过滤。 |
+### 安全与隐私保护机制
 
-### 3. API 联调工作台与跨窗格协同
-
-- **全协议请求构建：** 支持 `HTTP / HTTPS`、`GraphQL`（Query + Variables 分栏）、表单与 Multipart 请求；内置 `Basic`、`Bearer`、`API Key` 与 **OAuth 2.0 授权码 + PKCE** 认证流程。
-- **64 位无损 JSON 与响应分析：** 自研无损 JSON 格式化与语法高亮引擎，完整保留后端雪花算法（Snowflake `int64`）精度不丢失，支持代码折叠、交互式 JSON 大纲树（一键复制 JSONPath 或节点原值）、Cookie 解析与耗时明细。
-- **实时流式接口调试：** 独立支持 **WebSocket** 双向消息收发与 **SSE（Server-Sent Events）** 事件流实时监听。
-- **自动化集合与无缝导入：** 支持多套环境变量、声明式响应断言、JSON 变量提取串联运行（Collection Runner）；支持直接粘贴浏览器复制的 **cURL**、Windows **PowerShell `Invoke-WebRequest`** 或导入 **Postman Collection v2.1**。
-- **同窗最后一公里联动 & 连接迁移：** 在终端日志或 API 响应中选中任意字符串，右键即可一键 **「在当前打开的 SQL 表中筛选此值」** 或 **「在当前 Redis 连接中定位此 Key」**；支持安全审核导入 OpenSSH `~/.ssh/config` 及一键导入 **Navicat `.ncx` 连接配置（含保存密码自动解密）**。
+- **系统级硬件/主密钥加密保险库：** macOS 端将密码、私钥口令、数据库/API 令牌与 AI 密钥加密存储于系统 **Keychain**；Windows 端采用 **单一系统主密钥解锁本地 `AES-256-GCM`（带 AAD 上下文绑定）加密保险库**，并配备防窥剪贴板自动定时清理与 `FSBK1`（Argon2id）全量加密备份归档，任何工作区 JSON 导出绝不包含明文凭据。
+- **MCP & `fs` CLI 零信任边界：** 本地回环桥接凭据与审计账本严格以 `0600` 属主权限原子写盘；外部 AI 工具仅能通过受策略管控的结构化动作调用已认证会话，搭配 `O(N)` 零回溯输出脱敏器与 `WITH ... AS (DELETE/UPDATE/INSERT/MERGE ...)` 可写 CTE 语法级拦截，严防生产库误写与敏感信息外泄。
+- **传输层与插件完整性校验：** SSH 严格执行 TOFU 主机指纹变更强交互拦截与 `@cert-authority` 主机证书验签；达梦 DM8 等数据库加固 TLS 握手升级防止明文降级；所有 `.fsplugin` 在加载前均经 `lstat` 元数据指纹缓存、`SHA-256` 摘要与平台代码签名校验；应用内更新强制校验编译期嵌入的 Ed25519 公钥签名（详见 [`UPDATE-SIGNING.md`](UPDATE-SIGNING.md)）。
 
 ---
 
@@ -111,26 +198,27 @@ FastShell 坚持 **「双端原生宿主 + 共享 Rust 协议内核 + 进程隔�
 
 ### macOS（Apple Silicon `arm64` & Intel `x86_64`，需 macOS 14.0+）
 
-1. 从 [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest) 下载对应芯片架构的 DMG（M 系列选 `macos-arm64`，Intel 选 `macos-x86_64`）以及 `SHA256SUMS.txt`。
-2. 校验安装包完整性，确认输出 `OK` 后挂载 DMG 并将 `FastShell.app` 拖入 `/Applications`：
+1. 从 [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest) 下载对应架构的 `FastShell-1.1.0-build110-macos-{arm64,x86_64}.dmg` 以及 `SHA256SUMS.txt`。
+2. 终端校验安装包 SHA-256 摘要，确认输出 `OK` 后挂载 DMG 并将 `FastShell.app` 拖入 `/Applications`：
 
 ```bash
 shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 ```
 
-3. **首次启动 Gatekeeper 提示说明：** 开源发布包采用 Ad-hoc 签名（未配置 Apple 付费公证）。若首次启动提示「无法验证开发者」或「已损坏」，在确认上方 SHA-256 校验通过后，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行一次隔离属性清理：
+3. **首次启动 Gatekeeper 提示说明：** 开源构建包采用 Ad-hoc 签名（未配置付费 Apple 公证）。确认上方 `SHA256SUMS.txt` 校验无误后，若首次打开遇到系统拦截，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或执行一次隔离属性清理（可选将内置 `fs` 软链至 `PATH`）：
 
 ```bash
 xattr -d com.apple.quarantine /Applications/FastShell.app
+ln -sf /Applications/FastShell.app/Contents/Helpers/fs /usr/local/bin/fs
 ```
 
 ### Windows（`x64` & `ARM64`，需 Windows 10 1809+ 或 Windows 11）
 
-1. 从 [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest) 下载 `FastShell_1.0.0_x64-setup.exe`（或 `.msi` / `arm64-setup.exe`）与 `SHA256SUMS-windows.txt`。
-2. 在 PowerShell 中核对 SHA-256 摘要无误后运行安装程序（Windows 10/11 自带 WebView2 运行时，安装包已内置 `sql.fsplugin`、`kafka.fsplugin` 与 `fastshell_rdp.dll`，安装后所有数据库与远程桌面立即可用）：
+1. 从 [GitHub Releases](https://github.com/LYX9527/fast-shell/releases/latest) 下载 `FastShell_1.1.0_x64-setup.exe`（或 `FastShell_1.1.0_x64_en-US.msi` / `FastShell_1.1.0_arm64-setup.exe`）及 `SHA256SUMS-windows.txt`。
+2. 在 PowerShell 中核对 SHA-256 哈希后运行安装程序（安装包已预置 `sql.fsplugin`、`kafka.fsplugin`、`mongo.fsplugin`、`fastshell_rdp.dll` 与 `Plugins\fs.exe`，开箱即用；`duckdb.fsplugin` 可在插件中心按需一键安装或离线导入）：
 
 ```powershell
-Get-FileHash .\FastShell_1.0.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\FastShell_1.1.0_x64-setup.exe -Algorithm SHA256
 ```
 
 ---
@@ -139,72 +227,63 @@ Get-FileHash .\FastShell_1.0.0_x64-setup.exe -Algorithm SHA256
 
 ### 环境要求
 
-- **公共工具链：** Rust `1.100.0`（仓库已通过 [`rust-toolchain.toml`](rust-toolchain.toml) 锁定）、Go `1.24+`（`CGO_ENABLED=0` 编译原生 `.fsplugin`）。
-- **macOS 构建额外要求：** macOS 14+、完整版 Xcode `26.2+`、CMake `3.20+`（仅首次构建内置 Mosh 客户端时使用，详见 [`MOSH-NOTICES.txt`](MOSH-NOTICES.txt)）。
-- **Windows 构建额外要求：** Node.js `22+`、Python `3.12+`、Visual Studio 2022 C++ Build Tools（构建 ARM64 需勾选 `VC.Tools.ARM64`）。
+- **公共工具链：** Rust `1.100.0`（已由 [`rust-toolchain.toml`](rust-toolchain.toml) 锁定）、Go `1.26+`（`CGO_ENABLED=0` 纯静态编译 `sql` / `kafka` / `mongo` 插件，详见 [`plugins/go.mod`](plugins/go.mod)）。
+- **macOS 宿主：** macOS 14.0+、完整版 Xcode `26.2+`、CMake `3.20+`（首次编译内置 Mosh 客户端时使用，详见 [`MOSH-NOTICES.txt`](MOSH-NOTICES.txt)）。
+- **Windows 宿主：** Node.js `22+`、Python `3.12+`、Visual Studio 2022 C++ Build Tools（交叉编译 ARM64 时勾选 `VC.Tools.ARM64`）。
 
-### 1. 构建 macOS 版本（支持 Apple Silicon 本机构建与 Intel 交叉编译）
+### 1. 构建 macOS 安装包与四大插件（`arm64` & `x86_64`）
 
 ```bash
-# 安装双架构 Rust 标准库
+# 安装双架构 Rust 1.100.0 标准库
 rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+mkdir -p dist
 
-# 构建 Apple Silicon (arm64) Release 应用与 DMG
+# 构建并打包 Apple Silicon (arm64) Release 应用与 DMG（自动构建并校验 Contents/Helpers/fs 与 mosh-client）
 FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release arm64
-bash scripts/package-macos.sh build/macos-ssh/Build/Products/Release/FastShell.app dist/FastShell-1.0.0-build100-macos-arm64.dmg
+bash scripts/package-macos.sh build/macos-ssh/Build/Products/Release/FastShell.app dist/FastShell-1.1.0-build110-macos-arm64.dmg
 
-# 交叉编译 Intel (x86_64) Release 应用与 DMG
+# 交叉编译并打包 Intel (x86_64) Release 应用与 DMG
 FASTSHELL_EXPERIMENTAL_SSH=1 bash scripts/build-macos.sh Release x86_64
-bash scripts/package-macos.sh build/macos-ssh-x86_64/Build/Products/Release/FastShell.app dist/FastShell-1.0.0-build100-macos-x86_64.dmg
+bash scripts/package-macos.sh build/macos-ssh-x86_64/Build/Products/Release/FastShell.app dist/FastShell-1.1.0-build110-macos-x86_64.dmg
 
-# 打包双架构按需原生插件 (sql.fsplugin & kafka.fsplugin)
-bash scripts/build-plugins-macos.sh --package-release dist 1.0.0 all
+# 构建并打包双架构四大按需原生插件 (sql / kafka / mongo / duckdb)
+bash scripts/build-plugins-macos.sh --package-release dist 1.1.0 all
 ```
 
-### 2. 构建 Windows 版本（支持 `x64` 与 `ARM64`）
+### 2. 构建 Windows 安装包与四大插件（`x64` & `ARM64`）
 
 ```powershell
-# 构建 Windows x64 安装包 (.exe + .msi) 与原生插件包
-./scripts/build-windows.ps1 -Arch amd64 -Version 1.0.0
+# 构建 Windows x64 安装包 (.exe + .msi)、fs.exe 与四大 .fsplugin 归档包 (sql / kafka / mongo / duckdb)
+./scripts/build-windows.ps1 -Arch amd64 -Version 1.1.0
 
-# 交叉构建 Windows ARM64 安装包 (.exe) 与原生插件包
-./scripts/build-windows.ps1 -Arch arm64 -Version 1.0.0
+# 交叉构建 Windows ARM64 安装包 (.exe)、fs.exe 与四大 .fsplugin 归档包
+./scripts/build-windows.ps1 -Arch arm64 -Version 1.1.0
 ```
 
 ### 仓库目录结构
 
-| 目录 / 文件 | 说明 |
+| 目录 / 路径 | 职责说明 |
 | :--- | :--- |
-| [`app/`](app/) | macOS 原生客户端（Swift 6 + SwiftUI/AppKit）与本地 Swift Package [`WorkbenchKit`](app/Packages/WorkbenchKit/) |
-| [`desktop/`](desktop/) | Windows / 跨平台桌面客户端（`desktop/src` React + TypeScript 前端工作台，`desktop/src-tauri` Tauri v2 Rust 宿主，`desktop/rdp-cdylib` 远程桌面动态库封装） |
-| [`core/`](core/) | 跨平台共享 Rust 核心引擎（`crates/engine` SSH/PTY/ConPTY/SFTP/端口转发/Docker，`crates/rdp` IronRDP 核心，`crates/ffi` C ABI 桥接层） |
-| [`plugins/`](plugins/) | 零 CGO 纯原生数据库与消息插件（`cmd/fastshell-plugin-sql` 七合一关系库引擎、`cmd/fastshell-plugin-kafka` Kafka 引擎） |
-| [`scripts/`](scripts/) | 四端自动化构建、Mosh 源码校验编译、多语言词条导出（`export-web-i18n.py` / `localize-catalog.py`）与更新签名脚本 |
-| [`docs/`](docs/) | 架构图示资源（[`docs/assets/`](docs/assets/)）、双语版本发布公告（[`docs/release-notes/`](docs/release-notes/)）与终端助手安全设计文档 |
+| [`app/`](app/) | macOS 纯原生客户端（`Swift 6` + `SwiftUI / AppKit`）与模块化本地包 [`WorkbenchKit`](app/Packages/WorkbenchKit/)（`WorkbenchCore` / `WorkbenchConnectors` / `WorkbenchUI`） |
+| [`desktop/`](desktop/) | Windows / 跨平台桌面端（`desktop/src` React 18 + TypeScript 全栈工作台，`desktop/src-tauri` Tauri v2 Rust 宿主与 `AES-256-GCM` 凭据库，`desktop/rdp-cdylib` `fastshell_rdp.dll` 封装） |
+| [`core/`](core/) | 跨平台共享 Rust 核心工作区：`core/crates/engine`（SSH / 纯 Rust Zmodem / PTY / ConPTY / SFTP / K8s / Docker）、`core/crates/rdp`（IronRDP 核心）、`core/crates/ffi`（C ABI 静态桥接）、`core/crates/mcp`（MCP `stdio` 服务端、`fs` CLI、回环桥接、零回溯脱敏器与策略审计）、`core/crates/filesql`（独立工作区构建 `duckdb.fsplugin` 守护进程）、`core/crates/filesql-client`（轻量联邦 SQL IPC 客户端） |
+| [`plugins/`](plugins/) | 零 CGO 纯原生 Go 数据插件源码：`plugins/cmd/fastshell-plugin-sql`（七合一关系库引擎）、`plugins/cmd/fastshell-plugin-kafka`（Kafka 引擎）、`plugins/cmd/fastshell-plugin-mongo`（MongoDB 原生引擎） |
+| [`scripts/`](scripts/) | 四端自动化构建与打包、Mosh 可复现源码校验构建、双端词条同步（`export-web-i18n.py` / `localize-catalog.py`）与 Ed25519 更新签名工具 |
+| [`docs/`](docs/) | 矢量架构图示（[`docs/assets/`](docs/assets/)）、双语版本发布公告（[`docs/release-notes/`](docs/release-notes/)）与安全设计文档 |
 
 ---
 
-## 国际化与翻译贡献
+## 国际化、更新签名与反馈
 
-[`app/FastShell/Localizable.xcstrings`](app/FastShell/Localizable.xcstrings) 是双端共享的主词条目录（Windows 端通过 `python3 scripts/export-web-i18n.py` 自动同步生成双语词典）。无需安装 Xcode 即可按模块导出或校验翻译 JSON：
-
-```bash
-# 导出指定模块词条（省略 --area 则导出全量词条）
-python3 scripts/localize-catalog.py export --area sftp --language ja > sftp-ja.json
-
-# 校验占位符并导入翻译
-python3 scripts/localize-catalog.py import sftp-ja.json --apply
-```
-
----
-
-## 发布、更新签名与反馈
-
-- **应用内更新签名机制：** 详见 [`UPDATE-SIGNING.md`](UPDATE-SIGNING.md)。FastShell 仅在编译期嵌入 Ed25519 公钥且更新清单验签通过时才允许应用内覆盖安装，绝不执行未经签名校验的在线包。
-- **问题反馈：** [GitHub Releases](https://github.com/LYX9527/fast-shell/releases) · [历史更新说明](docs/release-notes/) · [提交 Issue 或功能建议](https://github.com/LYX9527/fast-shell/issues)（提交截图或日志前请务必隐去私钥、密码、Token 与内网敏感地址）。
+- **多语言词条贡献：** [`app/FastShell/Localizable.xcstrings`](app/FastShell/Localizable.xcstrings) 为双端统一主词库（Windows 端由 `python3 scripts/export-web-i18n.py` 自动导出同步），无需安装 Xcode 即可导出或校验翻译 JSON：
+  ```bash
+  python3 scripts/localize-catalog.py export --area sftp --language ja > sftp-ja.json
+  python3 scripts/localize-catalog.py import sftp-ja.json --apply
+  ```
+- **发布与问题反馈：** [GitHub Releases](https://github.com/LYX9527/fast-shell/releases) · [版本更新公告归档](docs/release-notes/) · [应用内更新签名规范](UPDATE-SIGNING.md) · [提交 Issue 或功能建议](https://github.com/LYX9527/fast-shell/issues)（提交日志或截图前请使用 `fs redact` 或手动隐去敏感凭据与内网地址）。
 
 ## 开源许可证
 
-FastShell 基于 **[MIT License](LICENSE)** 开源发布，允许自由使用、修改、商用与再分发（分发副本时请保留 `Copyright (c) 2026 LYX9527` 与 MIT 许可声明；第三方开源组件遵循其各自许可证）。
+FastShell 基于 **[MIT License](LICENSE)** 开源发布（`Copyright (c) 2026 LYX9527`），允许自由使用、修改、商用与再分发；第三方开源依赖遵循其各自许可证声明。
 
 友情链接：[LINUXDO 社区](https://linux.do/)

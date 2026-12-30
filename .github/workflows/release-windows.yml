@@ -94,7 +94,7 @@ jobs:
       - name: Package Windows ${{ matrix.label }} Installer & .fsplugin Archives
         shell: pwsh
         run: |
-          $ver = if ("${{ github.ref_name }}" -like "v*") { "${{ github.ref_name }}".TrimStart("v") } else { "1.1.0" }
+          $ver = if ("${{ github.ref_name }}" -like "v*") { "${{ github.ref_name }}".TrimStart("v") } else { "1.1.1" }
           ./scripts/build-windows.ps1 -Arch ${{ matrix.arch }} -Version $ver
 
       - name: Upload Windows ${{ matrix.label }} Build Artifacts

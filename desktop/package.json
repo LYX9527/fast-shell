@@ -1,7 +1,7 @@
 {
   "name": "fastshell-desktop",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "type": "module",
   "scripts": {
     "prepare:russh": "node ../scripts/prepare-russh.mjs",

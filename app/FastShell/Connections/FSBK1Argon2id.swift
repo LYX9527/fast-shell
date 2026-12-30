@@ -344,7 +344,7 @@ extension EncryptedBackupArchive {
     nonisolated private static func derivePBKDF2SHA256(password: String, salt: Data, rounds: UInt32) -> [UInt8] {
         var derived = [UInt8](repeating: 0, count: 32)
         let pwBytes = Array(password.utf8)
-        salt.withUnsafeBytes { saltBuf in
+        salt.withUnsafeBytes { (saltBuf: UnsafeRawBufferPointer) in
             _ = CCKeyDerivationPBKDF(
                 CCPBKDFAlgorithm(kCCPBKDF2),
                 pwBytes, pwBytes.count,

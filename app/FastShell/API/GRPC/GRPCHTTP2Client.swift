@@ -453,7 +453,7 @@ enum GRPCHTTP2Client {
         guard inflateInit2_(&stream, 16 + MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
         defer { inflateEnd(&stream) }
         var output = Data(capacity: data.count * 2), chunk = [UInt8](repeating: 0, count: 16_384)
-        let ok: Bool = data.withUnsafeBytes { rawBuf in
+        let ok: Bool = data.withUnsafeBytes { (rawBuf: UnsafeRawBufferPointer) -> Bool in
             guard let base = rawBuf.bindMemory(to: Bytef.self).baseAddress else { return false }
             stream.next_in = UnsafeMutablePointer(mutating: base); stream.avail_in = uInt(data.count)
             while true {

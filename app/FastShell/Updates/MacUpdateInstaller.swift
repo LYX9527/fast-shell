@@ -245,9 +245,9 @@ actor MacUpdateInstaller {
         let size = getxattr(source.path, attribute, nil, 0, 0, XATTR_NOFOLLOW)
         guard (1...4_096).contains(size) else { throw Failure.application }
         var value = [UInt8](repeating: 0, count: size)
-        let count = value.withUnsafeMutableBytes { getxattr(source.path, attribute, $0.baseAddress, size, 0, XATTR_NOFOLLOW) }
+        let count = value.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in getxattr(source.path, attribute, raw.baseAddress, size, 0, XATTR_NOFOLLOW) }
         guard count == size,
-              value.withUnsafeBytes({ setxattr(app.path, attribute, $0.baseAddress, size, 0, XATTR_NOFOLLOW) }) == 0 else {
+              value.withUnsafeBytes({ (raw: UnsafeRawBufferPointer) in setxattr(app.path, attribute, raw.baseAddress, size, 0, XATTR_NOFOLLOW) }) == 0 else {
             throw Failure.application
         }
     }

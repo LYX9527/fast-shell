@@ -390,7 +390,7 @@ private final class LoopbackPortForwardListener: @unchecked Sendable {
                     if slice.count >= 2 { slice = Data(slice.dropFirst(2)) }
                 }
                 if !slice.isEmpty {
-                    let ok = slice.withUnsafeBytes { ptr -> Bool in
+                    let ok = slice.withUnsafeBytes { (ptr: UnsafeRawBufferPointer) -> Bool in
                         guard let base = ptr.baseAddress else { return true }
                         var offset = 0
                         while offset < slice.count {

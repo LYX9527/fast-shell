@@ -341,7 +341,7 @@ extension ProfileStore {
                     """, on: database) { row in
                         try bind(profile.id.uuidString, at: 1, on: row)
                         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-                        let result = sealed.withUnsafeBytes { sqlite3_bind_blob(row, 2, $0.baseAddress, Int32($0.count), transient) }
+                        let result = sealed.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in sqlite3_bind_blob(row, 2, raw.baseAddress, Int32(raw.count), transient) }
                         guard result == SQLITE_OK, sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
                 }
             }

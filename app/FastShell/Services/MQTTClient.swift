@@ -574,7 +574,7 @@ struct MQTTQoS2Inbox {
         }
         // Keep only the payload, not the packet storage (which may contain a
         // large property section not counted against the inbox's byte budget).
-        let ownedPayload = message.payload.withUnsafeBytes { Data($0) }
+        let ownedPayload = message.payload.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in Data(raw) }
         messages[id] = MQTTMessage(topic: message.topic, payload: ownedPayload, qos: message.qos, retain: message.retain, userProperties: message.userProperties)
         bytes += size
         return true

@@ -189,7 +189,7 @@ final class DatabaseFileSQLEngine: @unchecked Sendable {
 
         var outPtr: UnsafeMutablePointer<CChar>?
         var outLen: Int = 0
-        let rc = requestData.withUnsafeBytes { rawBuf -> Int32 in
+        let rc = requestData.withUnsafeBytes { (rawBuf: UnsafeRawBufferPointer) -> Int32 in
             guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return FS_INVALID }
             return fs_filesql_session_call(handle, base, requestData.count, &outPtr, &outLen)
         }
@@ -391,7 +391,7 @@ final class DatabaseFileSQLEngine: @unchecked Sendable {
         }
         var outPtr: UnsafeMutablePointer<CChar>?
         var outLen: Int = 0
-        let rc = requestData.withUnsafeBytes { rawBuf -> Int32 in
+        let rc = requestData.withUnsafeBytes { (rawBuf: UnsafeRawBufferPointer) -> Int32 in
             guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return FS_INVALID }
             return fs_filesql_session_call(handle, base, requestData.count, &outPtr, &outLen)
         }

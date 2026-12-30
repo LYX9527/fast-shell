@@ -615,7 +615,7 @@ private final class SerialTerminalIO: @unchecked Sendable {
     private func readNow() {
         guard let file, let reader, reading else { return }
         var bytes = [UInt8](repeating: 0, count: 16 * 1024)
-        let count = bytes.withUnsafeMutableBytes { buffer in
+        let count = bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Int in
             var result: Int
             repeat { result = Darwin.read(file.fd, buffer.baseAddress!, buffer.count) } while result < 0 && errno == EINTR
             return result
@@ -635,7 +635,7 @@ private final class SerialTerminalIO: @unchecked Sendable {
     private func writeNow() {
         guard let file, let writer, !pending.isEmpty else { return }
         while written < pending.count {
-            let result = pending.withUnsafeBytes { buffer in
+            let result = pending.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
                 Darwin.write(file.fd, buffer.baseAddress!.advanced(by: written), buffer.count - written)
             }
             if result > 0 {
@@ -937,7 +937,7 @@ private final class LocalDockerExecTerminalIO: @unchecked Sendable {
     private func readNow() {
         guard let handle, let reader, reading else { return }
         var bytes = [UInt8](repeating: 0, count: 16 * 1024)
-        let count = bytes.withUnsafeMutableBytes { buffer in
+        let count = bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Int in
             var result: Int
             repeat { result = Darwin.read(handle.fd, buffer.baseAddress!, buffer.count) } while result < 0 && errno == EINTR
             return result
@@ -957,7 +957,7 @@ private final class LocalDockerExecTerminalIO: @unchecked Sendable {
     private func writeNow() {
         guard let handle, let writer, !pending.isEmpty else { return }
         while written < pending.count {
-            let result = pending.withUnsafeBytes { buffer in
+            let result = pending.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
                 Darwin.write(handle.fd, buffer.baseAddress!.advanced(by: written), buffer.count - written)
             }
             if result > 0 {

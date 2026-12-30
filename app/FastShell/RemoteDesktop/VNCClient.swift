@@ -486,15 +486,15 @@ private actor RFBClient {
         // RFB legacy VNC Auth uses the first eight password bytes, bit-reversed
         // per DES byte, and encrypts both challenge blocks in ECB without padding.
         var key = [UInt8](repeating: 0, count: 8)
-        defer { key.withUnsafeMutableBytes { if let base = $0.baseAddress { _ = memset_s(base, $0.count, 0, $0.count) } } }
+        defer { key.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in if let base = raw.baseAddress { _ = memset_s(base, raw.count, 0, raw.count) } } }
         for (index, byte) in password.utf8.prefix(8).enumerated() {
             key[index] = (0..<8).reduce(UInt8(0)) { ($0 << 1) | ((byte >> $1) & 1) }
         }
         var data = Data(count: 16)
         var written = 0
-        let result = data.withUnsafeMutableBytes { output in
-            key.withUnsafeBytes { secret in
-                challenge.withUnsafeBytes { input in
+        let result = data.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+            key.withUnsafeBytes { (secret: UnsafeRawBufferPointer) in
+                challenge.withUnsafeBytes { (input: UnsafeRawBufferPointer) in
                     CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmDES), CCOptions(kCCOptionECBMode),
                             secret.baseAddress, secret.count, nil, input.baseAddress, input.count,
                             output.baseAddress, output.count, &written)

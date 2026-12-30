@@ -124,7 +124,7 @@ struct JDBCWire: Sendable {
         let size = MemoryLayout<T>.size
         guard data.count - start >= size else { throw Self.invalid }
         defer { start += size }
-        return data.withUnsafeBytes { T(bigEndian: $0.loadUnaligned(fromByteOffset: start, as: T.self)) }
+        return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in T(bigEndian: raw.loadUnaligned(fromByteOffset: start, as: T.self)) }
     }
     mutating func text(_ value: String) {
         integer(UInt32(value.utf8.count))

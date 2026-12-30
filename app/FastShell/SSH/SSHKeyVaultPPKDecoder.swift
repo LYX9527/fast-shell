@@ -30,7 +30,7 @@ enum PuTTYPPKDecoder {
         var passBytes = Array(passphrase.utf8)
         defer {
             if !passBytes.isEmpty {
-                _ = passBytes.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
+                _ = passBytes.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in raw.initializeMemory(as: UInt8.self, repeating: 0) }
             }
         }
         guard passBytes.count <= Int(FS_SSH_MAX_KEY_PASSPHRASE_BYTES) else {
@@ -40,12 +40,12 @@ enum PuTTYPPKDecoder {
         var capacity = max(4096, min(Int(FS_SSH_MAX_PRIVATE_KEY_BYTES), rawData.count * 2 + 1024))
         var outBuffer = [UInt8](repeating: 0, count: capacity)
         defer {
-            _ = outBuffer.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
+            _ = outBuffer.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in raw.initializeMemory(as: UInt8.self, repeating: 0) }
         }
         var outLen: Int = 0
 
         let callConvert = { (buf: inout [UInt8], cap: Int, written: inout Int) -> Int32 in
-            rawData.withUnsafeBytes { ppkPtr in
+            rawData.withUnsafeBytes { (ppkPtr: UnsafeRawBufferPointer) in
                 passBytes.withUnsafeBufferPointer { passPtr in
                     buf.withUnsafeMutableBufferPointer { outPtr in
                         fs_ssh_convert_ppk_to_openssh(
@@ -64,7 +64,7 @@ enum PuTTYPPKDecoder {
 
         var status = callConvert(&outBuffer, capacity, &outLen)
         if status == FS_LIMIT, outLen > capacity, outLen <= Int(FS_SSH_MAX_PRIVATE_KEY_BYTES) * 2 {
-            _ = outBuffer.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
+            _ = outBuffer.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in raw.initializeMemory(as: UInt8.self, repeating: 0) }
             capacity = outLen
             outBuffer = [UInt8](repeating: 0, count: capacity)
             status = callConvert(&outBuffer, capacity, &outLen)

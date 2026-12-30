@@ -252,7 +252,7 @@ struct SFTPTextBacking: Sendable {
     }
 
     private static func segmentFeatures(_ data: Data) -> (end: Int, breaks: Int, crlf: Int, endsAtBreak: Bool) {
-        data.withUnsafeBytes { bytes in
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> (end: Int, breaks: Int, crlf: Int, endsAtBreak: Bool) in
             let n = bytes.count
             let limit = min(n, segmentSize)
             var safeEnd = limit

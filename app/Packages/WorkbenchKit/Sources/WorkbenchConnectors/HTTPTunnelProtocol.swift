@@ -521,12 +521,12 @@ private final class StreamingGzipZlibDecoder {
         guard initialized, !compressed.isEmpty else { return compressed }
         var out = Data()
         var chunk = [UInt8](repeating: 0, count: 32_768)
-        try compressed.withUnsafeBytes { srcRaw in
+        try compressed.withUnsafeBytes { (srcRaw: UnsafeRawBufferPointer) -> Void in
             guard let srcBase = srcRaw.bindMemory(to: Bytef.self).baseAddress else { return }
             stream.next_in = UnsafeMutablePointer<Bytef>(mutating: srcBase)
             stream.avail_in = uInt(compressed.count)
             while stream.avail_in > 0 {
-                let rc = chunk.withUnsafeMutableBytes { dstRaw -> Int32 in
+                let rc = chunk.withUnsafeMutableBytes { (dstRaw: UnsafeMutableRawBufferPointer) -> Int32 in
                     let dstBase = dstRaw.bindMemory(to: Bytef.self).baseAddress!
                     stream.next_out = dstBase
                     stream.avail_out = uInt(dstRaw.count)

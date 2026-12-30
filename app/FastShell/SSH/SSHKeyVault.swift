@@ -248,7 +248,7 @@ final class SSHKeyVault: ObservableObject {
             var st = stat()
             if fstat(fd, &st) == 0, st.st_size > 0, st.st_size <= 262_144 {
                 let zeros = [UInt8](repeating: 0, count: Int(st.st_size))
-                _ = zeros.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+                _ = zeros.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in Darwin.write(fd, raw.baseAddress, raw.count) }
                 _ = fsync(fd)
             }
             _ = Darwin.close(fd)

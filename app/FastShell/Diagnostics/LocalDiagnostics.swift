@@ -316,7 +316,7 @@ private struct Ledger: Sendable {
         let output = openat(fd, stage, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
         guard output >= 0 else { throw LocalDiagnosticsError.storage }
         defer { close(output); _ = unlinkat(fd, stage, 0) }
-        let written = bytes.withUnsafeBytes { buffer -> Bool in
+        let written = bytes.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> Bool in
             guard let base = buffer.baseAddress else { return false }
             var offset = 0
             while offset < buffer.count {
@@ -338,7 +338,7 @@ private func readBounded(_ fd: Int32, limit: Int) throws -> Data {
     var data = Data()
     while true {
         let length = min(buffer.count, limit - data.count + 1)
-        let count = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, length) }
+        let count = buffer.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in Darwin.read(fd, raw.baseAddress, length) }
         if count < 0, errno == EINTR { continue }
         guard count >= 0, count <= limit - data.count else { throw LocalDiagnosticsError.storage }
         if count == 0 { return data }

@@ -677,8 +677,8 @@ enum JDBCStreamingTransfer {
 
         let bound = Int(deflateBound(&stream, uLong(source.count)))
         var dst = Data(count: max(bound, 64))
-        let status: Int32 = source.withUnsafeBytes { srcRaw in
-            dst.withUnsafeMutableBytes { dstRaw in
+        let status: Int32 = source.withUnsafeBytes { (srcRaw: UnsafeRawBufferPointer) -> Int32 in
+            dst.withUnsafeMutableBytes { (dstRaw: UnsafeMutableRawBufferPointer) -> Int32 in
                 guard let srcPtr = srcRaw.bindMemory(to: Bytef.self).baseAddress,
                       let dstPtr = dstRaw.bindMemory(to: Bytef.self).baseAddress else { return Z_DATA_ERROR }
                 stream.next_in = UnsafeMutablePointer<Bytef>(mutating: srcPtr)

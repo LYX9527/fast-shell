@@ -220,12 +220,12 @@ enum NavicatConfigImport {
         let iv = Array("libcciv libcciv ".utf8)
         var plaintext = [UInt8](repeating: 0, count: ciphertext.count)
         defer {
-            plaintext.withUnsafeMutableBytes { buffer in
+            plaintext.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
                 if let address = buffer.baseAddress { _ = memset_s(address, buffer.count, 0, buffer.count) }
             }
         }
         var written = 0
-        let status = plaintext.withUnsafeMutableBytes { buffer in
+        let status = plaintext.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
             CCCrypt(CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithmAES), 0,
                     key, kCCKeySizeAES128, iv, ciphertext, ciphertext.count,
                     buffer.baseAddress, buffer.count, &written)

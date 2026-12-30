@@ -57,7 +57,7 @@ final class VNCZRLEDecoder {
         let chunkSize = 65_536
         var chunk = [UInt8](repeating: 0, count: chunkSize)
 
-        try input.withUnsafeBytes { inRaw in
+        try input.withUnsafeBytes { (inRaw: UnsafeRawBufferPointer) -> Void in
             guard let inBase = inRaw.bindMemory(to: Bytef.self).baseAddress else {
                 throw RFBFailure.protocolViolation
             }

@@ -41,7 +41,7 @@ enum RedisCompressionPreview {
         let chunkSize = 32_768
         var buffer = [UInt8](repeating: 0, count: chunkSize)
 
-        let status: Int32 = input.withUnsafeBytes { rawPtr in
+        let status: Int32 = input.withUnsafeBytes { (rawPtr: UnsafeRawBufferPointer) -> Int32 in
             guard let base = rawPtr.bindMemory(to: Bytef.self).baseAddress else { return Z_DATA_ERROR }
             stream.next_in = UnsafeMutablePointer(mutating: base)
             stream.avail_in = uInt(input.count)

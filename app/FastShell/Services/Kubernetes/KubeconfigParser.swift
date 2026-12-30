@@ -412,15 +412,14 @@ enum KubeClientIdentityLoader {
         var combined = Data((certPEM + "\n" + keyPEM).utf8)
         defer {
             combined.resetBytes(in: 0..<combined.count)
-            if var zero = try? Data(repeating: 0, count: combined.count) {
-                try? zero.write(to: pemFile)
-                zero.resetBytes(in: 0..<zero.count)
-            }
+            var zero = Data(repeating: 0, count: combined.count)
+            try? zero.write(to: pemFile)
+            zero.resetBytes(in: 0..<zero.count)
             try? FileManager.default.removeItem(at: pemFile)
         }
         let fd = Darwin.open(pemFile.path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return nil }
-        let writtenOk = combined.withUnsafeBytes { ptr -> Bool in
+        let writtenOk = combined.withUnsafeBytes { (ptr: UnsafeRawBufferPointer) -> Bool in
             guard let base = ptr.baseAddress else { return false }
             return Darwin.write(fd, base, combined.count) == combined.count
         }

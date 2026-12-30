@@ -236,7 +236,7 @@ final class KubeChannelWebSocket: @unchecked Sendable {
         _ = SecRandomCopyBytes(kSecRandomDefault, 4, &mask)
         frame.append(contentsOf: mask)
         var masked = [UInt8](repeating: 0, count: len)
-        payload.withUnsafeBytes { raw in
+        payload.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             for i in 0..<len {
                 masked[i] = raw[i] ^ mask[i & 3]
             }

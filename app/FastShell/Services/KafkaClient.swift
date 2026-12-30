@@ -337,8 +337,8 @@ private enum KafkaChild {
                 else if errno != EAGAIN && errno != EINTR { throw KafkaClientError.transport }
             }
             if fds[1].revents != 0 {
-                let count = request.withUnsafeBytes {
-                    write(writeFD, $0.baseAddress!.advanced(by: offset), request.count - offset)
+                let count = request.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                    write(writeFD, raw.baseAddress!.advanced(by: offset), request.count - offset)
                 }
                 if count > 0 { offset += count }
                 else if count < 0 && errno != EAGAIN && errno != EINTR && errno != EPIPE {

@@ -50,7 +50,7 @@ final class JDBCWorkerProcess: @unchecked Sendable {
             let fd = output.fileDescriptor
             do {
                 while let prefix = try Self.readBytes(4, from: fd) {
-                    let size = Int(prefix.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) })
+                    let size = Int(prefix.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in UInt32(bigEndian: raw.loadUnaligned(as: UInt32.self)) })
                     guard (Self.headerBytes...JDBCGridLimits.replyBytes).contains(size),
                           let frame = try Self.readBytes(size, from: fd) else { throw JDBCWire.invalid }
                     guard let worker = self else { return }
@@ -166,7 +166,7 @@ final class JDBCWorkerProcess: @unchecked Sendable {
     private func writeFrame(_ data: Data) throws {
         let fd = pipes.input.fileHandleForWriting.fileDescriptor
         let deadline = DispatchTime.now() + .seconds(5)
-        try data.withUnsafeBytes { bytes in
+        try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Void in
             guard let base = bytes.baseAddress else { return }
             var offset = 0
             while offset < bytes.count {

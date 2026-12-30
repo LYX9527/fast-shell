@@ -148,14 +148,16 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "${assets[@]}"
             if [[ -f "$notes" ]]; then
-              gh release edit "$TAG" --title "$title" --notes-file "$notes"
+              gh release edit "$TAG" --title "$title" --notes-file "$notes" --draft=false
+            else
+              gh release edit "$TAG" --title "$title" --draft=false
             fi
           else
             if [[ -f "$notes" ]]; then
               gh release create "$TAG" "${assets[@]}" --verify-tag --title "$title" --notes-file "$notes" \
-                || (sleep 4 && gh release upload "$TAG" --clobber "${assets[@]}")
+                || (sleep 4 && gh release upload "$TAG" --clobber "${assets[@]}" && gh release edit "$TAG" --title "$title" --notes-file "$notes" --draft=false)
             else
               gh release create "$TAG" "${assets[@]}" --verify-tag --title "$title" --generate-notes \
-                || (sleep 4 && gh release upload "$TAG" --clobber "${assets[@]}")
+                || (sleep 4 && gh release upload "$TAG" --clobber "${assets[@]}" && gh release edit "$TAG" --title "$title" --draft=false)
             fi
           fi

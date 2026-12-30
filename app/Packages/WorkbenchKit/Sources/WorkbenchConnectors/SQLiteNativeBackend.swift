@@ -83,7 +83,7 @@ final class SQLiteNativeBackend {
             throw JDBCError(localizing: "请选择普通的 SQLite 数据库文件。")
         }
         var magic = [UInt8](repeating: 0, count: 16)
-        let n = magic.withUnsafeMutableBytes { ptr in
+        let n = magic.withUnsafeMutableBytes { (ptr: UnsafeMutableRawBufferPointer) in
             Darwin.read(fd, ptr.baseAddress, 16)
         }
         let expected = Array("SQLite format 3\0".utf8)

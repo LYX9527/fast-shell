@@ -320,7 +320,7 @@ actor TerminalCommandAudit {
         let fd = openat(directoryFD, stage, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
         guard fd >= 0 else { throw Failure.storage }
         defer { close(fd); _ = unlinkat(directoryFD, stage, 0) }
-        let written = bytes.withUnsafeBytes { buffer -> Bool in
+        let written = bytes.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> Bool in
             guard let base = buffer.baseAddress else { return false }
             var offset = 0
             while offset < buffer.count {

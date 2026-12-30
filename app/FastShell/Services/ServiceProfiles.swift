@@ -664,7 +664,7 @@ extension ProfileStore {
                     try bind(data, at: 3, on: row)
                     if let sealed {
                         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-                        guard sealed.withUnsafeBytes({ sqlite3_bind_blob(row, 4, $0.baseAddress, Int32($0.count), transient) }) == SQLITE_OK else {
+                        guard sealed.withUnsafeBytes({ (raw: UnsafeRawBufferPointer) in sqlite3_bind_blob(row, 4, raw.baseAddress, Int32(raw.count), transient) }) == SQLITE_OK else {
                             throw StoreError.database
                         }
                     }
@@ -809,7 +809,7 @@ extension ProfileStore {
 
     private func bindMQTTBlob(_ bytes: Data, at index: Int32, on row: OpaquePointer) throws {
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        guard bytes.withUnsafeBytes({ sqlite3_bind_blob(row, index, $0.baseAddress, Int32($0.count), transient) }) == SQLITE_OK else {
+        guard bytes.withUnsafeBytes({ (raw: UnsafeRawBufferPointer) in sqlite3_bind_blob(row, index, raw.baseAddress, Int32(raw.count), transient) }) == SQLITE_OK else {
             throw StoreError.database
         }
     }

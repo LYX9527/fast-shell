@@ -348,7 +348,7 @@ private struct APIOAuthAttempt: Sendable {
 
     private static func randomValue() throws -> String {
         var bytes = Data(count: 32)
-        let result = bytes.withUnsafeMutableBytes { buffer in
+        let result = bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
             SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!)
         }
         guard result == errSecSuccess else { throw APIOAuthFailure.randomness }

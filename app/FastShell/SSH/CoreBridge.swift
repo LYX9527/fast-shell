@@ -310,7 +310,7 @@ final class CoreBridge {
 
     func submitPassword(_ password: String, session: UInt64, challenge: Int32) -> Int32 {
         var secret = Array(password.utf8)
-        defer { _ = secret.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) } }
+        defer { _ = secret.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in raw.initializeMemory(as: UInt8.self, repeating: 0) } }
         return secret.withUnsafeBufferPointer { data in
             handle.call { fs_ssh_password($0, session, challenge, data.baseAddress, data.count) }
         }
@@ -318,7 +318,7 @@ final class CoreBridge {
 
     func submitKeyboardResponses(_ responses: [String], session: UInt64, challenge: Int32) -> Int32 {
         var wire: [UInt8] = []
-        defer { _ = wire.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) } }
+        defer { _ = wire.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in raw.initializeMemory(as: UInt8.self, repeating: 0) } }
         for response in responses {
             let length = response.utf8.count
             guard length <= 4096, wire.count + 2 + length <= Int(FS_SSH_MAX_AUTH_PAYLOAD_BYTES) else { return FS_INVALID }
@@ -364,8 +364,8 @@ final class CoreBridge {
 
     nonisolated private static func withKeyBytes<T>(_ key: Data, _ passphrase: Data,
                                                    _ body: (UnsafePointer<UInt8>?, Int, UnsafePointer<UInt8>?, Int) -> T) -> T {
-        key.withUnsafeBytes { keyBytes in
-            passphrase.withUnsafeBytes { phraseBytes in
+        key.withUnsafeBytes { (keyBytes: UnsafeRawBufferPointer) in
+            passphrase.withUnsafeBytes { (phraseBytes: UnsafeRawBufferPointer) in
                 body(keyBytes.bindMemory(to: UInt8.self).baseAddress, keyBytes.count,
                      phraseBytes.isEmpty ? nil : phraseBytes.bindMemory(to: UInt8.self).baseAddress, phraseBytes.count)
             }

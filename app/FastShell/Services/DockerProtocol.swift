@@ -744,7 +744,7 @@ enum LocalDockerUnixClient {
     }
 
     static func writeAllSync(fd: Int32, data: Data) throws {
-        try data.withUnsafeBytes { ptr in
+        try data.withUnsafeBytes { (ptr: UnsafeRawBufferPointer) -> Void in
             guard let base = ptr.baseAddress else { return }
             var offset = 0
             while offset < data.count {

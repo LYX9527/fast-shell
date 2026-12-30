@@ -211,7 +211,7 @@ extension ProfileStore {
                     try bind(scope.key.encoded, at: 2, on: row)
                     try bind(binding, at: 4, on: row)
                     let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-                    let bound = sealed.withUnsafeBytes { sqlite3_bind_blob(row, 3, $0.baseAddress, Int32($0.count), transient) }
+                    let bound = sealed.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in sqlite3_bind_blob(row, 3, raw.baseAddress, Int32(raw.count), transient) }
                     guard bound == SQLITE_OK, sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
                 }
                 try deleteConfiguredPassword(scope.profile.id, on: database)
@@ -334,7 +334,7 @@ extension ProfileStore {
             try bind(route, at: 2, on: row)
             try bind(verifiedKey?.encoded, at: 3, on: row)
             let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            let status = sealed.withUnsafeBytes { sqlite3_bind_blob(row, 4, $0.baseAddress, Int32($0.count), transient) }
+            let status = sealed.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in sqlite3_bind_blob(row, 4, raw.baseAddress, Int32(raw.count), transient) }
             guard status == SQLITE_OK, sqlite3_step(row) == SQLITE_DONE else { throw StoreError.database }
         }
     }
@@ -449,7 +449,7 @@ enum LocalPasswordKey {
             return SymmetricKey(data: existing)
         }
         guard create else { return nil }
-        var fresh = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        var fresh = SymmetricKey(size: .bits256).withUnsafeBytes { (raw: UnsafeRawBufferPointer) in Data(raw) }
         defer { fresh.resetBytes(in: 0..<fresh.count) }
         let inserted = try store.insert(fresh, account: account)
         guard var persisted = try store.read(account: account, interactive: false) else { throw unavailable }

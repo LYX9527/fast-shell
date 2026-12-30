@@ -288,7 +288,7 @@ actor GitHubUpdates {
         // Retain macOS's normal Gatekeeper checks when the user opens the verified installer.
         let stamp = String(Int(Date().timeIntervalSince1970), radix: 16)
         let quarantine = Array("0081;\(stamp);FastShell;".utf8)
-        let statusCode = quarantine.withUnsafeBytes { setxattr(file.path, "com.apple.quarantine", $0.baseAddress, $0.count, 0, 0) }
+        let statusCode = quarantine.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in setxattr(file.path, "com.apple.quarantine", raw.baseAddress, raw.count, 0, 0) }
         guard statusCode == 0 else { throw UpdateError.invalidPackage }
         complete = true
         return VerifiedDownload(directory: directory, file: file, manifest: manifest)

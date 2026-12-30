@@ -293,8 +293,8 @@ jobs:
           title="FastShell $VERSION (Build $BUILD)"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "${assets[@]}"
-            gh release edit "$TAG" --title "$title" --notes-file "$notes"
+            gh release edit "$TAG" --title "$title" --notes-file "$notes" --draft=false
           else
             gh release create "$TAG" "${assets[@]}" --verify-tag --title "$title" --notes-file "$notes" \
-              || (sleep 4 && gh release upload "$TAG" --clobber "${assets[@]}" && gh release edit "$TAG" --title "$title" --notes-file "$notes")
+              || (sleep 4 && gh release upload "$TAG" --clobber "${assets[@]}" && gh release edit "$TAG" --title "$title" --notes-file "$notes" --draft=false)
           fi
